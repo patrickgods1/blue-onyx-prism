@@ -148,8 +148,9 @@ src/server/network.rs      a full path, or a folder: src/server/
 - When a file is gone on purpose, reword the sentence so that it does not name it.
 - A right name that is no tracked file (written by a build, a user's own file, another project's source) goes
   in `PATH_EXCEPTIONS` in the script, with its reason. An entry that nothing needs any more is an error.
-- Not checked: `docs/history/`, released `CHANGELOG.md` entries, `tests/data/`, ```` ```text ```` blocks, Rust
-  module paths (`labels::update`), short names with another ending (`.yaml`, `.json`, `.wxl`, `.service`), and
+- Not checked: `docs/history/`, released `CHANGELOG.md` entries, `tests/data/`, ```` ```text ```` blocks,
+  `.gitignore`, `.dockerignore`, `scripts/docs/check_refs.py` and `pin_readme.py`, paths with a leading `/`,
+  Rust module paths (`labels::update`), short names with another ending (`.yaml`, `.json`, `.wxl`, `.service`), and
   other relative names (`../x.sh`): write those from the root.
 
 ## Formats tests parse
@@ -179,9 +180,9 @@ Some tests read the docs, so these formats are fixed:
    so old links and anchors still land somewhere useful.
 2. Update pointers: `check_refs.py --apply <map.json>` rewrites pointers and links from a list of
    `{"from", "section", "to", "to_section"}` entries; `--check` then must pass. For a moved source file or
-   folder the entry is `{"from": "<old path>", "to": "<new path>"}`. Run it
-   after the move is staged (`git mv`). It does not edit patterns or rewrap lines; see
-   [Source paths](#source-paths) for what to look at afterwards.
+   folder the entry is `{"from": "<old path>", "to": "<new path>"}`. A split file gets
+   one entry, to the file that keeps the main part. Run it after the move is staged (`git mv`). It does not
+   edit patterns or rewrap lines; see [Source paths](#source-paths) for what to look at afterwards.
 3. Files that ship outside GitHub (installers, archives, the Windows data-folder script) or that
    were published (release notes) may still name the old place. These anchors are permanent and
    must keep resolving:

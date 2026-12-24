@@ -57,7 +57,7 @@ SKIP_FILES = {
     "scripts/docs/check_refs.py",
     "scripts/docs/pin_readme.py",
 }
-SKIP_PREFIXES = ("tests/data/", "node_modules/", "target/", "THIRD_PARTY_LICENSES.md")
+SKIP_PREFIXES = ("tests/data/", "node_modules/", "target/")
 # History docs are records of their time: their pointers are not maintained (they are not sources
 # of references here), but pointers *into* them must still resolve.
 HISTORY = (
@@ -148,7 +148,7 @@ MAY_NAME_RE = re.compile(
 # The target of a Markdown link that is a file of this repository, without its anchor.
 FILE_LINK_RE = re.compile(r"\]\((?P<target>[^)\s#:]+)(?:#[^)\s]*)?(?:\s+\"[^\"]*\")?\)")
 # Marks around a name, not a part of it: bold (`**/` and `/**` are patterns) and plain HTML tags.
-MARKUP_RE = re.compile(r"(?<!/)\*\*(?!/)|</?(?:b|code|em|i|kbd|pre|strong)>")
+MARKUP_RE = re.compile(r"(?<!/)\*\*(?!/)|</?(?:b|br|code|em|i|kbd|pre|strong) ?/?>")
 PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}")
 # Files whose block comments are read to their end, with the marks (elsewhere a line needs a mark).
 BLOCK_COMMENTS = {".css": ("/*", "*/"), ".wxs": ("<!--", "-->"), ".wxl": ("<!--", "-->")}
@@ -239,6 +239,32 @@ def git_files() -> list[str]:
         ["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True
     ).stdout.decode("utf-8", "replace")
     return [f for f in out.split("\0") if f]
+
+
+def git_knew(path: str) -> list[str]:
+    """What the last commit that touched ``path`` names there: the file itself, or a folder's files."""
+    cmd = ["git", "log", "-1", "--no-merges", "--format=", "--name-only", "--", path]
+    return subprocess.run(
+        cmd, cwd=ROOT, check=True, capture_output=True, encoding="utf-8"
+    ).stdout.splitlines()
+
+
+def map_problem(entries: list[dict], tree: Tree) -> str:
+    """Why a map for ``--apply`` cannot be right, or ''."""
+    seen = set()
+    for e in entries:
+        old, new = e["from"].rstrip("/"), e["to"].rstrip("/")
+        if not tree.exists(new):
+            return f"git lists no {new}: move the files and stage them first"
+        names = [old] if old in tree.files else git_knew(old)
+        if not names and old not in tree.folders:
+            return f"git never had a {old}"
+        if old in names and new in tree.folders:
+            return f"{old} is a file and {new} a folder: name the file it became"
+        if old in seen and not old.endswith(".md"):
+            return f"{old} is in the map twice: name the file that keeps the main part"
+        seen.add(old)
+    return ""
 
 
 def scanned_files(tracked: list[str]) -> list[str]:
@@ -359,7 +385,7 @@ def blank(m: re.Match[str]) -> str:
 
 
 def find_paths(rel: str, text: str) -> list[PathRef]:
-    """The source paths one file names (the module doc says which count)."""
+    """The source paths one file names (docs/WRITING_DOCS.md, "Source paths")."""
     out: list[PathRef] = []
     ext = os.path.splitext(rel)[1].lower()
     is_md = ext == ".md"
@@ -573,19 +599,20 @@ def left_over(
     for old, new in moved.items():
         above, _, name = old.rpartition("/")
         if new in tree.files:
-            names.append(re.escape(name))
+            names.append(re.escape(name) + r"(?![\w-]|\.\w)")
             continue
         names.append(re.escape(name) + "/")
         if above:
-            names.append(re.escape(os.path.basename(above) + "/" + name) + "(?!/)")
-    name_re = re.compile(r"(?<![\w.-])(?:" + "|".join(names) + r")(?![\w-]|\.\w)")
+            names.append(re.escape(os.path.basename(above) + "/" + name) + r"(?![\w/-]|\.\w)")
+    name_re = re.compile(r"(?<![\w.-])(?:" + "|".join(names) + ")")
     done = {(p.src, p.line, col) for p, _ in edits for col in range(p.col, p.col + len(p.text))}
     lines = {(p.src, p.line): p.text for p in paths if re.search(r"[*{<]", p.path) and any(
         glob_re(q.rstrip("/"), p.exact).fullmatch(old) for q in expand_braces(p.path) for old in moved)}
     for rel, text in texts.items():
         for no, line in enumerate(text.replace("\\", "/").split("\n"), 1):
             for m in name_re.finditer(line):
-                word = re.search(r"[\w./-]*$", line[: m.end()])[0].strip("./")
+                word = re.search(r"[\w./-]*$", line[: m.end()])[0] + re.match(r"[\w./-]*", line[m.end() :])[0]
+                word = word.strip("./")
                 other = "/" in word and tree.exists(word) and word not in moved  # another file's path
                 if (rel, no, m.start()) not in done and not other:
                     lines[rel, no] = m[0]
@@ -681,14 +708,17 @@ def apply(refs: list[Ref], entries: list[dict], texts: dict[str, list[str]]) -> 
                 if r.anchor and renamed:
                     new_text = new_text.replace("#" + r.anchor, "#" + slug(e["to_section"]), 1)
             edits.setdefault(r.src, []).append((r.line, r.text, new_text))
+    links = {(r.src, r.line, r.text) for r in refs if r.kind == "link"}
     changed = 0
     for rel, items in edits.items():
         lines = lines_of(rel, texts)
         for line_no, old, new in items:
             i = 2 * (line_no - 1)
-            if old in lines[i] and old != new:
-                lines[i] = lines[i].replace(old, new, 1)
-                changed += 1
+            # A link's target, not the same text in front of it.
+            at = r"(?<=\]\()%s(?=[)\s])" if (rel, line_no, old) in links else "%s"
+            line = re.sub(at % re.escape(old), lambda _: new, lines[i], count=1)
+            changed += line != lines[i]
+            lines[i] = line
     return changed
 
 
@@ -733,7 +763,7 @@ def self_test() -> int:
             "other/src/gone.rs",
             "`templates/<step>.html`", "scripts\\gone.ps1", ".\\scripts\\gone.ps1",
             "[lib](../src/gone.rs)", "[line](../src/gone.rs#L3)", "[case](../src/Lib.rs)",
-            "[lib](src/lib.rs)", "[f](gone/)", "**s_a.js.**", "**s_a.js**", "`../src/gone.rs`",
+            "[lib](src/lib.rs)", "[f](gone/)", "**s_a.js.**", "**s_a.js**", "<br>s_a.js", "`../src/gone.rs`",
             "<code>src/gone.rs</code>", "<code>s_a.js</code>", "../tests/log.rs", "[a](../tests/log.rs)",
             "`src/build.rs`", "`deploy/made/x`", "`.github/workflows/gone.yml`",
         ],
@@ -790,7 +820,7 @@ def self_test() -> int:
            {"src/server/train/": "src/train/"},  # `mod.rs` stayed behind
            "`src/server/train/`\nsrc/server/train/mod.rs\nsrc/server/train/sub/ src/server/train/a.rs\n"
            "server/train/mod.rs server/train/a.rs\n`sub/b.rs`\n`a.rs`\n`server/train/`\nsrc/server/train",
-           ["src/train/sub/", "src/train/a.rs", "src/train/a.rs"], "1 5 6 7 8")
+           ["src/train/sub/", "src/train/a.rs", "src/train/a.rs"], "1 4 5 6 7 8")
     moving(["src/backend/a.rs", "src/web/a.rs", "src/web/b.rs", "src/server/b.rs", "src/c.rs"],
            {"src/server/a.rs": "src/web/a.rs", "src/backend/b.rs": "src/web/b.rs"},
            "server/a.rs\na.rs\nb.rs\nc.rs\nsrc/backend/a.rs", ["web/a.rs"], "2 3")
@@ -798,6 +828,9 @@ def self_test() -> int:
     moving(["src/a.rs", "src/a/part.rs"], {"src/a.rs": "src/a/part.rs"}, "src/a.rs\n`a.rs`\n", [], "1 2")
     moving(["src/a.rs", "src/b.rs"], {"src/a.rs": "src/b.rs", "src/c.rs": "src/a.rs"},
            "src/a.rs\nc.rs\n`b.rs`", ["a.rs"], "1")
+    moving(["src/b/x/a.rs", "src/b/x.rs"], {"src/a/x/": "src/b/x/"},  # what a build puts there, too
+           "src/a/x/out/\n/opt/a/x/y.bin\nsrc/b/x/a.rs\nsrc/a/x-y", [], "1 2")
+    check_that(scanned_files(["THIRD_PARTY_LICENSES.md"]) != [], "THIRD_PARTY_LICENSES.md is not read")
     # To and from the repository's root.
     moving(["src/x.toml", "src/a.rs"], {"x.toml": "src/x.toml"},
            "`x.toml`\n[x](../x.toml)\nsrc/a.rs", ["x.toml"], "1")
@@ -819,14 +852,14 @@ def self_test() -> int:
 
 def self_test_files() -> list[str]:
     """``main`` on a made-up tree on the disk, with a made-up answer of git."""
-    global ROOT, git_files, PATH_EXCEPTIONS
-    kept = ROOT, git_files, PATH_EXCEPTIONS
+    global ROOT, git_files, git_knew, PATH_EXCEPTIONS
+    kept = ROOT, git_files, git_knew, PATH_EXCEPTIONS
     failures = []
     doc = ("# A\n[a](#a)\fform feed\u2028\r\n[l](../src/a.rs) [s](b/longer.rs) [t](b/s.rs) end\r\n"
-           "[b](old.md#b) src/a.rs\r\n"
+           "[old.md#b](old.md#b) src/a.rs\r\n"
            "src/a.rs, `a.rs`, scripts\\a.ps1 and src/a.rs\r\nthe end")
     want = doc
-    for old, new in (("old.md", "n/new.md"), ("b/longer.rs", "c.rs"), ("b/s.rs", "b/much_longer.rs"),
+    for old, new in (("(old.md", "(n/new.md"), ("b/longer.rs", "c.rs"), ("b/s.rs", "b/much_longer.rs"),
                      ("src/a.rs", "src/n/b.rs"), ("`a.rs`", "`b.rs`"),
                      ("scripts\\a.ps1", "scripts\\n\\a.ps1")):
         want = want.replace(old, new)
@@ -862,6 +895,13 @@ def self_test_files() -> list[str]:
             git_files = lambda: after  # noqa: E731
             if run("--check")[0] != 1:
                 failures.append("--check passes with stale paths")
+            git_knew = lambda path: [path] if path in before else []  # noqa: E731
+            for why, *bad in (("twice", ("src/a.rs", "src/n/b.rs"), ("src/a.rs", "docs/c.rs")),
+                              ("a folder", ("src/a.rs", "src/n")), ("never", ("src/aa.rs", "src/n/b.rs"))):
+                code, out = run("--apply", put("bad.json", json.dumps(
+                    [{"from": a, "to": b} for a, b in bad])))
+                if code != 1 or why not in out:
+                    failures.append(f"a map with {bad}: {code} {out}")
             # A page that cannot be rewritten stops everything, whichever kind of path it holds.
             git_files = lambda: [*after, "docs/bad.md"]  # noqa: E731
             for text in (b"[b](old.md#b) \xff", b"src/a.rs \xff"):
@@ -888,7 +928,7 @@ def self_test_files() -> list[str]:
             if code != 1 or "stage the move" not in out:
                 failures.append(f"a listed file that is gone: {code} {out}")
         finally:
-            ROOT, git_files, PATH_EXCEPTIONS = kept
+            ROOT, git_files, git_knew, PATH_EXCEPTIONS = kept
     return failures
 
 
@@ -927,10 +967,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         with open(args.apply, encoding="utf-8") as fh:
             entries = json.load(fh)
-        for e in entries:
-            if not tree.exists(e["to"].rstrip("/")):
-                print(f"git lists no {e['to']}: move the files and stage them first", file=sys.stderr)
-                return 1
+        problem = map_problem(entries, tree)
+        if problem:
+            print(f"{problem}. Nothing was written", file=sys.stderr)
+            return 1
         docs = [e for e in entries if e["from"].endswith(".md")]
         moves = [e for e in entries if e not in docs]
         refs = find_refs(files, Tree(tracked + [e["from"] for e in docs]))  # a moved page's too
@@ -939,6 +979,8 @@ def main(argv: list[str] | None = None) -> int:
         moved = what_moved(tree, moves)
         edits = move_paths(paths, tree, moved)
         left = left_over(texts, paths, edits, tree, moved) if moved else []
+        pages = {e["from"] for e in docs if "section" not in e}
+        left += [f"{r.src}:{r.line}: {r.text}" for r in refs if r.kind == "mention" and r.target in pages]
         changed: dict[str, list[str]] = {}
         n = apply_paths(edits, changed) + apply(refs, docs, changed)
         for f, lines in changed.items():
