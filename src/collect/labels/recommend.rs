@@ -393,7 +393,7 @@ pub const RANDOM_EVERY: u64 = 5;
 /// for a reviewed reason (the frames already marked would no longer be pool frames).
 pub const RANDOM_SALT: &str = "bop-random-pick-v1/";
 
-// The pin test below spells the hash out from its constants.
+// The pin test (`the_pool_hash_is_pinned`) spells the hash out from its constants.
 #[cfg(test)]
 use crate::collect::hash::{FNV_OFFSET, FNV_PRIME};
 
