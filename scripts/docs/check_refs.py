@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import io
 import json
 import os
@@ -124,7 +125,7 @@ CODE_EXTS = {"rs", "js", "mjs", "css", "ps1", "psm1"}
 CODE_TICKED_EXTS = CODE_EXTS | {"html"}
 # One piece of a path: plain characters, ``*``, a ``<placeholder>`` or a ``{brace,list}``.
 PIECE = r"(?:[\w.*-]|<[\w -]+>|\{[\w.*/, -]*\})+"
-NOT_AFTER = r"(?<![\w/.*<>{}$~@%-])"
+NOT_AFTER = r"(?<![\w/.*<{}$~@%-])"
 # What may stand before a full path: `./`, `../` (as often as it takes to reach the repository's root)
 # or a variable that holds the root.
 TO_ROOT = (
@@ -139,10 +140,11 @@ SHORT_NAME_RE = re.compile(
     NOT_AFTER + r"(?P<path>(?:" + PIECE + r"/)*" + PIECE
     + r"\.(?P<ext>" + "|".join(sorted(MD_TICKED_EXTS)) + r"))(?![\w-]|\.\w)"
 )
+SHORT_FOLDER_RE = re.compile(r"(?<=`)(?!<)(?:" + PIECE + r"/)+(?=`)")
 # The target of a Markdown link that is a file of this repository, without its anchor.
 FILE_LINK_RE = re.compile(r"\]\((?P<target>[^)\s#:]+)(?:#[^)\s]*)?(?:\s+\"[^\"]*\")?\)")
-# Markdown's bold marks; `**/` and `/**` are patterns.
-BOLD_RE = re.compile(r"(?<!/)\*\*(?!/)")
+# Marks around a name, not a part of it: bold (`**/` and `/**` are patterns) and plain HTML tags.
+MARKUP_RE = re.compile(r"(?<!/)\*\*(?!/)|</?(?:b|code|em|i|kbd|pre|strong)>")
 PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{},]*\}")
 # Files whose block comments are read to their end, with the marks (elsewhere a line needs a mark).
 BLOCK_COMMENTS = {".css": ("/*", "*/"), ".wxs": ("<!--", "-->"), ".wxl": ("<!--", "-->")}
@@ -157,12 +159,9 @@ class PathRef:
     line: int
     col: int  # where `text` starts in the line
     text: str  # as written, with `/` between folders
-    path: str  # `text`, or for a relative path the full path it names
-    full: bool  # `path` starts at the repository's root; else it is a short name
-
-    @property
-    def relative(self) -> bool:
-        return self.full and self.text != self.path
+    path: str  # `text`, or for a relative link the path from the repository's root
+    exact: bool = False  # `path` starts at the root; else it may be the end of a tracked path
+    loose: bool = False  # too unsure to check or rewrite: ``--apply`` only shows it
 
 
 @dataclass
@@ -194,22 +193,21 @@ class Tree:
     def exists(self, path: str) -> bool:
         return path in self.files or path in self.folders
 
-    def has(self, path: str, full: bool) -> bool:
-        """Whether a path as a document writes it (globs and braces included) names something."""
-        return all(self._has_one(p, full) for p in expand_braces(path))
+    def has(self, path: str, exact: bool = False) -> bool:
+        """Whether a path as a document writes it (globs and braces included) names something: a
+        folder from the root, or a file by its path or, unless ``exact``, by the end of its path."""
+        return all(self._has_one(p, exact) for p in expand_braces(path))
 
-    def _has_one(self, path: str, full: bool) -> bool:
+    def _has_one(self, path: str, exact: bool) -> bool:
         if "*" in path:
-            if (path, full) not in self.globs:
-                rx = glob_re(path, full)
+            if (path, exact) not in self.globs:
+                rx = glob_re(path, exact)
                 pool = {d + "/" for d in self.folders} if path.endswith("/") else self.files
-                self.globs[path, full] = any(rx.fullmatch(f) for f in pool)
-            return self.globs[path, full]
-        if not full:
-            return path in self.ends
+                self.globs[path, exact] = any(rx.fullmatch(f) for f in pool)
+            return self.globs[path, exact]
         if path.endswith("/"):
             return path[:-1] in self.folders
-        return self.exists(path)
+        return self.exists(path) or (not exact and path in self.ends)
 
 
 def expand_braces(path: str) -> list[str]:
@@ -221,8 +219,9 @@ def expand_braces(path: str) -> list[str]:
     return [p for part in parts for p in expand_braces(part)]
 
 
-def glob_re(path: str, full: bool) -> re.Pattern[str]:
-    out = "" if full else r"(?:.*/)?"
+@functools.cache
+def glob_re(path: str, exact: bool) -> re.Pattern[str]:
+    out = "" if exact else r"(?:.*/)?"
     for piece in re.split(r"(\*\*/|\*+)", path):
         if piece == "**/":
             out += r"(?:.*/)?"
@@ -373,36 +372,42 @@ def find_paths(rel: str, text: str) -> list[PathRef]:
             continue
         if ext in BACKSLASH_EXTS:
             line = line.replace("\\", "/")
-        line = BOLD_RE.sub("  ", line)  # as long as before: columns stay right
-        for m in FILE_LINK_RE.finditer(line) if is_md and not fenced else ():
+        line = MARKUP_RE.sub(lambda m: " " * len(m[0]), line)  # as long as before, for the columns
+        links = is_md and not fenced
+        for m in FILE_LINK_RE.finditer(line) if links else ():
             text = m.group("target")
             if not text.endswith(".md"):
                 out.append(PathRef(rel, no, m.start("target"), text, beside(rel, text), True))
         for m in FULL_PATH_RE.finditer(line):
-            if line[: m.start()].endswith("]("):
-                continue  # a link, found above
+            if links and line[: m.start()].endswith("]("):
+                continue  # found above
             path = m.group("path").rstrip(".")
-            out.append(PathRef(rel, no, m.start("path"), path, path, True))
+            exact = line[m.start() : m.start("path")] not in ("", "./")
+            out.append(PathRef(rel, no, m.start("path"), path, path, exact))
         comment = COMMENT_RE.search(line)
         start = 0 if is_md or in_block else comment.start() if comment else len(line)
         if block:
             opened, closed = (line.rfind(mark) for mark in block)
             in_block = opened > closed or (in_block and closed < 0)
-        for m in SHORT_NAME_RE.finditer(line, start):
+        rooted = ("../", *(r + "/" for r in SOURCE_ROOTS))  # found above, or not read
+        for m in SHORT_FOLDER_RE.finditer(line):
+            if not m[0].startswith(rooted):
+                out.append(PathRef(rel, no, m.start(), m[0], m[0], loose=True))
+        for m in SHORT_NAME_RE.finditer(line):
             col, path = m.start("path"), m.group("path")
             # `./x.sh`, `<dir>/x.sh`: some folder, so the rest is the name.
             lead = re.match(r"\./|<[^<>]*>/", path)
             if lead:
                 col, path = col + lead.end(), path[lead.end() :]
-            if path.startswith(("../", *(r + "/" for r in SOURCE_ROOTS))):
-                continue  # a link or a full path, found above; other relative names are not checked
+            if path.startswith(rooted) or path in NOT_FILES:
+                continue
             ticked = line[: m.start()].endswith("`") and line[m.end() :].startswith(("`", ":"))
             if is_md:
                 exts = MD_TICKED_EXTS if ticked else MD_EXTS
             else:
                 exts = CODE_TICKED_EXTS if ticked else CODE_EXTS
-            if m.group("ext") in exts and path not in NOT_FILES:
-                out.append(PathRef(rel, no, col, path, path, False))
+            loose = col < start or m.group("ext") not in exts
+            out.append(PathRef(rel, no, col, path, path, loose=loose))
     return out
 
 
@@ -410,14 +415,13 @@ def check_paths(paths: list[PathRef], tree: Tree, exceptions: dict[str, str]) ->
     problems = []
     used = set()
     for p in paths:
-        if tree.has(p.path, p.full):
+        if p.loose or tree.has(p.path, p.exact):
             continue
         key = PLACEHOLDER_RE.sub("*", p.path).rstrip("/")
         if key in exceptions:
             used.add(key)
             continue
-        what = "no such path" if p.full else "no path that ends with this name"
-        problems.append(f"{p.src}:{p.line}: {p.text}: git tracks {what}")
+        problems.append(f"{p.src}:{p.line}: {p.text}: git tracks no such file or folder")
     for key in exceptions:
         if key not in used:
             problems.append(f"PATH_EXCEPTIONS lists {key}, which nothing needs: remove the entry")
@@ -521,47 +525,36 @@ def check(refs: list[Ref]) -> list[str]:
 def move_paths(
     paths: list[PathRef], tree: Tree, moves: list[dict]
 ) -> tuple[list[tuple[PathRef, str]], list[PathRef]]:
-    """The source paths a move makes stale, each with its new text, and the names and patterns that
-    fitted a moved file and now fit only others: ``--check`` cannot tell whether those are stale, so
-    a person looks at them. Works before and after the files move. A pattern that fits nothing any
-    more, or a name that several moved files share, is left for ``--check`` to report."""
-    new_of: dict[str, str] = {}
-    for e in moves:
+    """After files moved: the paths that name nothing any more, each with its new text, and every
+    other mention of what moved (its name fits another file or still fits, it is a pattern, a part
+    of the folder stayed), which only a person can judge."""
+    moved: dict[str, str] = {}  # old path -> new path, files and folders
+    for e in sorted(moves, key=lambda e: len(e["from"])):  # an entry inside another one wins
         old, new = e["from"].rstrip("/"), e["to"].rstrip("/")
-        new_of[old] = new
-        for f in tree.files:
-            if f.startswith(new + "/"):
-                new_of.setdefault(old + f[len(new) :], f)
-        for f in tree.files:
-            if f.startswith(old + "/"):
-                new_of[f] = new + f[len(old) :]
-    files = [f for f in tree.files if f not in new_of]
-    files += [new_of[f] for f in tree.files if f in new_of]
-    after = Tree(files)
-    out, look = [], []
+        for path in tree.files | tree.folders:
+            was = old + path[len(new) :]
+            if (path == new or path.startswith(new + "/")) and was not in tree.files:
+                moved[was] = path
+    edits, left = [], []
     for p in paths:
-        if after.has(p.path, p.full):
-            parts = [glob_re(q, p.full) for q in expand_braces(p.path)]
-            if any(rx.fullmatch(old) and not rx.fullmatch(new_of[old]) for rx in parts for old in new_of):
-                look.append(p)
-            continue
-        if p.full:
-            new = new_of.get(p.path.rstrip("/"))
-            if new:
-                if p.relative:
-                    new = os.path.relpath(new, os.path.dirname(p.src) or ".").replace(os.sep, "/")
-                out.append((p, new + "/" * p.path.endswith("/")))
-            continue
-        found = {new for old, new in new_of.items() if old.endswith("/" + p.path)}
-        if len(found) != 1:
-            continue
-        parts = found.pop().split("/")
-        for n in range(p.path.count("/") + 1, len(parts) + 1):
-            tail = "/".join(parts[-n:])  # the shortest end that names this file alone
-            if sum(f == tail or f.endswith("/" + tail) for f in after.files) == 1:
-                out.append((p, tail))
-                break
-    return out, look
+        path = p.path.rstrip("/")
+        new = None
+        if not p.loose and not tree.has(p.path, p.exact):
+            new = moved.get(path)
+            if new and p.text != p.path:
+                new = os.path.relpath(new, os.path.dirname(p.src) or ".").replace(os.sep, "/")
+            ends = {n for o, n in moved.items() if o.endswith("/" + path)}
+            if not new and not p.exact and len(ends) == 1:
+                parts = ends.pop().split("/")
+                tails = ["/".join(parts[-n:]) for n in range(path.count("/") + 1, len(parts) + 1)]
+                fits = {t: sum(("/" + f).endswith("/" + t) for f in tree.files) for t in tails}
+                new = next((t for t in tails if fits[t] == 1), None)  # the shortest that is unique
+        if new:
+            edits.append((p, new + "/" * p.path.endswith("/")))
+        elif any(rx.fullmatch(o) or rx.fullmatch(o + "/")
+                 for rx in (glob_re(q, p.exact) for q in expand_braces(p.path)) for o in moved):
+            left.append(p)
+    return edits, left
 
 
 def apply_paths(edits: list[tuple[PathRef, str]]) -> int:
@@ -594,7 +587,7 @@ def apply(refs: list[Ref], entries: list[dict]) -> int:
     repo-relative path; Markdown links get a path relative to the linking file.
 
     An entry whose ``from`` is not a ``.md`` file moves a source file or folder
-    (``{"from": "src/a.rs", "to": "src/a/mod.rs"}``): see ``move_paths``.
+    (``{"from": "src/a.rs", "to": "src/a/mod.rs"}``), after git has the move: see ``move_paths``.
     """
 
     def lookup(target: str, section: str | None, anchor: str | None):
@@ -664,7 +657,7 @@ def self_test() -> int:
         "src/lib.rs", "src/server/network.rs", "src/server/review/bulk.rs", "assets/page.js",
         "assets/js_a.js", "assets/js_b.js", "templates/train/run.html", "scripts/a.py",
         "scripts/win.ps1", "assets/js/page.js", "tests/data/x.json",
-        "deploy/postinst",
+        "deploy/postinst", "src/job/tests/log.rs",
     ])
     exceptions = {"build.rs": "test", "deploy/made": "test", "report-*.html": "test"}
     good = {  # one text per line
@@ -680,6 +673,7 @@ def self_test() -> int:
             `build.rs`, `deploy/made/`, deploy/made, `report-<UTC time>.html`
             $OPT/scripts/gone.sh, /opt/x/scripts/gone.sh, `cache/`, gone.html, Node.js, docs.rs
             **page.js.** and **`page.js`**, `**/page.js`, ../../src/lib.rs, "$REPO"/src/lib.rs
+            tests/log.rs, <code>src/lib.rs</code>, <td class="a">src/lib.rs</td>
             """,
         "src/lib.rs": """
             //! `network.rs`, network.rs and page.js; `gone.py` is another project's
@@ -699,17 +693,18 @@ def self_test() -> int:
             "`templates/<step>.html`", "scripts\\gone.ps1", ".\\scripts\\gone.ps1",
             "[lib](../src/gone.rs)", "[line](../src/gone.rs#L3)", "[case](../src/Lib.rs)",
             "[lib](src/lib.rs)", "**s_a.js.**", "**s_a.js**", "`../src/gone.rs`",
+            "<code>src/gone.rs</code>", "<code>s_a.js</code>", "../tests/log.rs", "[a](../tests/log.rs)",
             "`src/build.rs`", "`deploy/made/x`", "`.github/workflows/gone.yml`",
         ],
         "CLAUDE.md": ["`gone.rs`"],
         "src/server/CLAUDE.md": ["`gone.rs`"],
         "src/lib.rs": [
             "// `gone.rs`", "/// see gone.rs", "let x = 1; // gone.js", '"src/gone.rs"',
-            "//! `gone.html`", " * gone.css",
+            "//! `gone.html`", " * gone.css", "/// [a](../src/gone.rs)",
         ],
         "assets/page.css": ["/* templates/run.html */", "/* a\n b gone.js\n c */ .d { }"],
         "packaging/main.wxs": ["<!-- a\n gone.ps1 -->"],
-        "templates/x.html": ["{# gone.js #}", "<!-- gone.js -->"],
+        "templates/x.html": ["<td>src/gone.rs</td>", "{# gone.js #}", "<!-- gone.js -->"],
         ".github/workflows/ci.yml": ["# gone.rs", "run: bash scripts/gone.sh",
             "run: ../../scripts/gone.sh", 'run: "$GITHUB_WORKSPACE"/scripts/gone.sh'],
         "scripts/a.py": ["# gone.rs", '"""scripts/gone.py"""'],
@@ -732,26 +727,29 @@ def self_test() -> int:
     unused = check_paths([], tree, {"build.rs": "test"})
     check_that(len(unused) == 1, "an exception nothing needs is not reported")
 
-    # --apply: the same rewrites before the files move and after.
-    moves = [{"from": "src/server/network.rs", "to": "src/net/lan.rs"},
-             {"from": "src/server/review/", "to": "src/review"}]
-    text = ("src/server/network.rs `server/network.rs:3` `network.rs` [n](../src/server/network.rs) "
-            "`src/server/review/` `review/bulk.rs` src/server/review/bulk.rs `server/review/bulk.rs` "
-            "src\\server\\network.rs src/lib.rs")
-    want = ["src/net/lan.rs", "net/lan.rs", "lan.rs", "../src/net/lan.rs", "src/review/",
-            "src/review/bulk.rs", "src/review/bulk.rs", "src/net/lan.rs"]
-    moved = Tree([f.replace("src/server/network.rs", "src/net/lan.rs")
-                  .replace("src/server/review/", "src/review/") for f in tree.files])
-    for name, state in (("before", tree), ("after", moved)):
-        edits, _ = move_paths(find_paths("docs/a.md", text), state, moves)
+    # --apply: only what names nothing any more is rewritten; every other mention is shown.
+    def moving(files: list[str], moves: dict[str, str], text: str, want: list[str], shown: list[str]):
+        edits, left = move_paths(find_paths("docs/a.md", text), Tree(files),
+                                 [{"from": a, "to": b} for a, b in moves.items()])
         got = [new for _, new in sorted(edits, key=lambda e: e[0].col)]
-        check_that(got == want, f"--apply {name} the move: {got}")
-    # A name another file has too is not rewritten but shown.
-    text = "`page.js` assets/page.js `js/page.js` `assets/*.js` `js_a.js`"
-    edits, look = move_paths(
-        find_paths("docs/a.md", text), tree, [{"from": "assets/page.js", "to": "assets/view/p.js"}])
-    check_that([n for _, n in edits] == ["assets/view/p.js"], f"--apply, shared name: {edits}")
-    check_that({p.text for p in look} == {"page.js", "assets/*.js"}, f"--apply shows {look}")
+        check_that(got == want, f"--apply {moves}: rewrote {got}")
+        got = [p.text for p in sorted(left, key=lambda p: p.col)]
+        check_that(got == shown, f"--apply {moves}: showed {got}")
+
+    moving(["src/net/lan.rs", "src/lib.rs"], {"src/server/network.rs": "src/net/lan.rs"},
+           "src/server/network.rs `server/network.rs:3` `network.rs` [n](../src/server/network.rs) "
+           "src\\server\\network.rs src/lib.rs `src/server/*.rs`",
+           ["src/net/lan.rs", "net/lan.rs", "lan.rs", "../src/net/lan.rs", "src/net/lan.rs"],
+           ["src/server/*.rs"])
+    moving(["src/train/a.rs", "src/train/sub/b.rs", "src/train/mod.rs", "src/server/train/mod.rs"],
+           {"src/server/train/": "src/train/"},  # `mod.rs` stayed behind
+           "`src/server/train/` src/server/train/mod.rs src/server/train/sub/ src/server/train/a.rs "
+           "server/train/mod.rs server/train/a.rs `sub/b.rs` `a.rs` `server/train/`",
+           ["src/train/sub/", "src/train/a.rs", "src/train/a.rs"],
+           ["src/server/train/", "sub/b.rs", "a.rs", "server/train/"])
+    moving(["src/backend/a.rs", "src/web/a.rs", "src/web/b.rs", "src/server/b.rs", "src/c.rs"],
+           {"src/server/a.rs": "src/web/a.rs", "src/backend/b.rs": "src/web/b.rs"},
+           "server/a.rs a.rs b.rs c.rs", ["web/a.rs"], ["a.rs", "b.rs"])
     failures += self_test_files()
     for f in failures:
         print(f"FAIL {f}")
@@ -791,6 +789,8 @@ def self_test_files() -> list[str]:
             moves = put("map.json", json.dumps(
                 [{"from": a, "to": b} for a, b in zip(before[1:], after[1:])]))
             git_files = lambda: before  # noqa: E731
+            if run("--apply", moves)[0] != 1:
+                failures.append("--apply runs before the move")
             if run("--check")[0] != 0:
                 failures.append(f"--check fails on a good tree: {run('--check')}")
             git_files = lambda: after  # noqa: E731
@@ -847,24 +847,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         with open(args.apply, encoding="utf-8") as fh:
             entries = json.load(fh)
-        n = apply(refs, [e for e in entries if e["from"].endswith(".md")])
         moves = [e for e in entries if not e["from"].endswith(".md")]
+        for e in moves:
+            if not tree.exists(e["to"].rstrip("/")):
+                print(f"git lists no {e['to']}: move the files and stage them first", file=sys.stderr)
+                return 1
+        n = apply(refs, [e for e in entries if e["from"].endswith(".md")])
         paths = [p for f in files if f not in SKIP_PATHS_IN for p in find_paths(f, read(f))]
-        edits, look = move_paths(paths, tree, moves)
+        edits, left = move_paths(paths, tree, moves)
         n += apply_paths(edits)
-        print(f"rewrote {n} references")
-        if look:
-            print(f"{len(look)} left as they are, because another file fits too. Look at each:")
-        for p in look:
+        print(f"rewrote {n} references: read the diff. {len(left)} other mentions of what moved:")
+        for p in left:
             print(f"{p.src}:{p.line}: {p.text}")
         return 0
     paths = [p for f in files if f not in SKIP_PATHS_IN for p in find_paths(f, read(f))]
     problems = check(refs) + check_paths(paths, tree, PATH_EXCEPTIONS)
     for p in problems:
         print(p)
+    if problems:
+        print('Correct each name, or see docs/WRITING_DOCS.md "Source paths" for exceptions.')
     linked = sum(1 for r in refs if r.kind != "mention")
     print(
-        f"{linked} links and pointers and {len(paths)} source paths checked, "
+        f"{linked} links and pointers and {sum(not p.loose for p in paths)} source paths checked, "
         f"{len(problems)} problems",
         file=sys.stderr,
     )

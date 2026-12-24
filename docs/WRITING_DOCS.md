@@ -131,12 +131,17 @@ src/server/network.rs      a full path, or a folder: src/server/
   `.github/`. It is checked wherever it stands, in code, scripts and workflows too, also after `../` or a
   variable for the repository's root (`$ROOT`, `$REPO`, `$GITHUB_WORKSPACE`, `$(var.RepoRoot)`). After another
   folder or variable (`/opt/x/scripts/`, `$OPT/scripts/`) it is not.
+- A name such as `tests/transcript.rs` is also right as the end of a tracked path, except in a link and after
+  `../` or a root variable.
 - In Markdown a short name counts everywhere, for HTML, YAML, TOML and WiX files only in backticks.
 - In the comments of other files a short name counts for Rust, JavaScript, CSS and PowerShell files, and in
   backticks for HTML files. Short Python, shell, YAML, TOML and WiX names there are not checked. In a block
   comment, a line without a comment mark of its own is read for short names only in CSS and WiX files.
-- A short name passes as long as any tracked file has it, so a moved `plan.rs` goes unnoticed while another
-  `plan.rs` exists. `--apply` prints those mentions; look at each.
+- `--check` cannot see a short name that is wrong but still fits some tracked file: a moved `plan.rs` while
+  another `plan.rs` exists, or a file that kept its name but left the folder the sentence says it is in.
+- `--apply` rewrites only what git no longer lists. It prints every other mention of a moved file or folder
+  it finds, with the short names that `--check` leaves out; look at each. Read the diff too: a path that means
+  the installed program folder is rewritten as well.
 - A short folder name (`cache/`) is not checked, because it may be a folder of the data root. Write
   `src/collect/labels/` when you mean the source.
 - When a file is gone on purpose, reword the sentence so that it does not name it.
@@ -172,8 +177,9 @@ Some tests read the docs, so these formats are fixed:
    so old links and anchors still land somewhere useful.
 2. Update pointers: `check_refs.py --apply <map.json>` rewrites pointers and links from a list of
    `{"from", "section", "to", "to_section"}` entries; `--check` then must pass. For a moved source file or
-   folder the entry is `{"from": "<old path>", "to": "<new path>"}`. Stage the move first (`git mv`). It
-   does not edit patterns or rewrap lines; look at each mention it prints.
+   folder the entry is `{"from": "<old path>", "to": "<new path>"}`. Run it
+   after the move is staged (`git mv`). It does not edit patterns or rewrap lines; see
+   [Source paths](#source-paths) for what to look at afterwards.
 3. Files that ship outside GitHub (installers, archives, the Windows data-folder script) or that
    were published (release notes) may still name the old place. These anchors are permanent and
    must keep resolving:
