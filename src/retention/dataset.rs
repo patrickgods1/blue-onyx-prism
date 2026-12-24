@@ -277,16 +277,9 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     let mut index: Option<DayIndex> = None;
     // Ends where a test broke the listing off ([`layout::break_off`]).
     #[cfg(test)]
-    let rd = {
-        let listing = layout::list(day, day);
-        rd.enumerate().map(move |(i, e)| {
-            if listing.failed && i >= listing.entries.len() {
-                Err(std::io::Error::other("a test broke it off"))
-            } else {
-                e
-            }
-        })
-    };
+    let rd = rd
+        .enumerate()
+        .map(|(i, e)| layout::broken_at(day, i).map_or(e, Err));
     for ent in rd {
         // What comes after an error is not known, and Windows can answer the same one for ever.
         let Ok(ent) = ent else {

@@ -1609,7 +1609,7 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   file's time is not reliable on every share.
 - A frame the collector saves moves the known length along by its own line (`IndexLengths::appended`), and the
   file is not looked at: a line another process wrote in between would be taken for known. So the collector's own
-  frames never bring a scan on, and a foreign line on the same day always does.
+  frames bring no scan on (but one after a torn last line), and a foreign line on the same day always does.
 - Lengths are taken first, then the sizes and the index files are read (`Store::read`), also after a clean-up
   that deleted or repaired something. So a frame written meanwhile shows at the next look, in the sizes too.
 - Only an index the scan read to the length taken before has a known length (`IndexLengths::only_read`). So

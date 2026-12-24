@@ -779,7 +779,8 @@ fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
     assert!(made.unwrap().success());
     let c = Arc::new(Collector::new());
     let (page, dir) = (c.clone(), tmp.0.clone());
-    let page = std::thread::spawn(move || page.status_of(&dir));
+    let (answer, answered) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || answer.send(page.status_of(&dir)));
     let (opened, scanning) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         // Opens once the scan reads it.
@@ -788,7 +789,8 @@ fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
     let hold = scanning.recv_timeout(Duration::from_secs(10)).unwrap();
     c.status.lock().unwrap().dir = Some(tmp.0.clone());
     drop(hold);
-    let shown = page.join().unwrap();
+    // Not for ever: a page that opened the pipe twice would wait for a writer that is gone.
+    let shown = answered.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(shown.summary.frames, 1);
     assert!(shown.usage.prunable_bytes > 0, "{:?}", shown.usage);
 }

@@ -61,7 +61,7 @@ pub use review_queue::{
 pub(crate) use stamp::{DayStamp, FileStat, IndexLengths};
 pub use summary::{CameraTotals, FrameRef, NEWEST_PER_BUCKET, NO_DETECTION, Summary};
 #[cfg(test)]
-pub(crate) use unread::break_off;
+pub(crate) use unread::{break_off, broken_at};
 pub(crate) use unread::{index_lines, list, queue_lines};
 
 /// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, while

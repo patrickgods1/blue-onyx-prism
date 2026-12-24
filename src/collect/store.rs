@@ -687,7 +687,7 @@ impl Store {
     /// is no error to show ([`Status::busy`]), the log at the first in a row only (one can come every
     /// [`PRUNE_MIN_INTERVAL`]). It is over with a pass that meets no held lock, with another folder
     /// ([`Self::read`]), once no pass can come ([`never_prunes`]), and with the thread
-    /// (`Collector::spawn`).
+    /// ([`super::Ended`]).
     fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
         let before = self.busy.take();
         if let Some(lock) = held {
