@@ -340,8 +340,7 @@ fn unsure_and_reject_reason_round_trip_and_normalize_keeps_them_where_they_belon
 
 #[test]
 fn label_file_round_trips_and_atomic_write() {
-    let dir = crate::test_dirs::TempDir::unmade("labels");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("labels");
     let p = dir.join("a.labels.json");
     assert_eq!(read(&p).unwrap(), None);
     let mut f = normalize(
@@ -496,8 +495,7 @@ fn the_reject_the_rest_mark_stays_only_on_a_rejected_box() {
 
 #[test]
 fn frames_waiting_for_review_are_not_pruned() {
-    let dir = crate::test_dirs::TempDir::unmade("awaits");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("awaits");
     let path = dir.join("a.labels.json");
     let pending = tests_support::auto_box("person");
     let mut dismissed = pending.clone();
@@ -1078,8 +1076,7 @@ fn auto_run_classes_cover_a_later_run() {
 
 #[test]
 fn revisions_update_and_checked_writes() {
-    let dir = crate::test_dirs::TempDir::unmade("labels-rev");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("labels-rev");
     let p = dir.join("a.labels.json");
     assert_eq!(revision(&p).unwrap(), "");
     assert_eq!(read_with_revision(&p).unwrap(), (None, String::new()));
@@ -1378,8 +1375,7 @@ fn retention_keeps_a_persons_work_and_nothing_else() {
 
 #[test]
 fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
-    let dir = crate::test_dirs::TempDir::unmade("prot");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("prot");
     let p = dir.join("a.labels.json");
     assert!(!is_protected(&p), "no label file");
     assert_eq!(unless_protected(&p, || 7), Removal::Done(7));

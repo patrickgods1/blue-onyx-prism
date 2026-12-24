@@ -7,8 +7,7 @@ use super::*;
 /// parent that is there, a chosen review folder never.
 #[test]
 fn a_missing_folder_is_told_from_one_still_to_be_made() {
-    let root = crate::test_dirs::TempDir::unmade("absent");
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("absent");
     let with = |dir: Option<PathBuf>, review: Option<PathBuf>| CollectConfig {
         dir,
         review_dir: review,
@@ -102,8 +101,7 @@ fn a_folder_that_was_there_is_never_taken_for_a_new_one() {
 /// that leads nowhere, for the one that makes it too and for the one that only asks.
 #[test]
 fn a_folder_made_between_two_looks_is_there() {
-    let root = crate::test_dirs::TempDir::unmade("twice");
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("twice");
     for i in 0..1000 {
         let dir = root.join(i.to_string());
         assert_eq!(dataset_folder_problem(&dir, Absent::MakeInParent), None);
@@ -126,8 +124,7 @@ fn a_folder_made_between_two_looks_is_there() {
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_folder_that_is_gone_is_a_missing_folder() {
-    let root = crate::test_dirs::TempDir::unmade("link");
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("link");
     let target = root.join("drive");
     let link = root.join("dataset");
     std::os::unix::fs::symlink(&target, &link).unwrap();

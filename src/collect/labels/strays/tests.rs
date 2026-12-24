@@ -60,17 +60,6 @@ impl Dir {
     }
 }
 
-#[cfg(unix)]
-impl Drop for Dir {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt as _;
-        // A test may have made a folder unlistable.
-        for day in layout::day_dirs(&self.0) {
-            let _ = std::fs::set_permissions(day, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-}
-
 const DAY: &str = "day/drive/2026-11-20";
 
 #[test]

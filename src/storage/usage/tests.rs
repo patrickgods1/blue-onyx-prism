@@ -23,8 +23,7 @@ fn ages_read_as_days() {
 #[test]
 fn a_report_counts_only_for_the_folders_it_measured() {
     let settings = |tag: &str| {
-        let root = crate::test_dirs::TempDir::unmade(&format!("usage-{tag}"));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_dirs::TempDir::new(&format!("usage-{tag}"));
         let mut c = crate::config::Config {
             download_dir: Some(root.to_path_buf()),
             cache_dir: root.join("cache").display().to_string(),
@@ -56,8 +55,7 @@ fn a_report_counts_only_for_the_folders_it_measured() {
 #[test]
 fn a_look_gets_its_report_while_others_measure() {
     let settings = |tag: &str| {
-        let root = crate::test_dirs::TempDir::unmade(&format!("usage-{tag}"));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_dirs::TempDir::new(&format!("usage-{tag}"));
         let mut c = crate::config::Config {
             download_dir: Some(root.to_path_buf()),
             cache_dir: root.join("cache").display().to_string(),
@@ -90,8 +88,7 @@ fn a_look_gets_its_report_while_others_measure() {
 /// good; the next look measures again.
 #[test]
 fn a_panic_while_measuring_lets_the_next_look_measure_again() {
-    let root = crate::test_dirs::TempDir::unmade("usage-panic");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("usage-panic");
     let mut c = crate::config::Config {
         download_dir: Some(root.to_path_buf()),
         cache_dir: root.join("cache").display().to_string(),
@@ -124,8 +121,7 @@ fn a_panic_while_measuring_lets_the_next_look_measure_again() {
 /// the next look measures again rather than showing the cleared sizes as fresh.
 #[test]
 fn a_measurement_running_across_a_clear_is_not_kept() {
-    let root = crate::test_dirs::TempDir::unmade("usage-epoch");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("usage-epoch");
     let s = settings_at(&root);
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();

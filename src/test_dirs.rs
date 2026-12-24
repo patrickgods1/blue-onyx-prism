@@ -39,7 +39,7 @@ impl AsRef<Path> for TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        if std::env::var_os("BOP_KEEP_TEST_DIRS").is_none() {
+        if !kept() {
             let gone = std::fs::remove_dir_all(&self.0);
             // A test that failed before it gave a folder its rights back.
             #[cfg(unix)]
@@ -51,6 +51,11 @@ impl Drop for TempDir {
             let _ = gone;
         }
     }
+}
+
+/// Whether test folders are to stay (`BOP_KEEP_TEST_DIRS`).
+fn kept() -> bool {
+    std::env::var_os("BOP_KEEP_TEST_DIRS").is_some()
 }
 
 /// Every folder under `dir`, itself included, can be listed and emptied again. Links are not followed.
@@ -192,6 +197,9 @@ mod tests {
     /// Dropping removes the folder and what is in it.
     #[test]
     fn drop_removes_the_folder() {
+        if kept() {
+            return;
+        }
         let path = {
             let d = TempDir::new("guard");
             std::fs::write(d.join("f"), b"x").unwrap();
@@ -207,6 +215,9 @@ mod tests {
     #[test]
     fn drop_removes_folders_without_rights() {
         use std::os::unix::fs::PermissionsExt as _;
+        if kept() {
+            return;
+        }
         let mode = |p: &Path, m: u32| {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
         };
@@ -224,7 +235,7 @@ mod tests {
         };
         assert!(!path.exists());
         assert!(outside.join("f").is_file());
-        let kept = std::fs::metadata(&*outside).unwrap().permissions().mode();
-        assert_eq!(kept & 0o777, 0o555);
+        let rights = std::fs::metadata(&*outside).unwrap().permissions().mode();
+        assert_eq!(rights & 0o777, 0o555);
     }
 }

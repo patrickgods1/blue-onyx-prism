@@ -105,8 +105,7 @@ fn a_folder_held_open_for_a_moment_is_still_published() {
 
 #[test]
 fn files_of_an_export_move_up_with_what_marks_it_valid_last() {
-    let root = crate::test_dirs::TempDir::unmade("export");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("export");
     let s = Staging::new(&root).unwrap();
     for f in ["export.json", "classes.txt", "ignore.json", "data.yaml"] {
         write_file(&s.build.join(f), b"x").unwrap();
