@@ -6,7 +6,8 @@
 # while CI still runs (up to 100 min) and refuses, naming them, when a workflow run or check did
 # not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
-# checks and uninstalls them on the runner, and uploads them next to the archive.
+# checks and uninstalls them on the runner, does the same with the service install of the archive,
+# and uploads them next to the archive.
 # (workflow_dispatch builds the archives and creates a draft for the Cargo.toml version, without a tag.
 #  It refuses to run when the tag X.Y.Z already exists: the archives would be built from main HEAD,
 #  not the tagged commit. Any run refuses when a published release X.Y.Z exists, so published
@@ -63,19 +64,16 @@ jobs:
             target: x86_64-pc-windows-msvc
             label: windows-x86_64
             ext: zip
-            ort_flavor: directml
           # 22.04, not latest: the binaries (and the deb/rpm) need the build runner's glibc or
           # newer, and 2.35 covers Ubuntu 22.04+, Debian 12 and RHEL 9.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             label: linux-x86_64
             ext: tar.gz
-            ort_flavor: cpu
           - os: macos-latest
             target: aarch64-apple-darwin
             label: macos-aarch64
             ext: tar.gz
-            ort_flavor: auto # CoreML build on Apple silicon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -112,59 +110,11 @@ jobs:
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
 
+      # packaging.yml runs the same script on every change of what it packs.
       - name: Stage files
         shell: bash
         timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          OUT="target/${{ matrix.target }}/release"
-          STAGE="dist/$NAME"
-          mkdir -p "$STAGE/scripts"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            for b in blue-onyx-prism blue-onyx-prism-service blue-onyx-prism-tray blue-onyx-prism-benchmark test-blue-onyx-prism; do
-              cp "$OUT/$b.exe" "$STAGE/"
-            done
-            cp scripts/*.ps1 "$STAGE/scripts/"
-            # The Visual C++ runtime next to the exes (the MSI installs the same files), from the
-            # pinned tool:vc-runtime wheel fetched by the CLI just built, not the runner's Visual Studio.
-            pwsh -NoProfile -File packaging/windows/stage-vcruntime.ps1 -Dest "$STAGE" -Cli "$OUT/blue-onyx-prism.exe"
-          else
-            # The service binary is Windows-only (a stub elsewhere), so it is not shipped.
-            for b in blue-onyx-prism blue-onyx-prism-benchmark test-blue-onyx-prism; do
-              cp "$OUT/$b" "$STAGE/"
-            done
-            # The tray / menu bar app is for Windows and macOS only (a stub on Linux).
-            if [ "$RUNNER_OS" = "macOS" ]; then
-              cp "$OUT/blue-onyx-prism-tray" "$STAGE/"
-            fi
-            cp scripts/*.sh "$STAGE/scripts/"
-            chmod +x "$STAGE"/blue-onyx-prism* "$STAGE"/test-blue-onyx-prism "$STAGE"/scripts/*.sh
-            mkdir -p "$STAGE/deploy"
-            if [ "$RUNNER_OS" = "Linux" ]; then
-              cp deploy/blue-onyx-prism.service "$STAGE/deploy/"
-            else
-              cp deploy/com.blueonyx.prism.plist deploy/com.blueonyx.prism.tray.plist "$STAGE/deploy/"
-            fi
-          fi
-          cp scripts/export_model.py scripts/convert_onnx_to_ir.py scripts/requirements-export.txt scripts/requirements-model-export.txt "$STAGE/scripts/"
-          # By-hand training where the service cannot train (capability::BY_HAND); the service
-          # itself runs the copies embedded in the binary.
-          cp scripts/train_model.py scripts/autolabel.py scripts/requirements-model-train.txt "$STAGE/scripts/"
-          # LICENSE (this project) and the notices of everything the archive bundles: OpenVINO,
-          # ONNX Runtime, DirectML, the embedded font and the Rust crates in the binaries.
-          cp LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
-          # The README's links point into docs/ and assets/: pinned to this release's tag, so a
-          # reader of the shipped copy lands on the files this version has (the tag is the bare
-          # version). The Windows runner's Python is `python`, not `python3`.
-          PY="$(command -v python3 || command -v python)"
-          "$PY" -I scripts/docs/pin_readme.py "$VERSION" "$STAGE/README.md"
-          mkdir -p "$STAGE/models"
-          # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
-          scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-openvino --dest "$STAGE/openvino"
-          # Default ONNX Runtime flavor per OS (default features build the `ort` backend, load-dynamic).
-          # NVIDIA users run `setup-onnxruntime --flavor cuda` to swap it.
-          scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-onnxruntime --flavor ${{ matrix.ort_flavor }} --dir "$STAGE/onnxruntime"
-          find "$STAGE" -maxdepth 2 | sort
+        run: packaging/release/stage-archive.sh ${{ matrix.target }} "dist/$NAME"
 
       - name: Archive
         shell: bash
@@ -217,6 +167,15 @@ jobs:
         timeout-minutes: 20
         working-directory: dist
         run: ../packaging/windows/zip-smoke-test.ps1 -Bin "../target/${{ matrix.target }}/release"
+
+      # Linux and macOS: the archive packed above, installed with the commands of docs/guides/install.md,
+      # updated over itself and uninstalled, as packaging.yml runs it. Leaves the machine clean.
+      - name: "Smoke-test the archive's service install (Linux, macOS)"
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        run: ../packaging/release/archive-smoke-test.sh "$NAME.tar.gz"
 
       - name: Upload installer logs
         if: failure()

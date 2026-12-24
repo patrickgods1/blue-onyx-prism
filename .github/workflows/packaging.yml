@@ -1,6 +1,7 @@
 # Builds the native installers (packaging/) and installs, checks and uninstalls them on each runner,
 # then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
-# without releasing anything. release.yml runs the same build and smoke-test scripts for a release.
+# and installs the service from the release archive, without releasing anything. release.yml runs the
+# same stage, build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
 # installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
 # (slowest green jobs: Linux 20, macOS 32, Windows 36), in parallel with CI; a newer push to the
@@ -27,6 +28,13 @@ on:
       - "scripts/install_service.ps1"
       - "scripts/service_layout.ps1"
       - "scripts/uninstall_service.ps1"
+      - "scripts/export_model.py"
+      - "scripts/convert_onnx_to_ir.py"
+      - "scripts/train_model.py"
+      - "scripts/autolabel.py"
+      - "scripts/requirements-*.txt"
+      - "LICENSE"
+      - "THIRD_PARTY_LICENSES.md"
       - "scripts/ci/retry.sh"
       - "scripts/ci/check_https.sh"
       - "README.md"
@@ -71,29 +79,6 @@ jobs:
             label: macos-aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The README pinning of release.yml's "Stage files", under Git Bash on Windows, where the
-      # Python may be named differently: the PY= and "$PY" lines are release.yml's, keep them
-      # equal. First, because it needs no build.
-      - name: Pin the README's links as release.yml does (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
-          STAGE="$RUNNER_TEMP/pin-readme"
-          mkdir -p "$STAGE"
-          PY="$(command -v python3 || command -v python)"
-          "$PY" -I scripts/docs/pin_readme.py "$VERSION" "$STAGE/README.md"
-          if ! grep -qF "blob/$VERSION/" "$STAGE/README.md"; then
-            echo "::error::The pinned README has no link to blob/$VERSION/." >&2
-            exit 1
-          fi
-          if grep -nF '](docs/' "$STAGE/README.md"; then
-            echo "::error::The pinned README still has relative links (the lines above)." >&2
-            exit 1
-          fi
-          echo "README pinned to $VERSION with $PY."
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
@@ -128,32 +113,57 @@ jobs:
           packaging/linux/check-glibc.sh target/${{ matrix.target }}/release/blue-onyx-prism \
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
-      # release.yml's "Archive" step, with the programs and scripts of the real archive: its files
-      # must belong to root, whoever packed them. First the check itself, on an archive packed plainly.
-      - name: Pack an archive as release.yml does, owned by root
-        if: runner.os != 'Windows'
+      # The release archive's folder, by the script release.yml uses. Linux and macOS: with the
+      # runtimes, for the install test below runs on them (without them the service would download as
+      # much). Windows, where nothing installs this folder: without, to run the script under Git Bash,
+      # where the Python may be named differently.
+      - name: Stage the archive as release.yml does
         shell: bash
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          mkdir -p pack/blue-onyx-prism-test/scripts unpacked
-          cp "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/blue-onyx-prism" pack/blue-onyx-prism-test/
-          cp "$GITHUB_WORKSPACE"/scripts/*.sh pack/blue-onyx-prism-test/scripts/
-          PACK="$GITHUB_WORKSPACE/packaging/release/pack-archive.sh"
-          tar -czf plain.tar.gz -C pack blue-onyx-prism-test
+          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          NAME="blue-onyx-prism-$VERSION-${{ matrix.label }}"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          STAGE="dist/archive/$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then
+            packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE" --no-runtimes
+          else
+            packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE"
+          fi
+          if ! grep -qF "blob/$VERSION/" "$STAGE/README.md"; then
+            echo "::error::The pinned README has no link to blob/$VERSION/." >&2
+            exit 1
+          fi
+          if grep -nF '](docs/' "$STAGE/README.md"; then
+            echo "::error::The pinned README still has relative links (the lines above)." >&2
+            exit 1
+          fi
+      # release.yml's "Archive" step: the files must belong to root, whoever packed them. First the
+      # check itself, on an archive packed plainly.
+      - name: Pack the archive as release.yml does, owned by root
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 10
+        working-directory: dist/archive
+        run: |
+          set -euo pipefail
+          PACK=../../packaging/release/pack-archive.sh
+          tar -czf plain.tar.gz "$NAME"
           if "$PACK" --check plain.tar.gz; then
             echo "::error::The owner check passed an archive with this runner's owner." >&2
             exit 1
           fi
-          "$PACK" pack/blue-onyx-prism-test
+          "$PACK" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
           # Unpacked by root, every file is root's.
-          sudo tar -xzf pack/blue-onyx-prism-test.tar.gz -C unpacked
-          if [ -n "$(sudo find unpacked/blue-onyx-prism-test \( ! -uid 0 -o ! -gid 0 \) -print)" ]; then
+          mkdir unpacked
+          sudo tar -xzf "$NAME.tar.gz" -C unpacked
+          if [ -n "$(sudo find "unpacked/$NAME" \( ! -uid 0 -o ! -gid 0 \) -print)" ]; then
             echo "::error::Files unpacked by root do not belong to root." >&2
             exit 1
           fi
-          sudo rm -rf pack unpacked plain.tar.gz
+          sudo rm -rf unpacked plain.tar.gz
       - name: Build installers
         shell: bash
         timeout-minutes: 15
@@ -200,7 +210,9 @@ jobs:
           SMOKE_ROUNDS: "5"
         run: ../packaging/smoke-test-installers.sh .
       # From the latest published release (gh release download) to the installer built above:
-      # seeded config edit, label file, frame and runs.json kept, service up, one detection.
+      # seeded config edit, label file, frame and runs.json kept, service up, one detection. Linux: the
+      # .deb, then the .rpm in a Fedora container (packaging/linux/rpm-upgrade-test.sh: files, data and
+      # scriptlets, no service).
       - name: Upgrade from the latest release
         shell: bash
         timeout-minutes: 30
@@ -282,6 +294,15 @@ jobs:
         timeout-minutes: 20
         working-directory: dist
         run: ../packaging/windows/zip-smoke-test.ps1 -Bin "../target/${{ matrix.target }}/release"
+      # Linux and macOS: the archive packed above, installed with the commands of docs/guides/install.md,
+      # updated over itself, uninstalled with the data kept, then purged. release.yml runs the same
+      # step; it leaves the machine clean.
+      - name: "Smoke-test the archive's service install (Linux, macOS)"
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist/archive
+        run: ../../packaging/release/archive-smoke-test.sh "$NAME.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

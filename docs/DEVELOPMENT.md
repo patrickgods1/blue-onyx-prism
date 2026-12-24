@@ -88,10 +88,11 @@ The CI jobs:
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
 | `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
 
-`packaging.yml` builds and smoke-tests the native installers on pushes to main and on pull requests that touch
-the code (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `templates/`), packaging, `deploy/`, the install
-scripts, `README.md` or `docs/`; `docker.yml` builds the image; `check-urls.yml` checks every pinned
-download URL weekly and opens an issue when one fails. Python dependency pins are checked with
+`packaging.yml` builds and smoke-tests the native installers, upgrades published ones to them and installs the
+service from the release archive, on pushes to main and on pull requests that touch the code (`src/`,
+`Cargo.toml`, `Cargo.lock`, `assets/`, `templates/`), packaging, `deploy/`, the install scripts and the other
+files the archive holds, `README.md` or `docs/`; `docker.yml` builds the image; `check-urls.yml` checks every
+pinned download URL weekly and opens an issue when one fails. Python dependency pins are checked with
 `python3 -I scripts/ci/check_deps.py consistency|upstream|audit|conflicts` (see
 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
 
