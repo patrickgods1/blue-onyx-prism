@@ -14,8 +14,8 @@
 #    beside it, and the service runs from the new one. It is the same archive, so what differs between
 #    two versions is not covered (packaging/upgrade-test.sh, for the installers).
 # 3. The uninstall script keeps the data and the account; the block again picks them up; with --purge
-#    nothing named after the service is left, but for the program folders on Linux, which that script
-#    leaves to the user.
+#    nothing named after the service is left, but for what that script leaves to the user and this test
+#    deletes: the program folders moved aside and, on Linux, the program folder.
 # Usage: packaging/release/archive-smoke-test.sh <blue-onyx-prism-<version>-<system>.tar.gz>
 # The .sha256 file is beside the archive, as in a release. The archive holds the runtimes.
 set -euo pipefail
@@ -79,8 +79,8 @@ def walk(value, key):
 walk(json.load(sys.stdin), "")'
 }
 
-# check_config WHEN: every path the config names is there, its data root is DATA and its runtimes are the
-# two folders of the archive in PROG.
+# check_config WHEN: every full path the config names is there, its data root is DATA and its runtimes are
+# the two folders of the archive in PROG.
 check_config() {
   local paths key path openvino="" onnxruntime="" download=""
   paths="$(sudo cat "$CONFIG" | config_paths)" || fail "$CONFIG cannot be read ($1)"

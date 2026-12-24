@@ -137,7 +137,8 @@ Some tests read the docs, so these formats are fixed:
   `packaging.yml` and `release.yml`): the first `sh` block under "Linux service (systemd)" and under "macOS
   service (launchd)" is the one that installs the archive, with exactly one line that starts with `V=`, the
   version. CI puts its own version there and runs the rest as written, so keep both headings and put no other
-  `sh` block before it.
+  `sh` block before it. The commands joined with `&&` are the last thing in the block: it runs without `-e`,
+  so a command after them would hide that one of them failed.
 
 ## Moving a section
 

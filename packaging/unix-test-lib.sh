@@ -159,8 +159,8 @@ check_leftovers_scan() {
 
 # wait_ready WHEN: ready (200) means that the runtime loads and the default model serves.
 wait_ready() {
-  local code=""
-  for _ in $(seq 1 240); do
+  local code="" end=$((SECONDS + 480)) # by the clock: a try takes up to 5 s when nothing answers
+  while [ "$SECONDS" -lt "$end" ]; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$URL/v1/status" || true)"
     [ "$code" = 200 ] && { echo "/v1/status 200 ($1)"; return 0; }
     sleep 2
@@ -175,8 +175,8 @@ check_service() {
   sudo test -f "$CONFIG" || fail "config $CONFIG missing $1"
   [ "$(owner_of "$CONFIG")" = "$SVC_USER" ] || fail "config owned by $(owner_of "$CONFIG") $1, expected $SVC_USER"
 
-  local code=""
-  for _ in $(seq 1 60); do
+  local code="" end=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$end" ]; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$URL/v1/status" || true)"
     case "$code" in 200 | 503) break ;; esac
     sleep 2

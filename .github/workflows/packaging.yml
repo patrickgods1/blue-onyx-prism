@@ -5,8 +5,8 @@
 # stage, build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
 # installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
-# (slowest green jobs: Linux 20, macOS 32, Windows 36), in parallel with CI; a newer push to the
-# same PR cancels the run.
+# (a green run: Linux 20, macOS 24, Windows 31; the slowest of twelve: 21, 24, 33), in parallel with
+# CI; a newer push to the same PR cancels the run.
 name: packaging
 
 on:
