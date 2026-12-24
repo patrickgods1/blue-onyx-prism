@@ -1382,7 +1382,7 @@ fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("a.labels.json");
     assert!(!is_protected(&p), "no label file");
-    assert_eq!(unless_protected(&p, || 7), Some(7));
+    assert_eq!(unless_protected(&p, || 7), Removal::Done(7));
     write(&p, &LabelFile::default()).unwrap();
     assert!(!is_protected(&p));
     write(
@@ -1393,7 +1393,7 @@ fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
         },
     )
     .unwrap();
-    assert_eq!(unless_protected(&p, || 7), None);
+    assert_eq!(unless_protected(&p, || 7), Removal::Protected);
     std::fs::write(&p, b"garbled").unwrap();
     assert!(is_protected(&p));
     assert_eq!(
@@ -1778,6 +1778,31 @@ fn a_lock_held_too_long_gives_way_to_the_save_and_comes_back() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// D6: a delete whose lock stays held does not happen, and tells the saves nothing: their next wait
+/// is still the long one.
+#[test]
+fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
+    let (dir, path) = laid_out_label_file("held-delete");
+    let lock = lock_path(&path);
+    let held = std::fs::File::create(&lock).unwrap();
+    fs4::FileExt::try_lock(&held).unwrap();
+    let mut ran = false;
+    assert_eq!(unless_protected(&path, || ran = true), Removal::Busy);
+    assert!(!ran);
+    assert!(!LONG_HELD.lock().unwrap().contains(&lock));
+    assert!(!NO_FOLDER_LOCK.lock().unwrap().contains_key(&lock));
+    // A thread asked to stop does not wait.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::collect::bind_stop(Some(stop));
+    let start = Instant::now();
+    assert_eq!(unless_protected(&path, || ()), Removal::Busy);
+    assert!(start.elapsed() < DELETE_LOCK_WAIT);
+    crate::collect::bind_stop(None);
+    fs4::FileExt::unlock(&held).unwrap();
+    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `TrainLock`'s history: a child spawned at that moment shares the lock's open file until it
 /// execs, so a lock released by closing alone can look held. Run without the guard's unlock,
 /// this fails.
@@ -1798,11 +1823,13 @@ fn a_child_spawned_at_the_wrong_moment_does_not_keep_the_lock() {
             });
         }
         for _ in 0..5000 {
-            let guard = WriteGuard {
-                folder: folder_lock(&path, Duration::ZERO),
+            let folder = folder_lock(&path, Duration::ZERO);
+            let missed = folder.is_none();
+            let _guard = WriteGuard {
+                _folder: folder,
                 _process: WRITE_LOCK.lock_recover(),
             };
-            if guard.folder.is_none() {
+            if missed {
                 held += 1;
                 // Back on the lock for the next round.
                 NO_FOLDER_LOCK.lock().unwrap().remove(&lock_path(&path));

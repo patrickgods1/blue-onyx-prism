@@ -1220,3 +1220,182 @@ fn a_prune_reports_the_oldest_deletable_frame_left() {
     assert_eq!(s.oldest_prunable, Some(oldest));
     assert_eq!(s.usage, r.usage);
 }
+
+/// The lock file `name` of the dataset `dir` as another process holds it: a handle of its own.
+fn hold(dir: &Path, name: &str) -> std::fs::File {
+    let f = std::fs::File::create(dir.join(name)).unwrap();
+    fs4::FileExt::try_lock(&f).unwrap();
+    f
+}
+
+fn index_ids(day: &Path) -> Vec<String> {
+    crate::collect::layout::read_index(&day.join(crate::collect::layout::INDEX_FILE))
+        .into_iter()
+        .map(|l| l.id)
+        .collect()
+}
+
+/// D6: another process writing labels may be writing those of the very frame a pass would delete,
+/// so a label lock that stays held ends the pass: the day in hand gets its index in step and the
+/// next pass goes on.
+#[test]
+fn a_held_label_lock_ends_the_pass_with_the_days_index_in_step() {
+    let d = Tmp::new();
+    let p = d.path();
+    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
+    for (stem, age) in [("a", 30), ("b", 29), ("c", 28)] {
+        dataset_frame(p, "ir/cam/2026-01-01", stem, 100, age);
+    }
+    dataset_frame(p, "ir/cam/2026-01-02", "d", 100, 20);
+    // The other process takes the lock once "a" is gone.
+    let held = std::cell::RefCell::new(None);
+    let take = || {
+        if !day1.join("a.jpg").exists() && held.borrow().is_none() {
+            *held.borrow_mut() = Some(hold(p, ".labels.lock"));
+        }
+        false
+    };
+    let r = prune_dataset_until(p, 0, 1, &take).unwrap();
+    assert_eq!((r.deleted, r.remaining, r.failed), (1, 3, 0), "{r:?}");
+    assert!(r.busy && !r.stopped);
+    assert_eq!(r.usage.prunable_bytes, 600);
+    assert!(r.oldest_prunable.is_some());
+    assert_eq!(index_ids(&day1), ["b", "c"]);
+    for left in [day1.join("b.jpg"), day1.join("b.json"), day2.join("d.jpg")] {
+        assert!(left.is_file(), "{} stays", left.display());
+    }
+    drop(held);
+    let r = prune_dataset(p, 0, 1).unwrap();
+    assert_eq!((r.deleted, r.remaining, r.busy), (3, 0, false));
+}
+
+/// The cleaning walk removes nothing either while the label lock is held, but counts on: the
+/// collector goes by the report's figures until the next pass, which then cleans that day even
+/// when nothing changed in it.
+#[test]
+fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
+    let d = Tmp::new();
+    let p = d.path();
+    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
+    let machine = crate::collect::labels::LabelFile::default();
+    for (day, rel) in [(&day1, "ir/cam/2026-01-01"), (&day2, "ir/cam/2026-01-02")] {
+        dataset_frame(p, rel, "a", 100, 200);
+        crate::collect::labels::write(&day.join("orphan.labels.json"), &machine).unwrap();
+        real_sidecar(day, S1);
+    }
+    // A day out of step: its image is gone, its line is not.
+    let day3 = p.join("ir/cam/2026-01-03");
+    dataset_frame(p, "ir/cam/2026-01-03", "x", 100, 1);
+    std::fs::remove_file(day3.join("x.jpg")).unwrap();
+    let mut cache = DayCache::default();
+    let pass = |cache: &mut DayCache| prune_dataset_at(p, 90, 1, &|| false, cache, later());
+    let held = hold(p, ".labels.lock");
+    let started = Instant::now();
+    let r = pass(&mut cache).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "one short wait"
+    );
+    assert_eq!((r.deleted, r.remaining, r.failed), (0, 2, 0), "{r:?}");
+    assert_eq!((r.repaired_days, r.orphan_sidecars), (0, 0), "{r:?}");
+    assert!(r.busy && !r.stopped);
+    assert_eq!(r.usage, dataset_usage(p));
+    assert_eq!(r.usage.prunable_bytes, 400);
+    assert!(r.oldest_prunable.is_some());
+    for day in [&day1, &day2] {
+        for name in ["a.jpg", "orphan.labels.json", &format!("{S1}.json")] {
+            assert!(day.join(name).is_file(), "{name} stays");
+        }
+    }
+    assert_eq!(index_ids(&day3), ["x"]);
+    drop(held);
+    let r = pass(&mut cache).unwrap();
+    assert_eq!((r.deleted, r.orphan_sidecars, r.repaired_days), (2, 2, 1));
+    for day in [&day1, &day2] {
+        assert!(!day.exists(), "{}", day.display());
+    }
+}
+
+/// A label lock that cannot work (a network share; here a folder in its place) is not a held one:
+/// such a dataset is still cleaned.
+#[test]
+fn a_label_lock_that_cannot_work_does_not_end_the_pass() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 30);
+    std::fs::create_dir(p.join(".labels.lock")).unwrap();
+    assert_eq!(prune_dataset(p, 0, 1).unwrap().deleted, 1);
+    assert!(!p.join("ir").exists());
+}
+
+/// Each day whose index lock is not had would cost its full wait: the first one ends the pass.
+#[test]
+fn a_held_index_lock_ends_the_pass_at_the_first_day() {
+    let d = Tmp::new();
+    let p = d.path();
+    let days = ["ir/cam/2026-01-01", "ir/cam/2026-01-02"];
+    for rel in days {
+        dataset_frame(p, rel, "a", 100, 30);
+    }
+    let held = hold(p, crate::collect::layout::INDEX_LOCK_FILE);
+    crate::collect::layout::wait_for_index(Duration::from_millis(100));
+    let r = prune_dataset(p, 0, 1).unwrap();
+    assert_eq!((r.deleted, r.remaining, r.busy), (1, 1, true), "{r:?}");
+    assert!(!p.join(days[0]).join("a.jpg").exists());
+    assert!(p.join(days[1]).join("a.jpg").is_file());
+    // Days to repair: the same.
+    std::fs::remove_file(p.join(days[1]).join("a.jpg")).unwrap();
+    let r = prune_dataset(p, 0, 0).unwrap();
+    assert_eq!((r.deleted, r.repaired_days, r.busy), (0, 0, true), "{r:?}");
+    drop(held);
+    crate::collect::layout::wait_for_index(crate::collect::layout::INDEX_LOCK_WAIT);
+    assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 2);
+    assert!(!p.join(days[0]).exists());
+    assert!(index_ids(&p.join(days[1])).is_empty());
+}
+
+/// N85: a label file goes only when its image is not there, not when the system would not look
+/// at it (here a symlink loop). Its index line stays as well, and is nothing to repair.
+#[cfg(unix)]
+#[test]
+fn an_image_that_cannot_be_looked_at_keeps_its_label_file_and_line() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 1);
+    let day = p.join("ir/cam/2026-01-01");
+    std::os::unix::fs::symlink("b.jpg", day.join("b.jpg")).unwrap();
+    let machine = crate::collect::labels::LabelFile::default();
+    crate::collect::labels::write(&day.join("b.labels.json"), &machine).unwrap();
+    let index = day.join(crate::collect::layout::INDEX_FILE);
+    let line = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, line.clone() + &line.replace("\"a\"", "\"b\"")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 0);
+    }
+    assert!(day.join("b.labels.json").is_file());
+    assert_eq!(index_ids(&day), ["a", "b"]);
+}
+
+/// D7: a line that names no frame is kept and is nothing to repair, else every pass would report
+/// the day as repaired. With the last image gone it goes, also after a pass that was killed
+/// before it came to the index.
+#[test]
+fn a_damaged_index_line_is_not_repaired_again_and_again() {
+    use crate::collect::layout::INDEX_FILE;
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 1);
+    let day = p.join("ir/cam/2026-01-01");
+    let index = day.join(INDEX_FILE);
+    let mut bytes = std::fs::read(&index).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"\"a\",").unwrap() + 1;
+    bytes[at] = 0xff;
+    std::fs::write(&index, &bytes).unwrap();
+    assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 0);
+    assert_eq!(std::fs::read(&index).unwrap(), bytes);
+    for ext in ["jpg", "json"] {
+        std::fs::remove_file(day.join(format!("a.{ext}"))).unwrap();
+    }
+    assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 1);
+    assert!(!p.join("ir").exists());
+}

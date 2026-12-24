@@ -208,6 +208,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - A write that takes the folder past the cap by that margin starts a pass at once (at most every
     30 s).
   - A pass still trims to exactly the cap and never deletes a frame earlier than the limits say.
+  - A pass ends early while another process, such as a `train autolabel` command, holds the dataset's label or
+    index lock for more than a moment. The log says so, and the next pass deletes the rest.
   - A pass re-reads only the day folders that changed since the last one (the folder's time and its
     `index.jsonl`'s size and time); every day folder is read again at least hourly while passes run.
   - It deletes only frames in the [dataset layout](../reference/file-formats.md#layout): the image,

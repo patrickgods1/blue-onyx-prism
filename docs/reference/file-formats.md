@@ -187,7 +187,8 @@ One JSON object per line, appended when a frame is saved:
 ```
 
 - `bytes` is the image plus the sidecar.
-- When frames are deleted, retention rewrites the day's index atomically.
+- When frames are deleted, retention takes their lines out of the day's index, atomically. Every other line stays
+  as it is, also one with fields this version does not know, and a damaged one while the folder holds an image.
 - Every writer of an index takes `<dataset root>/.index.lock`: the collector's and an import's appends,
   and retention's rewrite together with its removal of emptied day, camera and scene folders. A day
   whose index names frames that are gone (an interrupted prune), and an empty day folder, are repaired

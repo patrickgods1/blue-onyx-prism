@@ -426,3 +426,60 @@ fn windows_reserved_names() {
         assert!(!is_windows_reserved(ok), "{ok:?}");
     }
 }
+
+const SHORT: Duration = Duration::from_millis(30);
+
+/// [`take_lock`] on `path` with a short pause, never asked to stop.
+fn take(path: &Path, wait: Duration) -> FileLock {
+    take_lock(path, wait, Pauses::fixed(Duration::from_millis(1)), || true)
+}
+
+#[test]
+fn a_lock_file_is_made_held_and_released() {
+    let s = scratch();
+    let path = s.0.join(".lock");
+    let first = take(&path, Duration::ZERO);
+    assert!(matches!(first, FileLock::Held(_)), "{first:?}");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    let started = Instant::now();
+    assert!(matches!(take(&path, SHORT), FileLock::Busy));
+    assert!(started.elapsed() >= SHORT);
+    // A caller that says stop does not wait for the deadline.
+    let far = Duration::from_secs(60);
+    let stopped = take_lock(&path, far, Pauses::fixed(SHORT), || false);
+    assert!(matches!(stopped, FileLock::Busy));
+    drop(first);
+    assert!(matches!(take(&path, Duration::ZERO), FileLock::Held(_)));
+    assert!(path.is_file(), "never deleted");
+}
+
+#[test]
+fn a_lock_file_that_cannot_work_says_why() {
+    let s = scratch();
+    let none = take(&s.0.join("none").join(".lock"), SHORT);
+    let FileLock::Broken(LockError::Open(e)) = none else {
+        panic!("{none:?}");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert!(!s.0.join("none").exists(), "its folder is never made");
+    // A folder in its place.
+    std::fs::create_dir(s.0.join(".lock")).unwrap();
+    let FileLock::Broken(why) = take(&s.0.join(".lock"), SHORT) else {
+        panic!("a folder was locked");
+    };
+    assert!(why.to_string().starts_with("cannot be "), "{why}");
+}
+
+/// Another account's lock file (root made it) can only be read: that handle locks as well.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_it_may_only_read_locks_through_a_read_handle() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = scratch();
+    let path = s.0.join(".lock");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let held = take(&path, Duration::ZERO);
+    assert!(matches!(held, FileLock::Held(_)), "{held:?}");
+    assert!(matches!(take(&path, SHORT), FileLock::Busy));
+}
