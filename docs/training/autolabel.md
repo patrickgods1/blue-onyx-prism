@@ -145,9 +145,11 @@ installing a model), discards the run as before; so does any cancel with the opt
 
 **If a run fails.** A labelers run that fails after some frames finished (a crash, a reset GPU) writes
 those frames like a Cancel does, then still reports the failure; run it again and it resumes. After a
-crash of the service itself, the storage sweep writes the finished frames at the next start (it waits
-while the folder under review is unavailable) and renames them `proposals.jsonl.applied`, so they are
-never written twice.
+crash of the service itself, the storage sweep writes the finished frames at the next start and queues those
+with something for you to decide. It waits while the folder under review is unavailable, or empty because its
+drive is not mounted. The work folder goes once every frame is written. While some cannot be, it stays with
+the proposals of those alone, and each later sweep tries only them; the log says why. If that cannot be put
+right, delete the folder by hand to drop them.
 
 ### Per-frame times of a run
 

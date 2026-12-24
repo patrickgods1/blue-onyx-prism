@@ -273,16 +273,17 @@ fn recover_autolabel(work: &Path, config: &Config) -> Result<(), String> {
         }
         Ok(r) => Err(format!(
             "{} of {} label files of a crashed auto-label could not be written (first: {}); \
-             the next sweep tries those again once the cause is put right (disk space, the dataset \
-             folder's permissions, a damaged file); delete the folder by hand to drop their \
-             proposals",
+             their proposals are kept. If the cause can be put right (disk space, the dataset \
+             folder's permissions, a damaged file), the next sweep writes them; if not, delete the \
+             folder by hand to drop them",
             r.frames_failed,
             r.frames_failed + r.frames_saved,
             r.first_error.as_deref().unwrap_or("unknown")
         )),
         Err(e) => Err(format!(
-            "the finished frames of a crashed auto-label could not be written ({e:#}); the next \
-             sweep tries again, or delete the folder by hand to drop them"
+            "the finished frames of a crashed auto-label could not be written ({e:#}); they \
+             are kept. If that can be put right, the next sweep writes them; if not, delete the \
+             folder by hand to drop them"
         )),
     }
 }

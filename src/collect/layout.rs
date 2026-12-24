@@ -75,6 +75,16 @@ pub(crate) fn file_gone(path: &Path, folder: &Path) -> bool {
     nothing() && folder.is_dir() && nothing()
 }
 
+/// Whether the frame `rel` (`<scene>/<camera>/<date>/<stem>.jpg`) of the dataset `dir` is gone: its
+/// image or its sidecar certainly is ([`file_gone`]).
+pub(crate) fn frame_gone(dir: &Path, rel: &str) -> bool {
+    parse_rel(rel).is_some_and(|r| {
+        ["jpg", "json"]
+            .iter()
+            .any(|ext| file_gone(&r.to_path(dir, ext), dir))
+    })
+}
+
 /// What [`folder_lock`] holds, released on drop.
 #[derive(Debug)]
 struct FolderLock {

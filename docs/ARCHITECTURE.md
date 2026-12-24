@@ -1795,9 +1795,9 @@ flowchart LR
   (`autolabel::job::recover_crashed`):
   - refused while the review folder is unavailable, or holds no scene folder though frames of the run are missing
     (an unmounted drive or its empty mount point would read as every frame gone);
-  - refused while the run's list of frames (`frames.jsonl`) is damaged, empty or missing: a proposal of a frame
-    that is not in it is dropped;
-  - a frame is gone only when `layout::file_gone` proves it; any other frame that cannot be used is a failed one;
+  - refused while the run's list of frames (`frames.jsonl`) is missing or has no readable line;
+  - a frame is gone only when `layout::frame_gone` proves it; any other frame that cannot be used is a failed one,
+    and so is one a damaged list lost: its proposals are kept, never dropped;
   - queued is every frame written that is unreviewed and has a box a labeler found or confirmed and no person
     decided (`has_undecided_find`), not only those this recovery changed: the run may have died, or its queueing
     failed, after the write. A box a rule accepted or dismissed counts, as in a run that ends well;
@@ -1862,7 +1862,6 @@ Key files: `src/collect/labels/` (`mod.rs` with its parts `model.rs`, `prefill.r
   [One label write path](#one-label-write-path)).
 - A save whose body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value
   (`server::review::SentLists`); a present key, `[]` included, is the client's.
-
 - A box under `MIN_BOX_PX` inside the frame that no person drew, moved or relabelled is left out of a save
   (`labels::normalize`): nobody can see it to decide it. A person's is refused. A bulk accept fails a frame
   whose only boxes to accept are such slivers (`bulk::drop_slivers`): without a box it would train as background.

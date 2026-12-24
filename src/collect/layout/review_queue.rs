@@ -6,7 +6,7 @@ use super::index::INDEX_FILE;
 use super::lines::{append_line, write_atomic};
 use super::names::{day_dirs, parse_rel, resolve};
 use super::unread::{index_lines, queue_lines};
-use super::{FolderLock, file_gone, folder_lock};
+use super::{FolderLock, file_gone, folder_lock, frame_gone};
 use crate::collect::record::{Bucket, Record};
 use crate::fsx::FileLock;
 use crate::sync::LockExt as _;
@@ -118,7 +118,7 @@ pub(crate) fn before_queueing(hook: impl FnOnce() + 'static) {
 }
 
 /// Queue the frames `rels` (image paths relative to `dir`) for review; those already queued are
-/// skipped, and those that are gone ([`file_gone`]) skipped and named, so one frame deleted meanwhile
+/// skipped, and those that are gone ([`frame_gone`]) skipped and named, so one frame deleted meanwhile
 /// does not keep the others out. An error, with nothing queued: a path that is no frame's, and a frame
 /// that is there or may be there but cannot be used (its file cannot be looked at, a damaged sidecar).
 /// With the dataset folder away nothing counts as gone, so that is an error too. An error writing the
@@ -138,9 +138,8 @@ pub fn append_review(dir: &Path, rels: &[String]) -> Result<Queued> {
     let mut out = Queued::default();
     let mut lines = Vec::new();
     for r in parsed {
-        let gone = |ext: &str| file_gone(&r.to_path(dir, ext), dir);
         if resolve(dir, &r.jpg(), "jpg").is_none() {
-            if gone("jpg") {
+            if frame_gone(dir, &r.jpg()) {
                 out.gone.push(r.jpg());
                 continue;
             }
@@ -158,7 +157,7 @@ pub fn append_review(dir: &Path, rels: &[String]) -> Result<Queued> {
         };
         let bytes = match read {
             Ok(bytes) => bytes,
-            Err(_) if gone("json") => {
+            Err(_) if frame_gone(dir, &r.jpg()) => {
                 out.gone.push(r.jpg());
                 continue;
             }
