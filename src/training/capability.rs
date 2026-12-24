@@ -1011,8 +1011,8 @@ mod tests {
         ];
         let places = [
             (
-                "release.yml",
-                include_str!("../../.github/workflows/release.yml"),
+                "stage-archive.sh",
+                include_str!("../../packaging/release/stage-archive.sh"),
             ),
             ("Cargo.toml", include_str!("../../Cargo.toml")),
             (

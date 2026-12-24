@@ -56,18 +56,20 @@ though the unit was disabled. `debian/preinst` sees `install <old-version>` and 
 `/opt/blue-onyx-prism/.reinstall` for the postinst. A kept data root of another `blueonyx` is handed over
 ([What the install does in the data root](#what-the-install-does-in-the-data-root)).
 
-Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` symbol than
-`glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
-Ubuntu 22.04, has 2.35). Raise the floor only together with that table.
-
-`../upgrade-test.sh` (packaging.yml) installs a published `.deb` (the latest release, then 0.2.0), seeds a config edit, a
-reviewed label file (root-owned), a frame and a training `runs.json`, upgrades to the new package and
-checks the service, one detection and that all of it is unchanged.
-
 `smoke-test.sh` checks all of this, the RPM in a Fedora container, including a reinstall with another
 uid and with links to root's files planted in the data, and searches the filesystem for leftovers (names and files
 owned by the deleted user).
 Scriptlets skip `systemctl` when systemd is not running (containers, chroots).
+
+Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` symbol than
+`glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
+Ubuntu 22.04, has 2.35). Raise the floor only together with that table.
+
+`../upgrade-test.sh` (packaging.yml) installs a published `.deb` (the latest release, then 0.2.0), seeds a
+config edit, a reviewed label file (root-owned), a frame and a training `runs.json`, upgrades to the new
+package and checks the service, one detection and that all of it is unchanged. Then the published `.rpm` in a
+Fedora container (`rpm-upgrade-test.sh`), where no systemd runs: the files, the data and what the scriptlets
+ask of `systemctl`, a stand-in there, but not the running service.
 
 ## What the install does in the data root
 

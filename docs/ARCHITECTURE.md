@@ -2917,6 +2917,10 @@ flowchart TD
 - **Native installers** are in `packaging/`: the WiX MSI, cargo-deb / cargo-generate-rpm metadata in
   Cargo.toml, and a pkgbuild pkg. `packaging/build-installers.sh` builds them and `smoke-test-installers.sh`
   smoke-tests them, in `release.yml` and `packaging.yml`. All of them are unsigned.
+  `packaging/upgrade-test.sh` (`packaging.yml` only) upgrades the published packages of the latest release and
+  of 0.2.0 to them: the MSI, the deb and the pkg as a running service, the rpm in a Fedora container without
+  systemd (`rpm-upgrade-test.sh`: files, data, what the scriptlets ask of systemd). The Unix tests share
+  `packaging/unix-test-lib.sh`.
 - **The MSI's service.** The MSI registers `BlueOnyxPrismService` with
   `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` and:
   - keeps only `SeChangeNotifyPrivilege` (`SetServicePrivileges`; the service manager removes every privilege
@@ -3130,8 +3134,17 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 - **macOS `stdout.log`** is in `/var/log/blue-onyx-prism-launchd`, root's own folder, because newsyslog rotates it
   as root; the daemon only writes the file, so the installer makes it. A test compares the paths in the plist,
   the scripts and `service_ctl/macos.rs`.
-- **Release archives** are packed by `packaging/release/pack-archive.sh` with every entry owned by 0:0 and
-  writable by root only, and checked; `packaging.yml` runs it on every change of the packaging.
+- **Release archives** are staged by `packaging/release/stage-archive.sh`, the one list of what an archive
+  holds. The Linux and macOS ones are packed by `packaging/release/pack-archive.sh` with every entry owned by
+  0:0 and writable by root only, and checked. `release.yml` and `packaging.yml` run the same scripts, so they
+  do not first run at the tag; only packing the Windows `.zip` does.
+- **The archive's service install is tested as the guide tells it.** `packaging/release/archive-smoke-test.sh`
+  (Linux, macOS; both workflows) runs the commands of `docs/guides/install.md` as they are there: the first
+  `sh` block under [Linux service (systemd)](guides/install.md#linux-service-systemd) or
+  [macOS service (launchd)](guides/install.md#macos-service-launchd), which must be the install block and have
+  exactly one `V=` line. It installs, updates, uninstalls with the data kept, installs again and purges. On
+  Windows, `packaging/windows/zip-smoke-test.ps1` runs the archive's install scripts with the build's
+  programs, not the `.zip`.
 - The Docker image starts through `deploy/docker-entrypoint.sh`, which checks the volumes are writable.
 - `.dockerignore` lists what the image build may read; everything else in the checkout (your config, accounts,
   dataset, logs) stays out of it.

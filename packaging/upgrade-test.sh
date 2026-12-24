@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Upgrade from the latest published release to this build's installer (CI only: it changes the
 # machine; run after smoke-test-installers.sh, which leaves it clean). Downloads the published
-# installer for this runner with gh (checked against its .sha256 asset), then runs
-# packaging/windows/upgrade-test.ps1 (MSI) or packaging/upgrade-test-unix.sh (.deb, .pkg).
+# installer for this runner with gh (checked against its .sha256 asset; on Linux the .deb and the
+# .rpm), then runs packaging/windows/upgrade-test.ps1 (MSI) or packaging/upgrade-test-unix.sh (.deb,
+# .pkg), and for the .rpm packaging/linux/rpm-upgrade-test.sh (in a Fedora container, needs Docker).
 # Usage: packaging/upgrade-test.sh <target-triple> <dir with this build's installers> [tag]
 # tag: a release tag, default the latest published release (drafts and pre-releases skipped).
 # Env: GH_TOKEN, GITHUB_REPOSITORY (else the repository of the checkout); BOP_UPGRADE_DOWNLOAD_ONLY=1
@@ -51,15 +52,26 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 OLD_DIR="$WORK/release-$TAG"
 mkdir -p "$OLD_DIR"
-"$ROOT/scripts/ci/retry.sh" 4 20 gh release download "$TAG" --repo "$REPO" --dir "$OLD_DIR" \
-  --pattern "$pattern" --pattern "$pattern.sha256" \
-  || { echo "::error::Release $TAG of $REPO has no asset matching $pattern (or the download failed, see above)." >&2; exit 1; }
-OLD="$(one "$OLD_DIR/$pattern")"
-[ -f "$OLD.sha256" ] || { echo "::error::Release $TAG has $(basename "$OLD") but no $(basename "$OLD").sha256." >&2; exit 1; }
-(cd "$OLD_DIR" && if command -v sha256sum >/dev/null; then sha256sum -c "$(basename "$OLD").sha256"; else shasum -a 256 -c "$(basename "$OLD").sha256"; fi) \
-  || { echo "::error::$(basename "$OLD") does not match its published .sha256." >&2; exit 1; }
 
-echo "$(basename "$OLD") matches its published .sha256"
+# fetch PATTERN: download the release's one asset of that name with its .sha256 and compare them.
+# Sets FETCHED to the file.
+fetch() {
+  "$ROOT/scripts/ci/retry.sh" 4 20 gh release download "$TAG" --repo "$REPO" --dir "$OLD_DIR" --clobber \
+    --pattern "$1" --pattern "$1.sha256" \
+    || { echo "::error::Release $TAG of $REPO has no asset matching $1 (or the download failed, see above)." >&2; exit 1; }
+  FETCHED="$(one "$OLD_DIR/$1")"
+  [ -f "$FETCHED.sha256" ] || { echo "::error::Release $TAG has $(basename "$FETCHED") but no $(basename "$FETCHED").sha256." >&2; exit 1; }
+  (cd "$OLD_DIR" && if command -v sha256sum >/dev/null; then sha256sum -c "$(basename "$FETCHED").sha256"; else shasum -a 256 -c "$(basename "$FETCHED").sha256"; fi) \
+    || { echo "::error::$(basename "$FETCHED") does not match its published .sha256." >&2; exit 1; }
+  echo "$(basename "$FETCHED") matches its published .sha256"
+}
+fetch "$pattern"
+OLD="$FETCHED"
+if [ "$(uname -s)" = Linux ]; then
+  fetch '*.x86_64.rpm'
+  OLD_RPM="$FETCHED"
+fi
+
 if [ "${BOP_UPGRADE_DOWNLOAD_ONLY:-}" = 1 ]; then
   echo "BOP_UPGRADE_DOWNLOAD_ONLY=1: stopping after the download (nothing installed)."
   exit 0
@@ -106,6 +118,7 @@ case "$(uname -s)" in
     ;;
   Linux)
     packaging/upgrade-test-unix.sh "$OLD" "$(one "$DIST/*.deb")" "$BIN/blue-onyx-prism"
+    packaging/linux/rpm-upgrade-test.sh "$OLD_RPM" "$(one "$DIST/*.rpm")" "$BIN/blue-onyx-prism"
     ;;
   Darwin)
     packaging/upgrade-test-unix.sh "$OLD" "$(one "$DIST/*.pkg")" "$BIN/blue-onyx-prism"
