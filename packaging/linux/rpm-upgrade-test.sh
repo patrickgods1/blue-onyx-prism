@@ -53,16 +53,27 @@ fail() {
 version_of() { rpm "$@" --qf '%{VERSION}-%{RELEASE}\n'; }
 
 # check_calls FILE: the calls of an upgrade, one per line: the unit is stopped, then daemon-reload,
-# then the unit is started, and that is the last word: no later stop, and no disable anywhere.
+# then the unit is started, and that is the last word: no later stop, and no disable anywhere. A call
+# is about the unit when any word names it or is a pattern; its verb is the first word that is no
+# option. A verb that is not known here fails: it may stop the unit.
 check_calls() {
   awk '
-    { unit = $NF; sub(/\.service$/, "", unit) }
+    {
+      verb = ""; ours = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^blue-onyx-prism(\.service)?$/ || $i ~ /[*?[]/) ours = 1
+        if (verb == "" && $i !~ /^-/) verb = $i
+      }
+    }
     $1 == "daemon-reload" && stopped { reloaded = 1 }
-    unit != "blue-onyx-prism" { next }
-    $1 == "stop" { stopped = 1; up = 0; reloaded = 0 }
-    $1 == "disable" || $1 == "mask" { off = 1 }
-    ($1 == "start" || $1 == "restart") && stopped && reloaded { up = 1 }
+    !ours { next }
+    verb ~ /^(show|status|is-active|is-enabled|is-failed|enable|reenable|reset-failed)$/ { next }
+    verb == "stop" { stopped = 1; up = 0; reloaded = 0; next }
+    verb == "start" || verb == "restart" { if (stopped && reloaded) up = 1; next }
+    verb == "disable" || verb == "mask" { off = 1; next }
+    { unknown = $0 }
     END {
+      if (unknown) { print "a call that this test does not know: systemctl " unknown; exit 1 }
       if (off) { print "the upgrade disabled the unit"; exit 1 }
       if (!stopped) { print "the upgrade did not stop the unit"; exit 1 }
       if (!up) { print "the upgrade did not end with the unit started after a daemon-reload"; exit 1 }
