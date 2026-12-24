@@ -699,17 +699,15 @@ impl CommandRunner for RealScript {
 /// Never point it at a dataset someone is reviewing.
 #[test]
 #[ignore = "needs a GPU, an installed training environment and a copy of a dataset"]
-fn real_script_on_a_copy() {
-    // CI runs every ignored test: without these three there is nothing to run.
-    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    let (Some(copy), Some(python), Some(weights)) = (
-        var("BOP_OVERLAPS_COPY"),
-        var("BOP_TRAIN_PYTHON"),
-        var("BOP_RFDETR_WEIGHTS"),
-    ) else {
-        println!("skipped: BOP_OVERLAPS_COPY, BOP_TRAIN_PYTHON or BOP_RFDETR_WEIGHTS is not set");
-        return;
+fn measure_real_script_on_a_copy() {
+    let var = |k: &str| {
+        PathBuf::from(
+            std::env::var_os(k).unwrap_or_else(|| panic!("{k} is not set (see the doc comment)")),
+        )
     };
+    let copy = var("BOP_OVERLAPS_COPY");
+    let python = var("BOP_TRAIN_PYTHON");
+    let weights = var("BOP_RFDETR_WEIGHTS");
     let t = tmp("real");
     let mut job = plan(&t.0, "");
     job.dataset_dir = copy;

@@ -1,10 +1,10 @@
 //! Real ONNX Runtime inference on `ort:cpu` (and CoreML on macOS).
 //!
-//! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}`, `openvino/` and the ONNX Runtime
+//! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}`, `models/rt-detrv2-s.onnx` and the ONNX Runtime
 //! library under `common::test_root()`; a missing one fails the tests. The library is looked up
 //! in `ORT_DYLIB_PATH`, then `<root>/onnxruntime/` (flat, or the flavor subfolder named by `active.txt`, as
-//! `cargo run -- setup-onnxruntime` lays it out). `rt-detrv2-s.onnx` / `yolo26n.xml` are
-//! optional extras. Run with `cargo test --test backend_ort -- --ignored --nocapture`.
+//! `cargo run -- setup-onnxruntime` lays it out). Run with
+//! `cargo test --test it backend_ort -- --ignored --nocapture`.
 #![cfg(feature = "onnxruntime")]
 
 use blue_onyx_prism::backend::{
@@ -142,11 +142,7 @@ fn yolo5_on_ort_cpu() {
 #[test]
 #[ignore = "needs models/ and the runtime libraries; see tests/common"]
 fn rtdetr_on_ort_cpu_with_i64_input() {
-    // Optional extra model: the ONNX Runtime library is still required (hard failure).
-    let Some(path) = common::optional_model("rt-detrv2-s.onnx") else {
-        let _ = ort_lib();
-        return;
-    };
+    let path = common::require_rtdetr();
     with_runtimes(|rt| {
         let mut backend = rt
             .load(&spec::parse("ort:cpu").unwrap(), &req(&path, "ort:cpu"))
@@ -214,10 +210,8 @@ fn rtdetr_on_ort_cpu_with_i64_input() {
 fn yolo5_on_coreml() {
     let path = common::require_ipcam();
     with_runtimes(|rt| {
-        if let Some(reason) = rt.probe().ort.ep_error(spec::Target::CoreMl) {
-            eprintln!("skipping: CoreML not usable: {reason}");
-            return;
-        }
+        // Every macOS flavor of ONNX Runtime has CoreML.
+        assert_eq!(rt.probe().ort.ep_error(spec::Target::CoreMl), None);
         let mut backend = rt
             .load(
                 &spec::parse("ort:coreml").unwrap(),
@@ -293,16 +287,12 @@ fn yolo5_on_coreml() {
 }
 
 #[test]
-#[ignore = "needs models/ and the runtime libraries; see tests/common"]
+#[ignore = "needs an ONNX Runtime library; see tests/common"]
 fn xml_without_onnx_needs_export() {
-    // Optional extra model: the ONNX Runtime library is still required (hard failure).
-    let Some(path) = common::optional_model("yolo26n.xml") else {
-        let _ = ort_lib();
-        return;
-    };
-    if path.with_extension("onnx").is_file() {
-        return;
-    }
+    // Refused for the missing `.onnx` before the model is read, so any file does.
+    let dir = common::temp_dir("ort-xml-only");
+    let path = dir.join("exported.xml");
+    std::fs::write(&path, "<net/>").unwrap();
     with_runtimes(|rt| {
         let cand = blue_onyx_prism::backend::Candidate {
             device: *spec::parse("ort:cpu").unwrap().device().unwrap(),

@@ -1,8 +1,7 @@
 //! Offline evaluation of the near-duplicate filters on a real review folder: today's whole-frame
-//! dHash ([`dhash`]) against the block test of [`blockdiff`]. A measurement, not a check: it does
-//! nothing unless `BOP_DEDUP_EVAL_DIR` is set, so `--ignored` runs in CI pass without it. It only
-//! reads the folder (no lock, no index, no write); everything goes to `BOP_DEDUP_EVAL_OUT`. Use
-//! `--release`:
+//! dHash ([`dhash`]) against the block test of [`blockdiff`]. A measurement, not a check: it needs
+//! `BOP_DEDUP_EVAL_DIR`, and CI leaves it out (`--skip measure_`). It only reads the folder (no lock,
+//! no index, no write); everything goes to `BOP_DEDUP_EVAL_OUT`. Use `--release`:
 //!
 //! ```text
 //! BOP_DEDUP_EVAL_DIR=D:\dataset BOP_DEDUP_EVAL_OUT=<dir> \
@@ -529,11 +528,10 @@ fn join_names(methods: &[Method]) -> String {
 
 #[test]
 #[ignore = "an offline measurement on a real review folder: set BOP_DEDUP_EVAL_DIR"]
-fn dedup_eval() {
-    let Some(dir) = std::env::var_os("BOP_DEDUP_EVAL_DIR").map(PathBuf::from) else {
-        eprintln!("dedup_eval: BOP_DEDUP_EVAL_DIR is not set, nothing to do");
-        return;
-    };
+fn measure_dedup_eval() {
+    let dir =
+        std::env::var_os("BOP_DEDUP_EVAL_DIR").expect("BOP_DEDUP_EVAL_DIR names a review folder");
+    let dir = PathBuf::from(dir);
     let out = std::env::var_os("BOP_DEDUP_EVAL_OUT").map_or_else(
         || std::env::temp_dir().join("bop-dedup-eval"),
         PathBuf::from,
@@ -553,6 +551,7 @@ fn dedup_eval() {
     let scan = labels::scan_labels(&dir);
     let mut rels: Vec<String> = scan.files.into_iter().map(|(rel, _)| rel).collect();
     let scanned = rels.len();
+    assert!(scanned > 0, "no label file in {}", dir.display());
     let mut sampled = false;
     if rels.len() > max_frames {
         let day = |r: &str| r.rsplit_once('/').map_or(r, |(d, _)| d).to_string();
