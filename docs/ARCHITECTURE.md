@@ -1512,7 +1512,8 @@ prunes the folder. The user view is [Collecting frames](training/collect.md); th
 sidecar are in [Dataset file formats](reference/file-formats.md).
 
 Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.rs` the frame writer,
-`blockdiff.rs` / `dhash.rs` the dedup, `reindex.rs`, `health.rs`), `src/retention.rs`, `src/static_memory.rs`.
+`blockdiff.rs` / `dhash.rs` the dedup, `reindex.rs`, `health.rs`), `src/retention.rs` with its parts in
+`src/retention/`, `src/static_memory.rs`.
 
 ### Hand-off to the collector thread
 
@@ -2439,7 +2440,8 @@ The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
 Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
-`usage.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+`usage.rs`), `retention.rs` with its parts in `src/retention/`, `private_dir.rs`, `backend/vram.rs`,
+`backend/memory.rs`, `prep.rs`.
 
 ### What the sweeper deletes
 

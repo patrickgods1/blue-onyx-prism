@@ -1,0 +1,227 @@
+//! Tests of the dataset walk and its day cache ([`super`]): what is taken from the cache, what is
+//! read again, and what a held label lock leaves.
+
+use super::super::tests::{
+    S1, Tmp, dataset_frame, hand_placed, hold, index_ids, real_sidecar, review,
+};
+use super::*;
+use std::time::Instant;
+
+/// Past [`RACY_WINDOW`] of everything the test just wrote, so its days may be cached.
+fn later() -> SystemTime {
+    SystemTime::now() + Duration::from_secs(10)
+}
+
+/// The index line tells a collected frame that lost its sidecar from an image of the user's.
+#[test]
+fn a_lost_sidecar_counts_as_collected_only_while_the_index_says_so() {
+    use crate::collect::layout::INDEX_FILE;
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    let day = p.join(rel);
+    for stem in ["a", "b", "c"] {
+        dataset_frame(p, rel, stem, 100, 200);
+    }
+    std::fs::remove_file(day.join("a.json")).unwrap();
+    let u = dataset_usage(p);
+    assert_eq!((u.prunable_bytes, u.hand_placed_frames), (500, 0));
+    assert_eq!(prune_dataset(p, 0, 400).unwrap().deleted, 1);
+    assert!(!day.join("a.jpg").exists() || !day.join("b.jpg").exists());
+
+    // Its line damaged: nothing says it was collected, so it stays.
+    let d = Tmp::new();
+    let p = d.path();
+    let day = p.join(rel);
+    dataset_frame(p, rel, "a", 100, 200);
+    std::fs::remove_file(day.join("a.json")).unwrap();
+    std::fs::write(day.join(INDEX_FILE), b"{\"id\": \"a\", \n").unwrap();
+    assert_eq!(prune_dataset(p, 90, 1).unwrap().deleted, 0);
+    assert!(day.join("a.jpg").exists());
+
+    // An index that cannot be read at all (a folder in its place): the same, and the day is
+    // read again at the next walk instead of taken from the cache.
+    std::fs::remove_file(day.join(INDEX_FILE)).unwrap();
+    std::fs::create_dir(day.join(INDEX_FILE)).unwrap();
+    let mut cache = DayCache::default();
+    for _ in 0..2 {
+        let r = prune_dataset_at(p, 90, 1, &|| false, &mut cache, later()).unwrap();
+        assert_eq!((r.deleted, r.usage.hand_placed_frames), (0, 1), "{r:?}");
+    }
+    assert!(day.join("a.jpg").exists());
+    assert_eq!(cache.days_walked(), 2);
+}
+
+/// The day cache answers as a fresh walk does: a frame seen between its image and its sidecar
+/// is not kept as someone's own once the rest of it is in.
+#[test]
+fn the_day_cache_agrees_with_a_fresh_walk_on_hand_placed_images() {
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    let day = p.join(rel);
+    hand_placed(p, rel, "own.jpg", 300, 10);
+    dataset_frame(p, rel, "a", 100, 10);
+    // Being written: the image is in, the sidecar is not.
+    hand_placed(p, rel, &format!("{S1}.jpg"), 100, 0);
+    // Walked long enough after its last change to be kept in the cache.
+    let mut cache = DayCache::default();
+    let walk = |cache: &mut DayCache| walk_dataset(p, later(), true, &|| false, cache).usage;
+    let first = walk(&mut cache);
+    assert_eq!((first.hand_placed_frames, first.prunable_bytes), (2, 200));
+    assert_eq!(walk(&mut cache), first);
+    assert_eq!(cache.days_walked(), 1, "the second walk was the cache's");
+    // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
+    let step = || std::thread::sleep(Duration::from_millis(50));
+    step();
+    let sidecar = real_sidecar(&day, S1);
+    let now = walk(&mut cache);
+    assert_eq!(
+        (now.hand_placed_frames, now.prunable_bytes),
+        (1, 300 + sidecar)
+    );
+    assert_eq!(now, dataset_usage(p));
+    // The protected frames are counted as before, an image of one's own with them.
+    step();
+    crate::collect::labels::write(
+        &day.join("own.labels.json"),
+        &crate::collect::labels::LabelFile {
+            status: crate::collect::labels::Status::Reviewed,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let now = walk(&mut cache);
+    assert_eq!((now.hand_placed_frames, now.protected_frames), (0, 1));
+    assert_eq!(now, dataset_usage(p));
+}
+
+/// RA-105: a walk takes the day folders that look unchanged from its cache, and reads again a
+/// day that changed (a review renames a label file into it) or lost frames to a prune.
+#[test]
+fn a_walk_reads_again_only_the_days_that_changed() {
+    let d = Tmp::new();
+    let p = d.path();
+    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 5);
+    dataset_frame(p, "ir/cam/2026-01-01", "b", 100, 5);
+    dataset_frame(p, "ir/cam/2026-01-02", "c", 100, 4);
+    let mut cache = DayCache::default();
+    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+    assert_eq!(
+        (cache.days_walked(), cache.len(), w.entries.len()),
+        (2, 2, 3)
+    );
+    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+    assert_eq!(
+        (cache.days_walked(), w.entries.len(), w.usage.prunable_bytes),
+        (2, 3, 600),
+        "nothing changed: nothing read"
+    );
+    // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
+    std::thread::sleep(Duration::from_millis(50));
+    review(&day1, "a");
+    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+    assert_eq!(
+        cache.days_walked(),
+        3,
+        "only the reviewed day is read again"
+    );
+    assert_eq!((w.entries.len(), w.usage.protected_frames), (2, 1));
+    // A walk as of now: the day changed within the racy window is read and not kept.
+    let before = cache.days_walked();
+    let w = walk_dataset(p, SystemTime::now(), true, &|| false, &mut cache);
+    assert!(cache.days_walked() > before);
+    assert_eq!(w.usage.protected_frames, 1);
+    // A prune drops the day it deletes from; the other day stays cached.
+    walk_dataset(p, later(), true, &|| false, &mut cache);
+    let before = cache.days_walked();
+    let r = prune_dataset_at(p, 0, 250, &|| false, &mut cache, later()).unwrap();
+    assert_eq!(
+        cache.days_walked(),
+        before,
+        "the pass's walk came from the cache"
+    );
+    assert_eq!(r.deleted, 1);
+    assert!(!day1.join("b.jpg").exists() && day2.join("c.jpg").is_file());
+    assert!(r.oldest_prunable.is_some(), "c is left");
+    assert!(!cache.days.contains_key(&day1) && cache.days.contains_key(&day2));
+    std::thread::sleep(Duration::from_millis(50));
+    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+    assert_eq!(cache.days_walked(), before + 1);
+    assert_eq!(w.entries.len(), 1);
+}
+
+/// RA-105: a cache that missed a review (a file system whose folder times do not move) costs
+/// no reviewed frame: each frame's label file is read again right before it goes.
+#[test]
+fn a_stale_day_cache_never_costs_a_reviewed_frame() {
+    let d = Tmp::new();
+    let p = d.path();
+    let day = p.join("ir/cam/2026-01-01");
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 5);
+    dataset_frame(p, "ir/cam/2026-01-01", "b", 100, 4);
+    let mut cache = DayCache::default();
+    walk_dataset(p, later(), true, &|| false, &mut cache);
+    review(&day, "a");
+    // The cache believes the day unchanged.
+    let key = DayKey::of(&day, later()).unwrap();
+    cache.days.get_mut(&day).unwrap().0 = key;
+    let walked = cache.days_walked();
+    let r = prune_dataset_at(p, 0, 1, &|| false, &mut cache, later()).unwrap();
+    assert_eq!(cache.days_walked(), walked, "the stale entry was used");
+    assert!(day.join("a.jpg").is_file(), "the reviewed frame stays");
+    assert!(!day.join("b.jpg").exists());
+    assert_eq!((r.deleted, r.usage.protected_frames), (1, 1));
+    assert_eq!(r.oldest_prunable, None);
+}
+
+/// The cleaning walk removes nothing either while the label lock is held, but counts on: the
+/// collector goes by the report's figures until the next pass, which then cleans that day even
+/// when nothing changed in it.
+#[test]
+fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
+    let d = Tmp::new();
+    let p = d.path();
+    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
+    let machine = crate::collect::labels::LabelFile::default();
+    for (day, rel) in [(&day1, "ir/cam/2026-01-01"), (&day2, "ir/cam/2026-01-02")] {
+        dataset_frame(p, rel, "a", 100, 200);
+        crate::collect::labels::write(&day.join("orphan.labels.json"), &machine).unwrap();
+        real_sidecar(day, S1);
+    }
+    // A day out of step: its image is gone, its line is not.
+    let day3 = p.join("ir/cam/2026-01-03");
+    dataset_frame(p, "ir/cam/2026-01-03", "x", 100, 1);
+    std::fs::remove_file(day3.join("x.jpg")).unwrap();
+    let mut cache = DayCache::default();
+    let pass = |cache: &mut DayCache| prune_dataset_at(p, 90, 1, &|| false, cache, later());
+    let held = hold(p, ".labels.lock");
+    // One short wait, not one for each leftover. A pass may wait behind another test too, but not
+    // every one.
+    let one_wait = || {
+        let started = Instant::now();
+        pass(&mut DayCache::default()).unwrap();
+        started.elapsed() < 3 * crate::collect::labels::DELETE_LOCK_WAIT
+    };
+    assert!((0..20).any(|_| one_wait()));
+    let r = pass(&mut cache).unwrap();
+    assert_eq!((r.deleted, r.remaining, r.failed), (0, 2, 0), "{r:?}");
+    assert_eq!((r.repaired_days, r.orphan_sidecars), (0, 0), "{r:?}");
+    assert_eq!((r.busy, r.stopped), (Some(".labels.lock"), false));
+    assert_eq!(r.usage, dataset_usage(p));
+    assert_eq!(r.usage.prunable_bytes, 400);
+    assert!(r.oldest_prunable.is_some());
+    for day in [&day1, &day2] {
+        for name in ["a.jpg", "orphan.labels.json", &format!("{S1}.json")] {
+            assert!(day.join(name).is_file(), "{name} stays");
+        }
+    }
+    assert_eq!(index_ids(&day3), ["x"]);
+    drop(held);
+    let r = pass(&mut cache).unwrap();
+    assert_eq!((r.deleted, r.orphan_sidecars, r.repaired_days), (2, 2, 1));
+    for day in [&day1, &day2] {
+        assert!(!day.exists(), "{}", day.display());
+    }
+}

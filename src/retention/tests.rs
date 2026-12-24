@@ -2,27 +2,20 @@
 //! deletes and keeps.
 
 use super::*;
-
-#[test]
-fn the_storage_sweep_runs_first_then_once_a_day() {
-    let now = Instant::now();
-    assert!(storage_due(None, now));
-    assert!(!storage_due(Some(now), now + SWEEP_INTERVAL));
-    assert!(storage_due(
-        Some(now),
-        now + crate::storage::sweep::INTERVAL
-    ));
-}
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// A fresh temp directory removed on drop.
-struct Tmp(PathBuf);
+pub(super) struct Tmp(PathBuf);
 impl Tmp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let p = std::env::temp_dir().join(format!("bop-ret-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&p).unwrap();
         Self(p)
     }
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -32,10 +25,10 @@ impl Drop for Tmp {
     }
 }
 
-fn at(secs: u64) -> SystemTime {
+pub(super) fn at(secs: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
 }
-fn e(name: &str, t: u64, size: u64) -> (PathBuf, SystemTime, u64) {
+pub(super) fn e(name: &str, t: u64, size: u64) -> (PathBuf, SystemTime, u64) {
     (PathBuf::from(name), at(t), size)
 }
 fn paths(v: Vec<&(PathBuf, SystemTime, u64)>) -> Vec<PathBuf> {
@@ -200,7 +193,7 @@ fn prune_ignores_symlinks() {
 }
 
 /// A frame (`<stem>.jpg` + `.json` + its index line) in `<dir>/<rel_day>`, `age_days` old.
-fn dataset_frame(dir: &Path, rel_day: &str, stem: &str, size: usize, age_days: u64) {
+pub(super) fn dataset_frame(dir: &Path, rel_day: &str, stem: &str, size: usize, age_days: u64) {
     let day = dir.join(rel_day);
     std::fs::create_dir_all(&day).unwrap();
     let t = SystemTime::now() - Duration::from_secs(age_days * SECS_PER_DAY);
@@ -320,7 +313,7 @@ fn dataset_cap_counts_only_what_it_can_delete() {
 }
 
 /// The sidecar the collector writes beside the frame `stem` of `day`, two days old; its size.
-fn real_sidecar(day: &Path, stem: &str) -> u64 {
+pub(super) fn real_sidecar(day: &Path, stem: &str) -> u64 {
     let mut r = crate::collect::record::empty_record();
     r.id = stem.into();
     let p = day.join(format!("{stem}.json"));
@@ -330,7 +323,13 @@ fn real_sidecar(day: &Path, stem: &str) -> u64 {
 }
 
 /// An image someone put into the day folder `rel_day`: no sidecar, no index line.
-fn hand_placed(dir: &Path, rel_day: &str, name: &str, size: usize, age_days: u64) -> PathBuf {
+pub(super) fn hand_placed(
+    dir: &Path,
+    rel_day: &str,
+    name: &str,
+    size: usize,
+    age_days: u64,
+) -> PathBuf {
     let day = dir.join(rel_day);
     std::fs::create_dir_all(&day).unwrap();
     file_aged(&day, name, size, age_days * SECS_PER_DAY);
@@ -468,90 +467,6 @@ fn a_dataset_copied_without_its_index_is_still_pruned() {
     );
     assert_eq!(prune_dataset(p, 90, 0).unwrap().deleted, 2);
     assert!(!day.exists());
-}
-
-/// The index line tells a collected frame that lost its sidecar from an image of the user's.
-#[test]
-fn a_lost_sidecar_counts_as_collected_only_while_the_index_says_so() {
-    use crate::collect::layout::INDEX_FILE;
-    let d = Tmp::new();
-    let p = d.path();
-    let rel = "ir/cam/2026-01-01";
-    let day = p.join(rel);
-    for stem in ["a", "b", "c"] {
-        dataset_frame(p, rel, stem, 100, 200);
-    }
-    std::fs::remove_file(day.join("a.json")).unwrap();
-    let u = dataset_usage(p);
-    assert_eq!((u.prunable_bytes, u.hand_placed_frames), (500, 0));
-    assert_eq!(prune_dataset(p, 0, 400).unwrap().deleted, 1);
-    assert!(!day.join("a.jpg").exists() || !day.join("b.jpg").exists());
-
-    // Its line damaged: nothing says it was collected, so it stays.
-    let d = Tmp::new();
-    let p = d.path();
-    let day = p.join(rel);
-    dataset_frame(p, rel, "a", 100, 200);
-    std::fs::remove_file(day.join("a.json")).unwrap();
-    std::fs::write(day.join(INDEX_FILE), b"{\"id\": \"a\", \n").unwrap();
-    assert_eq!(prune_dataset(p, 90, 1).unwrap().deleted, 0);
-    assert!(day.join("a.jpg").exists());
-
-    // An index that cannot be read at all (a folder in its place): the same, and the day is
-    // read again at the next walk instead of taken from the cache.
-    std::fs::remove_file(day.join(INDEX_FILE)).unwrap();
-    std::fs::create_dir(day.join(INDEX_FILE)).unwrap();
-    let mut cache = DayCache::default();
-    for _ in 0..2 {
-        let r = prune_dataset_at(p, 90, 1, &|| false, &mut cache, later()).unwrap();
-        assert_eq!((r.deleted, r.usage.hand_placed_frames), (0, 1), "{r:?}");
-    }
-    assert!(day.join("a.jpg").exists());
-    assert_eq!(cache.days_walked(), 2);
-}
-
-/// The day cache answers as a fresh walk does: a frame seen between its image and its sidecar
-/// is not kept as someone's own once the rest of it is in.
-#[test]
-fn the_day_cache_agrees_with_a_fresh_walk_on_hand_placed_images() {
-    let d = Tmp::new();
-    let p = d.path();
-    let rel = "ir/cam/2026-01-01";
-    let day = p.join(rel);
-    hand_placed(p, rel, "own.jpg", 300, 10);
-    dataset_frame(p, rel, "a", 100, 10);
-    // Being written: the image is in, the sidecar is not.
-    hand_placed(p, rel, &format!("{S1}.jpg"), 100, 0);
-    // Walked long enough after its last change to be kept in the cache.
-    let mut cache = DayCache::default();
-    let walk = |cache: &mut DayCache| walk_dataset(p, later(), true, &|| false, cache).usage;
-    let first = walk(&mut cache);
-    assert_eq!((first.hand_placed_frames, first.prunable_bytes), (2, 200));
-    assert_eq!(walk(&mut cache), first);
-    assert_eq!(cache.days_walked(), 1, "the second walk was the cache's");
-    // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
-    let step = || std::thread::sleep(Duration::from_millis(50));
-    step();
-    let sidecar = real_sidecar(&day, S1);
-    let now = walk(&mut cache);
-    assert_eq!(
-        (now.hand_placed_frames, now.prunable_bytes),
-        (1, 300 + sidecar)
-    );
-    assert_eq!(now, dataset_usage(p));
-    // The protected frames are counted as before, an image of one's own with them.
-    step();
-    crate::collect::labels::write(
-        &day.join("own.labels.json"),
-        &crate::collect::labels::LabelFile {
-            status: crate::collect::labels::Status::Reviewed,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let now = walk(&mut cache);
-    assert_eq!((now.hand_placed_frames, now.protected_frames), (0, 1));
-    assert_eq!(now, dataset_usage(p));
 }
 
 #[test]
@@ -714,7 +629,7 @@ fn age(p: &Path, ago: Duration) {
 
 const TWO_HOURS: Duration = Duration::from_secs(2 * 3600);
 /// Frame stems as the collector writes them.
-const S1: &str = "20260101T000000000Z_req1";
+pub(super) const S1: &str = "20260101T000000000Z_req1";
 const S2: &str = "20260101T000001000Z_req2";
 const S3: &str = "20260101T000002000Z_req3";
 
@@ -874,20 +789,6 @@ fn missing_dir_is_fine() {
 }
 
 #[test]
-fn low_space_message_and_throttle() {
-    let root = Path::new("/data");
-    assert!(low_space_message(root, 10 * BYTES_PER_MB, 1024).is_some());
-    assert!(low_space_message(root, 2048 * BYTES_PER_MB, 1024).is_none());
-    assert!(low_space_message(root, 0, 0).is_none());
-    let now = Instant::now();
-    assert!(may_warn(None, now));
-    assert!(!may_warn(Some(now), now));
-    if let Some(later) = now.checked_add(FREE_SPACE_WARN_INTERVAL) {
-        assert!(may_warn(Some(now), later));
-    }
-}
-
-#[test]
 fn free_space_of_a_real_dir_is_known() {
     let d = Tmp::new();
     // Absurd threshold: always warns; zero threshold: never.
@@ -899,7 +800,7 @@ fn free_space_of_a_real_dir_is_known() {
 // --- Audit 2026-11 phase 6: prune cost, cancel, idle walks ---
 
 /// A day folder's label file marking the frame `<day>/<stem>.jpg` reviewed (human work).
-fn review(day: &Path, stem: &str) {
+pub(super) fn review(day: &Path, stem: &str) {
     use crate::collect::labels::{self, LabelFile, Status};
     labels::write(
         &labels::path_of_frame(&day.join(format!("{stem}.jpg"))),
@@ -909,125 +810,6 @@ fn review(day: &Path, stem: &str) {
         },
     )
     .unwrap();
-}
-
-/// Past [`RACY_WINDOW`] of everything the test just wrote, so its days may be cached.
-fn later() -> SystemTime {
-    SystemTime::now() + Duration::from_secs(10)
-}
-
-/// RA-104 / QA-031: each deletion's freed bytes are its own entry's size, on mixed sizes.
-#[test]
-fn freed_bytes_are_the_sum_of_the_doomed_sizes() {
-    let v = [
-        e("a", 1, 7),
-        e("b", 2, 300),
-        e("c", 3, 11),
-        e("d", 4, 5000),
-        e("e", 5, 42),
-        e("f", 6, 1),
-    ];
-    let doomed: u64 = plan_prune(&v, at(10), None, Some(5050))
-        .iter()
-        .map(|e| e.2)
-        .sum();
-    assert_eq!(doomed, 7 + 300 + 11);
-    let r = delete_planned(
-        &v,
-        at(10),
-        None,
-        Some(5050),
-        &CancellationToken::new(),
-        &mut |_| Ok(()),
-    );
-    assert_eq!((r.deleted, r.freed_bytes, r.remaining), (3, doomed, 3));
-
-    // The dataset: frames of mixed sizes, image + sidecar each.
-    let d = Tmp::new();
-    let p = d.path();
-    for (stem, size, age) in [("a", 100, 9), ("b", 250, 8), ("c", 37, 7), ("d", 400, 6)] {
-        dataset_frame(p, "ir/cam/2026-01-01", stem, size, age);
-    }
-    // 1574 bytes in all; a cap of 850 takes a, b and c (774 bytes), d's 800 stay.
-    let r = prune_dataset(p, 0, 850).unwrap();
-    assert_eq!((r.deleted, r.freed_bytes), (3, 2 * (100 + 250 + 37)));
-    assert_eq!(r.usage.prunable_bytes, 800);
-    assert!(p.join("ir/cam/2026-01-01/d.jpg").is_file());
-}
-
-/// RA-104: 200k files with 50k doomed is planned and applied at once (each doomed file looked
-/// up again in the whole list took about 1.25e9 path comparisons: minutes).
-#[test]
-fn a_large_prune_takes_no_quadratic_time() {
-    let n: u64 = 200_000;
-    let v: Vec<(PathBuf, SystemTime, u64)> = (0..n)
-        .map(|i| {
-            (
-                PathBuf::from(format!("saved/cam{}/{i:08}.jpg", i % 7)),
-                at(i),
-                10,
-            )
-        })
-        .collect();
-    let started = Instant::now();
-    let mut removed = 0u64;
-    let r = delete_planned(
-        &v,
-        at(n),
-        None,
-        Some(150_000 * 10),
-        &CancellationToken::new(),
-        &mut |_| {
-            removed += 1;
-            Ok(())
-        },
-    );
-    let took = started.elapsed();
-    assert_eq!(
-        (r.deleted, r.freed_bytes, removed),
-        (50_000, 500_000, 50_000)
-    );
-    assert!(took < Duration::from_secs(5), "took {took:?}");
-}
-
-/// S1 review: a file another pass deleted first (the image-save thread and the sweeper both
-/// prune the folder) is gone, not a failure: it leaves the remaining count and is neither
-/// deleted nor failed here.
-#[test]
-fn a_file_another_pass_deleted_is_not_a_failure() {
-    let v: Vec<_> = (0..4).map(|i| e(&format!("{i}_od.jpg"), i, 10)).collect();
-    let mut calls = 0;
-    let r = delete_planned(
-        &v,
-        at(100),
-        None,
-        Some(10),
-        &CancellationToken::new(),
-        &mut |_| {
-            calls += 1;
-            if calls == 1 {
-                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-            } else {
-                Ok(())
-            }
-        },
-    );
-    assert_eq!((r.failed, r.deleted, r.freed_bytes), (0, 2, 20), "{r:?}");
-    assert_eq!((r.remaining, r.remaining_bytes), (1, 10), "{r:?}");
-    // Through the folder: the annotated image gone between the listing and its removal.
-    let d = Tmp::new();
-    std::fs::write(d.path().join("a_od.jpg"), b"x").unwrap();
-    let (entries, _) = saved_images(d.path()).unwrap();
-    std::fs::remove_file(d.path().join("a_od.jpg")).unwrap();
-    let r = delete_planned(
-        &entries,
-        SystemTime::now(),
-        None,
-        Some(0),
-        &CancellationToken::new(),
-        &mut |p| std::fs::remove_file(p),
-    );
-    assert_eq!((r.failed, r.remaining), (0, 0), "{r:?}");
 }
 
 /// S1 review: macOS metadata files copied in with a folder (`._<name>`, `.DS_Store`) are not
@@ -1058,30 +840,6 @@ fn os_metadata_files_are_not_saved_images() {
     for name in ["._a_od.jpg", "._a.jpg", "._b_od.jpg", ".DS_Store"] {
         assert!(d.path().join(name).exists(), "{name}");
     }
-}
-
-/// RA-104: a cancel stops the saved-image prune between two deletions.
-#[test]
-fn a_cancel_stops_the_saved_image_prune_between_deletions() {
-    let v: Vec<_> = (0..10).map(|i| e(&format!("{i}.jpg"), i, 1)).collect();
-    let stop = CancellationToken::new();
-    let mut removed = 0;
-    let r = delete_planned(&v, at(100), None, Some(1), &stop, &mut |_| {
-        removed += 1;
-        if removed == 3 {
-            stop.cancel();
-        }
-        Ok(())
-    });
-    assert!(r.stopped);
-    assert_eq!((r.deleted, r.remaining, removed), (3, 7, 3));
-
-    // Through the folder: a cancelled token deletes nothing.
-    let d = Tmp::new();
-    std::fs::write(d.path().join("a_od.jpg"), vec![0u8; 2 * 1024 * 1024]).unwrap();
-    let r = prune_saved_images(d.path(), 0, 1, &stop).unwrap();
-    assert!(r.stopped && r.deleted == 0);
-    assert!(d.path().join("a_od.jpg").is_file());
 }
 
 /// RA-115: the sweeper parks for its whole (30 s) first delay and still ends within a second
@@ -1118,86 +876,6 @@ fn the_sweeper_stops_within_a_second_of_a_cancel() {
     assert_eq!(ticks.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-/// RA-105: a walk takes the day folders that look unchanged from its cache, and reads again a
-/// day that changed (a review renames a label file into it) or lost frames to a prune.
-#[test]
-fn a_walk_reads_again_only_the_days_that_changed() {
-    let d = Tmp::new();
-    let p = d.path();
-    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
-    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 5);
-    dataset_frame(p, "ir/cam/2026-01-01", "b", 100, 5);
-    dataset_frame(p, "ir/cam/2026-01-02", "c", 100, 4);
-    let mut cache = DayCache::default();
-    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
-    assert_eq!(
-        (cache.days_walked(), cache.len(), w.entries.len()),
-        (2, 2, 3)
-    );
-    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
-    assert_eq!(
-        (cache.days_walked(), w.entries.len(), w.usage.prunable_bytes),
-        (2, 3, 600),
-        "nothing changed: nothing read"
-    );
-    // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
-    std::thread::sleep(Duration::from_millis(50));
-    review(&day1, "a");
-    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
-    assert_eq!(
-        cache.days_walked(),
-        3,
-        "only the reviewed day is read again"
-    );
-    assert_eq!((w.entries.len(), w.usage.protected_frames), (2, 1));
-    // A walk as of now: the day changed within the racy window is read and not kept.
-    let before = cache.days_walked();
-    let w = walk_dataset(p, SystemTime::now(), true, &|| false, &mut cache);
-    assert!(cache.days_walked() > before);
-    assert_eq!(w.usage.protected_frames, 1);
-    // A prune drops the day it deletes from; the other day stays cached.
-    walk_dataset(p, later(), true, &|| false, &mut cache);
-    let before = cache.days_walked();
-    let r = prune_dataset_at(p, 0, 250, &|| false, &mut cache, later()).unwrap();
-    assert_eq!(
-        cache.days_walked(),
-        before,
-        "the pass's walk came from the cache"
-    );
-    assert_eq!(r.deleted, 1);
-    assert!(!day1.join("b.jpg").exists() && day2.join("c.jpg").is_file());
-    assert!(r.oldest_prunable.is_some(), "c is left");
-    assert!(!cache.days.contains_key(&day1) && cache.days.contains_key(&day2));
-    std::thread::sleep(Duration::from_millis(50));
-    let w = walk_dataset(p, later(), true, &|| false, &mut cache);
-    assert_eq!(cache.days_walked(), before + 1);
-    assert_eq!(w.entries.len(), 1);
-}
-
-/// RA-105: a cache that missed a review (a file system whose folder times do not move) costs
-/// no reviewed frame: each frame's label file is read again right before it goes.
-#[test]
-fn a_stale_day_cache_never_costs_a_reviewed_frame() {
-    let d = Tmp::new();
-    let p = d.path();
-    let day = p.join("ir/cam/2026-01-01");
-    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 5);
-    dataset_frame(p, "ir/cam/2026-01-01", "b", 100, 4);
-    let mut cache = DayCache::default();
-    walk_dataset(p, later(), true, &|| false, &mut cache);
-    review(&day, "a");
-    // The cache believes the day unchanged.
-    let key = DayKey::of(&day, later()).unwrap();
-    cache.days.get_mut(&day).unwrap().0 = key;
-    let walked = cache.days_walked();
-    let r = prune_dataset_at(p, 0, 1, &|| false, &mut cache, later()).unwrap();
-    assert_eq!(cache.days_walked(), walked, "the stale entry was used");
-    assert!(day.join("a.jpg").is_file(), "the reviewed frame stays");
-    assert!(!day.join("b.jpg").exists());
-    assert_eq!((r.deleted, r.usage.protected_frames), (1, 1));
-    assert_eq!(r.oldest_prunable, None);
-}
-
 /// The oldest deletable frame left is reported, so the collector knows when the age cap has
 /// work again without walking.
 #[test]
@@ -1222,13 +900,13 @@ fn a_prune_reports_the_oldest_deletable_frame_left() {
 }
 
 /// The lock file `name` of the dataset `dir` as another process holds it: a handle of its own.
-fn hold(dir: &Path, name: &str) -> std::fs::File {
+pub(super) fn hold(dir: &Path, name: &str) -> std::fs::File {
     let f = std::fs::File::create(dir.join(name)).unwrap();
     fs4::FileExt::try_lock(&f).unwrap();
     f
 }
 
-fn index_ids(day: &Path) -> Vec<String> {
+pub(super) fn index_ids(day: &Path) -> Vec<String> {
     crate::collect::layout::read_index(&day.join(crate::collect::layout::INDEX_FILE))
         .into_iter()
         .map(|l| l.id)
@@ -1267,56 +945,6 @@ fn a_held_label_lock_ends_the_pass_with_the_days_index_in_step() {
     drop(held);
     let r = prune_dataset(p, 0, 1).unwrap();
     assert_eq!((r.deleted, r.remaining, r.busy), (3, 0, None));
-}
-
-/// The cleaning walk removes nothing either while the label lock is held, but counts on: the
-/// collector goes by the report's figures until the next pass, which then cleans that day even
-/// when nothing changed in it.
-#[test]
-fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
-    let d = Tmp::new();
-    let p = d.path();
-    let (day1, day2) = (p.join("ir/cam/2026-01-01"), p.join("ir/cam/2026-01-02"));
-    let machine = crate::collect::labels::LabelFile::default();
-    for (day, rel) in [(&day1, "ir/cam/2026-01-01"), (&day2, "ir/cam/2026-01-02")] {
-        dataset_frame(p, rel, "a", 100, 200);
-        crate::collect::labels::write(&day.join("orphan.labels.json"), &machine).unwrap();
-        real_sidecar(day, S1);
-    }
-    // A day out of step: its image is gone, its line is not.
-    let day3 = p.join("ir/cam/2026-01-03");
-    dataset_frame(p, "ir/cam/2026-01-03", "x", 100, 1);
-    std::fs::remove_file(day3.join("x.jpg")).unwrap();
-    let mut cache = DayCache::default();
-    let pass = |cache: &mut DayCache| prune_dataset_at(p, 90, 1, &|| false, cache, later());
-    let held = hold(p, ".labels.lock");
-    // One short wait, not one for each leftover. A pass may wait behind another test too, but not
-    // every one.
-    let one_wait = || {
-        let started = Instant::now();
-        pass(&mut DayCache::default()).unwrap();
-        started.elapsed() < 3 * crate::collect::labels::DELETE_LOCK_WAIT
-    };
-    assert!((0..20).any(|_| one_wait()));
-    let r = pass(&mut cache).unwrap();
-    assert_eq!((r.deleted, r.remaining, r.failed), (0, 2, 0), "{r:?}");
-    assert_eq!((r.repaired_days, r.orphan_sidecars), (0, 0), "{r:?}");
-    assert_eq!((r.busy, r.stopped), (Some(".labels.lock"), false));
-    assert_eq!(r.usage, dataset_usage(p));
-    assert_eq!(r.usage.prunable_bytes, 400);
-    assert!(r.oldest_prunable.is_some());
-    for day in [&day1, &day2] {
-        for name in ["a.jpg", "orphan.labels.json", &format!("{S1}.json")] {
-            assert!(day.join(name).is_file(), "{name} stays");
-        }
-    }
-    assert_eq!(index_ids(&day3), ["x"]);
-    drop(held);
-    let r = pass(&mut cache).unwrap();
-    assert_eq!((r.deleted, r.orphan_sidecars, r.repaired_days), (2, 2, 1));
-    for day in [&day1, &day2] {
-        assert!(!day.exists(), "{}", day.display());
-    }
 }
 
 /// A label lock that cannot work (a network share; here a folder in its place) is not a held one:
