@@ -8,7 +8,7 @@ use super::super::tests::{
 use super::*;
 use std::time::Instant;
 
-/// Past [`RACY_WINDOW`] of everything the test just wrote, so its days may be cached.
+/// Late enough after everything the test just wrote that its days may be cached ([`DayStamp`]).
 fn later() -> SystemTime {
     SystemTime::now() + Duration::from_secs(10)
 }
@@ -166,7 +166,7 @@ fn a_stale_day_cache_never_costs_a_reviewed_frame() {
     walk_dataset(p, later(), true, &|| false, &mut cache);
     review(&day, "a");
     // The cache believes the day unchanged.
-    let key = DayKey::of(&day, later()).unwrap();
+    let key = DayStamp::of(&day, later()).settled().unwrap();
     cache.days.get_mut(&day).unwrap().0 = key;
     let walked = cache.days_walked();
     let r = prune_dataset_at(p, 0, 1, &|| false, &mut cache, later()).unwrap();

@@ -238,6 +238,9 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects by
   score, by class or as a stacked duplicate.
 - **What the Collect tab shows.** The size cap applies to the frames that can be deleted.
+  - Frames that `blue-onyx-prism train import` or `repair-index` writes while the service runs are counted once a
+    page asks: while Home or a Train page is open, its counts have them within a minute or two, later on a slow
+    network share with many day folders. The Collect tab's own figures are those of when it was opened: reload it.
   - The *Disk used (frames and their details files)* line shows the total, the part that counts
     toward the cap, the protected reviewed data, and the images put into the folder by hand.
   - Units: SI, by the pages' one byte rule (GB from 1 GB on, whole MB from 10 MB), all in the total's

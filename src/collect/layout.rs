@@ -12,6 +12,7 @@
 //! - `summary`: what the folder holds, rebuilt from the index files;
 //! - `index`: a day folder's `index.jsonl` and the dataset's index lock;
 //! - `frame`: making the dataset's folders and writing one frame;
+//! - `stamp`: whether a day folder changed since it was read, asked without reading it;
 //! - `review_queue`: `review-queue.jsonl`.
 //!
 //! This file holds what they share: the lock on a file of the dataset folder (`folder_lock`), when a
@@ -26,6 +27,7 @@ mod index;
 mod lines;
 mod names;
 mod review_queue;
+mod stamp;
 mod summary;
 
 #[cfg(test)]
@@ -51,6 +53,7 @@ pub use review_queue::{
     Compacted, QUEUE_LOCK_FILE, REVIEW_QUEUE_FILE, REVIEW_VERSION, ReviewLine, append_review,
     compact_review, damaged_lines, read_review,
 };
+pub(crate) use stamp::{DayStamp, FileStat, IndexLengths};
 pub use summary::{CameraTotals, FrameRef, NEWEST_PER_BUCKET, NO_DETECTION, Summary};
 
 /// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, while

@@ -1991,3 +1991,140 @@ fn a_held_lock_is_not_told_of_a_folder_no_longer_cleaned() {
     assert!(!h.st.prune_if_due(&off));
     assert_eq!(h.shown(), None);
 }
+
+/// Another process writes the frame `stem` into the day folder `day` of `dir` and tells nobody (what
+/// `train import` on the command line does).
+fn foreign(dir: &Path, day: &str, stem: &str) {
+    let rel: Vec<&str> = day.split('/').collect();
+    let mut record = Record {
+        scene: rel[0].into(),
+        camera: rel[1].into(),
+        ..crate::collect::record::empty_record()
+    };
+    layout::write_frame(&dir.join(day), stem, &jpeg(9), &mut record).unwrap();
+}
+
+/// N13: frames another process writes are counted at the next look, size and all, once.
+#[test]
+fn frames_of_another_process_are_counted_at_the_next_look() {
+    let tmp = Tmp::new();
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    st.look_for_others();
+    assert_eq!(st.scans, 0, "no folder in use yet");
+    st.use_dir(&tmp.0);
+    foreign(
+        &tmp.0,
+        "ir/gate/2026-01-01",
+        "20260101T000000000Z_imp-aaaa-00001",
+    );
+    foreign(
+        &tmp.0,
+        "ir/gate/2026-01-02",
+        "20260102T000000000Z_imp-aaaa-00002",
+    );
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!(st.scans, 2, "the first use and the change, no more");
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!(shown.summary.frames, 2);
+    assert_eq!(shown.usage, crate::retention::dataset_usage(&tmp.0));
+    assert!(shown.usage.prunable_bytes > 0);
+}
+
+/// N13: the collector's own frames bring no scan on, with a look after each.
+#[test]
+fn collecting_a_hundred_frames_scans_the_folder_once() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    for i in 0..100u32 {
+        // Past the dedup's window, so over two days.
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        assert!(matches!(out, Handled::Saved { .. }), "{i}: {out:?}");
+        st.look_for_others();
+    }
+    assert_eq!(st.scans, 1, "the first use of the folder");
+    assert_eq!(st.summary, Summary::scan(&tmp.0));
+    assert_eq!(st.summary.frames, 100);
+}
+
+/// N13: another process writes the day the collector writes too, between two of its frames.
+#[test]
+fn a_frame_of_another_process_between_two_own_ones_is_counted() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    st.zone = Some(crate::clock::Zone::Utc);
+    let save = |st: &mut Store, i: u32| {
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        let Handled::Saved { rel, .. } = out else {
+            panic!("{out:?}")
+        };
+        rel.rsplit_once('/').unwrap().0.to_string()
+    };
+    let day = save(&mut st, 0);
+    foreign(&tmp.0, &day, "20260101T000000000Z_imp-aaaa-00001");
+    assert_eq!(save(&mut st, 1), day, "the same day folder");
+    assert_eq!(st.summary.frames, 2);
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (3, 2));
+    save(&mut st, 2);
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (4, 2));
+}
+
+/// N13: neither a clean-up's own rewrite of an index nor a label saved in Review is another
+/// process's frame.
+#[test]
+fn a_clean_up_and_a_review_bring_no_scan_on() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    let mut last = PathBuf::new();
+    for i in 0..3u32 {
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        let Handled::Saved { rel, .. } = out else {
+            panic!("{out:?}")
+        };
+        last = tmp.0.join(rel);
+    }
+    let reviewed = crate::collect::labels::LabelFile {
+        status: crate::collect::labels::Status::Reviewed,
+        ..Default::default()
+    };
+    crate::collect::labels::write(&last.with_extension("labels.json"), &reviewed).unwrap();
+    st.look_for_others();
+    assert_eq!(st.scans, 1, "a review");
+    let mut tight = (*s).clone();
+    tight.max_bytes = 1;
+    st.prune(&tight);
+    assert_eq!(st.summary.frames, 1, "the reviewed one is left");
+    let scans = st.scans;
+    st.look_for_others();
+    assert_eq!(st.scans, scans, "a clean-up");
+}
+
+/// N13: a look at a folder whose drive is gone forgets nothing and reads nothing; back again, it is
+/// as it was.
+#[test]
+fn a_look_at_a_folder_that_is_gone_changes_nothing() {
+    let tmp = Tmp::new();
+    let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+    std::fs::create_dir(&drive).unwrap();
+    let s = chosen(&drive.join("dataset"));
+    let mut st = store();
+    let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+    assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+    std::fs::rename(&drive, &away).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (1, 1));
+    assert_eq!(st.dir.as_deref(), Some(s.dir.as_path()));
+    std::fs::rename(&away, &drive).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (1, 1));
+}

@@ -1,65 +1,33 @@
 //! What the index reads from disk besides frames: when the day folders, their `index.jsonl` and
-//! `review-queue.jsonl` last changed ([`DayStat`], [`FileStat`]), and their lines. A day folder's
+//! `review-queue.jsonl` last changed ([`DayStat`], [`QueueStat`]), and their lines. A day folder's
 //! stat is taken before its index file is read, so a change in between shows as a change at the
 //! next scan rather than getting lost.
 
-use super::super::super::layout::{self, ReviewLine};
+use super::super::super::layout::{self, DayStamp, FileStat, ReviewLine};
 use super::super::super::record::IndexLine;
 use super::super::queue::{self, Candidate};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-/// A folder or file whose time is this close to the scan may still change within that time unseen
-/// (file times are coarse), so it is checked again at the next scan.
-const RACY_WINDOW: Duration = Duration::from_secs(2);
-
-/// A file as a stat sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileStat {
-    pub len: u64,
-    pub modified: Option<SystemTime>,
-}
-
-impl FileStat {
-    pub(super) fn of(path: &Path) -> Option<Self> {
-        let m = std::fs::metadata(path).ok()?;
-        Some(Self {
-            len: m.len(),
-            modified: m.modified().ok(),
-        })
-    }
-}
-
-fn racy(time: Option<SystemTime>, now: SystemTime) -> bool {
-    time.is_none_or(|t| now.duration_since(t).map_or(true, |age| age < RACY_WINDOW))
-}
+use std::time::SystemTime;
 
 /// How a day folder looked, and the damaged lines of its index file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DayStat {
-    pub folder: Option<SystemTime>,
-    pub index: Option<FileStat>,
-    /// Changed so close to the scan that a later change may not show: walk it again next time.
-    pub racy: bool,
+    stamp: DayStamp,
     pub damaged: u64,
 }
 
 impl DayStat {
     pub(super) fn of(day: &Path, now: SystemTime) -> Self {
-        let folder = std::fs::metadata(day).ok().and_then(|m| m.modified().ok());
-        let index = FileStat::of(&day.join(layout::INDEX_FILE));
         Self {
-            folder,
-            index,
-            racy: racy(folder, now) || index.is_some_and(|i| racy(i.modified, now)),
+            stamp: DayStamp::of(day, now),
             damaged: 0,
         }
     }
 
     /// Whether the folder must be walked again, this being how it looks now.
     pub(super) fn changed_from(&self, old: &Self) -> bool {
-        old.racy || self.folder != old.folder || self.index != old.index
+        self.stamp.changed_from(&old.stamp)
     }
 }
 
@@ -76,7 +44,7 @@ impl QueueStat {
         let file = FileStat::of(&dir.join(layout::REVIEW_QUEUE_FILE));
         Self {
             file,
-            racy: file.is_some_and(|f| racy(f.modified, now)),
+            racy: file.is_some_and(|f| f.racy(now)),
             damaged: 0,
         }
     }

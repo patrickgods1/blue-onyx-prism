@@ -248,6 +248,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   be there with empty files. An empty label file means "nothing here", so a training run would have learned the
   objects of those frames as background. A large export takes longer for it,
   on a hard disk clearly so.
+- **Frames imported on the command line are counted while the service runs.** After `blue-onyx-prism train import`
+  the Collect tab, the Train area's strip and Home went on without them, often until a restart. While a page is
+  open, the strip and Home now show them within a minute or two; reload the Collect tab to see them there. An
+  import on the Import tab is counted too when the collector was busy at its end.
 - **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
   counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
   the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside

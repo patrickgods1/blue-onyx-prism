@@ -3,6 +3,7 @@
 //! the prune that applies the caps and puts the day folders right ([`prune_dataset`]).
 
 use super::{BYTES_PER_MB, Entry, PruneReport, SECS_PER_DAY, plan};
+use crate::collect::layout::DayStamp;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -87,34 +88,6 @@ fn is_stale(now: SystemTime, modified: SystemTime) -> bool {
     now.duration_since(modified).is_ok_and(|d| d > LEFTOVER_AGE)
 }
 
-/// A folder or file time this close to the walk (or later than it) may still change unseen within
-/// the file system's time resolution, so that day is not kept in a [`DayCache`] (the review index's
-/// day stat uses the same window).
-const RACY_WINDOW: Duration = Duration::from_secs(2);
-
-/// How a day folder looked when it was walked: its own modified time and its `index.jsonl`'s length
-/// and modified time. Every change a walk could see moves one of them: frames, sidecars, label files
-/// and temporary files are created, renamed into place or removed in the folder (each moves the
-/// folder's time), and index lines are appended (length and time).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DayKey {
-    folder: SystemTime,
-    index: Option<(u64, Option<SystemTime>)>,
-}
-
-impl DayKey {
-    /// The key of `day` now; None when it is too fresh to trust ([`RACY_WINDOW`]) or unreadable.
-    fn of(day: &Path, now: SystemTime) -> Option<Self> {
-        let folder = std::fs::metadata(day).ok()?.modified().ok()?;
-        let index = std::fs::metadata(day.join(crate::collect::layout::INDEX_FILE))
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()));
-        let racy = |t: SystemTime| !now.duration_since(t).is_ok_and(|d| d >= RACY_WINDOW);
-        let fresh = racy(folder) || index.is_some_and(|(_, t)| t.is_none_or(racy));
-        (!fresh).then_some(Self { folder, index })
-    }
-}
-
 /// One day folder's part of a walk.
 #[derive(Debug, Clone, Default)]
 struct DayWalk {
@@ -130,7 +103,7 @@ struct DayWalk {
 }
 
 /// What earlier walks found in each day folder of one dataset folder, reused while the day looks
-/// unchanged ([`DayKey`]): a walk then costs two stats for such a day instead of a stat of every
+/// unchanged ([`DayStamp`]): a walk then costs two stats for such a day instead of a stat of every
 /// file and a read of every label file (audit 2026-11 phase 6). The owner (the collector's
 /// [`crate::collect::store::Store`]) clears it now and then ([`Self::clear`]) so a file system
 /// whose folder times do not move (some network shares) is walked in full anyway. A stale entry
@@ -140,7 +113,7 @@ struct DayWalk {
 #[derive(Debug, Default)]
 pub struct DayCache {
     root: Option<PathBuf>,
-    days: std::collections::HashMap<PathBuf, (DayKey, DayWalk)>,
+    days: std::collections::HashMap<PathBuf, (DayStamp, DayWalk)>,
     /// Days walked (not taken from the cache), for tests.
     walked: usize,
 }
@@ -179,7 +152,7 @@ impl DayCache {
 /// The frames of the dataset folder `dir` retention may delete and how the folder divides up.
 /// `stop` is asked between two day folders: once it says yes the walk ends there, incomplete
 /// (the caller checks `stop` again). A day folder that looks as it did at an earlier walk
-/// ([`DayKey`]) is taken from `cache` (a cleaning walk takes only what a cleaning walk found);
+/// ([`DayStamp`]) is taken from `cache` (a cleaning walk takes only what a cleaning walk found);
 /// the rest are read and kept there.
 ///
 /// With `clean` (audit 2026-11 phase 2), what an interrupted write or prune left is dealt with on
@@ -221,7 +194,7 @@ fn walk_dataset(
             complete = false;
             break;
         }
-        let key = DayKey::of(&day, now);
+        let key = DayStamp::of(&day, now).settled();
         let cached = cache
             .days
             .get(&day)
@@ -488,7 +461,7 @@ pub fn prune_dataset_with(
     prune_dataset_at(dir, max_age_days, max_bytes, stop, cache, SystemTime::now())
 }
 
-/// [`prune_dataset_with`] as of `now` (tests move it past [`RACY_WINDOW`]).
+/// [`prune_dataset_with`] as of `now` (tests move it past the time a [`DayStamp`] is not relied on).
 fn prune_dataset_at(
     dir: &Path,
     max_age_days: u32,

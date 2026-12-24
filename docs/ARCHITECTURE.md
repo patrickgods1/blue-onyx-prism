@@ -1581,6 +1581,9 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
 ### The frame writer
 
 - Writes are atomic, under `<data root>/dataset/<scene>/<camera>/<date>/`.
+- Whether a day folder changed since it was read has one answer, `layout::DayStamp` (the folder's time, its
+  index's length and time, and the 2 s within which a change may not show). Retention's day cache and the review
+  index both go by it, each with its own rule of when to rely on it (`settled`, `changed_from`).
 - There is one frame writer, `layout::write_frame`, shared with the footage import: it writes the image, the
   sidecar and the index line all or nothing (a failed sidecar write removes the image, a failed index append
   removes both).
@@ -1594,6 +1597,30 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
 - The first dataset lock another process keeps ends the pass ([Data safety](#data-safety)). The walk before the
   deletions stops cleaning there but counts on, because `Store::prune` goes by the report's figures. When the next
   pass comes: [Disk](training/collect.md#disk).
+
+### Frames another process writes
+
+- The pages show the collector's own figures for its folder (`Collector::status_with`). `train import` and
+  `repair-index` on the command line write there without a word to the service, so the collector looks for their
+  frames: it compares the length of every `index.jsonl` with the length its figures stand for
+  (`layout::IndexLengths`) and reads the folder again when one differs (`store::Store::look_for_others`).
+- The length alone decides. The figures come from index lines, and these are only appended, but for retention's
+  rewrite, which reads the folder again anyway. A folder's time would move with every label saved in Review, and a
+  file's time is not reliable on every share.
+- A frame the collector saves moves the known length along by its own line (`IndexLengths::appended`), and the
+  file is not looked at: a line another process wrote in between would be taken for known. So the collector's own
+  frames never bring a scan on, and a foreign line on the same day always does.
+- Lengths are taken before the folder is read, so a frame written meanwhile shows at the next look. What cannot be
+  looked at (a share that is away, a folder without rights) is no change.
+- Only a page that reads the figures asks for a look (`Collector::ask_look`), and none waits for it: it shows
+  the new figures the next time it asks (Home and the strip by themselves, the Collect tab when it is loaded
+  again). The look and the scan run on the collector thread, one stat for each day folder, at most every 30 s,
+  and after a slow one not before 20 times as long as it took (`look_pause`), because no frame is saved
+  meanwhile. While nobody asks, the size cap learns of such frames from the daily pass.
+- What is asked of the thread this way, and the rescan at the end of an import in the service, stands beside the
+  channel (`collect::Asks`); the thread looks there after every message, so a full queue loses neither.
+- When the collector does not describe the folder (no thread has read it), the pages scan it themselves; Home and
+  the strip keep that for 10 s (`Collector::brief_of`).
 
 ### Index repair
 
