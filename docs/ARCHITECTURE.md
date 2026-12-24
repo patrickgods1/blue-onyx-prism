@@ -1604,8 +1604,8 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   beside it. A line of whole text may be a newer version's, and a second one would count the frame twice there. So
   that frame stays unlisted, and the log names it (`reindex::named_frames`).
 - A day whose index cannot be read has no unlisted frames, and with the review queue unreadable no day has. The
-  report counts each such file as failed (`failed_days`) and names the first ones, scene and camera folders that
-  could not be listed among them.
+  report counts each such file as failed (`failed_days`) and names the first ones, folders that could not be
+  listed among them.
 - It writes under the index lock and never changes or removes a line already there, nor touches an image,
   sidecar or label file.
 
@@ -1730,7 +1730,7 @@ flowchart LR
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
-- An export that could not list every folder adds nothing (`heldout::Growth::FoldersUnread`): a camera whose
+- An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
 - A newer or damaged file refuses the export and is never moved aside.
 
@@ -1795,11 +1795,15 @@ flowchart LR
   (`autolabel::job::recover_crashed`):
   - refused while the review folder is unavailable, or holds no scene folder though frames of the run are missing
     (an unmounted drive or its empty mount point would read as every frame gone);
+  - refused while the run's list of frames (`frames.jsonl`) is damaged, empty or missing: a proposal of a frame
+    that is not in it is dropped;
   - a frame is gone only when `layout::file_gone` proves it; any other frame that cannot be used is a failed one;
-  - every frame written that is unreviewed and has a pending box is queued, not only those this recovery changed:
-    the run may have died, or its queueing failed, after the write;
-  - renamed `.applied` once all are written and queued, so it is never applied twice;
-  - kept on failure, for the next sweep.
+  - queued is every frame written that is unreviewed and has a box a labeler found or confirmed and no person
+    decided (`has_undecided_find`), not only those this recovery changed: the run may have died, or its queueing
+    failed, after the write. A box a rule accepted or dismissed counts, as in a run that ends well;
+  - renamed `.applied` once all are written and queued, so it is never applied twice. While some frames failed, it
+    is replaced by the lines of those, so a later sweep writes nothing on the others;
+  - kept on failure, for the next sweep, or until a person deletes the folder.
 
 ### Index lock
 

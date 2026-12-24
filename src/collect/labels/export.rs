@@ -496,7 +496,10 @@ fn frozen_split(
 ) -> Result<HeldoutReport> {
     let groups = groups_of(&selected.frames);
     let growth = match &policy.seen {
-        _ if selected.unreadable_folders > 0 => heldout::Growth::FoldersUnread,
+        _ if selected.unreadable_folders > 0 => heldout::Growth::Nothing(
+            "folders of the dataset could not be listed and may hold days of this camera that are held \
+             out, so no day was added; export again once they can be read",
+        ),
         Some(seen) => heldout::Growth::Unseen(seen),
         None => heldout::Growth::RunsUnread,
     };

@@ -50,7 +50,7 @@ pub struct Report {
     /// The first [`SAMPLE`] skipped frames, each with the reason.
     pub skipped_sample: Vec<String>,
     /// Day folders left as they are: their lock was not had in time, their index could not be
-    /// read, or the write failed. A next run tries them again. A scene or camera folder that could not
+    /// read, or the write failed. A next run tries them again. A folder that could not
     /// be listed counts as one, and so does a review queue that could not be read: what it lists is not
     /// known, so no frame without an index line is touched.
     pub failed_days: u64,

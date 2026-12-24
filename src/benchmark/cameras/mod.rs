@@ -290,7 +290,7 @@ fn apply_split(dir: &Path, frames: &mut [ExportFrame], warnings: &mut Vec<String
         &groups,
         &SplitConfig::default(),
         &listed,
-        heldout::Growth::RunsUnread,
+        heldout::Growth::Nothing("the list is only read here"),
     )
     .splits;
     for f in frames {

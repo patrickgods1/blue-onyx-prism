@@ -273,7 +273,9 @@ fn recover_autolabel(work: &Path, config: &Config) -> Result<(), String> {
         }
         Ok(r) => Err(format!(
             "{} of {} label files of a crashed auto-label could not be written (first: {}); \
-             free disk space or fix the dataset folder's permissions, the next sweep tries again",
+             the next sweep tries those again once the cause is put right (disk space, the dataset \
+             folder's permissions, a damaged file); delete the folder by hand to drop their \
+             proposals",
             r.frames_failed,
             r.frames_failed + r.frames_saved,
             r.first_error.as_deref().unwrap_or("unknown")

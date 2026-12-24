@@ -5014,3 +5014,139 @@ fn a_run_over_a_queue_that_cannot_be_read_says_so() {
     assert!(e.contains(&queue.display().to_string()), "{e}");
     assert!(!e.contains("no frame matches"), "{e}");
 }
+
+/// One frame that never works keeps the folder, but not the finished frames busy: later sweeps write
+/// that frame alone, and leave what a person or a newer run saved on the others since.
+#[test]
+fn a_later_recovery_writes_only_the_frames_that_failed() {
+    use crate::storage::sweep;
+    let t = tmp("crash-one-bad");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let cfg = config(&t.0);
+    let sidecar = dir.join(&rels[0]).with_extension("json");
+    let good = std::fs::read(&sidecar).unwrap();
+    std::fs::write(&sidecar, b"{torn").unwrap();
+    let first = recover_crashed(&job.work, &cfg).unwrap();
+    assert_eq!((first.frames_failed, first.queued), (1, 2), "{first:?}");
+    // A newer run labelled one of the others.
+    let labels_at = |rel: &String| Frame::resolve(&dir, rel).unwrap().labels;
+    labels::update(&labels_at(&rels[1]), |cur| {
+        let mut l = cur.unwrap();
+        l.auto_run.as_mut().unwrap().labeler = "a newer run".into();
+        Ok(Some(l))
+    })
+    .unwrap();
+    let bytes = || [1, 2].map(|i| std::fs::read(labels_at(&rels[i])).unwrap());
+    let before = bytes();
+    let mut rep = sweep::Report::default();
+    sweep::sweep_work(&crate::storage::Settings::for_config(&cfg), &mut rep);
+    assert_eq!(bytes(), before, "only the bad frame is tried again");
+    assert_eq!(rep.kept.len(), 1, "{rep:?}");
+    for part in ["1 of 1", rels[0].as_str(), "delete the folder by hand"] {
+        assert!(rep.kept[0].contains(part), "{part}: {}", rep.kept[0]);
+    }
+    // Put right: written, queued, done.
+    std::fs::write(&sidecar, good).unwrap();
+    let last = recover_crashed(&job.work, &cfg).unwrap();
+    assert_eq!(
+        (last.frames_saved, last.frames_failed, last.queued),
+        (1, 0, 1),
+        "{last:?}"
+    );
+    assert_eq!(bytes(), before);
+    assert_eq!(review_queue(&dir).len(), 3);
+    assert!(job.work.join(APPLIED_FILE).is_file());
+}
+
+/// A box a rule accepted or dismissed is still for a person to see, as after a run that did not crash.
+/// A box the model alone found, where the labelers found nothing, is not this run's to queue.
+#[test]
+fn a_recovery_queues_what_a_run_would_have_queued() {
+    let t = tmp("crash-rules");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let at = labels::spots::Place {
+        camera: "cam",
+        width: 64,
+        height: 48,
+        label: "car",
+        bbox: [4.0, 4.0, 40.0, 40.0],
+    };
+    labels::spots::add_parked(&dir, &at, "2026-10-01").unwrap();
+    let labels_at = |rel: &String| Frame::resolve(&dir, rel).unwrap().labels;
+    let model_box = labels::LabelBox {
+        source: Source::Model,
+        auto: Default::default(),
+        ..labels::tests_support::auto_box("car")
+    };
+    assert_eq!(model_box.state, BoxState::Pending);
+    let prefilled = LabelFile {
+        boxes: vec![model_box],
+        ..LabelFile::default()
+    };
+    labels::write(&labels_at(&rels[2]), &prefilled).unwrap();
+    // Not one of the boxes kept back from dismissal to check the filter.
+    let x = (2..20)
+        .find(|x| !triage::audit_sample(&rels[1], "dog", &[*x as f32, 20.0, 60.0, 46.0]))
+        .unwrap();
+    let lines = [
+        serde_json::json!({"frame": rels[0], "boxes": car_at_spot(0.4)}),
+        serde_json::json!({"frame": rels[1], "boxes": [
+            {"label": "dog", "bbox": [x, 20, 60, 46], "score": 0.1, "agree": false,
+             "sources": {"gdino": 0.1}}]}),
+        serde_json::json!({"frame": rels[2], "boxes": []}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(job.work.join(PROPOSALS_FILE), text).unwrap();
+
+    let r = recover_crashed(&job.work, &config(&t.0)).unwrap();
+    assert_eq!((r.frames_saved, r.frames_failed), (3, 0), "{r:?}");
+    let reason = |rel: &String| labels_of(&dir, rel).boxes[0].reason.clone();
+    assert_eq!(
+        reason(&rels[0]).as_deref(),
+        Some(labels::spots::PARKED_REASON)
+    );
+    assert_eq!(
+        reason(&rels[1]).as_deref(),
+        Some(labels::bulk::DISMISSED_REASON)
+    );
+    assert_eq!(labels_of(&dir, &rels[2]).boxes[0].state, BoxState::Pending);
+    let mut queued = review_queue(&dir);
+    queued.sort();
+    assert_eq!(queued, rels[..2]);
+}
+
+/// Without the whole list of its frames a crashed run's proposals would read as frames nobody chose,
+/// and go with the folder.
+#[test]
+fn a_recovery_without_its_whole_frame_list_keeps_the_proposals() {
+    use crate::storage::sweep;
+    let t = tmp("crash-frame-list");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let s = crate::storage::Settings::for_config(&config(&t.0));
+    let list = job.work.join(FRAMES_FILE);
+    let whole = std::fs::read(&list).unwrap();
+    let cut = whole[..whole.len() - 20].to_vec();
+    for (bytes, why) in [
+        (Some(cut), "damaged"),
+        (Some(Vec::new()), "missing or empty"),
+        (None, "missing or empty"),
+    ] {
+        match bytes {
+            Some(b) => std::fs::write(&list, b).unwrap(),
+            None => std::fs::remove_file(&list).unwrap(),
+        }
+        let mut rep = sweep::Report::default();
+        sweep::sweep_work(&s, &mut rep);
+        assert!(job.work.join(PROPOSALS_FILE).is_file(), "{rep:?}");
+        assert_eq!(rep.kept.len(), 1, "{rep:?}");
+        for part in [FRAMES_FILE, why, "delete the folder by hand"] {
+            assert!(rep.kept[0].contains(part), "{part}: {}", rep.kept[0]);
+        }
+        assert!(rels.iter().all(|r| labels_of_opt(&dir, r).is_none()));
+    }
+    std::fs::write(&list, whole).unwrap();
+    let mut rep = sweep::Report::default();
+    sweep::sweep_work(&s, &mut rep);
+    assert!(rep.kept.is_empty() && !job.work.exists(), "{rep:?}");
+    assert_eq!(review_queue(&dir).len(), 3);
+}
