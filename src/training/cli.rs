@@ -1101,6 +1101,13 @@ fn cmd_prepare(
     dry_run: bool,
     allow_large: bool,
 ) -> Result<bool> {
+    // A folder in the training folder would be made in the place of its drive.
+    if let Some(out) = out.as_deref().filter(|_| !dry_run)
+        && std::path::absolute(out)?.starts_with(super::training_dir(config))
+        && let Some(why) = super::folder_problem(config)
+    {
+        bail!("not prepared: {why}");
+    }
     if data.public && !dry_run {
         fetch_public(config, allow_large || config.allow_large_downloads)?;
     }
@@ -1617,13 +1624,23 @@ fn cmd_refine(config: &Config, a: &RefineArgs) -> Result<bool> {
     run_task_cli(config, Box::new(job), a.verbose)
 }
 
+/// What `train list` says when it found no run.
+fn no_runs_text(config: &Config) -> String {
+    super::folder_problem(config).unwrap_or_else(|| {
+        format!(
+            "no training runs in {}",
+            super::training_dir(config).display()
+        )
+    })
+}
+
 /// `train list`.
 fn cmd_list(config: &Config) -> Result<bool> {
     // A reader: never writes runs.json, and a run another process trains shows running.
     let runs = service::load_records(&super::runs_file(config));
     let dir = super::training_dir(config);
     if runs.is_empty() {
-        println!("no training runs in {}", dir.display());
+        println!("{}", no_runs_text(config));
     }
     for r in &runs {
         println!(
@@ -3499,6 +3516,44 @@ mod tests {
                 .unwrap()
                 .is_off()
         );
+    }
+
+    /// With the training folder's drive away, `prepare` makes nothing in its place, and `list` does
+    /// not say that there are no runs.
+    #[test]
+    fn prepare_and_list_say_that_the_training_folder_is_away() {
+        let tmp = crate::test_dirs::TempDir::new("cli-away");
+        let drive = tmp.join("drive");
+        let mut cfg = Config {
+            download_dir: Some(tmp.to_path_buf()),
+            ..Config::default()
+        };
+        cfg.training.dir = Some(drive.join("training"));
+        let out = drive.join("training").join("mine");
+        let e = cmd_prepare(&cfg, &prepare_data(&[]), Some(out), false, false).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("not prepared: The training folder is not available: "),
+            "{e}"
+        );
+        assert!(!drive.exists());
+        // Elsewhere it is no hindrance: the next step is what is missing.
+        let e = cmd_prepare(
+            &cfg,
+            &prepare_data(&[]),
+            Some(tmp.join("mine")),
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(e.to_string().starts_with("no dataset: "), "{e}");
+
+        assert_eq!(
+            Some(no_runs_text(&cfg)),
+            crate::training::folder_problem(&cfg)
+        );
+        std::fs::create_dir_all(drive.join("training")).unwrap();
+        assert!(no_runs_text(&cfg).starts_with("no training runs in "));
     }
 
     #[test]

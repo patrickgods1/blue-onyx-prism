@@ -3495,6 +3495,38 @@ fn no_tab_says_nothing_yet_while_the_training_folder_is_away() {
     }
 }
 
+/// The supervisor asks all the time whether the queue is busy: that never looks for an away folder or
+/// opens it. A page does.
+#[test]
+fn asking_whether_the_queue_is_busy_does_not_open_a_folder_that_came_back() {
+    let dir = crate::test_dirs::TempDir::new("busy-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let slot = QueueSlot::new();
+    let svc = slot.get_or_start(&Shared::from(state));
+    std::fs::create_dir_all(&training).unwrap();
+    let tasks = serde_json::json!([{
+        "id": "old-task", "kind": "import", "title": "import", "state": "done",
+        "created": "2020-10-01T09:00:00Z", "step": 1, "steps": 1, "percent": 100,
+    }]);
+    std::fs::write(
+        training.join(crate::training::task::TASKS_FILE),
+        tasks.to_string(),
+    )
+    .unwrap();
+    assert!(!busy_now(&svc));
+    assert!(svc.tasks().is_empty(), "not opened");
+    svc.refresh();
+    assert_eq!(svc.tasks().len(), 1);
+    slot.stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+}
+
 /// A task that ends at once, or (`hold`) runs until cancelled.
 struct EnvTask {
     id: &'static str,

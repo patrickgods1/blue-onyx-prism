@@ -1183,6 +1183,37 @@ fn only_an_owner_interrupts_a_busy_record_and_saves_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A job of this queue that waits or runs is never replaced by what a file says of it; else the later
+/// end counts, and a tie leaves the queue's own.
+#[test]
+fn a_files_record_goes_over_only_an_ended_one_that_finished_earlier() {
+    fn key(finished: Option<&str>, busy: bool) -> Key<'_> {
+        Key {
+            id: "x",
+            created: "",
+            finished,
+            busy,
+        }
+    }
+    let (one, two) = (Some("2026-01-01T10:00:00Z"), Some("2026-01-01T10:00:01Z"));
+    for (found, own, busy, over) in [
+        (two, one, false, true),
+        (two, None, false, true),
+        (one, two, false, false),
+        (None, one, false, false),
+        (one, one, false, false),
+        (None, None, false, false),
+        (two, one, true, false),
+        (two, None, true, false),
+    ] {
+        assert_eq!(
+            goes_over(&key(found, false), &key(own, busy)),
+            over,
+            "{found:?} over {own:?}, busy: {busy}"
+        );
+    }
+}
+
 /// `set_store` takes the new folder's lock before it lets the old one go, and refuses a folder
 /// another queue owns, staying where it was.
 #[test]

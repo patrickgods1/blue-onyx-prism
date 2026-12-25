@@ -278,6 +278,17 @@ pub(in crate::server) async fn export(
                 Err((s, m)) => return json_fail(s, m),
             },
         };
+        // An export would make the training folder in the place of its drive.
+        let training = crate::training::training_dir(&ctx.config);
+        let training_missing = crate::training::folder_problem(&ctx.config);
+        if let Some(why) = &training_missing
+            && out_dir.starts_with(&training)
+        {
+            return json_fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Not exported: {why}"),
+            );
+        }
         let req = ExportRequest {
             formats,
             out_dir,
@@ -298,9 +309,10 @@ pub(in crate::server) async fn export(
         };
         let (side, shutdown) = (state.side_jobs.clone(), state.shutdown.clone());
         // Where the export notes its scratch folder, so a sweep after a crash or a kill finds it
-        // in a folder of the user's choice too.
-        let pending = crate::training::training_dir(&ctx.config)
-            .join(crate::storage::sweep::EXPORTS_PENDING_DIR);
+        // in a folder of the user's choice too. No note while the training folder is not there.
+        let pending = training_missing
+            .is_none()
+            .then(|| training.join(crate::storage::sweep::EXPORTS_PENDING_DIR));
         drop(state);
         let ReviewCtx { dir, classes, .. } = ctx;
         let job = side.start(SideKind::DatasetExport, export_title(&req));
@@ -312,7 +324,7 @@ pub(in crate::server) async fn export(
             &req,
             &filter,
             (&progress, &stop),
-            Some(&pending),
+            pending.as_deref(),
         );
         drop(job);
         crate::backend::memory::trim_soon("review export built");

@@ -417,6 +417,41 @@ async fn export_into_a_protected_folder_is_refused() {
     assert!(out.join("export.json").is_file(), "{v}");
 }
 
+/// With the training folder's drive away an export to the default place is refused, one to another
+/// folder is made, and neither makes the training folder in the drive's place.
+#[tokio::test]
+async fn an_export_does_not_make_a_training_folder_that_is_away() {
+    let mut d = ds();
+    reviewed_frame(&d).await;
+    let drive = d.root.join("drive");
+    let (r, dir, t) = (d.root.clone(), d.dir.clone(), drive.join("training"));
+    d.state = test_state_with(move |c| {
+        c.download_dir = Some(r);
+        c.collect.dir = Some(dir);
+        c.training.dir = Some(t);
+    });
+    let default = r#"{"format": "coco"}"#;
+    let (s, v) = json(&d.state, post_json("/v1/review/export", default)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let m = v["message"].as_str().unwrap();
+    assert!(
+        m.starts_with("Not exported: The training folder is not available: "),
+        "{m}"
+    );
+    assert!(!drive.exists());
+
+    let new = d.root.join("exports-here");
+    let body = serde_json::json!({"format": "coco", "out_dir": new}).to_string();
+    let (s, v) = json(&d.state, post_json("/v1/review/export", &body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(new.join("export.json").is_file(), "{v}");
+    assert!(!drive.exists(), "no note of the export either");
+
+    std::fs::create_dir_all(drive.join("training")).unwrap();
+    let (s, v) = json(&d.state, post_json("/v1/review/export", default)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 /// Exports still work where they worked: the default location, a folder in a root, a new
 /// folder in a root (the form's text field), and the data root's relative paths.
 #[tokio::test]

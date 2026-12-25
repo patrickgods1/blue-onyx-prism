@@ -150,13 +150,28 @@ pub fn folder_problem(config: &Config) -> Option<String> {
 /// is the default.
 pub fn folder_problem_at(dir: &Path, data_root: Option<&Path>) -> Option<String> {
     use crate::collect::config::{Absent, folder_problem};
-    let chosen = data_root.is_some_and(|root| dir != TrainingConfig::default().dir_in(root));
-    let absent = if chosen {
+    let absent = if is_chosen(dir, data_root) {
         Absent::MakeInParent
     } else {
         Absent::Make
     };
     folder_problem("The training folder", dir, absent)
+}
+
+/// [`folder_problem_at`] of a folder that could not be made: a chosen one is missing from now on, so
+/// that the queue and the pages say the same and nothing tries to make it again. None for the default
+/// folder, which may always be made.
+fn folder_not_made(dir: &Path, data_root: Option<&Path>) -> Option<String> {
+    use crate::collect::config::{Absent, folder_problem};
+    if is_chosen(dir, data_root) {
+        let _ = folder_problem("The training folder", dir, Absent::Never);
+    }
+    folder_problem_at(dir, data_root)
+}
+
+/// `dir` is not the default training folder of `data_root`.
+fn is_chosen(dir: &Path, data_root: Option<&Path>) -> bool {
+    data_root.is_some_and(|root| dir != TrainingConfig::default().dir_in(root))
 }
 
 /// `runs.json` of `config`'s training folder.
@@ -574,10 +589,14 @@ pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<Stri
 /// The camera days (`camera`, `date`) any training run trained or validated on: the frames of
 /// every `<training dir>/<run>/data/train.txt` and `valid.txt`, each image as the frame it was made
 /// from ([`dataset::seen_sources`]; public images name no day). A run folder without `train.txt`
-/// (a run that never wrote its dataset) adds nothing. None when the training folder
-/// or a list does not read: a day may then have been trained on unseen
-/// ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
+/// (a run that never wrote its dataset) adds nothing. None when the training folder is not
+/// available ([`folder_problem`]) or it or a list does not read: a day may then have been trained on
+/// unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
 pub fn seen_days(config: &Config) -> Option<std::collections::BTreeSet<(String, String)>> {
+    if let Some(why) = folder_problem(config) {
+        tracing::warn!("which days were trained on is not known: {why}");
+        return None;
+    }
     seen_days_in(&training_dir(config))
 }
 
@@ -896,6 +915,25 @@ mod tests {
     use super::*;
     use crate::backend::detect::{HardwareInfo, apple_gpu};
     use crate::resources::catalog::TrainFamily;
+
+    /// A chosen folder that could not be made is missing for the queue and the pages alike; the
+    /// default one may still be made.
+    #[test]
+    fn a_folder_that_could_not_be_made_is_missing_from_then_on() {
+        let root = crate::test_dirs::TempDir::new("not-made");
+        let (chosen, default) = (root.join("runs"), root.join("training"));
+        let problem = |dir: &Path| folder_problem_at(dir, Some(&root));
+        assert_eq!(problem(&chosen), None, "new, in a folder that is there");
+        let why = folder_not_made(&chosen, Some(&root)).unwrap();
+        assert!(
+            why.starts_with("The training folder is not available: "),
+            "{why}"
+        );
+        assert_eq!(problem(&chosen), Some(why));
+        assert_eq!(folder_not_made(&default, Some(&root)), None);
+        std::fs::create_dir(&chosen).unwrap();
+        assert_eq!(problem(&chosen), None);
+    }
 
     fn mac() -> Capability {
         capability::capability(
@@ -1575,6 +1613,22 @@ mod tests {
         std::fs::create_dir_all(bad.join("train.txt")).unwrap();
         assert_eq!(seen_days(&c), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The training folder's drive is away: the runs on it may have trained on any day, so none is
+    /// called unseen and held out for good.
+    #[test]
+    fn no_day_is_known_unseen_while_the_training_folder_is_away() {
+        let root = crate::test_dirs::TempDir::new("seen-away");
+        let mut c = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Config::default()
+        };
+        let training = root.join("drive").join("training");
+        c.training.dir = Some(training.clone());
+        assert_eq!(seen_days(&c), None);
+        std::fs::create_dir_all(&training).unwrap();
+        assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
     }
 
     #[test]

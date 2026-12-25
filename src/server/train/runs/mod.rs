@@ -324,7 +324,16 @@ pub(in crate::server) fn tasks(state: &AppState) -> Vec<crate::training::task::T
 /// GPU. A `train` command in another process is seen once this process's queue has started on
 /// its folder (the queue is then a guest showing that process's records); before that it is not.
 pub(crate) fn queue_busy() -> bool {
-    started_fresh().is_some_and(|s| s.busy())
+    started_queue().is_some_and(|s| busy_now(&s))
+}
+
+/// [`queue_busy`] of `svc`. Only a guest reads its folder again: the supervisor asks this all the
+/// time, and a queue whose folder is away or new has no job.
+fn busy_now(svc: &TrainingService) -> bool {
+    if svc.foreign_owner() {
+        svc.refresh();
+    }
+    svc.busy()
 }
 
 /// The clock of job `id` ([`TrainingService::timing`]).

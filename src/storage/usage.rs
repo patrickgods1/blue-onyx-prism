@@ -804,7 +804,7 @@ fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
     out
 }
 
-/// [`folder_problem`] of the training or models folder `dir`: in the data folder it is not made yet
+/// [`folder_problem`] of the models folder `dir`: in the data folder it is not made yet
 /// when it is not there; anywhere else it may be on a drive that is gone. How the setting is written
 /// does not tell: the Config page saves a full path for a folder in the data folder too.
 fn chosen_folder_problem(config: &crate::config::Config, what: &str, dir: &Path) -> Option<String> {
@@ -973,7 +973,7 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             .action("remove"),
         );
     }
-    match chosen_folder_problem(config, "The training folder", &training) {
+    match crate::training::folder_problem(config) {
         Some(why) => data.push(Item::unknown("runs", "Training runs", &training, &why)),
         None => {
             run_items(runs, &mut disk, &mut data, &training);
