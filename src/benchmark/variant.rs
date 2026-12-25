@@ -29,7 +29,7 @@
 //! 2. the model's enhancement for that scene ([`crate::config::Config::preprocess_modes`]:
 //!    `night_preprocess` on night / IR frames, else `preprocess`) and the letterbox / resize;
 //! 3. a night / IR frame of a model with a `night_model` goes to the night model
-//!    ([`NightRoute::Model`], `worker::run::route`): the request has already paid for the
+//!    ([`NightRoute::Model`], `worker::run::intake`): the request has already paid for the
 //!    model's own enhancement and resize (the prep pool runs before routing, so they count in
 //!    its preprocess time), then the night model prepares the original frame with its own
 //!    enhancement and runs steps 4-6 with its own settings (threshold `threshold_for_scene` on
@@ -322,8 +322,8 @@ fn served_verifier(
     })
 }
 
-/// Where the night / IR frames of `m` go when its `night_model` is `night` (`worker::run`'s
-/// `night_target`: a served model other than itself).
+/// Where the night / IR frames of `m` go when its `night_model` is `night` (`night_target` in
+/// `worker::run::intake`: a served model other than itself).
 fn night_route(
     config: &Config,
     m: &ModelConfig,

@@ -81,14 +81,14 @@ Each area's rules are in its `docs/ARCHITECTURE.md` section. Read it before you 
 
 | Area | `docs/ARCHITECTURE.md` section | Key files |
 |---|---|---|
-| Parts, binaries, layout | [Overview](docs/ARCHITECTURE.md#overview), [Code layout](docs/ARCHITECTURE.md#code-layout) | `src/lib.rs`, `src/bin/`, `src/runner.rs` |
+| Parts, binaries, layout | [Overview](docs/ARCHITECTURE.md#overview), [Code layout](docs/ARCHITECTURE.md#code-layout) | `src/lib.rs`, `src/bin/`, `src/runner.rs`, `src/runner/` |
 | HTTP routes, overload, request path | [HTTP server](docs/ARCHITECTURE.md#http-server) | `src/server.rs`, `src/server/` (`answer.rs`, `form.rs`, `detect.rs`, `body_budget.rs`, `deadline.rs`), `src/metrics.rs`, `src/runner.rs` |
 | Local network, listeners, TLS, sign-in, accounts | [Network, TLS and sign-in](docs/ARCHITECTURE.md#network-tls-and-sign-in) | `src/server/network*`, `src/server/guard.rs`, `src/server/listen*`, `src/server/auth*`, `src/accounts/`, `src/admin_token.rs`, `src/tls.rs`, `src/private_dir.rs` |
 | Model loading, workers, health, recovery | [Model registry and workers](docs/ARCHITECTURE.md#model-registry-and-workers) | `src/registry.rs`, `src/worker/`, `src/startup.rs`, `src/supervisor.rs`, `src/prep.rs` |
-| Config file, live changes, generations | [Configuration](docs/ARCHITECTURE.md#configuration) | `src/config.rs`, `src/config_store.rs`, `src/config_merge.rs`, `src/config_file.rs`, `src/config_form.rs` |
+| Config file, live changes, generations | [Configuration](docs/ARCHITECTURE.md#configuration) | `src/config.rs`, `src/config_store.rs`, `src/config_merge.rs`, `src/config_file.rs`, `src/config_form.rs`, `src/runner/generation.rs` |
 | Times shown and file names | [Time zone](docs/ARCHITECTURE.md#time-zone) | `src/clock.rs`, `assets/time.js` |
 | Child processes, stopping, atomic writes | [Child processes and stopping](docs/ARCHITECTURE.md#child-processes-and-stopping) | `src/children.rs`, `src/backend/process.rs`, `src/command.rs`, `src/runner.rs`, `src/fsx.rs` |
-| OpenVINO / ONNX Runtime libraries and pins | [Runtimes and libraries](docs/ARCHITECTURE.md#runtimes-and-libraries) | `src/backend/libs.rs`, `src/resources/catalog/` |
+| OpenVINO / ONNX Runtime libraries and pins | [Runtimes and libraries](docs/ARCHITECTURE.md#runtimes-and-libraries) | `src/backend/libs*`, `src/resources/catalog/` |
 | Devices, load plans, `unsafe`, load guard | [Backend](docs/ARCHITECTURE.md#backend) | `src/backend/` (`ort.rs`, `spec.rs`, `select.rs`, `plan.rs`, `load_guard.rs`, `detect.rs`, `vram.rs`) |
 | Model pre/post-processing | [Model families](docs/ARCHITECTURE.md#model-families) | `src/model/` |
 | Night / IR routing, filters, verifier | [Night / IR and verify](docs/ARCHITECTURE.md#night--ir-and-verify) | `src/image_stats.rs`, `src/model/filters.rs`, `src/model/enhance.rs`, `src/static_memory.rs`, `src/verify.rs`, `src/worker/verify.rs` |
