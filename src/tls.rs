@@ -60,7 +60,8 @@
 //! modification time or length, or a renewal that is due, is handled on a thread of its own, and
 //! the handshakes meanwhile get the certificate in memory. So `tls-regenerate` from the CLI
 //! applies to the running service without a restart. A pair that does not load, or a file that is
-//! gone, is a warning, once per change, and the certificate in memory keeps serving.
+//! gone, is a warning, once per change, and the certificate in memory keeps serving; the pair is
+//! tried again at every check.
 //!
 //! Crypto: rustls with the aws-lc-rs provider, passed explicitly ([`provider`]); the process-wide
 //! default is never relied on. TLS 1.2 and 1.3 (rustls' defaults), ALPN `http/1.1` only, no
@@ -477,8 +478,8 @@ pub struct Loaded {
 /// Why a pair on disk is not usable.
 #[derive(Debug)]
 enum PairProblem {
-    /// One of the files does not exist.
-    Missing,
+    /// This one of the files does not exist.
+    Missing(PathBuf),
     /// It exists but does not load: the message names the file and the cause, never the key.
     Bad(String),
 }
@@ -487,7 +488,9 @@ enum PairProblem {
 fn read_pair(cert: &Path, key: &Path) -> std::result::Result<Loaded, PairProblem> {
     let read = |p: &Path, what: &str| match std::fs::read(p) {
         Ok(b) => Ok(b),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(PairProblem::Missing),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(PairProblem::Missing(p.to_path_buf()))
+        }
         Err(e) => Err(PairProblem::Bad(format!(
             "the {what} {} could not be read ({e})",
             p.display()
@@ -576,9 +579,9 @@ fn write_generated(auth: &Path, made: &Generated, lock: &Lock) -> Result<Loaded>
         warn!("wrote the HTTPS certificate without the lock: {e}");
     }
     read_pair(&dir.join(CERT_FILE), &dir.join(KEY_FILE)).map_err(|p| match p {
-        PairProblem::Missing => anyhow::anyhow!(
-            "the certificate written to {} is gone again; check what else writes there",
-            dir.display()
+        PairProblem::Missing(file) => anyhow::anyhow!(
+            "{} was written and is gone again; check what else writes there",
+            file.display()
         ),
         PairProblem::Bad(why) => anyhow::anyhow!("{why}"),
     })
@@ -630,7 +633,7 @@ fn good_pair(
             Err(Need::Renewal(l))
         }
         Ok(l) => Ok(l),
-        Err(PairProblem::Missing) => Err(Need::Missing),
+        Err(PairProblem::Missing(_)) => Err(Need::Missing),
         Err(PairProblem::Bad(why)) => Err(Need::Damaged(why)),
     }
 }
@@ -770,7 +773,7 @@ fn warn_not_renewed(present: &Loaded, now: SystemTime, data_root: &Path, e: &any
 /// and `tls-fingerprint` retries nothing.
 fn own_files_error(cert: &Path, key: &Path, p: PairProblem) -> anyhow::Error {
     let why = match p {
-        PairProblem::Missing => format!(
+        PairProblem::Missing(_) => format!(
             "tls_cert_path {} or tls_key_path {} does not exist",
             cert.display(),
             key.display()
@@ -855,7 +858,8 @@ struct Inner {
     /// Day (since 1970) of the last expiry note while running: one a day.
     noted_day: Mutex<Option<u64>>,
     /// The files of the last pair that failed to load while running (`Some(None)`: a file was gone
-    /// or could not be looked at; None: nothing failed): one warning per change.
+    /// or could not be looked at; None: nothing failed): one warning per change. It decides only
+    /// what is logged: the pair is tried again at every check.
     failed: Mutex<Option<Option<Stamp>>>,
 }
 
@@ -948,14 +952,15 @@ impl Resolver {
         }
     }
 
-    /// Whether [`Resolver::refresh`] has something to do: a changed stamp, a renewal or the
-    /// day's expiry note.
+    /// Whether [`Resolver::refresh`] has something to do: files that are not those of the
+    /// certificate in use (also ones that failed before: whoever gives the service the right to
+    /// read them changes no stamp), a failure that is over, a renewal or the day's expiry note.
     fn needs_refresh(&self) -> bool {
         use crate::sync::LockExt;
         let cur = self.inner.current.load();
         let (cert, key) = self.inner.source.paths();
         let stamp = stamp_of(&cert, &key);
-        if stamp != cur.stamp && *self.inner.failed.lock_recover() != Some(stamp) {
+        if stamp != cur.stamp || self.inner.failed.lock_recover().is_some() {
             return true;
         }
         let now = (self.inner.clock)();
@@ -997,10 +1002,7 @@ impl Resolver {
                     let mut failed = self.inner.failed.lock_recover();
                     if *failed != Some(stamp) {
                         let why = match p {
-                            PairProblem::Missing => {
-                                let gone = if cert.exists() { &key } else { &cert };
-                                format!("{} is gone", gone.display())
-                            }
+                            PairProblem::Missing(file) => format!("{} is gone", file.display()),
                             PairProblem::Bad(why) => why,
                         };
                         warn!(
@@ -1013,6 +1015,9 @@ impl Resolver {
                     }
                 }
             }
+        } else {
+            // The files of the certificate in use are back: the next failure is a new one.
+            *self.inner.failed.lock_recover() = None;
         }
         let cur = self.inner.current.load_full();
         match (source, expiry(cur.not_after, now, source.generated())) {

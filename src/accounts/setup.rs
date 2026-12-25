@@ -171,16 +171,18 @@ pub fn ensure_code(data_root: &Path) -> Result<Ensured> {
 }
 
 /// The code of `store` while no accounts exist, read without `auth/.lock`; the folder is checked as
-/// under it. `None` for anything else (no code, a damaged one, accounts that exist or do not read):
-/// decided under the lock. The code is read before the accounts: the first account is written
-/// before its code is deleted, so a code followed by no `users.json` means that there was no
-/// account at that moment. The other way round, an account made between the two would be missed.
+/// under it, and a code that is damaged or does not read is the same error. `None` for anything
+/// else (no code, accounts that exist or do not read): decided under the lock. The code is read
+/// before the accounts: the first account is written before its code is deleted, so a code followed
+/// by no `users.json` means that there was no account at that moment. The other way round, an
+/// account made between the two would be missed.
 fn existing_code(store: &Store) -> Result<Option<SetupCode>> {
     let auth = crate::private_dir::ensure(store.data_root())?;
-    let Ok(Some(code)) = read_in(&auth) else {
-        return Ok(None);
-    };
-    Ok(matches!(store.load(), Ok(None)).then_some(code))
+    let code = read_in(&auth);
+    match store.load() {
+        Ok(None) => code,
+        _ => Ok(None),
+    }
 }
 
 /// The setup code of `data_root`, `None` when there is none.

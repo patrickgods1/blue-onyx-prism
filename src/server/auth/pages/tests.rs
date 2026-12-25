@@ -821,6 +821,28 @@ fn an_account_made_meanwhile_closes_the_setup_page() {
     assert!(!file.exists());
 }
 
+/// A setup code that cannot be used is logged at most once a minute, not per `GET /setup`.
+#[test]
+fn a_damaged_setup_code_is_logged_at_most_once_a_minute() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let (state, _) = setup_state();
+    let auth = Store::open(&root(&state)).dir();
+    std::fs::write(auth.join(crate::accounts::setup::FILE_NAME), "no code").unwrap();
+    let buf = crate::logbuf::LogBuffer::new(100);
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
+    // With a second subscriber no other test's thread decides that the line is unwanted.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    for _ in 0..20 {
+        assert_eq!(open_setup(&state).status(), StatusCode::OK);
+    }
+    let entries = buf.since(0, None, 100).entries;
+    let lines = entries
+        .iter()
+        .filter(|e| e.message.contains("could not make the setup code"))
+        .count();
+    assert_eq!(lines, 1, "no other test logs this line");
+}
+
 /// Setup creates the first account and signs the browser in; afterwards it is closed.
 #[tokio::test]
 async fn setup_creates_the_first_account_and_signs_in() {

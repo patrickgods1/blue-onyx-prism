@@ -114,7 +114,16 @@ fn no_code_when_the_accounts_file_is_damaged() {
     std::fs::write(auth.join(FILE_NAME), "hello-there").unwrap();
     let e = format!("{:#}", read_code(&d.0).unwrap_err());
     assert!(!e.contains("hello-there"), "{e}");
-    assert!(ensure_code(&d.0).is_err());
+    // Without the lock, like a good one: nothing there makes it better.
+    let lock = auth.join(super::super::lock::LOCK_FILE);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(format!("{:#}", ensure_code(&d.0).unwrap_err()), e);
+    assert!(!lock.exists(), "the lock was taken");
+    // A good code beside a damaged accounts file opens nothing.
+    std::fs::write(auth.join(FILE_NAME), generate().reveal()).unwrap();
+    std::fs::write(auth.join(super::super::FILE_NAME), "{not json").unwrap();
+    let e = format!("{:#}", ensure_code(&d.0).unwrap_err());
+    assert!(e.contains("damaged"), "{e}");
 }
 
 #[test]
