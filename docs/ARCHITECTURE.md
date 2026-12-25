@@ -2394,7 +2394,9 @@ Key files: `src/training/refine/` (`judge.rs`, `quick.rs`, `tighten.rs`, `job.rs
 - The full check writes `<review folder>/refine/report.json`; the quick check writes
   `refine/report-quick.json`. Neither replaces the other.
 - A report of a newer format reads as "newer", never "damaged".
-- Server: `server/refine/` (`mod.rs`, `spots.rs`, `floor.rs`, `coverage.rs`).
+- Server: `server/refine/`: `mod.rs` the page and `GET /v1/refine`, `start.rs` the preview and the start of a
+  check, `report.rs` reading the reports, `open.rs` the kept counts of open suggestions, and one file per card
+  (`spots.rs`, `floor.rs`, `coverage.rs`).
 - The page's pure sentences are in `globalThis.RefineFloor` (`assets/train-refine.js`, node-tested).
 
 ## Train area
