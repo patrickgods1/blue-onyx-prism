@@ -211,12 +211,10 @@ pub(super) fn admit(
 }
 
 /// The answer to a request refused by [`admit`], after its upload was discarded when that is
-/// allowed: not past [`DISCARD_LIMIT`](super::upload::DISCARD_LIMIT)
-/// (a declared length over it can never end within the
-/// limit), and not past [`OVERLOAD_DRAINS`](super::upload::OVERLOAD_DRAINS) waiting
-/// at once. Otherwise the answer goes out now
-/// and hyper closes the connection. The caller's in-flight permit is long gone: only the drain
-/// slot is held meanwhile.
+/// allowed: not past [`DISCARD_LIMIT`](super::upload::DISCARD_LIMIT) (a declared length over it can
+/// never end within the limit), and not past [`OVERLOAD_DRAINS`](super::upload::OVERLOAD_DRAINS)
+/// waiting at once. Otherwise the answer goes out now and hyper closes the connection. The caller's
+/// in-flight permit is long gone: only the drain slot is held meanwhile.
 pub(super) async fn after_drain(
     state: &AppState,
     upload: Upload,

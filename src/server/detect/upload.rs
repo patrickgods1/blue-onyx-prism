@@ -123,15 +123,15 @@ pub(in crate::server) struct Upload {
     pub(super) request: Request,
     /// Who sends it (`serve_on` adds the address to every request).
     pub(super) peer: Option<IpAddr>,
-    /// The peer's read slot ([`admit`](super::admit::admit)): lives as long as the
-    /// upload, so it goes back the moment
-    /// the body is read or given up on, while the in-flight permit stays with the request.
+    /// The peer's read slot ([`admit`](super::admit::admit)): lives as long as the upload, so it
+    /// goes back the moment the body is read or given up on, while the in-flight permit stays with
+    /// the request.
     pub(super) read_slot: Option<BodyReadPermit>,
     /// The budget its bytes are charged to ([`body_budget::UPLOADS`]; tests give their own).
     pub(super) budget: &'static UploadBudget,
-    /// The server's metrics, set by [`admit`](super::admit::admit): an upload refused by the
-    /// budget part way is
-    /// discarded under one of the [`OVERLOAD_DRAINS`] slots, like a refusal at admission.
+    /// The server's metrics, set by [`admit`](super::admit::admit): an upload refused by the budget
+    /// part way is discarded under one of the [`OVERLOAD_DRAINS`] slots, like a refusal at
+    /// admission.
     pub(super) drains: Option<Arc<Metrics>>,
 }
 
@@ -343,12 +343,11 @@ async fn discard_body_within(upload: Upload, limit: Duration) {
 }
 
 /// Discard the body of a refused detection request when that is allowed (the rule of
-/// [`after_drain`](super::admit::after_drain)):
-/// its declared length within [`DISCARD_LIMIT`] and one of the
-/// [`OVERLOAD_DRAINS`] slots free, read within [`DISCARD_TIMEOUT`]. Then the client sees the
-/// refusal on a connection that stays usable instead of a reset; otherwise the answer goes out
-/// at once and hyper closes the connection. For every refusal of an upload the handlers do not
-/// read (the plain port's `Authorization` refusal, other gates in front of the detection API).
+/// [`after_drain`](super::admit::after_drain)): its declared length within [`DISCARD_LIMIT`] and
+/// one of the [`OVERLOAD_DRAINS`] slots free, read within [`DISCARD_TIMEOUT`]. Then the client sees
+/// the refusal on a connection that stays usable instead of a reset; otherwise the answer goes out
+/// at once and hyper closes the connection. For every refusal of an upload the handlers do not read
+/// (the plain port's `Authorization` refusal, other gates in front of the detection API).
 pub(crate) async fn drain_refused(metrics: &Arc<Metrics>, request: Request) {
     let declared = declared_length(&request);
     if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
@@ -375,10 +374,10 @@ pub(crate) async fn discard_raw_within(body: Body, limit: Duration) {
 
 /// The most a declared `Content-Length` reserves ahead of the bytes arriving. The length is the
 /// client's word: uncapped, one address's
-/// [`BODY_READS_PER_PEER`](super::admit::BODY_READS_PER_PEER) reads declaring
-/// [`BODY_LIMIT`] each would allocate the whole upload budget (1 GiB) before sending a byte.
-/// 4 MiB covers a camera JPEG (2688x1520 is about 0.3-1.5 MB); a larger image grows its buffer
-/// past the reservation as its chunks arrive, as every image did before.
+/// [`BODY_READS_PER_PEER`](super::admit::BODY_READS_PER_PEER) reads declaring [`BODY_LIMIT`] each
+/// would allocate the whole upload budget (1 GiB) before sending a byte. 4 MiB covers a camera JPEG
+/// (2688x1520 is about 0.3-1.5 MB); a larger image grows its buffer past the reservation as its
+/// chunks arrive, as every image did before.
 const UPLOAD_RESERVE_CAP: usize = 4 * 1024 * 1024;
 
 /// Bytes to reserve for the image field from the request's declared `Content-Length` (the whole

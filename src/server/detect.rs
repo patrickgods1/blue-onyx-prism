@@ -6,8 +6,8 @@
 //! - `admit`: whether a request may start, under the in-flight cap ([`max_inflight`]), the fair
 //!   share and its client's read limit, and the 503 of a refused one.
 //!
-//! This file has the handlers, what an admitted request goes through ([`dispatch`]) and the limits
-//! both parts share.
+//! This file has the handlers, what an admitted request goes through ([`dispatch`]), and the
+//! size and time limits of an upload.
 
 use super::AppState;
 use crate::api::{VisionCustomListResponse, VisionDetectionRequest, VisionDetectionResponse};
@@ -39,14 +39,14 @@ pub(super) use upload::{BodyError, Upload, parse_detection_body};
 
 /// Maximum accepted request body (multipart image upload).
 ///
-/// Worst-case memory of the detection routes: every admitted request may hold one full body,
-/// so uploads would take `max_inflight × BODY_LIMIT` (see [`max_inflight`]; e.g. 64 × 32 MiB
-/// = 2 GiB with the default cap, more with many models); the upload budget
-/// ([`body_budget::UPLOAD_BUDGET`](super::body_budget::UPLOAD_BUDGET), 1 GiB, M7)
-/// caps the bytes they hold together, plus, per
-/// preprocessing thread, one decoded frame of up to `max_image_pixels × 3` bytes (RGB8) and its
-/// resized input tensor. Requests beyond the cap hold no in-flight slot: their 503 waits only for
-/// a bounded discard that buffers nothing ([`OVERLOAD_DRAINS`](upload::OVERLOAD_DRAINS)).
+/// Worst-case memory of the detection routes: every admitted request may hold one full body, so
+/// uploads would take `max_inflight × BODY_LIMIT` (see [`max_inflight`]; e.g. 64 × 32 MiB = 2 GiB
+/// with the default cap, more with many models); the upload budget
+/// ([`body_budget::UPLOAD_BUDGET`](super::body_budget::UPLOAD_BUDGET), 1 GiB, M7) caps the bytes
+/// they hold together, plus, per preprocessing thread, one decoded frame of up to `max_image_pixels
+/// × 3` bytes (RGB8) and its resized input tensor. Requests beyond the cap hold no in-flight slot:
+/// their 503 waits only for a bounded discard that buffers nothing
+/// ([`OVERLOAD_DRAINS`](upload::OVERLOAD_DRAINS)).
 pub(crate) const BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Added to the worker's request timeout while a handler waits for its reply, so the worker's

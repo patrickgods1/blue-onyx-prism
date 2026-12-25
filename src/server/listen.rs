@@ -41,7 +41,7 @@
 //! # The HTTP listener's caps and Blue Iris
 //!
 //! Blue Iris is one address that sends every camera's frames, possibly many at once: the
-//! detection path allows [`super::detect::BODY_READS_PER_PEER`] (32) uploads being read per
+//! detection path allows `detect::admit::BODY_READS_PER_PEER` (32) uploads being read per
 //! address, and does not limit the frames past that stage (read, queued or being inferred), up to
 //! the server-wide in-flight cap (the models' queue room plus a margin, up to 64 + 16 for one
 //! model). Each of those requests holds a connection. A fixed 32 per address on the HTTP port
