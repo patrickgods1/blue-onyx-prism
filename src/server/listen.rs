@@ -1,5 +1,5 @@
 //! The listeners: plain HTTP on `port` (Blue Iris and the detection API) and HTTPS on
-//! `https_port` (the web UI; certificate from [`crate::tls`]), bound once per process and serving
+//! `https_port` (the web UI; certificate from [`crate::tls`]), bound once per run and serving
 //! the same router.
 //!
 //! - **HTTP does not depend on HTTPS.** [`bind`] binds HTTP only, and its failure is the
@@ -345,7 +345,7 @@ async fn bind_pair(
     Ok((main, companion, port))
 }
 
-/// Bind the HTTP listener on `address:port` (see [`bind_pair`]). Called once per process run: a
+/// Bind the HTTP listener on `address:port` (see [`bind_pair`]). Called once per run: a
 /// port in use is a startup error.
 pub async fn bind(address: IpAddr, port: u16) -> anyhow::Result<Listeners> {
     let addr = SocketAddr::new(address, port);
@@ -434,7 +434,7 @@ async fn serve_https(plan: HttpsPlan, l: Loop, http_port: u16) {
         match attempt.await {
             Ok((config, v4, v6, port, fingerprint)) => {
                 l.shared.https_port().set(Some(port));
-                info!("HTTPS on https://localhost:{port}/ (certificate SHA-256 {fingerprint})");
+                info!("{}", https_up(plan.address, port, &fingerprint));
                 let tls = Loop {
                     accept: Accept::Tls(tokio_rustls::TlsAcceptor::from(config)),
                     ..l.clone()
@@ -457,6 +457,12 @@ async fn serve_https(plan: HttpsPlan, l: Loop, http_port: u16) {
             }
         }
     }
+}
+
+/// The log line of an HTTPS listener that is up (`scripts/ci/smoke.sh` reads the port from it).
+fn https_up(bind: IpAddr, port: u16, fingerprint: &str) -> String {
+    let url = crate::local_url::web_url(bind, port);
+    format!("HTTPS on {url} (certificate SHA-256 {fingerprint})")
 }
 
 /// What a started HTTPS listener runs with.
@@ -485,12 +491,13 @@ async fn start_https(
     let r = match resolver {
         Some(r) => r.clone(),
         None => {
-            let source = plan.source.clone();
-            let loaded = tokio::task::spawn_blocking(move || crate::tls::Resolver::new(source))
-                .await
-                .map_err(|e| {
-                    format!("the HTTPS certificate check did not finish ({e}); {after}")
-                })?;
+            let (source, bind) = (plan.source.clone(), plan.address);
+            let loaded =
+                tokio::task::spawn_blocking(move || crate::tls::Resolver::new(source, bind))
+                    .await
+                    .map_err(|e| {
+                        format!("the HTTPS certificate check did not finish ({e}); {after}")
+                    })?;
             let r = loaded
                 .map_err(|e| format!("HTTPS listener (web UI) not started: {e:#}; {after}"))?;
             *resolver = Some(r.clone());

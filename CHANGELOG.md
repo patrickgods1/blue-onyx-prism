@@ -48,6 +48,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   another config file.
 - **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
   outside it reaches.
+- **With `bind_address` set to one network address of the server, the addresses shown are the ones that answer.**
+  `setup-code`, `tls-fingerprint` and the log named `https://localhost:32169/`, where nothing answers then, and
+  `diagnostics` left out the running service's devices and metrics. A new HTTPS certificate now names that address
+  too; the one you have stays until you run `tls-regenerate`. With `127.0.0.1` the two commands list only `localhost`,
+  and with the default `0.0.0.0` no IPv6 address of the server, which the service does not answer on.
 - **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
   you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
   the log said so. The next save on any page then replaced the file, with every other edit in it, and without

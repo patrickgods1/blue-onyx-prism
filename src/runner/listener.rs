@@ -1,4 +1,4 @@
-//! The HTTP listener of a run: binding it once per process and reporting it bound
+//! The HTTP listener of a run: binding it once per run and reporting it bound
 //! ([`start_listener`]), the typed bind failure ([`BindFailed`]) with the service's count of them
 //! ([`BindRetry`], [`BIND_GIVE_UP`]), and the bounded wait for the stopped server ([`stop_server`]).
 
@@ -91,7 +91,7 @@ impl BindRetry {
     }
 }
 
-/// Bind the HTTP listener, once per process (it survives generation restarts; a port change in
+/// Bind the HTTP listener, once per run (it survives generation restarts; a port change in
 /// the config applies when the process restarts), then report it bound: `on_bound`, systemd's
 /// `READY=1`, and the watchdog. A bind failure is a [`BindFailed`] naming what holds the port;
 /// nothing is reported then.
@@ -127,7 +127,7 @@ pub(super) fn start_listener(
     // process is restarted but a model that compiles for minutes is not.
     crate::sdnotify::notify("READY=1");
     let port = listeners.port();
-    let ip = watchdog_ip(config.bind_address);
+    let ip = crate::local_url::local_ip(config.bind_address);
     crate::sdnotify::spawn_watchdog(
         move || {
             std::net::TcpStream::connect_timeout(
@@ -139,18 +139,6 @@ pub(super) fn start_listener(
         shutdown.clone(),
     );
     Ok(listeners)
-}
-
-/// The address the watchdog connects to for a listener bound to `bind`: the loopback address of
-/// the same family for an unspecified (all-interfaces) one, else `bind` itself.
-fn watchdog_ip(bind: std::net::IpAddr) -> std::net::IpAddr {
-    match bind {
-        std::net::IpAddr::V4(a) if a.is_unspecified() => std::net::IpAddr::from([127, 0, 0, 1]),
-        std::net::IpAddr::V6(a) if a.is_unspecified() => {
-            std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST)
-        }
-        other => other,
-    }
 }
 
 /// Wait for the stopped server task, at most `timeout` (CO-12: a slow client must not hold

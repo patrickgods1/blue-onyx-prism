@@ -1,5 +1,5 @@
-//! Tests of the run's listener ([`super`]): the watchdog's address, a port in use, the bind retries
-//! and the bounded stop of the server.
+//! Tests of the run's listener ([`super`]): a port in use, the bind retries and the bounded stop of the
+//! server.
 
 use super::super::{RUNTIME_SHUTDOWN_GRACE, build_runtime, run_server_notifying};
 use super::*;
@@ -8,25 +8,6 @@ use crate::sync::LockExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// The watchdog reaches an all-interfaces listener over loopback of the same family, and a
-/// listener bound to one address at that address.
-#[test]
-fn watchdog_connects_to_loopback_for_an_unspecified_bind() {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    let v4 = |s: &str| s.parse::<IpAddr>().unwrap();
-    assert_eq!(
-        watchdog_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    );
-    assert_eq!(
-        watchdog_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-        IpAddr::V6(Ipv6Addr::LOCALHOST)
-    );
-    assert_eq!(watchdog_ip(v4("192.168.1.20")), v4("192.168.1.20"));
-    assert_eq!(watchdog_ip(v4("fe80::1")), v4("fe80::1"));
-    assert_eq!(watchdog_ip(v4("127.0.0.1")), v4("127.0.0.1"));
-}
 
 /// A port in use fails the start with a typed [`BindFailed`] that names the address and
 /// what holds the port (this test process, where the OS tools can see it), and `on_bound`

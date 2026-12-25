@@ -398,7 +398,8 @@ fn an_invalid_config_still_gives_its_logs_and_scrubs_its_secrets() {
 }
 
 /// Without the API token or the certificate the live parts are not asked for, and the
-/// bundle says why (its other parts are still built); nothing is sent over plain HTTP.
+/// bundle says why (its other parts are still built); nothing is sent over plain HTTP. With both,
+/// a service that does not answer is named with its address.
 #[tokio::test]
 async fn the_live_parts_say_what_is_missing() {
     let d = std::env::temp_dir().join(format!("bo_diag_live_{}", uuid::Uuid::new_v4()));
@@ -423,5 +424,15 @@ async fn the_live_parts_say_what_is_missing() {
     let all = entries(&bytes);
     let problems = &all.iter().find(|(n, _)| n == "problems.txt").unwrap().1;
     assert!(problems.contains("HTTPS certificate"), "{problems}");
+    // With both, the service is asked at the address it binds. This one is a multicast address: no
+    // machine has it, and TCP does not connect to it.
+    crate::tls::fingerprint_report(&config).unwrap();
+    let bound = Config {
+        bind_address: [224, 0, 0, 1].into(),
+        https_port: 1,
+        ..config.clone()
+    };
+    let note = fetch_live(&bound).await.notes.join("\n");
+    assert!(note.contains("answered on https://224.0.0.1:1 "), "{note}");
     let _ = std::fs::remove_dir_all(&d);
 }
