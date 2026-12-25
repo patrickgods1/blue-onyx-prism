@@ -180,7 +180,8 @@ fn retire_worker_with(slot: WorkerSlot, how: Stop, spawn: SpawnHelper) -> Option
             let settled = Instant::now() + settle;
             wait_finished(&join, settled);
             if freed.0.is_some() {
-                // A stuck worker handed its engine to a reaper instead of freeing it.
+                // A stuck worker, or one whose warm-up ended with a slot still running, handed its
+                // backend to a reaper instead of freeing it.
                 crate::worker::wait_for_reapers(settled.saturating_duration_since(Instant::now()));
             }
             drop(freed);

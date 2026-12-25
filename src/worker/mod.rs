@@ -264,6 +264,15 @@ const POLL: Duration = Duration::from_millis(250);
 /// How often [`lock_unless_cancelled`] tries the lock again.
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
+/// Least time between two starts of a helper thread (a model's verify lane, the image writer of
+/// [`save`]), whether the last one failed or its thread ended: a thread that panics may do so at
+/// every request. Short in tests.
+const SPAWN_BACKOFF: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(10)
+};
+
 /// Lock `m`, giving up once `stop` is cancelled (None). std has no timed or cancellable
 /// mutex lock, so a held lock is tried again every [`LOCK_POLL`]: a worker queued behind
 /// another model's compile (the runtimes lock is held for the whole compile, minutes on a first
@@ -362,6 +371,8 @@ pub(crate) struct TestFaults {
     /// Runs right after a candidate's compile returned (still under the runtimes lock): a
     /// cancel here is one that arrived during a compile, which cannot be interrupted.
     pub(crate) compiled: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs on the verify lane's thread for each request handed to it: a panic here ends the lane.
+    pub(crate) verify: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The image saver to use instead of the process-wide one (e.g. one without a thread, so
     /// a test sees what is queued).
     pub(crate) saver: Option<Arc<save::Saver>>,

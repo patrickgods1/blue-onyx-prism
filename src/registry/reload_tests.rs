@@ -692,14 +692,17 @@ fn a_failed_try_of_the_better_device_leaves_the_worker_alone() {
     let b = w.better().unwrap();
     let n = f.loads.tried().len();
 
-    // Still no memory: the worker stays, tries go on.
-    f.loads.fail(gpu(), &[OOM]);
+    // It fails for another reason that may pass: the worker stays, tries go on, and the new reason
+    // is kept (Home reads it to say that the GPU stopped answering).
+    f.loads.fail(gpu(), &[LOST]);
     assert!(f.reg.retry_better("a", &f.config, &b).unwrap());
     wait_until("the try to end", || !f.reg.is_replacing("a"));
     assert_eq!(f.loads.tried()[n..], ["openvino:gpu"], "no fallback");
     assert!(Arc::ptr_eq(&f.handle("a"), &w));
     assert!(w.state.is_ready());
-    assert!(w.better().is_some());
+    let now = w.better().expect("tried again later");
+    assert_eq!(now.candidate.device, b.candidate.device);
+    assert_eq!(now.failure, LoadFailure::DeviceLost);
     assert!(detect(&w).success);
     assert_eq!(f.reg.reloads("a"), 0);
 

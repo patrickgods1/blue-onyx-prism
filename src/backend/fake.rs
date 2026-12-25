@@ -140,8 +140,8 @@ pub(crate) struct FakeScript {
     pub(crate) slots: usize,
     /// (width, height) of the image input.
     pub(crate) input_size: (u32, u32),
-    /// Warm-up submits never complete (a hung device at load time).
-    pub(crate) warmup_hangs: bool,
+    /// What the warm-up of single slots does instead of answering.
+    pub(crate) warmup_faults: Vec<(usize, WarmupFault)>,
     /// `abort` blocks until [`Self::release`] (at most [`HANG_LIMIT`]), as OpenVINO's cancel does
     /// on a device that does not answer.
     pub(crate) abort_hangs: bool,
@@ -151,6 +151,17 @@ pub(crate) struct FakeScript {
     pub(crate) infer_fn: Option<InferFn>,
     /// Runs when the backend drops, before anything of it is freed.
     pub(crate) on_drop: Option<DropFn>,
+}
+
+/// See [`FakeScript::warmup_faults`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarmupFault {
+    /// Never completes.
+    Hangs,
+    /// `submit` fails for lack of memory.
+    Refused,
+    /// Completes at once; `collect` fails.
+    Fails,
 }
 
 /// See [`FakeScript::on_drop`].
@@ -183,7 +194,7 @@ impl FakeScript {
             shared: Arc::default(),
             slots: slots.max(1),
             input_size,
-            warmup_hangs: false,
+            warmup_faults: Vec::new(),
             abort_hangs: false,
             infer_fn: None,
             on_drop: None,
@@ -419,10 +430,14 @@ impl FakeBackend {
         let step = if self.warmup_left > 0 {
             self.warmup_left -= 1;
             self.script.log(Call::WarmupSubmit { slot });
-            if self.script.warmup_hangs {
-                Step::Hang
-            } else {
-                Step::Ok(vec![yolo26_output(&[])], Duration::ZERO)
+            let faults = &self.script.warmup_faults;
+            match faults.iter().find(|(s, _)| *s == slot).map(|(_, f)| *f) {
+                Some(WarmupFault::Refused) => {
+                    anyhow::bail!("fake: slot {slot}: CL_OUT_OF_RESOURCES")
+                }
+                Some(WarmupFault::Fails) => Step::Fail(format!("fake: slot {slot} failed")),
+                Some(WarmupFault::Hangs) => Step::Hang,
+                None => Step::Ok(vec![yolo26_output(&[])], Duration::ZERO),
             }
         } else {
             let mut st = self.script.shared.state.lock_recover();
@@ -624,7 +639,7 @@ mod tests {
     #[test]
     fn hang_blocks_until_released() {
         let (script, mut b) = backend(1);
-        // Warm-up first (it never hangs unless `warmup_hangs`).
+        // Warm-up first (it answers unless `warmup_faults` says otherwise).
         b.submit(0, &[], &[]).unwrap();
         b.collect(0).unwrap();
         while b.completions().try_recv().is_ok() {}
