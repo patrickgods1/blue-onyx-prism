@@ -919,7 +919,8 @@ downloads](#resources-and-downloads)), or taken from a folder you name. This are
 looked for, where its pins live and how a new version reaches an install that already runs. The calls into the
 runtimes themselves are in [Backend](#backend).
 
-Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`,
+Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` OpenVINO, `onnxruntime.rs`,
+`cuda.rs`, `loader.rs` how a library is opened), `src/backend/ort.rs`, `src/resources/catalog/`,
 `src/resources/manager/in_use.rs`, `src/setup_onnxruntime.rs`.
 
 ### OpenVINO runtime
@@ -944,7 +945,7 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
     beside the warning about what the variable overrides. The config is never rewritten.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
   else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
-  Windows, and on Unix `backend/libs.rs` loads `openvino_c` from it by path. Without such a folder the finder
+  Windows, and on Unix `backend/libs/ov.rs` loads `openvino_c` from it by path. Without such a folder the finder
   looks for the system's: other variables, the OS library path, the folders of Intel's packages.
 - A process keeps the first OpenVINO library it loads, also one that is too old or fails to start; on Windows it
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.

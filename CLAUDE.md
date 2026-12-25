@@ -88,7 +88,7 @@ Each area's rules are in its `docs/ARCHITECTURE.md` section. Read it before you 
 | Config file, live changes, generations | [Configuration](docs/ARCHITECTURE.md#configuration) | `src/config.rs`, `src/config_store.rs`, `src/config_merge.rs`, `src/config_file.rs`, `src/config_form.rs` |
 | Times shown and file names | [Time zone](docs/ARCHITECTURE.md#time-zone) | `src/clock.rs`, `assets/time.js` |
 | Child processes, stopping, atomic writes | [Child processes and stopping](docs/ARCHITECTURE.md#child-processes-and-stopping) | `src/children.rs`, `src/backend/process.rs`, `src/command.rs`, `src/runner.rs`, `src/fsx.rs` |
-| OpenVINO / ONNX Runtime libraries and pins | [Runtimes and libraries](docs/ARCHITECTURE.md#runtimes-and-libraries) | `src/backend/libs.rs`, `src/resources/catalog/` |
+| OpenVINO / ONNX Runtime libraries and pins | [Runtimes and libraries](docs/ARCHITECTURE.md#runtimes-and-libraries) | `src/backend/libs*`, `src/resources/catalog/` |
 | Devices, load plans, `unsafe`, load guard | [Backend](docs/ARCHITECTURE.md#backend) | `src/backend/` (`ort.rs`, `spec.rs`, `select.rs`, `plan.rs`, `load_guard.rs`, `detect.rs`, `vram.rs`) |
 | Model pre/post-processing | [Model families](docs/ARCHITECTURE.md#model-families) | `src/model/` |
 | Night / IR routing, filters, verifier | [Night / IR and verify](docs/ARCHITECTURE.md#night--ir-and-verify) | `src/image_stats.rs`, `src/model/filters.rs`, `src/model/enhance.rs`, `src/static_memory.rs`, `src/verify.rs`, `src/worker/verify.rs` |
