@@ -328,7 +328,8 @@ pub(crate) fn queue_busy() -> bool {
 }
 
 /// [`queue_busy`] of `svc`. Only a guest reads its folder again: the supervisor asks this all the
-/// time, and a queue whose folder is away or new has no job.
+/// time, and a queue whose folder is away or new has no job. A `train` command that works in such a folder
+/// is so seen only once a page or a job opened the folder.
 fn busy_now(svc: &TrainingService) -> bool {
     if svc.foreign_owner() {
         svc.refresh();

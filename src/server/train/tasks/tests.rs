@@ -730,6 +730,11 @@ async fn the_autolabel_form_answers_json_when_asked() {
     let (s, _, b) = call(&state, post("frames=colour%3Dred", "text/html")).await;
     assert_eq!(s, StatusCode::OK);
     assert!(String::from_utf8(b).unwrap().contains("Not queued"));
+    // The queue is the process's: the job must not run on in a folder that is gone.
+    let svc = crate::server::train::runs::started_queue().unwrap();
+    svc.cancel(&id);
+    let ended = svc.wait_task(&id, std::time::Duration::from_secs(60));
+    assert!(!ended.unwrap().state.is_busy());
     let _ = std::fs::remove_dir_all(&root);
 }
 #[test]

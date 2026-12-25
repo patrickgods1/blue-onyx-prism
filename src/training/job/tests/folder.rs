@@ -129,6 +129,16 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Wait until `runs.json` itself says that run `id` got as far as `done` asks: the queue shows a change
+/// before it saved it, and a test that then replaces the file or its folder would race with that save.
+fn until_saved(folder: &Path, id: &str, done: impl Fn(&service::RunRecord) -> bool) {
+    until("the save", || {
+        service::load_records(&folder.join(RUNS_FILE))
+            .iter()
+            .any(|r| r.id == id && done(r))
+    });
+}
+
 fn stop(svc: &TrainingService) {
     assert!(svc.stop_for_exit(Instant::now() + WAIT));
 }
@@ -268,6 +278,49 @@ fn an_empty_list_makes_no_file() {
     assert!(!folder.join(task::TASKS_FILE).exists());
 }
 
+/// Version 0.3.0 left files with an empty list under the mount: they are nothing saved, so the drive's
+/// records show without a restart, or are added to those of a job queued before. So is the file of a
+/// queue whose last run was removed.
+#[test]
+fn a_file_with_an_empty_list_is_nothing_saved() {
+    let p = Place::new("folder-empty-lists");
+    let folder = p.drive().join("training");
+    std::fs::create_dir_all(&folder).unwrap();
+    let empty = || {
+        for f in [RUNS_FILE, task::TASKS_FILE] {
+            std::fs::write(folder.join(f), "[]").unwrap();
+        }
+    };
+    empty();
+    let svc = p.start(&folder, TrainFake::new());
+    svc.refresh();
+    assert!(svc.records().is_empty());
+    p.fill(&folder);
+    svc.refresh();
+    assert_eq!((svc.records().len(), svc.tasks().len()), (2, 1));
+    stop(&svc);
+
+    empty();
+    let svc = p.start(&folder, TrainFake::new());
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    until_saved(&folder, &id, |r| r.state == RunState::Done);
+    p.fill(&folder);
+    stop(&svc);
+    assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+    assert_eq!(tasks_in(&folder), ["old-task"]);
+
+    empty();
+    let svc = p.start(&folder, TrainFake::new());
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    svc.remove(&id).unwrap();
+    assert!(runs_in(&folder).is_empty());
+    p.fill(&folder);
+    svc.refresh();
+    assert_eq!((svc.records().len(), svc.tasks().len()), (2, 1));
+    stop(&svc);
+}
+
 /// A chosen folder that cannot be made (its parent is read-only) is refused with the words of the
 /// pages, and not tried again: only the folder itself ends that.
 #[cfg(unix)]
@@ -353,10 +406,7 @@ fn a_drive_mounted_under_a_running_job_gets_its_record_added() {
         };
         let svc = p.start(&folder, hang);
         let id = svc.enqueue(p.job(&folder)).unwrap();
-        until("the training", || {
-            svc.record(&id)
-                .is_some_and(|r| r.stage == Some(TrainStage::Train))
-        });
+        until_saved(&folder, &id, |r| r.stage == Some(TrainStage::Train));
         p.mount(&folder);
         let store = folder.join(RUNS_FILE);
         let before = std::fs::read(&store).unwrap();
@@ -404,7 +454,7 @@ fn a_folder_that_goes_later_is_not_made_again() {
     assert!(!folder.exists());
     std::fs::rename(&unplugged, &folder).unwrap();
     let id = svc.enqueue(j).unwrap();
-    svc.wait(&id, WAIT).unwrap();
+    until_saved(&folder, &id, |r| r.state == RunState::Done);
     std::fs::rename(&folder, &unplugged).unwrap();
     stop(&svc);
     assert!(!folder.exists(), "a stop does not make it either");
@@ -523,9 +573,10 @@ fn a_command_is_refused_while_the_folder_is_away() {
     let ledger = Ledger::in_root(&p.data());
     assert!(ledger.open("r", &folder, TrainFamily::Yolo26).unwrap());
     let fake = Arc::new(TrainFake::new());
+    let settled = service::SETTLED.get();
     let e = TrainingService::start_owner(
         fake.clone(),
-        fake.clone(),
+        fake,
         Arc::new(NoHooks),
         folder.join(RUNS_FILE),
         Ledger::in_root(&p.data()),
@@ -534,9 +585,7 @@ fn a_command_is_refused_while_the_folder_is_away() {
     assert!(e.starts_with("The training folder is not available"), "{e}");
     assert!(e.contains(&folder.display().to_string()), "{e}");
     assert!(!p.drive().exists());
-    until("the end of every thread of the queue", || {
-        Arc::strong_count(&fake) == 1
-    });
+    assert_eq!(service::SETTLED.get(), settled, "nothing is to be settled");
     assert_eq!(ledger.entries().unwrap()[0].state, State::Open);
 }
 
