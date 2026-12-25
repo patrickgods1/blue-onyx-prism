@@ -119,7 +119,8 @@ generation, so a restart swaps what answers without closing the listener
 ([Configuration](#configuration)).
 
 Key files: `src/server.rs` (router, `Shared`, the core route lists), `src/server/` (`listen.rs` listeners,
-`detect.rs` detection handlers, `answer.rs` and `form.rs` helpers, `deadline.rs`, `body_budget.rs`),
+`detect.rs` detection handlers, `detect/upload.rs` reading an upload, `detect/admit.rs` who may start one,
+`answer.rs` and `form.rs` helpers, `deadline.rs`, `body_budget.rs`),
 `src/metrics.rs` (counters; in `src/metrics/`: `admission.rs`, the in-flight cap and fair share, and
 `prometheus.rs`), `src/runner.rs` (the tokio runtime).
 
