@@ -1827,10 +1827,11 @@ fn remove_toolchain_refuses_a_held_tool_lock_and_keeps_the_lock_files() {
     };
     for lock in [train_lock.clone(), p.lock_file()] {
         let held = train::TrainLock::try_acquire(&lock).unwrap();
-        assert!(tools_in_use(&p).is_some_and(|w| w.contains(&lock.display().to_string())));
+        assert!(tools_in_use(&p).is_some_and(|w| w.contains("Train area")));
         let e = remove_toolchain(&p).unwrap_err();
         assert!(e.is::<ToolsBusy>(), "{e:#}");
         assert!(format!("{e:#}").contains("wait for it to finish"), "{e:#}");
+        assert!(format!("{e:#}").contains(&lock.display().to_string()));
         assert!(p.python_installs.join("f").exists(), "nothing removed");
         assert!(p.uv_dir.join("f").exists(), "nothing removed");
         drop(held);
@@ -1842,6 +1843,49 @@ fn remove_toolchain_refuses_a_held_tool_lock_and_keeps_the_lock_files() {
         train_lock.is_file() && p.lock_file().is_file(),
         "lock files kept"
     );
+    assert_only_locks_left(&p.tools);
+}
+
+/// A child that another thread is spawning shares the open lock file until it execs: a dropped lock is
+/// free all the same.
+#[cfg(unix)]
+#[test]
+fn a_dropped_export_lock_is_free_while_a_child_shares_it() {
+    let root = tmp("export-unlock");
+    let path = root.join("lock");
+    let lock = ExportLock::try_acquire(&path).unwrap().unwrap();
+    let _child = lock.file.try_clone().unwrap();
+    assert!(lock_held_now(&path).unwrap());
+    drop(lock);
+    assert!(!lock_held_now(&path).unwrap());
+}
+
+/// N1: so does Remove of an export: a running export or training may read its weights. Without a
+/// `tools` folder nobody can, and the model files go without one being made.
+#[test]
+fn remove_export_refuses_a_held_tool_lock_and_needs_no_tools_folder() {
+    let root = tmp("remove-export-locked");
+    let p = Paths::new(&root, root.join("models"));
+    let onnx = p.models.join("yolo26n.onnx");
+    std::fs::create_dir_all(&p.models).unwrap();
+    std::fs::write(&onnx, b"x").unwrap();
+    remove_export(yolo26n(), &p, None).unwrap();
+    assert!(!onnx.exists());
+    assert!(!p.tools.exists());
+
+    let weights = p.weights_of("yolo26n").join("yolo26n.pt");
+    std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+    for f in [&onnx, &weights] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    for lock in [p.tools.join(".train.lock"), p.lock_file()] {
+        let _held = train::TrainLock::try_acquire(&lock).unwrap();
+        let e = remove_export(yolo26n(), &p, None).unwrap_err();
+        assert!(e.is::<ToolsBusy>(), "{e:#}");
+        assert!(onnx.is_file() && weights.is_file(), "nothing removed");
+    }
+    remove_export(yolo26n(), &p, None).unwrap();
+    assert!(!onnx.exists() && !weights.exists());
     assert_only_locks_left(&p.tools);
 }
 

@@ -384,3 +384,47 @@ fn export_note_states_the_toolchain_cost_once() {
     assert!(export_note_text(false, None).contains("once (large)"));
     assert!(export_note_text(true, None).starts_with("Export toolchain installed"));
 }
+
+/// N1: while an export or a training runs, in any process, neither the toolchain nor an exported model
+/// is offered for deletion, and the row says why.
+#[test]
+fn a_held_tool_lock_blocks_the_toolchain_and_the_exports() {
+    let here = Platform::current();
+    if export::unsupported_reason(here.os, here.arch).is_some() {
+        return;
+    }
+    let root = crate::test_dirs::TempDir::new("status-tool-locks");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    // Of yolo26s only the weights are left.
+    for f in [
+        "tools/uv/uv",
+        "models/yolo26n.onnx",
+        "tools/export-weights/yolo26s/w.pt",
+    ] {
+        let f = root.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    let of = |id: &str| rows(None, &c).into_iter().find(|r| r.id == id).unwrap();
+    for name in [".train.lock", ".model-export.lock"] {
+        let lock = std::fs::File::create(root.join("tools").join(name)).unwrap();
+        lock.lock().unwrap();
+        for id in ["tool:uv", "model:yolo26n"] {
+            let r = of(id);
+            assert!(!r.removable, "{r:?}");
+            assert!(r.remove_blocked.unwrap().contains("Train area"));
+        }
+        let left = of("model:yolo26s").state_text;
+        assert!(left.ends_with("on disk"), "no button to name: {left}");
+        lock.unlock().unwrap();
+        for id in ["tool:uv", "model:yolo26n"] {
+            let r = of(id);
+            assert!(r.removable, "{r:?}");
+        }
+        let left = of("model:yolo26s").state_text;
+        assert!(left.ends_with("(Delete files… deletes them)"), "{left}");
+    }
+}

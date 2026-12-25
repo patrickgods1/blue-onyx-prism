@@ -1356,6 +1356,11 @@ the whole folder is gone, with its manifest, the staged copy is left alone and t
 On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
 catches a process that takes no in-use lock.
 
+Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and is
+refused (409) while any process has the runtime loaded, this one included, also when it loaded but did not start.
+Every start loads what is installed, whichever models are enabled, so for a runtime the server itself holds the
+texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
+
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
@@ -1374,7 +1379,7 @@ whether something is needed, the hash whether a file may be replaced:
   *Download* button, and `actions::download` refuses.
 - **No update for it either.** A model saved over a downloaded one no longer has the size in the manifest, so
   a changed pin does not count for it. A manifest without sizes (written before 0.3.0) cannot tell: such a
-  model gets no update until its files are deleted and downloaded again.
+  model gets no update until its files are deleted and downloaded again (Remove asks the hash).
 - **Every install of a model keeps it.** `manager::worker::place_files` is where all of them end (start with
   `auto_download`, a device change, *Download*, `fetch`, `download-models`). A file that does not match the
   pin and does not have the hash our manifest records is renamed to `<stem>-own-<n>.<ext>` beside it, the
@@ -1392,8 +1397,13 @@ whether something is needed, the hash whether a file may be replaced:
 
 *Remove* of a config entry and *Delete files…* of a catalog model leave the class file (and *Remove* the
 provenance file) while the `.onnx` or `.xml` of their stem stays in the folder (`actions::model_beside`):
-`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`. Otherwise *Delete files…* goes by the file names
-alone: a person asks for it, and it takes a file of their own under those names too.
+`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`.
+
+*Delete files…* of a catalog model deletes only files with the pinned hash or the one our manifest records
+(`actions::is_download`) and empty ones, and then the manifest. When the `.onnx` is the user's own, everything stays, also a class
+file of ours and the config entry; when only the class file is, it stays and the answer names it. The row goes by
+the size (`status::own_by_size`), so it can still offer *Delete files…* for a model of their own that has the
+size of the download; pressing it is refused.
 
 ### Loading an installed runtime
 
@@ -1497,9 +1507,9 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   (`--python-version`), and `ci.yml`, `scripts/ci/check_deps.py` (`PYTHON`) and
   `scripts/ci/requirements-test.txt` name the same one: change them together. Not 3.14 yet: on Linux it starts
   data loader workers by `forkserver` instead of `fork`, which no training here has run with.
-- Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock`
-  (`hold_tools`).
-- It is refused with `ToolsBusy` while either is held, in any process.
+- Removing the toolchain, `train-env` or an exported model holds `tools/.train.lock` and
+  `tools/.model-export.lock` (`hold_tools`): a running export or training may read the weights.
+- It is refused with `ToolsBusy` while either is held, in any process, so also while another model is exported.
 - It never deletes a lock file.
 - A venv whose `pyvenv.cfg` home is gone is not ready (rebuilt).
 

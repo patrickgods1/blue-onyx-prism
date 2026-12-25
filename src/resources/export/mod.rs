@@ -30,7 +30,8 @@
 //! - **Contained**: everything lives under `<data root>/tools/` (see [`Paths`]); "Remove export
 //!   toolchain" deletes it but the zero-byte lock files, and only while no export, training
 //!   setup or training holds `tools/.model-export.lock` or `tools/.train.lock` (`hold_tools`,
-//!   [`ToolsBusy`]). Each export runs in a fresh work directory under `tools/work/`.
+//!   [`ToolsBusy`]; [`remove_export`] takes the same locks). Each export runs in a fresh work directory
+//!   under `tools/work/`.
 //!
 //! # Trust model of the child processes
 //!
@@ -444,14 +445,15 @@ pub struct ToolsBusy(pub String);
 
 fn tools_busy(lock: &Path) -> ToolsBusy {
     ToolsBusy(format!(
-        "an export, a training setup or a training is running (in this service or a \
-         `blue-onyx-prism fetch` / `train` command) and holds {}; wait for it to finish or \
-         cancel it, then remove again",
+        "an export, a training or another job of the Train area is running (in this service or a \
+         `blue-onyx-prism` command) and holds {}; wait for it to finish or cancel it, then remove \
+         again",
         lock.display()
     ))
 }
 
-/// Both tool locks, held by a removal under `tools/` for its whole length.
+/// Both tool locks, held by a removal of the toolchain, the training environment or an export for its
+/// whole length.
 #[derive(Debug)]
 pub(crate) struct ToolsHeld {
     _train: train::TrainLock,
@@ -485,35 +487,42 @@ pub(crate) fn hold_tools(paths: &Paths) -> Result<Option<ToolsHeld>> {
     }))
 }
 
-/// Why the toolchain cannot be removed now, from one look at its locks without waiting (for the
-/// Resources card and the Remove button's refusal; the removal itself takes them,
-/// `hold_tools`). Opens existing lock files only, creates nothing.
+/// Why the toolchain and the exports cannot be removed now, in few words for a row, from one look at
+/// the locks without waiting (the removal itself takes them, `hold_tools`). Opens existing lock files
+/// only, creates nothing.
 pub fn tools_in_use(paths: &Paths) -> Option<String> {
     [paths.tools.join(train::TRAIN_LOCK_NAME), paths.lock_file()]
-        .into_iter()
-        .find(|p| lock_held_now(p))
-        .map(|p| tools_busy(&p).0)
+        .iter()
+        .any(|p| lock_held_now(p).unwrap_or(false))
+        .then(|| {
+            "an export, a training or another job of the Train area is running; cancel it or wait \
+             until it finishes"
+                .into()
+        })
 }
 
-/// Another handle holds the fs4 lock on the existing file `path` (one try, no wait).
-fn lock_held_now(path: &Path) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new()
+/// Another handle holds the fs4 lock on the file `path` exclusively (one try, no wait); nobody does when
+/// there is no such file. The look takes it shared and gives it back at once, so that two looks do not
+/// take each other for a holder.
+pub(crate) fn lock_held_now(path: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
-    else {
-        return false;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
-    matches!(
-        crate::fsx::lock_wait_with(
-            &file,
-            crate::fsx::LockKind::Exclusive,
-            None,
-            crate::fsx::Pauses::fixed(Duration::ZERO),
-            || false,
-        ),
-        Ok(crate::fsx::Waited::Stopped)
-    )
+    let waited = crate::fsx::lock_wait_with(
+        &file,
+        crate::fsx::LockKind::Shared,
+        None,
+        crate::fsx::Pauses::fixed(Duration::ZERO),
+        || false,
+    );
+    let _ = file.unlock();
+    Ok(waited? == crate::fsx::Waited::Stopped)
 }
 
 /// OpenVINO IR of an export of `res` (`<name>.xml`, `<name>.bin`): written into the models
@@ -595,11 +604,14 @@ pub fn export_leftovers(res: &Resource, paths: &Paths, cache_dir: Option<&Path>)
 }
 
 /// Delete everything of the export of `res` ([`export_leftovers`]), then the per-model parent
-/// directories that are left empty.
+/// directories that are left empty. Holds both tool locks (`hold_tools`), because a running export or
+/// training may read the weights: refused with [`ToolsBusy`] while one is held, also by the export of
+/// another model. Without a `tools` folder nobody can hold one, and the model files still go.
 pub fn remove_export(res: &Resource, paths: &Paths, cache_dir: Option<&Path>) -> Result<()> {
     if catalog::export_files(res).is_none() {
         bail!("{} is not exportable", res.id);
     }
+    let _held = hold_tools(paths)?;
     for p in export_leftovers(res, paths, cache_dir) {
         manager::remove_any(&p)?;
     }
@@ -617,7 +629,15 @@ pub fn remove_export(res: &Resource, paths: &Paths, cache_dir: Option<&Path>) ->
 /// Exclusive cross-process export lock; released on drop.
 #[derive(Debug)]
 struct ExportLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for ExportLock {
+    /// Unlocked, not only closed: a child that another thread is spawning shares the open file until it
+    /// execs, and [`tools_in_use`] looks only once.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl ExportLock {
@@ -639,7 +659,7 @@ impl ExportLock {
             crate::fsx::Pauses::fixed(Duration::from_millis(20)),
             || true,
         )?;
-        Ok(matches!(waited, crate::fsx::Waited::Held).then_some(Self { _file: file }))
+        Ok(matches!(waited, crate::fsx::Waited::Held).then_some(Self { file }))
     }
 
     fn acquire(
@@ -675,7 +695,7 @@ impl ExportLock {
         )
         .with_context(|| format!("locking {}", path.display()))?;
         match waited {
-            crate::fsx::Waited::Held => Ok(Self { _file: file }),
+            crate::fsx::Waited::Held => Ok(Self { file }),
             crate::fsx::Waited::Stopped => Err(anyhow!(Cancelled)),
             crate::fsx::Waited::TimedOut => bail!(
                 "another process (the service or a `fetch` command) has been exporting a \

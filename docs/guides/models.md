@@ -98,8 +98,9 @@ primary model.
   entry of another model whose `classes:` names the moved class file needs the file's new name.
 
 *Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
-still there in the other format (`.onnx` beside `.xml`). *Delete files…* otherwise deletes the files of the
-model's names, also a model of your own.
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded: a
+model of your own under the name of a downloaded one stays with its class file, and so does a class file you
+edited.
 
 ## Adding a model by path
 
@@ -205,7 +206,9 @@ frees it; exported models stay.
   `train` command).
 - It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
 
-**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml`.
+**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml` by name, also a model of
+your own under that name. It is refused while an export (also of another model), a training or another job of
+the Train area runs.
 
 ### What an export does
 

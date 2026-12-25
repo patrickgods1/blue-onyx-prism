@@ -2213,9 +2213,8 @@ mod tests {
                     row.state = RowState::Installed;
                     row.loaded = true;
                     row.removable = false;
-                    row.remove_blocked = Some(
-                        "in use: loaded by this server; stop the service, then remove it".into(),
-                    );
+                    row.remove_blocked =
+                        Some("in use: loaded by this server; stop the service first".into());
                 }
                 "onnx-runtime" if ort.is_none() => {
                     row.state = RowState::Installed;
@@ -2240,7 +2239,7 @@ mod tests {
             1
         );
         assert!(!html.contains("tag\">active<") && !html.contains("tag\">loaded<"));
-        assert!(html.contains("in use: loaded by this server; stop the service, then remove it"));
+        assert!(html.contains("in use: loaded by this server; stop the service first"));
         let ort = ort.expect("an ONNX Runtime row");
         assert!(html.contains(&format!(
             "<details class=\"row-menu in-place res-menu\"><summary aria-label=\"More actions for {ort}\">&hellip;</summary>"

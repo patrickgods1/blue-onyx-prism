@@ -281,8 +281,15 @@ pub(crate) const TRAIN_ENV_DIR: &str = "train-env";
 /// Exclusive cross-process training lock; released on drop.
 #[derive(Debug)]
 pub struct TrainLock {
-    _file: std::fs::File,
+    file: std::fs::File,
     path: PathBuf,
+}
+
+impl Drop for TrainLock {
+    /// Unlocked, not only closed, as the export's lock (`ExportLock`).
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl TrainLock {
@@ -329,7 +336,7 @@ impl TrainLock {
             || true,
         )?;
         Ok(matches!(waited, crate::fsx::Waited::Held).then(|| Self {
-            _file: file,
+            file,
             path: path.to_path_buf(),
         }))
     }

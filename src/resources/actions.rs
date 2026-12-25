@@ -10,8 +10,8 @@ use super::provision::Loaded;
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
-    model_ext, model_installed, model_paths, own_model, remove_blocked, same_file, status_of,
-    target_dir, toolchain_cost,
+    model_ext, model_installed, model_paths, own_file, own_model, remove_blocked, remove_by_hand,
+    same_file, status_of, target_dir, toolchain_cost,
 };
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
@@ -511,8 +511,68 @@ pub fn remove_config_entry(config: &mut Config, name: &str) -> Result<EntryRemov
     })
 }
 
-/// Delete our install of `id` (see the module docs for when it is refused). For a model, the
-/// disabled config entries using its files are returned in [`Removed::config_entries`].
+/// Whether the file of `part` in `dir` is one we downloaded: it has the pinned hash, or the one our
+/// manifest of `res` records for it. By hash, because a model trained again and an edited class file can
+/// have the size of the catalog's. An empty file is nobody's work, so it counts as ours.
+fn is_download(res: &Resource, dir: &Path, part: &catalog::Part) -> anyhow::Result<bool> {
+    let file = dir.join(part.file_name);
+    if std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        return Ok(true);
+    }
+    let hash = manager::sha256_file(&file)?;
+    let listed = |m: manager::Manifest| {
+        let mut files = m.files.iter().zip(&m.sha256);
+        m.id == res.id && files.any(|(f, h)| f == part.file_name && *h == hash)
+    };
+    Ok(hash == part.sha256
+        || manager::read_manifest(&manager::manifest_path(res, dir)).is_some_and(listed))
+}
+
+/// Exclusive use of the folder `dir` of the runtime `res`; refused while a process has it loaded, this
+/// one included (also when the library then failed to start), and when nobody can tell.
+fn exclusive_use(res: &Resource, dir: &Path) -> Result<manager::ExclusiveUse, ActionError> {
+    match manager::ExclusiveUse::try_take(dir) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(ActionError::Conflict(format!(
+            "cannot remove {}: in use: this server or another program has loaded it. Stop a second copy \
+             of the service or a command such as `benchmark`, then remove it again. If it is this \
+             server, {}",
+            res.title,
+            remove_by_hand(dir)
+        ))),
+        Err(e) => {
+            let lock = manager::lock_path(dir).unwrap_or_default();
+            // A new lock file helps when this one does not open, not on a drive that cannot lock.
+            let mut open = std::fs::OpenOptions::new();
+            let opens = open.read(true).write(true).open(&lock).is_ok();
+            let help = if lock.exists() && !opens {
+                ". When no other copy of Blue Onyx Prism runs, delete that file, then remove it again"
+            } else {
+                ""
+            };
+            Err(ActionError::Failed(format!(
+                "cannot remove {}: its lock file {} cannot be used ({e}), so nobody can tell whether \
+                 a program uses it{help}",
+                res.title,
+                lock.display()
+            )))
+        }
+    }
+}
+
+/// The refusal or failure of a removal that takes the tool locks. A lock taken between
+/// `remove_blocked` and the removal (a job, setup or export that just started) is a refusal in the
+/// current state, not a failure.
+fn tools_error(res: &Resource, e: anyhow::Error) -> ActionError {
+    if e.is::<export::ToolsBusy>() {
+        ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
+    } else {
+        ActionError::Failed(format!("{e:#}"))
+    }
+}
+
+/// Delete our install of `id` (`super::status`'s module docs say when it is refused). For a model,
+/// the disabled config entries using its files are returned in [`Removed::config_entries`].
 pub fn remove(
     ctx: Option<&ResourcesCtx>,
     config: &Config,
@@ -565,21 +625,13 @@ pub fn remove(
     match res.kind {
         ResourceKind::ExportModel => {
             export::remove_export(res, &paths, cache_dir.as_deref())
-                .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                .map_err(|e| tools_error(res, e))?;
             if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
                 e.forget(res.id);
             }
         }
         ResourceKind::Tool => {
-            // A lock taken between `remove_blocked` and here (a job, setup or export that just
-            // started) is a refusal in the current state, not a failure.
-            export::remove_toolchain(&paths).map_err(|e| {
-                if e.is::<export::ToolsBusy>() {
-                    ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
-                } else {
-                    ActionError::Failed(format!("{e:#}"))
-                }
-            })?;
+            export::remove_toolchain(&paths).map_err(|e| tools_error(res, e))?;
             // The manager remembers the uv and weights downloads as installed.
             if let Some(m) = ctx.and_then(|c| c.provisioner.manager()) {
                 for s in m.statuses().iter().filter(|s| {
@@ -597,20 +649,42 @@ pub fn remove(
             )));
         }
         ResourceKind::Model => {
-            for p in res.parts {
+            // All of them are looked at before the first one goes.
+            let mut files = Vec::new();
+            let there = |p: &&catalog::Part| dir.join(p.file_name).exists();
+            for p in res.parts.iter().filter(there) {
                 let f = dir.join(p.file_name);
                 if is_classes_file(&f)
                     && let Some(other) = model_beside(&f, &dir.join(res.parts[0].file_name))
                 {
-                    stays = format!("; {}", class_file_stays(&f, &other));
-                } else if f.exists() {
-                    std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+                    stays = format!("{}; ", class_file_stays(&f, &other));
+                    continue;
                 }
+                let ours = is_download(res, &dir, p);
+                if ours.map_err(|e| ActionError::Failed(format!("{e:#}")))? {
+                    files.push(f);
+                } else if is_classes_file(&f) {
+                    stays = format!("{}; ", own_file(&f, ", and stays"));
+                } else {
+                    // The model itself: it keeps its class file, whoever that is from.
+                    return Err(ActionError::Conflict(format!(
+                        "cannot remove {}: {}",
+                        res.title,
+                        own_file(&f, ", and stays")
+                    )));
+                }
+            }
+            for f in files {
+                std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
             }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
         }
         _ => {
+            // Until the deletion has ended, so that nobody loads what is half gone. The lock file lies
+            // beside `dir`, not in it, and stays; so on Windows too, no file that goes is open here.
+            let runtime = res.kind.is_runtime();
+            let _exclusive = runtime.then(|| exclusive_use(res, &dir)).transpose()?;
             if std::fs::symlink_metadata(&dir).is_ok() {
                 std::fs::remove_dir_all(&dir).map_err(|e| fail(e, &dir))?;
             }
@@ -631,7 +705,7 @@ pub fn remove(
         }
     }
     Ok(Removed {
-        message: format!("removed {} from {}{stays}", res.title, dir.display()),
+        message: format!("{stays}removed {} from {}", res.title, dir.display()),
         config_entries,
     })
 }

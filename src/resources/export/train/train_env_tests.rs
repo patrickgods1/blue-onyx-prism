@@ -25,6 +25,17 @@ fn resource(id: &'static str, provides: catalog::Provides) -> Resource {
     }
 }
 
+/// As `a_dropped_export_lock_is_free_while_a_child_shares_it`.
+#[cfg(unix)]
+#[test]
+fn a_dropped_train_lock_is_free_while_a_child_shares_it() {
+    let path = tmp("unlock").join("lock");
+    let lock = TrainLock::try_acquire(&path).unwrap();
+    let _child = lock.file.try_clone().unwrap();
+    drop(lock);
+    assert!(!super::super::lock_held_now(&path).unwrap());
+}
+
 #[test]
 fn weights_dir_by_id_prefix() {
     let paths = TrainPaths::new(Path::new("/root"), PathBuf::from("/root/models"));

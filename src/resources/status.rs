@@ -7,9 +7,10 @@
 //! - **Remove** deletes an install we made (a `.installed.json` manifest names it, and its folder
 //!   holds nothing else: `manager::exclusively_ours`; an install merged into a folder with other
 //!   files is left for the user to tidy by hand). It refuses
-//!   while the resource downloads, when this process has the runtime loaded (OpenVINO, the
-//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "in use"), and when an
-//!   enabled model of the config uses the model files. Disabled config entries using them are
+//!   while the resource downloads, when this process or another has the runtime loaded (OpenVINO, the
+//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "in use"; another process is noticed only
+//!   by the removal, which takes `manager::ExclusiveUse`), when an enabled model of the config uses the
+//!   model files, and when the model file is the user's own. Disabled config entries using them are
 //!   dropped with them (`actions::Removed::config_entries`, saved by the server's config writer).
 //!   A runtime's downloaded update waiting for the next start that loads it (`.<name>.pending`)
 //!   is shown with its size ([`ResourceRow::pending_bytes`]) and removed with the install, or
@@ -23,11 +24,11 @@
 //!   `confirm_large` unless `allow_large_downloads`); **Cancel** stops it. Remove deletes
 //!   everything of that one export (`export::export_leftovers`: files, IR of earlier versions,
 //!   weights, work files, CoreML rewrites), also when only leftovers are on disk; removing `tool:uv` removes the whole export toolchain (including the DEIMv2
-//!   source, which has no row of its own). That removal is refused while an export runs, and
+//!   source, which has no row of its own). Both removals are refused while an export runs, and
 //!   while a training, import, auto-label or environment setup (this service's queue or a
 //!   command in another process) holds `tools/.train.lock` or `tools/.model-export.lock`
 //!   (`export::tools_in_use`, a look at the locks; the removal takes both,
-//!   `export::remove_toolchain`).
+//!   `export::remove_export`, `export::remove_toolchain`).
 //!
 //! Rows carry a `group` ([`group_of`]) so the UI shows Runtimes, GPU libraries and Models
 //! (by family) as separate tables ([`grouped`]).
@@ -631,6 +632,39 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
     (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
+/// The model file in `dir` under the name of the catalog model `res`, when its size says that it is
+/// the user's own. A manifest without sizes (written before 0.3.0) cannot tell: there, as for a file of
+/// the catalog's size, only the hash does, which `actions::remove` asks and no page.
+fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
+    let part = res
+        .parts
+        .first()
+        .filter(|_| res.kind == ResourceKind::Model)?;
+    let file = dir.join(part.file_name);
+    let manifest = manager::manifest_path(res, dir);
+    let cannot_tell = manager::read_manifest(&manifest).is_some()
+        && manager::install_damage(&manifest, dir).is_none();
+    (!cannot_tell && manager::is_own_model(res, dir, &file)).then_some(file)
+}
+
+/// What the row of a catalog model, and Remove (`stays`: ", and stays"), say of a file under its name
+/// that we did not download.
+pub(super) fn own_file(file: &Path, stays: &str) -> String {
+    format!(
+        "{} is your own file, or a damaged download{stays}; delete it by hand if you do not need it",
+        file.display()
+    )
+}
+
+/// How to remove a runtime this server holds: every start loads what is installed, whichever models are
+/// enabled, so nothing pressed on a page lets go of it.
+pub(super) fn remove_by_hand(dir: &Path) -> String {
+    format!(
+        "stop the service, delete the folder {} by hand, and start it again",
+        dir.display()
+    )
+}
+
 pub(super) fn is_installed(res: &Resource, installed: &Installed, config: &Config) -> bool {
     match res.kind {
         ResourceKind::Model => model_installed(res, &target_dir(config, res)),
@@ -729,7 +763,10 @@ pub(super) fn remove_blocked(
     if status.is_some_and(|s| !s.state.is_final()) {
         return Some("downloading; wait until it finishes".into());
     }
-    let restart = "in use: loaded by this server; stop the service, then remove it";
+    let restart = || {
+        let by_hand = remove_by_hand(&target_dir(config, res));
+        Some(format!("in use: loaded by this server; {by_hand}"))
+    };
     let exporting = ctx
         .and_then(|c| c.provisioner.exporter())
         .is_some_and(|e| e.busy());
@@ -753,6 +790,9 @@ pub(super) fn remove_blocked(
             return Some("being exported; cancel it first".into());
         }
         ResourceKind::Model | ResourceKind::ExportModel => {
+            if let Some(own) = own_by_size(res, &target_dir(config, res)) {
+                return Some(own_file(&own, ""));
+            }
             let users = models_using(res, config);
             if !users.is_empty() {
                 return Some(format!(
@@ -760,18 +800,24 @@ pub(super) fn remove_blocked(
                     users.join(", ")
                 ));
             }
+            // An export or a training may read its weights.
+            if res.kind == ResourceKind::ExportModel
+                && let Some(why) = export::tools_in_use(&export::Paths::for_config(config))
+            {
+                return Some(why);
+            }
         }
         ResourceKind::OpenVinoRuntime if ctx.is_some_and(|c| c.openvino_loaded) => {
-            return Some(restart.into());
+            return restart();
         }
         ResourceKind::OnnxRuntime(f) if ctx.is_some_and(|c| c.ort_loaded == Some(f)) => {
-            return Some(restart.into());
+            return restart();
         }
         ResourceKind::CudaLibs
             if crate::backend::libs::cuda_libs_preloaded()
                 .is_some_and(|d| d == target_dir(config, res)) =>
         {
-            return Some(restart.into());
+            return restart();
         }
         _ => {}
     }
@@ -1129,7 +1175,6 @@ fn export_row(
     };
     if r.kind == ResourceKind::Tool {
         let dl = status_of(statuses, r.id).filter(|s| !s.state.is_final());
-        let exporting = exporter.as_ref().is_some_and(|e| e.busy());
         row.target = paths.tools.display().to_string();
         row.size_note = toolchain_cost(platform).map(|c| format!("with Python env: {c}"));
         if let Some(s) = dl {
@@ -1154,7 +1199,7 @@ fn export_row(
                 _ => "partly installed (an export was interrupted); the next export completes it"
                     .into(),
             };
-            let blocked = exporting.then(|| "an export is running".to_string());
+            let blocked = remove_blocked(ctx, r, config, None);
             row.removable = blocked.is_none();
             row.remove_blocked = blocked;
             row.confirm = Some(format!(
@@ -1240,9 +1285,12 @@ fn export_row(
             row.removable = blocked.is_none();
             row.remove_blocked = blocked;
             row.state_text.push_str(&format!(
-                "; {} leftover file(s) of an earlier export on disk (Delete files… deletes them)",
+                "; {} leftover file(s) of an earlier export on disk",
                 left.len()
             ));
+            if row.removable {
+                row.state_text.push_str(" (Delete files… deletes them)");
+            }
         }
     }
     if let Some(why) = unsupported

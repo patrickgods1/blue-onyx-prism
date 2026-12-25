@@ -1,5 +1,5 @@
-//! Tests of Remove ([`super`]): the config entries that block it or go with it, and a pending
-//! update.
+//! Tests of Remove ([`super`]): the config entries that block it or go with it, a pending update, who
+//! else uses the files, and files that are the user's own.
 
 use super::*;
 use crate::config::ModelConfig;
@@ -41,10 +41,38 @@ fn dfine_m() -> &'static Resource {
     catalog::model("dfine-m").expect("dfine-m is in the catalog")
 }
 
+/// What a download of `res`, from an older pin, leaves: its files, `x` each, and their manifest.
 fn install(root: &Path, res: &Resource) {
+    let dir = root.join("models");
     for p in res.parts {
-        std::fs::write(root.join("models").join(p.file_name), b"x").unwrap();
+        std::fs::write(dir.join(p.file_name), b"x").unwrap();
     }
+    write_manifest(&dir, res, true);
+}
+
+/// The manifest of [`install`]; one from before 0.3.0 has no sizes.
+fn write_manifest(dir: &Path, res: &Resource, sizes: bool) {
+    let names = || res.parts.iter().map(|p| p.file_name.to_string());
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: "old".into(),
+        sha256: names().map(|_| manager::sha256_hex(b"x")).collect(),
+        files: names().collect(),
+    };
+    let mut m = serde_json::to_value(&m).unwrap();
+    if sizes {
+        let sizes: serde_json::Map<_, _> = names().map(|n| (n, 1.into())).collect();
+        m["sizes"] = sizes.into();
+    }
+    std::fs::write(manager::manifest_path(res, dir), m.to_string()).unwrap();
+}
+
+/// The lock file `path`, opened as another program would.
+fn lock_file(path: &Path) -> std::fs::File {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut o = std::fs::OpenOptions::new();
+    let o = o.read(true).write(true).create(true).truncate(false);
+    o.open(path).unwrap()
 }
 
 /// RA resources-11: a runtime's downloaded update whose install is gone (deleted by hand) is
@@ -274,4 +302,247 @@ fn a_removed_catalog_model_leaves_the_class_file_of_its_openvino_form() {
         assert_eq!(dir.join("IPcam-general.yaml").exists(), xml, "{msg}");
         assert_eq!(msg.contains("IPcam-general.yaml stays"), xml, "{msg}");
     }
+}
+
+/// N1: an export or a training, of any process, may read the weights and the files of an export.
+#[test]
+fn an_export_is_not_removed_while_a_tool_lock_is_held() {
+    let Some(res) = find(None, "model:yolo26n") else {
+        return; // no exports on this platform
+    };
+    let (root, c) = setup(Vec::new());
+    let files =
+        ["models/yolo26n.onnx", "tools/export-weights/yolo26n/w.pt"].map(|f| root.0.join(f));
+    for f in &files {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    for name in [".train.lock", ".model-export.lock"] {
+        let held = lock_file(&root.0.join("tools").join(name));
+        held.lock().unwrap();
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        assert!(e.message().contains("Train area"), "{e}");
+        assert!(files.iter().all(|f| f.is_file()), "nothing removed");
+        held.unlock().unwrap();
+        // Shared, as another look holds it for a moment: no holder for a row, but the removal waits for
+        // it in vain here and refuses, naming the file.
+        held.lock_shared().unwrap();
+        assert_eq!(export::tools_in_use(&export::Paths::for_config(&c)), None);
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        assert!(e.message().contains(name), "{e}");
+        assert!(files.iter().all(|f| f.is_file()), "nothing removed");
+        held.unlock().unwrap();
+    }
+    remove(None, &c, res.id).unwrap();
+    assert!(!files.iter().any(|f| f.exists()));
+}
+
+/// N1: a tool lock taken after the look at the locks is a refusal too, for both removals.
+#[test]
+fn a_tool_lock_that_is_held_is_a_conflict() {
+    let res = dfine_m();
+    let e = tools_error(res, export::ToolsBusy("busy".into()).into());
+    assert_eq!(e.status(), 409, "{e}");
+    assert!(e.message().contains(res.title) && e.message().contains("busy"));
+    assert_eq!(tools_error(res, anyhow::anyhow!("disk")).status(), 500);
+}
+
+/// Every runtime of this platform.
+fn runtimes() -> impl Iterator<Item = &'static Resource> {
+    let p = Platform::current();
+    catalog::for_platform(p.os, p.arch).filter(|r| r.kind.is_runtime())
+}
+
+/// An install of `res` in `dir`: a library and its manifest.
+fn install_runtime(dir: &Path, res: &Resource) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("lib.bin"), b"x").unwrap();
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: Vec::new(),
+        files: vec!["lib.bin".into()],
+    };
+    let text = serde_json::to_vec(&m).unwrap();
+    std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
+}
+
+/// N115: another program has the runtime loaded (its shared lock): nothing of it goes.
+#[test]
+fn a_runtime_another_program_has_loaded_is_not_removed() {
+    for res in runtimes() {
+        let (_root, c) = setup(Vec::new());
+        let dir = target_dir(&c, res);
+        let pending = manager::pending_dir(&dir).unwrap();
+        install_runtime(&dir, res);
+        install_runtime(&pending, res);
+        let lock = manager::lock_path(&dir).unwrap();
+        let other = lock_file(&lock);
+        other.lock_shared().unwrap();
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        assert!(e.message().contains("another program"), "{e}");
+        for d in [&dir, &pending] {
+            assert!(d.join("lib.bin").is_file(), "{} went", res.id);
+            assert!(d.join(manager::MANIFEST_FILE).is_file(), "{} went", res.id);
+        }
+        other.unlock().unwrap();
+        remove(None, &c, res.id).unwrap();
+        assert!(!dir.exists() && !pending.exists());
+        assert!(lock.is_file(), "a lock file is never deleted");
+    }
+}
+
+/// N115: a runtime is marked in use before it is loaded, so one that then failed to start, which no
+/// flag of the server names, is not removed under this process either.
+#[test]
+fn a_runtime_this_process_holds_is_not_removed() {
+    for res in runtimes() {
+        let (_root, c) = setup(Vec::new());
+        let dir = target_dir(&c, res);
+        install_runtime(&dir, res);
+        manager::before_load(&dir);
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        let by_hand = format!("delete the folder {} by hand", dir.display());
+        assert!(e.message().contains(&by_hand), "{e}");
+        assert!(dir.join("lib.bin").is_file());
+    }
+}
+
+/// N115: a lock file that does not open (here a folder; another account's file) cannot say that nobody
+/// uses the runtime: nothing goes, and the answer names the file.
+#[test]
+fn a_runtime_whose_lock_file_does_not_open_is_not_removed() {
+    let res = runtimes().next().unwrap();
+    let (_root, c) = setup(Vec::new());
+    let dir = target_dir(&c, res);
+    install_runtime(&dir, res);
+    let lock = manager::lock_path(&dir).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let e = remove(None, &c, res.id).unwrap_err();
+    assert_eq!(e.status(), 500, "{e}");
+    assert!(e.message().contains(&lock.display().to_string()), "{e}");
+    assert!(e.message().contains("delete that file"), "{e}");
+    assert!(dir.join("lib.bin").is_file());
+}
+
+/// Benchmark images are never loaded: no lock file is made for them.
+#[test]
+fn removing_benchmark_images_leaves_nothing() {
+    let p = Platform::current();
+    let mut all = catalog::for_platform(p.os, p.arch);
+    let res = all.find(|r| r.kind == ResourceKind::BenchImages).unwrap();
+    let (_root, c) = setup(Vec::new());
+    let dir = target_dir(&c, res);
+    std::fs::create_dir_all(&dir).unwrap();
+    for part in res.parts {
+        std::fs::write(dir.join(part.file_name), b"x").unwrap();
+    }
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: Vec::new(),
+        files: res.parts.iter().map(|p| p.file_name.into()).collect(),
+    };
+    let text = serde_json::to_vec(&m).unwrap();
+    std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
+    remove(None, &c, res.id).unwrap();
+    assert_eq!(dir.parent().unwrap().read_dir().unwrap().count(), 0);
+}
+
+/// N119: the user's own model under a catalog name keeps the class file beside it, also ours, and its
+/// config entry. Its size tells the row; for one of the size we downloaded the hash tells Remove.
+#[test]
+fn the_users_own_model_is_not_deleted() {
+    let res = catalog::model("IPcam-general").unwrap();
+    let file = format!("models/{}", res.parts[0].file_name);
+    for (own, with_manifest, offered) in [
+        ("trained here", true, false),
+        ("trained here", false, false),
+        ("y", true, true),
+    ] {
+        let (root, c) = setup(vec![entry("mine", &file, false)]);
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let manifest = manager::manifest_path(res, &dir);
+        if !with_manifest {
+            std::fs::remove_file(&manifest).unwrap();
+        }
+        std::fs::write(root.0.join(&file), own).unwrap();
+        let rows = super::super::status::rows(None, &c);
+        let row = rows.into_iter().find(|r| r.id == res.id).unwrap();
+        assert_eq!(row.removable, offered, "{row:?}");
+        if !offered {
+            let why = row.remove_blocked.unwrap();
+            assert!(why.contains("is your own file"), "{why}");
+            assert!(!why.contains("stays"), "nobody pressed anything: {why}");
+        }
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        assert!(
+            e.message().contains("IPcam-general.onnx is your own"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(root.0.join(&file)).unwrap(), own);
+        assert!(dir.join("IPcam-general.yaml").is_file());
+        assert_eq!(manifest.is_file(), with_manifest);
+    }
+}
+
+/// N119: a class file the user edited stays, and the answer says so; the model and its manifest go.
+/// A manifest from before 0.3.0, without sizes, vouches for its files by their hashes.
+#[test]
+fn an_edited_class_file_stays_when_the_model_is_deleted() {
+    let res = catalog::model("IPcam-general").unwrap();
+    for (edited, sizes) in [(true, true), (true, false), (false, false)] {
+        let file = format!("models/{}", res.parts[0].file_name);
+        let (root, c) = setup(vec![entry("cam", &file, false)]);
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        write_manifest(&dir, res, sizes);
+        let yaml = dir.join("IPcam-general.yaml");
+        if edited {
+            std::fs::write(&yaml, b"y").unwrap();
+        }
+        let removed = remove(None, &c, res.id).unwrap();
+        assert!(!root.0.join(&file).exists());
+        assert!(!manager::manifest_path(res, &dir).exists());
+        assert_eq!(yaml.exists(), edited);
+        let msg = removed.describe(&removed.config_entries);
+        assert!(msg.ends_with("and its config entry 'cam'"), "{msg}");
+        let stays = "IPcam-general.yaml is your own file, or a damaged download, and stays";
+        assert_eq!(msg.contains(stays), edited, "{msg}");
+    }
+}
+
+/// N119: an empty file is what a full disk or a crash left, nobody's model or class names.
+#[test]
+fn an_empty_file_is_deleted() {
+    let res = catalog::model("IPcam-general").unwrap();
+    for empty in res.parts {
+        let (root, c) = setup(Vec::new());
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        std::fs::write(dir.join(empty.file_name), b"").unwrap();
+        remove(None, &c, res.id).unwrap();
+        assert_eq!(dir.read_dir().unwrap().count(), 0, "{}", empty.file_name);
+    }
+}
+
+/// N119: without a manifest, a file with the pinned hash is ours, and no other.
+#[test]
+fn a_download_without_a_manifest_is_known_by_the_pinned_hash() {
+    let res = dfine_m();
+    let (root, _c) = setup(Vec::new());
+    let dir = root.0.join("models");
+    std::fs::write(dir.join(res.parts[0].file_name), b"x").unwrap();
+    assert!(!is_download(res, &dir, &res.parts[0]).unwrap());
+    let pinned = catalog::Part {
+        sha256: Box::leak(manager::sha256_hex(b"x").into_boxed_str()),
+        ..res.parts[0]
+    };
+    assert!(is_download(res, &dir, &pinned).unwrap());
 }
