@@ -2415,7 +2415,8 @@ under [Training](#training). The user view is
 [training/README.md, "Train area"](training/README.md#train-area).
 
 Key files: `server/train/`, `templates/train/`, `assets/train-area.js`, `server/train/jobs.rs`,
-`server/train/runs/history.rs`, `server/train/runs/view.rs`, `training/eta.rs`.
+`server/train/runs/history.rs`, `server/train/runs/view.rs` with its parts in `server/train/runs/view/`,
+`training/eta.rs`.
 
 ### Tabs, rail and strip
 
