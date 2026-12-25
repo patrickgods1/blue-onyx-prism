@@ -9,9 +9,8 @@
 //!   the wait until that device has 10 failures of its own (in flight included,
 //!   `accounts::process::Attempts`; never the per-address limit). Every refusal reads like a
 //!   wrong password (the 429s say how long to wait); the log says which it was. Refusals decided
-//!   before any hashing (these limits, busy hashing, wrong or unreadable API tokens, closed
-//!   sign-in) log at most one line a minute per kind ([`WARN_EVERY`], with the `dropped` count);
-//!   a checked password logs every attempt.
+//!   before any hashing (these limits, busy hashing) log at most one line a minute per kind
+//!   ([`WARN_EVERY`], with the `dropped` count); a checked password logs every attempt.
 
 use super::limits::Reserved;
 use super::{

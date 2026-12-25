@@ -944,7 +944,7 @@ async fn concurrent_setups_create_one_account() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The API token's rotation and card
+// The API token's rotation
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1019,7 +1019,7 @@ async fn a_refused_rotation_names_the_page_only_where_it_answers() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Review findings: the per-account race, the data root, timing, polls
+// Review findings: the per-account race, the data root, timing
 // ---------------------------------------------------------------------------------------------
 
 /// 50 wrong sign-ins for one account at once, each from its own address: decided as if one at a

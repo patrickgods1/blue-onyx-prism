@@ -1025,7 +1025,7 @@ async fn open_routes_never_need_a_sign_in() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The API token's rotation and card
+// The API token's card and the page markers
 // ---------------------------------------------------------------------------------------------
 
 /// The API token card: the file and the command for everyone signed in, never the token; the
