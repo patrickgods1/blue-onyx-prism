@@ -8,11 +8,12 @@
 
 use super::*;
 use crate::config::ModelConfig;
+use crate::registry::ModelRegistry;
 use crate::resources::actions;
-use crate::resources::catalog::{Flavor, Resource};
-use crate::resources::manager::{self, DownloadLock, Event, Manifest};
-use crate::resources::provision::ProvisionOptions;
+use crate::resources::catalog::{self, Flavor, Platform, Resource};
+use crate::resources::manager::{self, DownloadLock, Event, Manifest, Subscription};
 use crate::resources::provision::tests::plan_with;
+use crate::resources::provision::{Provision, ProvisionOptions};
 use crate::startup::ModelState;
 use crate::sync::LockExt;
 use crate::test_dirs::TempDir;

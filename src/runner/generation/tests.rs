@@ -1,28 +1,7 @@
-//! Tests of the server run loop ([`super`]): bind retries, takeover between generations, stopping
-//! the server and the watchdog's address.
+//! Tests of a generation ([`super`]): the takeover from the one before, and which settings stay as the
+//! process has them. Whole generations are in `runner/runtime_tests.rs`.
 
 use super::*;
-use crate::config::ModelConfig;
-use std::sync::atomic::AtomicBool;
-
-/// The watchdog reaches an all-interfaces listener over loopback of the same family, and a
-/// listener bound to one address at that address.
-#[test]
-fn watchdog_connects_to_loopback_for_an_unspecified_bind() {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    let v4 = |s: &str| s.parse::<IpAddr>().unwrap();
-    assert_eq!(
-        watchdog_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    );
-    assert_eq!(
-        watchdog_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-        IpAddr::V6(Ipv6Addr::LOCALHOST)
-    );
-    assert_eq!(watchdog_ip(v4("192.168.1.20")), v4("192.168.1.20"));
-    assert_eq!(watchdog_ip(v4("fe80::1")), v4("fe80::1"));
-    assert_eq!(watchdog_ip(v4("127.0.0.1")), v4("127.0.0.1"));
-}
 
 #[test]
 fn takeover_waits_only_for_models_the_old_generation_serves() {
@@ -112,8 +91,9 @@ fn a_server_restart_keeps_what_only_a_process_restart_applies() {
 /// came of it (too old, say): a changed `openvino_dir` then waits for a process restart.
 #[test]
 fn a_library_without_a_core_keeps_its_folder() {
-    if !crate::test_dirs::in_own_process("runner::tests::a_library_without_a_core_keeps_its_folder")
-    {
+    if !crate::test_dirs::in_own_process(
+        "runner::generation::tests::a_library_without_a_core_keeps_its_folder",
+    ) {
         return;
     }
     let dir = crate::test_dirs::TempDir::new("runner-openvino-kept");
@@ -195,122 +175,4 @@ fn takeover_waits_for_the_models_then_gives_up_at_its_limit() {
     // Nothing serves in the old generation: no wait at all.
     let dead = registry_of(&[("a", crate::startup::ModelState::Failed("x".into()))]);
     wait_for_takeover(&dead, &new, &CancellationToken::new(), long);
-}
-
-/// A port in use fails the start with a typed [`BindFailed`] that names the address and
-/// what holds the port (this test process, where the OS tools can see it), and `on_bound`
-/// is not called.
-#[test]
-fn a_port_in_use_is_a_typed_bind_failure() {
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let config = Config {
-        bind_address: [127, 0, 0, 1].into(),
-        port,
-        models: vec![ModelConfig {
-            name: Some("m".into()),
-            path: "models/m.onnx".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let rt = build_runtime().unwrap();
-    let called = Arc::new(AtomicBool::new(false));
-    let flag = called.clone();
-    let err = run_server_notifying(
-        &rt,
-        config,
-        PathBuf::from("/x/cfg.json"),
-        crate::cli::LogReloadHandle::detached(crate::config::LogLevel::Info),
-        CancellationToken::new(),
-        Box::new(move |_| flag.store(true, Ordering::SeqCst)),
-    )
-    .unwrap_err();
-    assert!(!called.load(Ordering::SeqCst));
-    let bind = err
-        .downcast_ref::<BindFailed>()
-        .expect("typed bind failure");
-    assert_eq!((bind.address, bind.port), ([127, 0, 0, 1].into(), port));
-    let msg = format!("{err:#}");
-    assert!(msg.contains(&format!("binding 127.0.0.1:{port}")), "{msg}");
-    assert!(msg.contains(&format!("port {port}")), "{msg}");
-    assert!(msg.contains("set another `port` in /x/cfg.json"), "{msg}");
-    if msg.contains("is held by") {
-        assert!(
-            msg.contains(&format!("PID {}", std::process::id())),
-            "{msg}"
-        );
-    }
-    rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
-}
-
-#[test]
-fn bind_retry_gives_up_after_its_limit_and_resets_on_a_bind() {
-    let t0 = Instant::now();
-    let s = |n| t0 + Duration::from_secs(n);
-    let mut r = BindRetry::new(BIND_GIVE_UP);
-    assert_eq!(r.failing_for(t0), Duration::ZERO);
-    assert!(!r.failed(s(0)));
-    assert!(!r.failed(s(30)));
-    assert!(!r.failed(s(59)));
-    assert_eq!(r.failing_for(s(59)), Duration::from_secs(59));
-    assert!(r.failed(s(60)));
-    // A successful bind (e.g. a restart in between) starts a new count.
-    r.bound();
-    assert!(!r.failed(s(100)));
-    assert!(!r.failed(s(159)));
-    assert!(r.failed(s(160)));
-}
-
-#[test]
-fn stop_server_is_bounded() {
-    let rt = build_runtime().unwrap();
-    // A server task stuck on a slow client.
-    let stuck = rt.spawn(async {
-        std::future::pending::<()>().await;
-        Ok(())
-    });
-    let t = Instant::now();
-    assert!(stop_server(&rt, stuck, Duration::from_millis(100)).is_ok());
-    assert!(t.elapsed() < Duration::from_secs(5));
-    // A task that ends in time reports its result.
-    let done = rt.spawn(async { Err(anyhow::anyhow!("bind failed")) });
-    let err = stop_server(&rt, done, Duration::from_secs(5)).unwrap_err();
-    assert!(err.to_string().contains("bind failed"));
-    rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
-}
-
-/// The resources watcher's wait: an event arrives as soon as it is sent; a cancel (of the
-/// token or a parent) ends a wait with no event within a second, with the channel still
-/// open; a disconnected channel ends it too.
-#[test]
-fn cancel_signal_wakes_a_channel_wait() {
-    let (tx, rx) = crossbeam_channel::unbounded::<u32>();
-    let parent = CancellationToken::new();
-    let mut stop = CancelSignal::new(parent.child_token());
-    tx.send(7).unwrap();
-    assert_eq!(stop.recv(&rx), Some(7));
-
-    let h = std::thread::spawn(move || {
-        let got = stop.recv(&rx);
-        (got, rx)
-    });
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(!h.is_finished(), "returned with no event and no cancel");
-    let t = Instant::now();
-    parent.cancel();
-    while !h.is_finished() {
-        assert!(
-            t.elapsed() < Duration::from_secs(1),
-            "the cancel did not wake the wait"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (got, _rx) = h.join().unwrap();
-    assert_eq!(got, None);
-    drop(tx);
-
-    let (tx, rx) = crossbeam_channel::unbounded::<u32>();
-    drop(tx);
-    assert_eq!(CancelSignal::new(CancellationToken::new()).recv(&rx), None);
 }

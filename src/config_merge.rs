@@ -643,7 +643,7 @@ pub fn keep_model_from(target: &mut Config, source: &Config, name: &str) {
 
 /// What a restart would apply, comparing the running config with the current one. A changed runtime
 /// folder waits for a process restart only when this process keeps the one it has: *Restart server*
-/// looks in the new one otherwise (`runner::Process::in_force`).
+/// looks in the new one otherwise (`runner::generation::Process::in_force`).
 pub fn pending(running: &Config, current: &Config) -> Pending {
     pending_when(running, current, keeps_folder)
 }

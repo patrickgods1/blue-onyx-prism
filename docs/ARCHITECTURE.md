@@ -81,9 +81,9 @@ flowchart LR
     BEN -->|benchmark.json| REG
 ```
 
-One run of the server is a loop of *generations* (`src/runner.rs`). A generation is one registry with
-its workers and its `AppState`; a restart builds the next generation while the old one keeps answering,
-and the listener is bound once per run. [Configuration](#configuration) shows what a config change
+One run of the server is a loop of *generations* (`src/runner.rs`, `src/runner/generation.rs`). A generation is
+one registry with its workers and its `AppState`; a restart builds the next generation while the old one keeps
+answering, and the listener is bound once per run. [Configuration](#configuration) shows what a config change
 reloads, and [HTTP server](#http-server) follows one detection request.
 
 ## Code layout
@@ -324,7 +324,8 @@ restart, or a runtime that got installed, builds a new *generation* (one model r
 while the old one keeps serving.
 
 Key files: `src/config.rs`, `config_store.rs` (with `config_store/file_error.rs`), `config_merge.rs`,
-`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/resources/provision.rs`.
+`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
+`src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:
 
@@ -432,9 +433,9 @@ flowchart TD
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
   restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
-  `runner::Process::in_force`). The *Restart server* buttons show only when that applies one of them
-  (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model entry's in
-  `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
+  `runner::generation::Process::in_force`). The *Restart server* buttons show only when that applies one of
+  them (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model
+  entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
   `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
   [reference/config.md](reference/config.md).
 - The time zone applies live too (`clock::change` in `apply_config`), only when it differs from what runs.
@@ -814,8 +815,8 @@ User view:
   [The service may not read its own files](guides/troubleshooting.md#the-service-may-not-read-its-own-files). It does
   not look at who owns the file: that does not say which account the service has, and a `chown` of a shown path
   would follow a link.
-- A running service hears only of its own downloads (`runner::spawn_watcher`), so the fetch command's note ends
-  with the restart (`fetch_for`).
+- A running service hears only of its own downloads (`runner::watcher::spawn_watcher`), so the fetch command's
+  note ends with the restart (`fetch_for`).
 - A command to copy has `NAME` where a name goes, never `<name>`, which a shell takes for a file.
 - **`/setup` shows the line, `/login` never does**: whoever reaches the port reads `/login`, so its text is fixed
   and names no folder, config file, account or container. `/setup` is open only while no account exists.
@@ -1364,12 +1365,12 @@ comes later is not loaded by this generation.
 A generation loads its runtimes once, when it starts. One that arrives later is loaded by a new generation, and
 these ask for that (`AppState::restart_for_runtime`):
 
-- **A download ends.** Every generation has a watcher (`runner::spawn_watcher`), also one that needed nothing.
-  It hears of every download of the run: the `Provisioner` owns the list of listeners, because the download
-  manager is made only when something is first downloaded, and the generation joins the list before it makes
-  its plan. The watcher waits for a config change that is being applied, then restarts when the latest plan
-  lists the runtime and `Provision::restart_for` allows it: a model is blocked on the runtime or not ready. It
-  acts on events only, never on what it finds installed.
+- **A download ends.** Every generation has a watcher (`runner::watcher::spawn_watcher`), also one that needed
+  nothing. It hears of every download of the run: the `Provisioner` owns the list of listeners, because the
+  download manager is made only when something is first downloaded, and the generation joins the list before
+  it makes its plan. The watcher waits for a config change that is being applied, then restarts when the
+  latest plan lists the runtime and `Provision::restart_for` allows it: a model is blocked on the runtime or
+  not ready. It acts on events only, never on what it finds installed.
 - **A large download fetched by hand ends.** With `allow_large_downloads` off the plan only offers it
   (`Resolution::optional`) and the model runs on another device; the same watcher restarts once every first
   install offered for that model and device is there (the CUDA flavor and its libraries: one restart). An
