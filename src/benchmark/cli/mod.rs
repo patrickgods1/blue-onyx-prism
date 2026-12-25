@@ -63,6 +63,8 @@ pub fn main(mut args: BenchArgs, config_fallback: Option<PathBuf>) -> ExitCode {
         .with_env_filter(tracing_subscriber::EnvFilter::new(level))
         .with_writer(std::io::stderr)
         .try_init();
+    // An elevated or root run has read the config before this.
+    crate::logbuf::replay_early();
     match run(args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

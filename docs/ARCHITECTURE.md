@@ -469,7 +469,8 @@ flowchart TD
 - The pages show the names exactly while the usable file on disk has them (`Writer::unknown`, set by every
   read in `look`). The config is mostly the same with and without them, so `ConfigStore::show_unknown`
   publishes them on its own, right after `look`. A start that writes the file itself (a command-line option,
-  an older format, no models) removes the names before there is a store: then only the log line says them.
+  an older format, no models) or a command that saves (`add-model`) removes the names right after its read:
+  then only the log line says them, and its words hold for that too.
 - The models JSON of the Config page is saved without such names, and the answer names them
   (`config_form::left_out`).
 

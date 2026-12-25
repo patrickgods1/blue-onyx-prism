@@ -269,16 +269,23 @@ impl UnknownKeys {
         format!("{} {is} left out.", self.list(true))
     }
 
+    /// Said when the file is read. A command that saves right after that has removed the names by the
+    /// time anyone reads the line, so it holds for that case too.
     fn log_line(&self, path: &Path) -> String {
-        let (is, them) = if self.one() {
-            ("is not a setting this version knows and is", "it")
+        let (is, them, gone) = if self.one() {
+            ("is not a setting this version knows and is", "it", "it is")
         } else {
-            ("are not settings this version knows and are", "them")
+            (
+                "are not settings this version knows and are",
+                "them",
+                "they are",
+            )
         };
         format!(
             "config {}: {} {is} ignored: a typo (docs/reference/config.md lists every setting), or a \
-             setting of a later version. Correct the file, or the next save that changes a setting \
-             removes {them} from it",
+             setting of a later version. Correct the file. Every save that changes a setting, by a \
+             command too, removes {them} from it: if {gone} gone already, add the right name with \
+             its value",
             path.display(),
             self.list(true)
         )
