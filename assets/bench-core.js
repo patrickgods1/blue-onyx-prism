@@ -50,7 +50,7 @@
 // - cellTag(tag) (also globalThis.BenchTags.cellTag): held-out per-camera tags the tag lists leave
 //   out (twin: `training::dataset::is_cell_tag`).
 // - globalThis.BenchPoll: runUri(modelsTag), step(last, answer): what a run poll's answer means
-//   (GET /v1/benchmark?only=run; src/server/benchmark/poll.rs checks it in node).
+//   (GET /v1/benchmark?only=run; src/server/benchmark/poll/tests.rs checks it in node).
 (function (root) {
   "use strict";
   function has(v) { return v !== null && v !== undefined && !(typeof v === "number" && isNaN(v)); }

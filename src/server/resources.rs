@@ -2,7 +2,8 @@
 
 use super::answer::json_fail;
 use super::apply::apply_config;
-use super::config_page::{config_template, save_config};
+use super::config_page::config_template;
+use super::save::save_config;
 use super::{AppState, blocking, form, render, wants_html};
 use axum::Json;
 use axum::extract::rejection::FormRejection;

@@ -54,6 +54,7 @@
 //! - [`system_info`] best-effort host information for logs and the status page
 //! - [`parallel`]  work-stealing maps on scoped threads (import analysis, dataset walks)
 //! - [`fsx`]       atomic writes, file-lock waits and safe on-disk names shared by every writer
+//! - `idle_cache`  a process-wide cache whose entries go once nobody read them for a while
 //! - [`json_aside`] setting a damaged JSON store aside (training's records, the benchmark's files)
 //! - [`text`]      byte caps on UTF-8 text on a char boundary (client-chosen names, log messages)
 //! - `test_dirs`   (tests only) scratch folders removed on drop
@@ -111,6 +112,7 @@ pub mod diagnostics;
 pub mod download;
 pub mod fsx;
 pub mod geom;
+pub(crate) mod idle_cache;
 pub mod image;
 pub mod image_stats;
 pub mod json_aside;

@@ -14,6 +14,8 @@
 //! every such field trimmed and non-empty; [`num`] a [`field`] parsed as a number. A form read
 //! into a map (axum's `Form<HashMap<..>>`, last value wins) has [`field_in`] and [`checked_in`].
 //!
+//! The other way, [`encode_uri_component`] writes a value into a query string.
+//!
 //! Refusals, one wording each on every route: [`rejected`] is the 400 of a form or query string
 //! that could not be read (axum's rejection), [`missing`] the 400 of a required field that is
 //! absent or empty. Both say the page is probably out of date: the pages always send them.
@@ -111,6 +113,27 @@ pub(super) fn checked(f: &[(String, String)], k: &str) -> bool {
 /// [`checked`] for a form read into a map (one value per name).
 pub(super) fn checked_in(f: &HashMap<String, String>, k: &str) -> bool {
     f.get(k).is_some_and(|v| truthy(v))
+}
+
+/// JavaScript `encodeURIComponent` (the Benchmark page builds its card ids with it).
+pub(super) fn encode_uri_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// The values every route reads as off (route tests post each one).

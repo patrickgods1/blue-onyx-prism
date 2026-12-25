@@ -82,10 +82,10 @@ Each area's rules are in its `docs/ARCHITECTURE.md` section. Read it before you 
 | Area | `docs/ARCHITECTURE.md` section | Key files |
 |---|---|---|
 | Parts, binaries, layout | [Overview](docs/ARCHITECTURE.md#overview), [Code layout](docs/ARCHITECTURE.md#code-layout) | `src/lib.rs`, `src/bin/`, `src/runner.rs`, `src/runner/` |
-| HTTP routes, overload, request path | [HTTP server](docs/ARCHITECTURE.md#http-server) | `src/server.rs`, `src/server/` (`answer.rs`, `form.rs`, `detect.rs`, `body_budget.rs`, `deadline.rs`), `src/metrics.rs`, `src/runner.rs` |
+| HTTP routes, overload, request path | [HTTP server](docs/ARCHITECTURE.md#http-server) | `src/server.rs`, `src/server/` (`answer.rs`, `form.rs`, `detect.rs`, `detect/`, `body_budget.rs`, `deadline.rs`), `src/metrics.rs`, `src/metrics/`, `src/runner.rs` |
 | Local network, listeners, TLS, sign-in, accounts | [Network, TLS and sign-in](docs/ARCHITECTURE.md#network-tls-and-sign-in) | `src/server/network*`, `src/server/guard.rs`, `src/server/listen*`, `src/server/auth*`, `src/accounts/`, `src/admin_token.rs`, `src/tls.rs`, `src/private_dir.rs` |
 | Model loading, workers, health, recovery | [Model registry and workers](docs/ARCHITECTURE.md#model-registry-and-workers) | `src/registry.rs`, `src/registry/`, `src/worker/`, `src/startup.rs`, `src/supervisor.rs`, `src/prep.rs` |
-| Config file, live changes, generations | [Configuration](docs/ARCHITECTURE.md#configuration) | `src/config.rs`, `src/config_store.rs`, `src/config_merge.rs`, `src/config_file.rs`, `src/config_form.rs`, `src/runner/generation.rs` |
+| Config file, live changes, generations | [Configuration](docs/ARCHITECTURE.md#configuration) | `src/config.rs`, `src/config/`, `src/config_store.rs`, `src/config_merge.rs`, `src/config_file.rs`, `src/config_form.rs`, `src/runner/generation.rs` |
 | Times shown and file names | [Time zone](docs/ARCHITECTURE.md#time-zone) | `src/clock.rs`, `assets/time.js` |
 | Child processes, stopping, atomic writes | [Child processes and stopping](docs/ARCHITECTURE.md#child-processes-and-stopping) | `src/children.rs`, `src/backend/process.rs`, `src/command.rs`, `src/runner.rs`, `src/fsx.rs` |
 | OpenVINO / ONNX Runtime libraries and pins | [Runtimes and libraries](docs/ARCHITECTURE.md#runtimes-and-libraries) | `src/backend/libs*`, `src/resources/catalog/` |
@@ -104,7 +104,7 @@ Each area's rules are in its `docs/ARCHITECTURE.md` section. Read it before you 
 | Footage import, auto-label | [Import and auto-label](docs/ARCHITECTURE.md#import-and-auto-label) | `src/training/import/`, `src/training/autolabel/`, `scripts/import_footage.py`, `scripts/autolabel.py` |
 | Cleanup, disk, memory | [Storage and memory](docs/ARCHITECTURE.md#storage-and-memory) | `src/storage/`, `src/retention.rs`, `src/retention/`, `src/backend/memory.rs` |
 | Benchmark, Compare, Tune, History | [Benchmark](docs/ARCHITECTURE.md#benchmark) | `src/benchmark/`, `src/server/benchmark/`, `assets/bench-*.js` |
-| Pages, styles, scripts, node tests | [Web UI](docs/ARCHITECTURE.md#web-ui) | `assets/`, `templates/`, `src/server/page.rs`, `src/server/pages.rs`, `tests/it/js_*.rs` |
+| Pages, styles, scripts, node tests | [Web UI](docs/ARCHITECTURE.md#web-ui) | `assets/`, `templates/`, `src/server/page.rs`, `src/server/pages.rs`, `src/server/pages/`, `tests/it/js_*.rs` |
 | Service, installers, install scripts, release | [Packaging and services](docs/ARCHITECTURE.md#packaging-and-services) | `src/bin/blue_onyx_prism_service.rs`, `packaging/`, `scripts/*.ps1`, `scripts/*.sh`, `deploy/` |
 | Why it is built this way | [Design decisions](docs/ARCHITECTURE.md#design-decisions) | |
 

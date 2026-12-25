@@ -55,7 +55,7 @@ Every key is in [the Review keyboard table](review.md#keyboard).
 ### Before you export: the Export card's lines
 
 Before the Export button, the Dataset tab's Export card can show two lines (`assets/train-dataset.js`,
-`server::train::size_floor_line`):
+`server::train::dataset_tab::size_floor_line`):
 
 - **Open suggestions.** When the last refine check left open suggestions, one line: *The refine check has N
   open suggestions (A missing boxes, V labels to verify, R other class, T better boxes) on M frames. An export

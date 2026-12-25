@@ -535,8 +535,8 @@ impl RefineReport {
 /// The report at `path` (a [`report_path`] or [`quick_report_path`]) and what is wrong with it:
 /// `(None, None)` when there is none (never an error), `(None, Some(why))` when it is larger than
 /// [`MAX_REPORT_BYTES`], does not read, or is a later build's (a newer format is "newer", never
-/// "damaged"). The one reader of the format: the Refine tab's (`server::refine::read_report`) and
-/// the quick check's pace ([`super::quick`]).
+/// "damaged"). The one reader of the format: the Refine tab's
+/// (`server::refine::report::read_report`) and the quick check's pace ([`super::quick`]).
 pub fn read(path: &Path) -> (Option<RefineReport>, Option<String>) {
     let bytes = match std::fs::metadata(path) {
         Ok(m) if m.len() > MAX_REPORT_BYTES => {

@@ -119,8 +119,10 @@ generation, so a restart swaps what answers without closing the listener
 ([Configuration](#configuration)).
 
 Key files: `src/server.rs` (router, `Shared`, the core route lists), `src/server/` (`listen.rs` listeners,
-`detect.rs` detection handlers, `answer.rs` and `form.rs` helpers, `deadline.rs`, `body_budget.rs`),
-`src/metrics.rs` (in-flight cap and fair share), `src/runner.rs` (the tokio runtime).
+`detect.rs` detection handlers, `detect/upload.rs` reading an upload, `detect/admit.rs` who may start one,
+`answer.rs` and `form.rs` helpers, `deadline.rs`, `body_budget.rs`),
+`src/metrics.rs` (counters; in `src/metrics/`: `admission.rs`, the in-flight cap and fair share, and
+`prometheus.rs`), `src/runner.rs` (the tokio runtime).
 
 One detection request from Blue Iris, from the plain-HTTP port to the reply and the dataset collector:
 
@@ -196,6 +198,7 @@ One way each, never a local copy in a handler:
 - `server/form.rs`:
   - `parse`, `value`, `field`, `all`, `num`, `truthy`, `checked` read a form or query;
   - `field_in` / `checked_in` do the same for maps;
+  - `encode_uri_component` writes a value into a URL's query, as JavaScript's `encodeURIComponent` does;
   - `rejected` / `missing` are the one 400 wording for an unreadable form or query and for a missing field;
   - values are trimmed.
 - `server::wants_html` / `wants_json` read every Accept header, in any case, with parameters ignored, and
@@ -218,8 +221,8 @@ One way each, never a local copy in a handler:
 
 ### Overload
 
-- A process-wide in-flight cap answers 503 (`metrics.rs`; counted in `requests_rejected_total`). Overload 503s
-  drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
+- A process-wide in-flight cap answers 503 (`metrics/admission.rs`; counted in `requests_rejected_total`).
+  Overload 503s drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
 - Uploads still arriving have:
   - a 10 s deadline for the whole body (`MULTIPART_READ_TIMEOUT`);
   - a per-address read limit (`BODY_READS_PER_PEER`), never a cap on one Blue Iris's total requests: a frame
@@ -334,8 +337,8 @@ adopted without it); each is then applied to the running service as far as it ca
 restart, or a runtime that got installed, builds a new *generation* (one model registry plus its `AppState`)
 while the old one keeps serving.
 
-Key files: `src/config.rs`, `config_store.rs` (with `config_store/file_error.rs`), `config_merge.rs`,
-`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
+Key files: `src/config.rs` and `src/config/`, `config_store.rs` (with `config_store/file_error.rs`),
+`config_merge.rs`, `src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
 `src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:
@@ -362,7 +365,7 @@ flowchart TD
 ### The config file and its writers
 
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
-- Every UI writer goes through `save_config`; saving is last write wins.
+- Every UI writer goes through `save_config` (`server/save.rs`); saving is last write wins.
 - "File, else default" loading is `Config::load_or_default` (`load_if_there` tells the two apart). A file this
   account may not look for (the service's folder is closed to others) is an error that says how to run the
   command (`cli::shown::if_refused`), never "no file": the command would answer for the default config.
@@ -613,8 +616,9 @@ answered), then counted against the connection caps; on the plain HTTP port it m
 (Blue Iris's detection API, status, static files), and everything else is served over HTTPS to a signed-in
 account or the API token. The network rule is `server/network.rs` with its live table in
 `server/network/lan.rs`, the listeners are `server/listen.rs`, the request guards `server/guard.rs`, sign-in
-at the HTTP layer `server/auth.rs`, the accounts store `src/accounts/` and the certificate `tls.rs`. The
-user's view of all of this is in [HTTPS](guides/network-and-accounts.md#https),
+at the HTTP layer `server/auth.rs` (its pages `server/auth/pages.rs`, its limits `server/auth/limits.rs`), the
+accounts store `src/accounts/` and the certificate `tls.rs`. The user's view of all of this is in
+[HTTPS](guides/network-and-accounts.md#https),
 [Local network only](guides/network-and-accounts.md#local-network-only),
 [Accounts](guides/network-and-accounts.md#accounts) and
 [Signing in](guides/network-and-accounts.md#signing-in); the keys named here are rows of
@@ -622,8 +626,8 @@ user's view of all of this is in [HTTPS](guides/network-and-accounts.md#https),
 
 Key files: `src/server/network.rs`, `src/server/network/lan.rs`, `src/server/network/clients.rs`,
 `src/server/listen.rs`, `src/server/guard.rs`, `src/server.rs` (`router`, `plain_gate`, `admin_only`),
-`src/server/auth.rs`, `src/server/accounts.rs`, `src/accounts/`, `src/admin_token.rs`, `src/tls.rs`,
-`src/private_dir.rs`, `src/server/test_util.rs`.
+`src/server/auth.rs`, `src/server/auth/limits.rs`, `src/server/auth/pages.rs`, `src/server/accounts.rs`,
+`src/accounts/`, `src/admin_token.rs`, `src/tls.rs`, `src/private_dir.rs`, `src/server/test_util.rs`.
 
 A request passes the accept loop's checks, then the router's layers from the outside in; the plain port stops
 at the open routes, HTTPS goes on to the host check and the sign-in.
@@ -857,7 +861,7 @@ User view:
 - a per-address `FailureLimit::reserve` before hashing;
 - lockout decided with in-flight attempts counted as failures (`accounts::process::Attempts`);
 - a `Logins` permit;
-- the result written after the answer (`auth::record_later`);
+- the result written after the answer (`auth::pages::record_later`);
 - a new session id each time.
 
 **Reading the body.** Anyone on the network reaches these routes before signing in, so the whole body has
@@ -996,7 +1000,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   Not on Linux and macOS after a load that failed halfway: the libraries under OpenVINO that `ov.rs` loaded
   first stay (`PRELOADED`), so a repaired or another folder can need a process restart, and no page says so.
   When a library loads but its core fails, the error names it (`libs::diagnostics`). Home counts the loaded one
-  as another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
+  as another OpenVINO only when it is not in `<data root>/openvino`
+  (`pages::welcome::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -2394,7 +2399,9 @@ Key files: `src/training/refine/` (`judge.rs`, `quick.rs`, `tighten.rs`, `job.rs
 - The full check writes `<review folder>/refine/report.json`; the quick check writes
   `refine/report-quick.json`. Neither replaces the other.
 - A report of a newer format reads as "newer", never "damaged".
-- Server: `server/refine/` (`mod.rs`, `spots.rs`, `floor.rs`, `coverage.rs`).
+- Server: `server/refine/`: `mod.rs` the page and `GET /v1/refine`, `start.rs` the preview and the start of a
+  check, `report.rs` reading the reports, `open.rs` the kept counts of open suggestions, and one file per card
+  (`spots.rs`, `floor.rs`, `coverage.rs`).
 - The page's pure sentences are in `globalThis.RefineFloor` (`assets/train-refine.js`, node-tested).
 
 ## Train area
@@ -2409,7 +2416,8 @@ under [Training](#training). The user view is
 [training/README.md, "Train area"](training/README.md#train-area).
 
 Key files: `server/train/`, `templates/train/`, `assets/train-area.js`, `server/train/jobs.rs`,
-`server/train/runs/history.rs`, `server/train/runs/view.rs`, `training/eta.rs`.
+`server/train/runs/history.rs`, `server/train/runs/view.rs` with its parts in `server/train/runs/view/`,
+`training/eta.rs`.
 
 ### Tabs, rail and strip
 
@@ -2924,19 +2932,19 @@ pin lives in pure modules that node runs from `tests/it/js_*.rs`; rules with a R
 there. What each page shows and does: [Web UI](guides/web-ui.md#the-pages); the Review tab's layout and keys:
 [Review labels](training/review.md#what-is-around-the-frame).
 
-Key files: `src/server/pages.rs`, `src/server/page.rs`, `src/server/home.rs`, `templates/base.html`,
-`templates/ui_macros.html`, `assets/style.css`, `assets/theme.js`, `assets/shell.js`, `assets/live.js`,
-`assets/dom.js`, `assets/glossary.js`, `assets/sort.js`, `assets/review.js`, `assets/review-keys.js`,
-`eslint.config.js`.
+Key files: `src/server/pages.rs`, `src/server/pages/`, `src/server/page.rs`, `src/server/home.rs`,
+`templates/base.html`, `templates/ui_macros.html`, `assets/style.css`, `assets/theme.js`, `assets/shell.js`,
+`assets/live.js`, `assets/dom.js`, `assets/glossary.js`, `assets/sort.js`, `assets/review.js`,
+`assets/review-keys.js`, `eslint.config.js`.
 
 ### Web UI assets
 
 The assets are `assets/` (scripts, `assets/style.css`, icons) and `templates/` (askama).
 
-- A debug build reads `assets/` from the source tree on every request (`embedded!` in `server/pages.rs` is
-  empty there; `static_body` reads the file), so an edited asset shows on the next reload without a rebuild
-  (templates are compiled by askama and still need one). A debug binary moved off its tree answers 500 on
-  `/static/*`.
+- A debug build reads `assets/` from the source tree on every request (`embedded!` in
+  `server/pages/static_files.rs` is empty there; `static_body` reads the file), so an edited asset shows on the
+  next reload without a rebuild (templates are compiled by askama and still need one). A debug binary moved off
+  its tree answers 500 on `/static/*`.
 - A release build embeds them (`embedded!` is `include_str!`).
 - Every `/static/` URL a page names carries `?v=` from `pages::asset_tag()`: in a release, a hash of the
   embedded assets; in a debug build, the start time.
@@ -3224,7 +3232,7 @@ The rules live in `assets/style.css`, section *Phones and tablets*.
 
 - Every `vh` height is followed by `dvh`/`svh` (`heights_follow_the_visible_screen_and_text_keeps_its_size`).
 - Every `:hover` rule sits in `@media (hover: hover)` (`hover_styles_apply_only_where_a_pointer_hovers`),
-  because iOS keeps `:hover` after a tap. Both checks are tests in `server/pages/tests.rs`.
+  because iOS keeps `:hover` after a tap. Both checks are tests in `server/pages/tests/style.rs`.
 - `viewport-fit=cover`; never `maximum-scale` / `user-scalable`.
 - Side paddings are `max(<pad>, env(safe-area-inset-*))`.
 - Wide tables become cards under 700 px with `table.rcards` + `data-label`.
@@ -3653,8 +3661,7 @@ of 64.
 
 **Evidence.** RR-S7 (the per-address read limit) in the
 [November 2026 release review](history/PRODUCTION_REVIEW.md#november-2026-release-review); the docs of
-`fair_share_allows` in [`metrics.rs`](../src/metrics.rs) and of `try_begin_peer_read` in
-[`server/detect.rs`](../src/server/detect.rs).
+`fair_share_allows` and `try_begin_peer_read` in [`metrics/admission.rs`](../src/metrics/admission.rs).
 
 ### The HTTP runtime has two threads, and file or CPU work runs on the blocking pool
 
@@ -3956,4 +3963,4 @@ sessions ([`CHANGELOG.md`](../CHANGELOG.md), 0.3.0).
 need a rebuild instead of a reload.
 
 **Evidence.** The doc comments of `embedded!` and `static_body` in
-[`server/pages.rs`](../src/server/pages.rs).
+[`server/pages/static_files.rs`](../src/server/pages/static_files.rs).
