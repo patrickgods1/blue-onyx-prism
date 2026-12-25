@@ -82,7 +82,8 @@ fn kept_ago(store: &OpenStore, ago: Duration) {
 
 /// A hand-edited `PERSON` in `hidden_classes`: the Train area's strip
 /// ([`crate::server::train::summary_of`]) asks for the count under the same key as the
-/// Refine tab, which keeps it in the class list's spelling ([`review_ctx`]), so the strip
+/// Refine tab, which keeps it in the class list's spelling
+/// ([`crate::server::review::review_ctx`]), so the strip
 /// answers the tab's count with no walk of its own.
 #[tokio::test]
 async fn the_strip_finds_the_tabs_count_under_a_hand_edited_hidden_spelling() {

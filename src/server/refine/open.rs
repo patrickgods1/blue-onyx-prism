@@ -43,7 +43,7 @@ pub(in crate::server) struct Open {
 
 /// The open suggestions of the label files of `dir` ([`suggestions::live`]: answered, stale and
 /// skipped-frame ones are not counted), judged against the class list as the Review routes are.
-pub(super) fn count_open(dir: &Path, classes: &[String], hidden: &[String]) -> Open {
+fn count_open(dir: &Path, classes: &[String], hidden: &[String]) -> Open {
     let wanted = Wanted { classes, hidden };
     let per_frame = queue::labelled_map(dir, &Filters::default(), &|_| true, &|_rel, file| {
         let live = suggestions::live(&file, Some(&wanted));
