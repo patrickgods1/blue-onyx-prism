@@ -70,7 +70,6 @@ mod walk_cache;
 
 pub(crate) use apply::{apply_config, reload_models, sync_config};
 pub(crate) use auth::{FailureLimit, Logins};
-// Step 1 of the runner's stop timeline (`runner::stop`).
 use config_page::{
     ConfigView, MessageTemplate, config_loglevel, config_models, config_models_remove, config_page,
     config_restart, config_submit, global_device_label,
@@ -92,6 +91,7 @@ use resources::{
     resources_export_cancel, resources_json, resources_remove,
 };
 use save::{save_config, schedule_restart};
+// `stop_training_for_exit` is step 1 of the runner's stop timeline (`runner::stop`).
 pub(crate) use train::runs::{begin as begin_training, stop_for_exit as stop_training_for_exit};
 
 pub struct AppState {
@@ -549,8 +549,9 @@ async fn test_blocking_panic() -> &'static str {
     blocking(|| std::panic::panic_any("test blocking panic")).await
 }
 
-/// Outermost middleware: a panic in a handler (or in its [`blocking`] work) becomes a 500
-/// answer instead of a dropped connection. The panic message is logged with the method and
+/// Middleware around every route and every gate (only the time zone and the security headers are
+/// outside it): a panic in a handler (or in its [`blocking`] work) becomes a 500 answer instead of a
+/// dropped connection. The panic message is logged with the method and
 /// path (never the request body). API clients get [`answer::json_error`] `internal error`,
 /// browsers a short HTML page.
 async fn catch_panic(req: axum::extract::Request, next: axum::middleware::Next) -> Response {

@@ -59,7 +59,8 @@
 //! every [`CHECK_EVERY`], it stats the files (cheap, on the handshake's thread); a change of
 //! modification time or length, or a renewal that is due, is handled on a thread of its own, and
 //! the handshakes meanwhile get the certificate in memory. So `tls-regenerate` from the CLI
-//! applies to the running service without a restart.
+//! applies to the running service without a restart. A pair that does not load, or a file that is
+//! gone, is a warning, once per change, and the certificate in memory keeps serving.
 //!
 //! Crypto: rustls with the aws-lc-rs provider, passed explicitly ([`provider`]); the process-wide
 //! default is never relied on. TLS 1.2 and 1.3 (rustls' defaults), ALPN `http/1.1` only, no
@@ -853,8 +854,9 @@ struct Inner {
     busy: AtomicBool,
     /// Day (since 1970) of the last expiry note while running: one a day.
     noted_day: Mutex<Option<u64>>,
-    /// Stamp of the last pair that failed to load while running: one warning per change.
-    failed: Mutex<Option<Stamp>>,
+    /// The files of the last pair that failed to load while running (`Some(None)`: a file was gone
+    /// or could not be looked at; None: nothing failed): one warning per change.
+    failed: Mutex<Option<Option<Stamp>>>,
 }
 
 impl std::fmt::Debug for Resolver {
@@ -953,7 +955,7 @@ impl Resolver {
         let cur = self.inner.current.load();
         let (cert, key) = self.inner.source.paths();
         let stamp = stamp_of(&cert, &key);
-        if stamp != cur.stamp && stamp != *self.inner.failed.lock_recover() {
+        if stamp != cur.stamp && *self.inner.failed.lock_recover() != Some(stamp) {
             return true;
         }
         let now = (self.inner.clock)();
@@ -993,9 +995,12 @@ impl Resolver {
                 }
                 Err(p) => {
                     let mut failed = self.inner.failed.lock_recover();
-                    if *failed != stamp {
+                    if *failed != Some(stamp) {
                         let why = match p {
-                            PairProblem::Missing => format!("{} is gone", cert.display()),
+                            PairProblem::Missing => {
+                                let gone = if cert.exists() { &key } else { &cert };
+                                format!("{} is gone", gone.display())
+                            }
                             PairProblem::Bad(why) => why,
                         };
                         warn!(
@@ -1004,7 +1009,7 @@ impl Resolver {
                              pair is in place",
                             cur.fingerprint
                         );
-                        *failed = stamp;
+                        *failed = Some(stamp);
                     }
                 }
             }

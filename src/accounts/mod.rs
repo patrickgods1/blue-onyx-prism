@@ -537,7 +537,8 @@ pub enum Snapshot {
 /// times have 100 ns steps.
 type Stamp = Option<(std::time::SystemTime, u64, u64)>;
 
-/// `users.json` for the service, read again only when the file changed (one `stat` per call).
+/// `users.json` for the service, read again only when the file changed (one `stat` per call, on the
+/// caller's thread, an async one too: `docs/ARCHITECTURE.md` "Runtime, routes and URLs").
 #[derive(Debug)]
 pub struct Cached {
     path: PathBuf,

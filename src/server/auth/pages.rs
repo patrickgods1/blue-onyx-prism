@@ -518,13 +518,18 @@ pub(in crate::server) async fn setup_page(
         Snapshot::Broken(why) => return closed(why, &headers),
         Snapshot::Missing => {}
     }
-    blocking(move || {
-        if let Err(e) = accounts::setup::ensure_code(state.auth.data_root()) {
-            warn!("could not make the setup code: {e:#}");
-        }
-        setup_form(&state, StatusCode::OK, "", None)
-    })
-    .await
+    blocking(move || open_setup(&state)).await
+}
+
+/// The form of `GET /setup`, with a setup code made if there is none; to `/login` when an account
+/// was made since the caller looked.
+fn open_setup(state: &AppState) -> Response {
+    match accounts::setup::ensure_code(state.auth.data_root()) {
+        Ok(accounts::setup::Ensured::AccountsExist) => return see_other("/login"),
+        Ok(_) => {}
+        Err(e) => warn!("could not make the setup code: {e:#}"),
+    }
+    setup_form(state, StatusCode::OK, "", None)
 }
 
 /// The body of `POST /setup`. No `Debug`: it holds the code and the password.

@@ -11,6 +11,8 @@
 //! It is made only while no `users.json` exists ([`ensure_code`]), never when that file cannot
 //! be read (fail closed: a damaged accounts file must not reopen setup). [`create_first`]
 //! re-checks both under `auth/.lock`, so of concurrent attempts exactly one creates an account.
+//! A code that is there already is found without that lock ([`existing_code`]): anyone on the
+//! network can ask for the setup page, and a held lock is waited for up to 30 s.
 //! [`SetupCode`] has no `Display` or `Serialize` and its `Debug` hides the value.
 
 use super::{Refused, Store, User, normalize_name, password};
@@ -147,9 +149,14 @@ pub enum Ensured {
 }
 
 /// The setup code of `data_root`, made when there is none and no accounts exist. A
-/// `users.json` that cannot be read is an error and no code is made.
+/// `users.json` that cannot be read is an error and no code is made. Takes `auth/.lock` only when
+/// [`existing_code`] finds none.
 pub fn ensure_code(data_root: &Path) -> Result<Ensured> {
-    Store::open(data_root).locked(|auth, current| {
+    let store = Store::open(data_root);
+    if let Some(code) = existing_code(&store)? {
+        return Ok(Ensured::Existing(code));
+    }
+    store.locked(|auth, current| {
         if current.is_some() {
             remove_code_file(auth)?;
             return Ok((None, Ensured::AccountsExist));
@@ -161,6 +168,19 @@ pub fn ensure_code(data_root: &Path) -> Result<Ensured> {
         crate::private_dir::write_file(auth, FILE_NAME, &format!("{}\n", code.reveal()))?;
         Ok((None, Ensured::Created(code)))
     })
+}
+
+/// The code of `store` while no accounts exist, read without `auth/.lock`; the folder is checked as
+/// under it. `None` for anything else (no code, a damaged one, accounts that exist or do not read):
+/// decided under the lock. The code is read before the accounts: the first account is written
+/// before its code is deleted, so a code followed by no `users.json` means that there was no
+/// account at that moment. The other way round, an account made between the two would be missed.
+fn existing_code(store: &Store) -> Result<Option<SetupCode>> {
+    let auth = crate::private_dir::ensure(store.data_root())?;
+    let Ok(Some(code)) = read_in(&auth) else {
+        return Ok(None);
+    };
+    Ok(matches!(store.load(), Ok(None)).then_some(code))
 }
 
 /// The setup code of `data_root`, `None` when there is none.

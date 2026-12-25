@@ -78,6 +78,26 @@ fn a_code_is_made_only_without_accounts() {
     assert_eq!(read_code(&d.0).unwrap(), None);
 }
 
+/// A code that is there is found without `auth/.lock` (whose file every use of the lock makes);
+/// with an account beside it, it is not, and goes under the lock.
+#[test]
+fn a_code_that_is_there_needs_no_lock() {
+    let d = crate::test_dirs::TempDir::new("setup-lock");
+    let lock = d.join("auth").join(super::super::lock::LOCK_FILE);
+    let Ensured::Created(code) = ensure_code(&d).unwrap() else {
+        panic!("no code");
+    };
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(ensure_code(&d).unwrap(), Ensured::Existing(code.clone()));
+    assert!(!lock.exists(), "the lock was taken");
+    Store::open(&d).add("alice", PW, &permit(), 1).unwrap();
+    std::fs::write(d.join("auth").join(FILE_NAME), code.reveal()).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(ensure_code(&d).unwrap(), Ensured::AccountsExist);
+    assert!(lock.exists(), "deleted without the lock");
+    assert_eq!(read_code(&d).unwrap(), None);
+}
+
 #[test]
 fn no_code_when_the_accounts_file_is_damaged() {
     let d = scratch();

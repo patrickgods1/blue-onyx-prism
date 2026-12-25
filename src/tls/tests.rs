@@ -453,6 +453,48 @@ fn the_resolver_follows_the_files_and_renews_by_its_clock() {
     assert_eq!(on_disk.fingerprint, r.fingerprint());
 }
 
+/// A certificate or key deleted while the service runs is said once, by its name, and the
+/// certificate in memory keeps serving: else the restart, which makes a new one or finds no own
+/// files, is the first sign of it. A good pair put back is served, and the next deletion said.
+#[test]
+fn a_deleted_file_is_reported_once_and_the_certificate_keeps_serving() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let root = scratch();
+    let source = generated_source(&root);
+    let clock = TestClock::at(SystemTime::now());
+    let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    let buf = crate::logbuf::LogBuffer::new(100);
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
+    // A second one, so that no other test's thread decides which log lines are wanted (see
+    // `only_a_write_that_was_done_warns_about_the_missing_lock`).
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let gone = || -> Vec<String> {
+        let entries = buf.since(0, None, 100).entries;
+        let lines = entries.into_iter().map(|e| e.message);
+        lines.filter(|m| m.contains("is gone")).collect()
+    };
+    let (cert, key) = source.paths();
+    for (i, file) in [cert, key].iter().enumerate() {
+        let served = r.fingerprint();
+        assert!(!r.needs_refresh());
+        std::fs::remove_file(file).unwrap();
+        assert!(r.needs_refresh(), "{} not noticed", file.display());
+        r.refresh();
+        r.refresh();
+        assert!(!r.needs_refresh(), "said again at every check");
+        let said = gone();
+        assert_eq!(said.len(), i + 1, "{said:?}");
+        let want = format!("{} is gone", file.display());
+        assert!(said[i].contains(&want), "{want}: {said:?}");
+        assert_eq!(r.fingerprint(), served);
+        assert!(!file.exists(), "nothing written while running");
+        let back = regenerate(&root.0, &identity(), SystemTime::now()).unwrap();
+        assert!(r.needs_refresh());
+        r.refresh();
+        assert_eq!(r.fingerprint(), back.fingerprint);
+    }
+}
+
 /// Audit 2026-11 phase 1: a panic in the reload thread must not leave `busy` set, which would stop
 /// every later reload and renewal.
 #[test]
