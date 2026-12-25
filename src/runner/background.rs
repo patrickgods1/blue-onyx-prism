@@ -71,11 +71,15 @@ pub(super) fn prepare_sign_in(config: &Config, config_path: &std::path::Path) {
     }
     use crate::accounts::setup::{Ensured, ensure_code};
     let code = crate::cli::shown::shown_for(config_path, "setup-code");
+    let elsewhere = if config.bind_address.is_loopback() {
+        ""
+    } else {
+        " (or this server's address from another computer of the local network)"
+    };
     match ensure_code(&config.data_root()) {
         Ok(Ensured::Created(_) | Ensured::Existing(_)) => warn!(
-            "no web UI accounts yet: open {}setup (or this server's address from \
-             another computer of the local network). It asks for the setup code, which this command \
-             prints: `{}`. {}",
+            "no web UI accounts yet: open {}setup{elsewhere}. It asks for the setup code, which \
+             this command prints: `{}`. {}",
             crate::local_url::web_url(config.bind_address, config.https_port),
             code.command,
             code.note

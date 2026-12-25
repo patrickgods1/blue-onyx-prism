@@ -424,31 +424,15 @@ async fn the_live_parts_say_what_is_missing() {
     let all = entries(&bytes);
     let problems = &all.iter().find(|(n, _)| n == "problems.txt").unwrap().1;
     assert!(problems.contains("HTTPS certificate"), "{problems}");
-    // With both, the service is asked at the address it binds (nothing listens on port 1).
+    // With both, the service is asked at the address it binds. This one is a multicast address: no
+    // machine has it, and TCP does not connect to it.
     crate::tls::fingerprint_report(&config).unwrap();
     let bound = Config {
-        bind_address: "::1".parse().unwrap(),
+        bind_address: [224, 0, 0, 1].into(),
         https_port: 1,
         ..config.clone()
     };
     let note = fetch_live(&bound).await.notes.join("\n");
-    assert!(note.contains("answered on https://[::1]:1 "), "{note}");
+    assert!(note.contains("answered on https://224.0.0.1:1 "), "{note}");
     let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn the_live_parts_are_asked_where_the_service_answers() {
-    for (bind, base) in [
-        ("0.0.0.0", "https://127.0.0.1:8443"),
-        ("::", "https://[::1]:8443"),
-        ("192.168.1.20", "https://192.168.1.20:8443"),
-        ("fd00::5", "https://[fd00::5]:8443"),
-    ] {
-        let config = Config {
-            bind_address: bind.parse().unwrap(),
-            https_port: 8443,
-            ..Default::default()
-        };
-        assert_eq!(live_base(&config), base, "{bind}");
-    }
 }

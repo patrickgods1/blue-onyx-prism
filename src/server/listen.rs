@@ -491,12 +491,13 @@ async fn start_https(
     let r = match resolver {
         Some(r) => r.clone(),
         None => {
-            let source = plan.source.clone();
-            let loaded = tokio::task::spawn_blocking(move || crate::tls::Resolver::new(source))
-                .await
-                .map_err(|e| {
-                    format!("the HTTPS certificate check did not finish ({e}); {after}")
-                })?;
+            let (source, bind) = (plan.source.clone(), plan.address);
+            let loaded =
+                tokio::task::spawn_blocking(move || crate::tls::Resolver::new(source, bind))
+                    .await
+                    .map_err(|e| {
+                        format!("the HTTPS certificate check did not finish ({e}); {after}")
+                    })?;
             let r = loaded
                 .map_err(|e| format!("HTTPS listener (web UI) not started: {e:#}; {after}"))?;
             *resolver = Some(r.clone());

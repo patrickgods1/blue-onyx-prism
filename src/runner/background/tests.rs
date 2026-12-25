@@ -19,10 +19,12 @@ fn the_first_account_is_made_at_an_address_that_answers() {
     // As in `config_store`'s test of the log: met here first, and with two subscribers.
     start("0.0.0.0");
     let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-    for (bind, url) in [
-        ("0.0.0.0", "https://localhost:8443/setup"),
-        ("192.168.1.20", "https://192.168.1.20:8443/setup"),
-        ("fd00::5", "https://[fd00::5]:8443/setup"),
+    let elsewhere = " (or this server's address from another computer of the local network)";
+    for (bind, url, elsewhere) in [
+        ("0.0.0.0", "https://localhost:8443/setup", elsewhere),
+        ("127.0.0.1", "https://localhost:8443/setup", ""),
+        ("192.168.1.20", "https://192.168.1.20:8443/setup", elsewhere),
+        ("fd00::5", "https://[fd00::5]:8443/setup", elsewhere),
     ] {
         let logged = crate::logbuf::LogBuffer::new(100);
         let _here =
@@ -34,7 +36,8 @@ fn the_first_account_is_made_at_an_address_that_answers() {
             .find(|e| e.message.contains("no web UI accounts yet"))
             .unwrap_or_else(|| panic!("{bind}: {entries:?}"));
         assert!(
-            said.message.contains(&format!("open {url} (or")),
+            said.message
+                .contains(&format!("open {url}{elsewhere}. It asks")),
             "{bind}: {}",
             said.message
         );

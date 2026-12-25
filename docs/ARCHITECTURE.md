@@ -887,6 +887,8 @@ TLS (`tls.rs`):
 
 - self-signed ECDSA P-256 in `<data root>/auth/tls/` (`private_dir.rs`: 0700/0600, protected DACL);
 - an `auth` or `auth/tls` that is any reparse point (cloud-file placeholders too) is refused (`refuse_link`);
+- names the `bind_address` of the time it is made, when that is one address (`Identity::of_this_machine`); a later
+  change of address does not replace it;
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
   change;
 - one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under

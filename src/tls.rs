@@ -8,8 +8,9 @@
 //! made (clock skew between machines), EKU serverAuth, not a CA, CN `Blue Onyx Prism
 //! (<hostname>)`. Its names: `localhost`, `127.0.0.1`, `::1`, the hostname and
 //! `<hostname>.local` when they are valid DNS names, and the addresses this machine had when it
-//! was made ([`Identity::of_this_machine`]). Kept in `<data root>/auth/tls/{cert,key}.pem`
-//! ([`crate::private_dir`]: 0700/0600 on Unix, a protected DACL on Windows).
+//! was made, with the one the service binds ([`Identity::of_this_machine`]). Kept in
+//! `<data root>/auth/tls/{cert,key}.pem` ([`crate::private_dir`]: 0700/0600 on Unix, a protected DACL
+//! on Windows).
 //!
 //! It is **kept stable**: browsers remember the exception the user granted per certificate, so a
 //! new one means a new warning. It is made only when there is none; never again because an
@@ -162,11 +163,14 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// This machine now: [`hostname`] and [`local_ips`].
-    pub fn of_this_machine() -> Self {
+    /// This machine now: [`hostname`], [`local_ips`] and `bind`, the address the service binds, which
+    /// can be on an adapter without a default route.
+    pub fn of_this_machine(bind: IpAddr) -> Self {
+        let mut ips = local_ips();
+        ips.push(bind);
         Self {
             hostname: hostname(),
-            ips: local_ips(),
+            ips,
         }
     }
 }
@@ -863,12 +867,12 @@ impl std::fmt::Debug for Resolver {
 }
 
 impl Resolver {
-    /// Load `source` now (blocking file IO: call it off the async threads) for this machine
-    /// and the system clock.
-    pub fn new(source: Source) -> Result<Self> {
+    /// Load `source` now (blocking file IO: call it off the async threads) for this machine, a
+    /// service bound to `bind` and the system clock.
+    pub fn new(source: Source, bind: IpAddr) -> Result<Self> {
         Self::with(
             source,
-            Arc::new(Identity::of_this_machine),
+            Arc::new(move || Identity::of_this_machine(bind)),
             Arc::new(SystemTime::now),
             CHECK_EVERY,
         )
@@ -1097,7 +1101,7 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
         }
         Source::Generated { .. } => load(
             &source,
-            &Identity::of_this_machine,
+            &|| Identity::of_this_machine(config.bind_address),
             SystemTime::now(),
             Mode::Report,
         )?,
@@ -1167,7 +1171,7 @@ pub fn regenerate_report(config: &Config) -> Result<String> {
     }
     let loaded = regenerate(
         &config.data_root(),
-        &Identity::of_this_machine(),
+        &Identity::of_this_machine(config.bind_address),
         SystemTime::now(),
     )?;
     Ok(format!(

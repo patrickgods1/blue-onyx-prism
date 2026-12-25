@@ -2218,6 +2218,26 @@ async fn the_rotate_button_is_for_this_machine_and_never_shows_the_token() {
     assert!(!text(&b).contains(&on_disk(&state)));
 }
 
+/// The refusal sends nobody to a page that does not answer: a service bound to one address is not on
+/// `localhost`.
+#[tokio::test]
+async fn a_refused_rotation_names_the_page_only_where_it_answers() {
+    for (bind, page) in [
+        ("0.0.0.0", true),
+        ("::", true),
+        ("127.0.0.1", true),
+        ("192.168.1.20", false),
+    ] {
+        let state = test_state_with(|c| c.bind_address = bind.parse().unwrap());
+        let r = req(REMOTE, "POST", "/v1/admin-token/rotate", false);
+        let (s, _, b) = call(&state, r).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{bind}");
+        let said = text(&b);
+        assert!(said.contains("admin-token --rotate"), "{bind}: {said}");
+        assert_eq!(said.contains("https://localhost"), page, "{bind}: {said}");
+    }
+}
+
 /// The API token card: the file and the command for everyone signed in, never the token; the
 /// Rotate button for a browser on the server only; the header names the account and signs out.
 #[tokio::test]

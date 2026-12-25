@@ -580,7 +580,10 @@ fn own_files_are_used_as_given_and_never_written() {
     assert!(!root.0.join("auth").exists(), "nothing generated");
 
     std::fs::remove_file(&key).unwrap();
-    let e = format!("{:#}", Resolver::new(source).unwrap_err());
+    let e = format!(
+        "{:#}",
+        Resolver::new(source, [127, 0, 0, 1].into()).unwrap_err()
+    );
     assert!(e.contains("tls_key_path"), "{e}");
     assert!(e.contains("stays down"), "{e}");
     assert!(!root.0.join("auth").exists(), "nothing generated");
@@ -670,6 +673,35 @@ fn the_cli_reports_and_refuses_to_regenerate_own_files() {
         fingerprint_report(&config).is_err(),
         "the files do not exist"
     );
+}
+
+/// The service may bind an address that no default route leads to. A certificate that is there stays
+/// when the address changes, until `tls-regenerate`.
+#[test]
+fn a_new_certificate_names_the_address_the_service_binds() {
+    let root = scratch();
+    let config = |last: u8| Config {
+        download_dir: Some(root.0.clone()),
+        bind_address: [192, 0, 2, last].into(),
+        ..Config::default()
+    };
+    let source = generated_source(&root);
+    let named = |last: u8| {
+        let pem = std::fs::read_to_string(source.paths().0).unwrap();
+        // An iPAddress of the subjectAltName.
+        contains(&der_of(&pem), &[0x87, 4, 192, 0, 2, last])
+    };
+    let start = |last| Resolver::new(source.clone(), config(last).bind_address).unwrap();
+    fingerprint_report(&config(77)).unwrap();
+    assert!(named(77));
+    let kept = start(77).fingerprint();
+    assert!(fingerprint_report(&config(78)).unwrap().contains(&kept));
+    assert_eq!(start(78).fingerprint(), kept);
+    regenerate_report(&config(78)).unwrap();
+    assert!(named(78) && !named(77));
+    std::fs::remove_dir_all(generated_dir(&root.0)).unwrap();
+    start(79);
+    assert!(named(79));
 }
 
 /// Loads at once that all find the pair missing, damaged or due: `identity` is asked after a load
