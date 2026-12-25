@@ -1370,7 +1370,9 @@ view: [`fetch`](reference/cli.md#blue-onyx-prism-fetch) and
 [`list-resources`](reference/cli.md#blue-onyx-prism-list-resources),
 [`/v1/resources`](reference/http-api.md#routes).
 
-Key files: `src/resources/catalog/`, `src/resources/resolve.rs`, `src/resources/manager/`,
+Key files: `src/resources/catalog/`, `src/resources/resolve.rs` with `resolve/detect.rs` (what is installed),
+`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`,
+`hash.rs`, `space.rs` and `install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
 `src/resources/extract/`, `src/resources/provision.rs`, `src/resources/status.rs`,
 `src/resources/commands.rs`, `src/resources/hf_token.rs`.
 
@@ -1385,7 +1387,7 @@ flowchart TD
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
-  sha -->|"model file"| model["Each file renamed into place, then the model's manifest"]
+  sha -->|"model file"| model["Once all are there and no file that is not ours is in the way: each renamed into place, then the model's manifest"]
   sha -->|"archive"| staging["Extract the whitelist into staging, write .installed.json"]
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
@@ -1393,6 +1395,14 @@ flowchart TD
   pending -->|"next process, or a generation once nothing has it loaded: apply_pending, before_load"| inplace
   inplace -->|"a model waits for this runtime"| gen["New registry generation loads it"]
 ```
+
+**An install survives a power cut.** Its manifest vouches for its files by their size, so it comes last: every
+file is synced before it gets its name, then the folder, then the manifest is written, synced and renamed into
+place (`manifest::write_manifest`, the one writer, for downloads and exports). An archive is synced in its
+staging folder; merged into a folder with other files, its manifest is moved last (`install::merge_dir`). Only
+our own files are synced, never a whole models folder. A file system that cannot sync is no error, a full disk
+is one (`fsx::sync_written`). On Windows the renames wait up to a second for a scanner that holds a file
+(`fsx::rename_waiting`), except the one that notices a loaded library.
 
 Before every plan the service applies what waits itself (`Provisioner::prepare`): for every runtime of this
 platform in the download root, also one no model uses and one that has lost its library, when the staged copy is
@@ -1407,10 +1417,77 @@ the whole folder is gone, with its manifest, the staged copy is left alone and t
 On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
 catches a process that takes no in-use lock.
 
+Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and
+is refused (409) while any process that could mark it has the runtime loaded, this one included, also when it
+loaded but did not start. Without a working lock file nobody can tell, so it is refused too (500), with what
+to do. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
+holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
+
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
 comes later is not loaded by this generation.
+
+### Free disk space
+
+**The download manager leaves at least 1 GB free** (`manager::check_space`, the floor
+`retention::MIN_FREE_MB` that collecting stops at too). The manager asks before the first request, for the
+bytes still missing, on the volume they go to, and again before it unpacks an archive, for its unpacked size,
+on the target's volume (`extract::unpacked_size`: exact for a zip, three times the archive for a tar.gz). A
+refusal (`NoSpace`) is not retried: the error names the folder and what to free, what is downloaded stays for
+the next try, an installed version stays in use, and *Download* or the next start tries again. When the free
+space cannot be read, the download goes on. The SAM 3 route asks the same before it queues.
+
+A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
+(`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
+Auto-label, overlap checks and dataset checks do not ask before they build that environment, nor does a model
+export before it builds its toolchain.
+
+### The user's own model files
+
+**A model download or export never touches a file that is not ours**: it fails before it fetches or runs
+anything and says which file is in the way and what to do (`manifest::not_ours_in_the_way`, checked again
+before the first rename; not retried). Ours is a file with the hash of the pin or the one our manifest records
+(`manager::is_ours`). A provenance file counts with the `.onnx`, because it tells of a trained model; an empty
+file does not count. Every download of a model ends there (start with `auto_download`, a device change,
+*Download*, `fetch`, `download-models`), and the other downloads and the rest of the command go on. A stopped
+update blocks no model: the old one is served.
+
+An export has no pin: without a manifest its files count as the user's own. A model exported by hand is one,
+and so is what a crash between the files and the manifest left; the message covers both. *Export*, `fetch` and
+an auto-label run that exports its model all end in `export::run_export`, which asks. An edited class file of
+an outdated export stops the new one, and the old one is not loaded (`export::pending_export`) until the
+person renames or deletes that file. Nothing exports by itself, so nothing repeats.
+
+The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
+nor one that our manifest records needs no update, and with only its class file missing no download either. It
+runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `list-resources` say so. A
+manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
+deleted and downloaded again.
+
+*Remove* of a config entry and *Delete files…* of a catalog model or an export leave the class file and the
+provenance file while the same model stays in the folder in the other format (`actions::model_beside`):
+`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`.
+
+*Delete files…* of a catalog model or an export asks the same question (`manager::is_ours`) and deletes only
+files that are ours or empty, then the manifest, and for an export its weights and work files. An OpenVINO
+model of an export's name always stays: no export writes one. When the `.onnx` is the user's own, everything
+stays, also a class file of ours and the config entry. When only the class file is theirs, it stays, the
+answer names it, and it stops the next download or export as above. A class file that an entry which stays in
+the config names in `classes` is kept as well. One of ours stops the next download only when the pin has
+changed since, but it always stops the next export: without the manifest nothing tells whose it is.
+
+D-FINE and RF-DETR models come without a class file but use one of their name
+(`classes::resolve_class_names`), so a `.yaml` there would give the next download the names of a trained
+model. *Delete files…* therefore deletes the provenance file only when no class file of theirs stays: beside
+one it stops that download, and the message names both files. A `.yaml` without a provenance file stops
+nothing; the download then logs a warning (`install::warn_of_class_file`).
+
+The *Resources* row goes by the size (`status::own_by_size`), so it can still offer *Delete files…* for a
+model of the user's own that has the size of the download, or beside a manifest without sizes (of a download
+before 0.3.0, of an export before 0.3.1); pressing it is refused. The sizes in an export's manifest serve that
+row and the Models card only: `is_exported` and `pending_export` do not ask them, because a size cannot tell a
+damaged file from one a person put there.
 
 ### Loading an installed runtime
 
@@ -1439,6 +1516,20 @@ these ask for that (`AppState::restart_for_runtime`):
   also one that is ready on another device meanwhile (`Provision::restart_for`). An OpenVINO library that
   opened but failed stays in the process: then only a process restart uses the new copy.
 
+Our OpenVINO beside one that is loaded (the system's) starts no generation either: a process keeps the first. A
+model runs on that one meanwhile, also with `auto_download` off, where a save then queues none
+(`actions::queue_needs`). One whose file is missing too waits for that file only (`registry::plan`,
+`Wait::without_openvino`).
+
+An install whose files are gone again when the next plan is made (an antivirus program) is downloaded again, and
+each one restarts the server. So `Provisioner::count_lost` counts them per resource, across generations. After
+`MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more. The log says so, and a model
+that needs it serves on what else runs it (`plan_model`) or is `Failed` with the reason and what to do. A press
+on *Download*, or a restart of the service or the program, starts the count again. A copy staged for the next
+process does not count, nor does a model download that stopped at [a file that is not
+ours](#the-users-own-model-files): that is a failure, tried again at the next start or when a
+model is reloaded after a config change.
+
 A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
 generation could not load it either, would need it again, and would hear at once that it is there. The log, the
 model's state, the Download button's answer and the *Resources* row say what to do
@@ -1459,6 +1550,13 @@ starts no generation while every model is ready; the next one loads it.
   - `auto_download`, default true;
   - `allow_large_downloads`, default false, gates > 500 MB;
   - `download_dir`, default the exe dir.
+- A `download_dir` that changed applies to the downloads with the next generation
+  (`Provisioner::start_generation`), never through a page or a save: a new download manager works in the new root
+  (archives, lock file, Hugging Face token) and the old one is stopped. While a download still runs, that
+  generation goes on with the old one and the next generation moves. One that waits for its next try is
+  cancelled, unless a training, an import, an auto-label run or an export waits for it. A manager whose thread is
+  gone is replaced by the next download, never after the run's stop. The model exporter lives as long as the run,
+  so it asks for the manager of now at each download (`DownloadsNow`).
 - The rows: [The config file](reference/config.md#the-config-file).
 
 ### Resource modules
@@ -1514,9 +1612,10 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   (`--python-version`), and `ci.yml`, `scripts/ci/check_deps.py` (`PYTHON`) and
   `scripts/ci/requirements-test.txt` name the same one: change them together. Not 3.14 yet: on Linux it starts
   data loader workers by `forkserver` instead of `fork`, which no training here has run with.
-- Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock`
-  (`hold_tools`).
-- It is refused with `ToolsBusy` while either is held, in any process.
+- Removing the toolchain, `train-env` or an exported model holds `tools/.train.lock` and
+  `tools/.model-export.lock` (`hold_tools`): a running export or training may read the weights.
+- It is refused with `ToolsBusy` while either is held, in any process, so also while another model is
+  exported.
 - It never deletes a lock file.
 - A venv whose `pyvenv.cfg` home is gone is not ready (rebuilt).
 
@@ -1530,6 +1629,7 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   - MegaDetector v6;
   - the ExDark RF-DETRs.
 - Every export is a static-shape ONNX checked against PyTorch with ONNX Runtime.
+- It never replaces a file that is not ours ([The user's own model files](#the-users-own-model-files)).
 - It is stamped with `COREML_CACHE_KEY`, because ORT's CoreML cache is otherwise keyed by path.
 
 ### Exporter versions and precision

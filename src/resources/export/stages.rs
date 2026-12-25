@@ -255,6 +255,14 @@ fn run_stages(
         );
     })?;
 
+    // Before anything is fetched. Under the lock: another export may be installing these files. No stage of
+    // the toolchain is to blame for what this finds.
+    *current = None;
+    let files = [onnx_name.as_str(), yaml_name.as_str()];
+    if let Some(why) = manager::not_ours_in_the_way(res, &p.models, &files, cancel)? {
+        bail!(why);
+    }
+
     // 1-4. uv, Python, the packages, the Visual C++ runtime
     let msvcp140 = prepare_env(job, &lock, true, runner, fetcher, report, cancel, current)?;
     check(cancel)?;
@@ -440,7 +448,7 @@ fn run_stages(
 
     // 8. Install
     enter!(Stage::Install, Some(0), "checking the output");
-    let out = install_outputs(res, &staging, &p.models, &onnx_name, &yaml_name);
+    let out = install_outputs(res, &staging, &p.models, &onnx_name, &yaml_name, cancel);
     let _ = manager::remove_any(&staging);
     let out = out?;
     enter!(Stage::Install, Some(100), "installed");
@@ -655,13 +663,15 @@ pub(crate) fn prepare_env(
     Ok(msvcp140)
 }
 
-/// Check the staged `.onnx` / `.yaml`, move them into `models` and write the manifest.
+/// Check the staged `.onnx` / `.yaml`, move them into `models` and write the manifest. Files there that are
+/// not ours stop it, and stay.
 pub(super) fn install_outputs(
     res: &Resource,
     staging: &Path,
     models: &Path,
     onnx_name: &str,
     yaml_name: &str,
+    cancel: &AtomicBool,
 ) -> Result<ExportOutput> {
     let onnx = staging.join(onnx_name);
     let yaml = staging.join(yaml_name);
@@ -689,10 +699,14 @@ pub(super) fn install_outputs(
         files: vec![onnx_name.to_string(), yaml_name.to_string()],
     };
     std::fs::create_dir_all(models).with_context(|| format!("creating {}", models.display()))?;
-    let path = manager::manifest_path(res, models);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&m).map_err(|e| anyhow!(e))?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
+    for f in [&yaml, &onnx] {
+        crate::fsx::sync_written(f)
+            .with_context(|| format!("writing {} to the disk", f.display()))?;
+    }
+    // Again: somebody can have put a file there during the export.
+    if let Some(why) = manager::not_ours_in_the_way(res, models, &[onnx_name, yaml_name], cancel)? {
+        bail!(why);
+    }
     // `.yaml` first, `.onnx` second (the `.onnx` is what makes the export "present"), the
     // manifest last; on any failure everything moved so far is undone (RS-09).
     let mut tx = InstallTx::default();
@@ -703,11 +717,10 @@ pub(super) fn install_outputs(
         if FAIL_MANIFEST_RENAME.with(std::cell::Cell::get) {
             bail!("test: manifest rename fails");
         }
-        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
+        manager::write_manifest(&manager::manifest_path(res, models), &m, models)
     })();
     if let Err(e) = result {
         tx.rollback();
-        let _ = std::fs::remove_file(&tmp);
         return Err(e.context(format!(
             "installing the exported {onnx_name} into {} failed and was rolled back; check free \
              disk space and that no other program (antivirus, an editor) holds the files, then \
@@ -748,14 +761,15 @@ impl InstallTx {
         let aside = if std::fs::symlink_metadata(dst).is_ok() {
             let a = parent.join(format!(".{name}.old-{}", std::process::id()));
             let _ = std::fs::remove_file(&a);
-            std::fs::rename(dst, &a).with_context(|| format!("replacing {}", dst.display()))?;
+            crate::fsx::rename_waiting(dst, &a)
+                .with_context(|| format!("replacing {}", dst.display()))?;
             Some(a)
         } else {
             None
         };
-        if let Err(e) = std::fs::rename(src, dst) {
+        if let Err(e) = crate::fsx::rename_waiting(src, dst) {
             if let Some(a) = &aside {
-                let _ = std::fs::rename(a, dst);
+                let _ = crate::fsx::rename_waiting(a, dst);
             }
             return Err(e).with_context(|| format!("moving to {}", dst.display()));
         }
@@ -768,7 +782,7 @@ impl InstallTx {
         for (dst, aside) in self.moved.drain(..).rev() {
             let _ = std::fs::remove_file(&dst);
             if let Some(a) = aside
-                && let Err(e) = std::fs::rename(&a, &dst)
+                && let Err(e) = crate::fsx::rename_waiting(&a, &dst)
             {
                 tracing::warn!(
                     "could not restore {} from {}: {e}",

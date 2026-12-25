@@ -6,12 +6,12 @@
 use super::catalog::{self, Platform, Resource, ResourceKind};
 use super::export;
 use super::manager::{self, Job, Status};
-use super::provision::Loaded;
+use super::provision::{Loaded, MAX_LOST_INSTALLS};
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
-    model_ext, model_installed, model_paths, remove_blocked, same_file, status_of, target_dir,
-    toolchain_cost,
+    model_ext, model_installed, model_paths, own_by_size, own_file, own_model, remove_blocked,
+    remove_by_hand, same_file, status_of, target_dir, toolchain_cost,
 };
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
@@ -145,6 +145,11 @@ pub fn download(
     if is_installed(res, &installed, config) && !update {
         return Ok(format!("{} is already installed", res.title));
     }
+    if let Some(own) = own_model(res, &target_dir(config, res)) {
+        return Err(ActionError::Conflict(manager::not_ours_text(
+            &own, false, "download",
+        )));
+    }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
             "{} is {} ({}); confirm the large download",
@@ -164,6 +169,7 @@ pub fn download(
     // Downloaded already, to replace a copy that is in use.
     let waits = manager::waits_for_next_start(res, &job.target);
     let target = job.target.clone();
+    ctx.provisioner.forget_lost(res.id);
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
@@ -209,10 +215,7 @@ fn after_download(
         (_, Some(old)) => format!(
             "replaces the installed {old}; if that one is in use now, {next} to use the new one"
         ),
-        (kind, None)
-            if loaded.rules_out(kind)
-                || kind == ResourceKind::OpenVinoRuntime && loaded.openvino =>
-        {
+        (kind, None) if loaded.rules_out(kind) => {
             format!(
                 "this process keeps the runtime libraries it loaded first; {next} to use what was \
                  downloaded, Restart server is not enough{cuda}"
@@ -297,7 +300,8 @@ pub struct EntryRemoved {
     /// Files of the entry that are ours to delete: inside the models folder, not a catalog
     /// download or export, not used by another entry.
     pub files: Vec<PathBuf>,
-    /// Why the model file stays, when it exists and is not in `files`.
+    /// Why the model file stays, when it exists and is not in `files`; or which class file stays
+    /// for another model.
     pub kept: Option<String>,
 }
 
@@ -349,7 +353,8 @@ pub(crate) fn is_classes_file(p: &Path) -> bool {
 /// `.xml` with its `.bin`), their sidecars (`<stem>.yaml`, `<stem>.provenance.json`) and a
 /// `.yaml` / `.yml` classes file, in the models folder; never anything inside the data root's
 /// `auth`, `tools`, `openvino` or `onnxruntime` ([`crate::config::inside_protected`], through a
-/// link too).
+/// link too), nor a sidecar or classes file that belongs to another model file which stays
+/// ([`model_beside`]), whether the config names that one or not.
 fn entry_files(
     config: &Config,
     m: &crate::config::ModelConfig,
@@ -395,13 +400,22 @@ fn entry_files(
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     if super::status::catalog_model_files(None).contains(&file_name) {
-        return (
-            Vec::new(),
-            Some(format!(
+        let own = model.parent().and_then(|dir| {
+            let mut all = catalog::MODELS.iter().chain(catalog::EXPORT_MODELS);
+            all.find_map(|r| {
+                let own = own_by_size(r, dir).filter(|f| same_file(f, &model))?;
+                Some(own_file(r, &own, ", and stays"))
+            })
+        });
+        let why = match own {
+            // *Resources* refuses it too.
+            Some(own) => format!("its file {own}"),
+            None => format!(
                 "its file {} is a catalog model and stays (remove it under Resources)",
                 model.display()
-            )),
-        );
+            ),
+        };
+        return (Vec::new(), Some(why));
     }
     let in_use: Vec<PathBuf> = others
         .iter()
@@ -443,7 +457,38 @@ fn entry_files(
             && !in_use.iter().any(|u| same_file(u, f))
     });
     files.dedup_by(|a, b| same_file(a, b));
-    (files, None)
+    let mut stays = None;
+    files.retain(|f| {
+        if model_ext(f).is_some() || f.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
+            return true;
+        }
+        let Some(other) = model_beside(f, &model) else {
+            return true;
+        };
+        if is_classes_file(f) {
+            stays = Some(class_file_stays(f, &other));
+        }
+        false
+    });
+    (files, stays)
+}
+
+/// The model file with the stem of `sidecar` (`<stem>.yaml`, `<stem>.provenance.json`) beside it that
+/// is not `removed`: `cam.onnx` or `cam.xml`.
+fn model_beside(sidecar: &Path, removed: &Path) -> Option<PathBuf> {
+    let name = sidecar.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".provenance.json")
+        .or_else(|| name.rsplit_once('.').map(|(s, _)| s))?;
+    ["onnx", "xml"]
+        .map(|ext| sidecar.with_file_name(format!("{stem}.{ext}")))
+        .into_iter()
+        .find(|p| p.is_file() && !same_file(p, removed))
+}
+
+/// What Remove says of the class file `f` that the model file `other` needs.
+fn class_file_stays(f: &Path, other: &Path) -> String {
+    format!("{} stays: {} uses it", f.display(), other.display())
 }
 
 /// Remove the config entry `name` (the Models card's Remove): only a disabled entry. Its files
@@ -472,8 +517,52 @@ pub fn remove_config_entry(config: &mut Config, name: &str) -> Result<EntryRemov
     })
 }
 
-/// Delete our install of `id` (see the module docs for when it is refused). For a model, the
-/// disabled config entries using its files are returned in [`Removed::config_entries`].
+/// Exclusive use of the folder `dir` of the runtime `res`; refused while a process has it loaded, this
+/// one included (also when the library then failed to start), and when nobody can tell.
+fn exclusive_use(res: &Resource, dir: &Path) -> Result<manager::ExclusiveUse, ActionError> {
+    match manager::ExclusiveUse::try_take(dir) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(ActionError::Conflict(format!(
+            "cannot remove {}: in use: this server or another program has loaded it. Stop a second copy \
+             of the service or a command such as `benchmark`, then remove it again. If it is this \
+             server, {}",
+            res.title,
+            remove_by_hand(dir)
+        ))),
+        Err(e) => {
+            let lock = manager::lock_path(dir).unwrap_or_default();
+            // A new lock file helps when this one does not open, not on a drive that cannot lock.
+            let mut open = std::fs::OpenOptions::new();
+            let opens = open.read(true).write(true).open(&lock).is_ok();
+            let help = if lock.exists() && !opens {
+                "When no other copy of Blue Onyx Prism runs, delete that file, then remove it again"
+                    .to_string()
+            } else {
+                format!("To remove it all the same, {}", remove_by_hand(dir))
+            };
+            Err(ActionError::Failed(format!(
+                "cannot remove {}: its lock file {} cannot be used ({e}), so nobody can tell whether \
+                 a program uses it. {help}",
+                res.title,
+                lock.display()
+            )))
+        }
+    }
+}
+
+/// The refusal or failure of a removal that takes the tool locks. A lock taken between
+/// `remove_blocked` and the removal (a job, setup or export that just started) is a refusal in the
+/// current state, not a failure.
+fn tools_error(res: &Resource, e: anyhow::Error) -> ActionError {
+    if e.is::<export::ToolsBusy>() {
+        ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
+    } else {
+        ActionError::Failed(format!("{e:#}"))
+    }
+}
+
+/// Delete our install of `id` (`super::status`'s module docs say when it is refused). For a model,
+/// the disabled config entries using its files are returned in [`Removed::config_entries`].
 pub fn remove(
     ctx: Option<&ResourcesCtx>,
     config: &Config,
@@ -489,7 +578,8 @@ pub fn remove(
         ResourceKind::Tool => export::toolchain_state(&paths, platform).present,
         // Also an outdated export or what an earlier export left behind.
         ResourceKind::ExportModel => {
-            !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
+            is_installed(res, &installed, config)
+                || !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
         }
         // A runtime's downloaded update counts too, also without the install it was meant for.
         _ => {
@@ -520,26 +610,12 @@ pub fn remove(
         .map(|(n, _)| n)
         .collect();
     let dir = target_dir(config, res);
+    let mut stays = String::new();
     let fail =
         |e: std::io::Error, p: &Path| ActionError::Failed(format!("removing {}: {e}", p.display()));
     match res.kind {
-        ResourceKind::ExportModel => {
-            export::remove_export(res, &paths, cache_dir.as_deref())
-                .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
-            if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
-                e.forget(res.id);
-            }
-        }
         ResourceKind::Tool => {
-            // A lock taken between `remove_blocked` and here (a job, setup or export that just
-            // started) is a refusal in the current state, not a failure.
-            export::remove_toolchain(&paths).map_err(|e| {
-                if e.is::<export::ToolsBusy>() {
-                    ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
-                } else {
-                    ActionError::Failed(format!("{e:#}"))
-                }
-            })?;
+            export::remove_toolchain(&paths).map_err(|e| tools_error(res, e))?;
             // The manager remembers the uv and weights downloads as installed.
             if let Some(m) = ctx.and_then(|c| c.provisioner.manager()) {
                 for s in m.statuses().iter().filter(|s| {
@@ -556,17 +632,93 @@ pub fn remove(
                 paths.tools.display()
             )));
         }
-        ResourceKind::Model => {
-            for p in res.parts {
-                let f = dir.join(p.file_name);
-                if f.exists() {
-                    std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+        ResourceKind::Model | ResourceKind::ExportModel => {
+            // A running export or training, also of another model, may read the weights. Without a `tools`
+            // folder nobody can.
+            let exported = res.kind == ResourceKind::ExportModel;
+            let held = exported.then(|| export::hold_tools(&paths)).transpose();
+            let _held = held.map_err(|e| tools_error(res, e))?;
+            let listed = model_paths(res, config);
+            let Some(model) = listed.first().cloned() else {
+                return Err(ActionError::Failed(format!("{} has no files", res.title)));
+            };
+            // The model of an entry that stays in the config and names the class file `f`.
+            let used_by = |f: &Path| {
+                let names = |m: &&crate::config::ModelConfig| {
+                    let classes = m.classes.as_ref().map(|c| config.data_path(c));
+                    !config_entries.contains(&m.effective_name())
+                        && classes.is_some_and(|c| same_file(&c, f))
+                };
+                let user = config.models.iter().find(names)?;
+                Some(config.data_path(&user.path))
+            };
+            let class_stays = |f: &Path| match used_by(f) {
+                Some(other) => format!("{}; ", class_file_stays(f, &other)),
+                None => format!("{}; ", own_file(res, f, ", and stays")),
+            };
+            let mut our_class_file_stays = false;
+            // All of them are looked at before the first one goes.
+            let mut files = Vec::new();
+            let never = std::sync::atomic::AtomicBool::new(false);
+            for f in listed.into_iter().filter(|f| f.exists()) {
+                let name = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let classes = is_classes_file(&f);
+                if classes && let Some(other) = model_beside(&f, &model) {
+                    stays = format!("{}; ", class_file_stays(&f, &other));
+                    continue;
+                }
+                let ours = manager::is_ours(res, &dir, &name, &never)
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if classes && (!ours || used_by(&f).is_some()) {
+                    stays = class_stays(&f);
+                    our_class_file_stays = ours;
+                } else if ours {
+                    files.push(f);
+                } else {
+                    // The model itself: it keeps its class file, whoever that is from.
+                    return Err(ActionError::Conflict(format!(
+                        "cannot remove {}: {}",
+                        res.title,
+                        own_file(res, &f, ", and stays")
+                    )));
+                }
+            }
+            for f in files {
+                std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+            }
+            // What a trained model of the name left. Its class file stays, also where the catalog's model
+            // has none (D-FINE, RF-DETR) and would use it; then the provenance file stays too and stops
+            // the next download, which names both. Without a class file of theirs it goes, to stop none.
+            let (yaml, p) = (
+                model.with_extension("yaml"),
+                model.with_extension("provenance.json"),
+            );
+            if model_beside(&p, &p).is_none() {
+                if yaml.symlink_metadata().is_ok() && !our_class_file_stays {
+                    stays = class_stays(&yaml);
+                } else if p.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
                 }
             }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
+            if exported {
+                export::remove_export_work(res, &paths, cache_dir.as_deref())
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
+                    e.forget(res.id);
+                }
+            }
         }
         _ => {
+            // Until the deletion has ended, so that nobody loads what is half gone. The lock file lies
+            // beside `dir`, not in it, and stays; so on Windows too, no file that goes is open here.
+            let runtime = res.kind.is_runtime();
+            let _exclusive = runtime.then(|| exclusive_use(res, &dir)).transpose()?;
             if std::fs::symlink_metadata(&dir).is_ok() {
                 std::fs::remove_dir_all(&dir).map_err(|e| fail(e, &dir))?;
             }
@@ -587,7 +739,7 @@ pub fn remove(
         }
     }
     Ok(Removed {
-        message: format!("removed {} from {}", res.title, dir.display()),
+        message: format!("{stays}removed {} from {}", res.title, dir.display()),
         config_entries,
     })
 }
@@ -977,17 +1129,26 @@ fn describe_outcomes(out: &[crate::download::AddOutcome]) -> String {
 }
 
 /// Download what `config` needs (respecting `allow_large_downloads`): used after the config
-/// page changes a device to a downloadable option. Returns the queued resource titles.
+/// page changes a device to a downloadable option. Returns the queued resource titles. With
+/// `auto_download` off our OpenVINO is left out while one is loaded: the model runs on that. With it
+/// on, so is what was lost too often (`Provisioner::count_lost`).
 pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
     let hw = crate::backend::detect::hardware();
     let installed = installed_snapshot(Some(ctx), config);
     let r = resolve::needed(config, hw, &installed);
-    if r.needs.is_empty() {
+    let mut jobs = manager::jobs_for(&r, &r.needs, &config.data_root());
+    jobs.retain(|j| {
+        if config.auto_download {
+            ctx.provisioner.count_lost(j) < MAX_LOST_INSTALLS
+        } else {
+            !(ctx.openvino_loaded && j.resource.kind == ResourceKind::OpenVinoRuntime)
+        }
+    });
+    if jobs.is_empty() {
         return Vec::new();
     }
     let manager = ctx.provisioner.manager_for(config);
-    manager::jobs_for(&r, &r.needs, &config.data_root())
-        .into_iter()
+    jobs.into_iter()
         .map(|j| {
             let title = j.resource.describe();
             manager.forget(&j.key());
@@ -1007,6 +1168,64 @@ mod remove_tests;
 mod download_tests {
     use super::*;
     use crate::resources::catalog::Flavor;
+    use crate::resources::provision::Provisioner;
+
+    /// N113: the user's own model under a catalog model's name, without its class file, is not
+    /// offered as a download, and one that is asked for anyway is refused.
+    #[test]
+    fn a_download_is_refused_over_the_users_own_model() {
+        use crate::resources::commands::list_resources;
+        use crate::resources::status::{RowState, installed_snapshot, rows};
+        let res = catalog::model("IPcam-general").unwrap();
+        let root = crate::test_dirs::TempDir::new("own-model");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config {
+            download_dir: Some(root.to_path_buf()),
+            auto_download: false,
+            models: Vec::new(),
+            ..Default::default()
+        };
+        let provisioner = std::sync::Arc::new(Provisioner::new());
+        let provision = std::sync::Arc::new(provisioner.prepare(&config, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        let row = || {
+            let all = rows(Some(&ctx), &config);
+            all.into_iter().find(|r| r.id == res.id).unwrap()
+        };
+        // `list-resources` says the same as the row.
+        let listed = || {
+            let hw = crate::backend::detect::HardwareInfo::new("linux", "x86_64", vec![]);
+            let text = list_resources(&config, &hw, &installed_snapshot(None, &config));
+            let line = text.lines().find(|l| l.contains(res.id));
+            line.unwrap().to_string()
+        };
+        let own = dir.join(res.parts[0].file_name);
+        std::fs::write(&own, b"trained here").unwrap();
+        let r = row();
+        // `installed` is the state without a Download button; none of its buttons either.
+        assert_eq!(r.state, RowState::Installed);
+        assert!(!r.removable && !r.can_add_to_config && r.update_available.is_none());
+        assert_eq!(r.state_text, resolve::own_model_note(&own));
+        assert!(listed().contains("your own file"), "{}", listed());
+        let e = download(&ctx, &config, res.id, true).unwrap_err();
+        assert_eq!(e.status(), 409);
+        assert!(e.message().contains("is not the catalog's file"), "{e}");
+        assert!(ctx.provisioner.manager().is_none(), "nothing is queued");
+        remove(Some(&ctx), &config, res.id).unwrap_err();
+        assert_eq!(std::fs::read(&own).unwrap(), b"trained here");
+
+        // A file of the pinned size may be the catalog's: it is offered, and hashed by the download.
+        let same_size = std::fs::File::create(&own).unwrap();
+        same_size.set_len(res.parts[0].size).unwrap();
+        assert_eq!(row().state, RowState::Available);
+        assert!(listed().contains("available"), "{}", listed());
+    }
 
     /// CUDA is of no use with one of its two downloads, also while another library is held.
     #[test]

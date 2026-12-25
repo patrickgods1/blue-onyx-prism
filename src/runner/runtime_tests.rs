@@ -13,7 +13,7 @@ use crate::resources::actions;
 use crate::resources::catalog::{self, Flavor, Platform, Resource};
 use crate::resources::manager::{self, DownloadLock, Event, Manifest, Subscription};
 use crate::resources::provision::tests::plan_with;
-use crate::resources::provision::{Provision, ProvisionOptions};
+use crate::resources::provision::{MAX_LOST_INSTALLS, Provision, ProvisionOptions};
 use crate::startup::ModelState;
 use crate::sync::LockExt;
 use crate::test_dirs::TempDir;
@@ -450,6 +450,75 @@ fn a_runtime_fetched_before_a_model_needs_it_is_loaded_once() {
     }
     assert!(g.stays());
     g.retire();
+}
+
+/// Something deletes the files of OpenVINO after every install (an antivirus program). Each install
+/// restarts the server, so the service gives up after a few, and says so, until a person presses
+/// Download.
+#[test]
+fn a_runtime_that_is_deleted_after_every_install_is_given_up() {
+    let mut s = Service::new(|c| c.models[0].enabled = true);
+    let install_and_lose = |s: &mut Service, g: Built| {
+        s.finish_download();
+        assert!(g.restarts_for_runtime());
+        g.retire();
+        s.downloads = Some(DownloadLock::try_acquire(&s.dir).unwrap().unwrap());
+        std::fs::remove_dir_all(s.dir.join(openvino().dest)).unwrap();
+    };
+    for round in ["by itself", "after a press"] {
+        for n in 0..MAX_LOST_INSTALLS {
+            let g = s.start();
+            if n == 0 && round == "after a press" {
+                // Given up, and nothing is queued: the model says why, Home offers the download.
+                let m = g.next.registry.by_name("m").unwrap();
+                let ModelState::Failed(why) = m.state.get() else {
+                    panic!("{}", m.state.describe());
+                };
+                assert!(
+                    why.contains("3 times") && why.contains("antivirus"),
+                    "{why}"
+                );
+                assert!(why.contains("press Download"), "{why}");
+                drop(m);
+                let manager = s.process.provisioner.manager().unwrap();
+                assert!(manager.statuses().iter().all(|j| j.id != openvino().id));
+                let plan = &g.next.state.resources.as_ref().unwrap().provision;
+                assert!(plan.blocks("m").iter().all(|b| !plan.block_installed(b)));
+                assert!(g.stays());
+                // Neither a save nor a change of device starts it again.
+                for enabled in [false, true] {
+                    s.save(|m| m.enabled = enabled);
+                    let applied = server::apply_config(&g.next.state);
+                    assert!(applied.queued.is_empty(), "{applied:?}");
+                }
+                assert!(manager.statuses().iter().all(|j| j.id != openvino().id));
+                g.press_download();
+            }
+            install_and_lose(&mut s, g);
+        }
+    }
+}
+
+/// A `download_dir` written into the file applies to the downloads with the next generation.
+#[test]
+fn a_new_download_dir_moves_the_downloads_at_a_restart() {
+    // Dropped after the download thread has stopped.
+    let other = TempDir::new("runner-new-root");
+    let s = Service::new(|_| ());
+    let g = s.start();
+    let works_in = |root: &Path| {
+        let live = s.process.parts.config.snapshot().1;
+        let manager = s.process.provisioner.manager_for(&live);
+        format!("{manager:?}").contains(&format!("{root:?}"))
+    };
+    assert!(works_in(&s.dir));
+    edit_by_hand(&s, |c| c.download_dir = Some(other.to_path_buf()));
+    server::apply_config(&g.next.state);
+    assert!(works_in(&s.dir), "before the restart");
+    let next = s.start();
+    g.retire();
+    assert!(works_in(&other));
+    next.retire();
 }
 
 /// Between `queue_needs` and `prepare` of a config change: the event finds a plan that knows
@@ -1374,6 +1443,65 @@ fn a_model_runs_on_a_loaded_openvino_that_is_not_ours() {
     });
 }
 
+/// With `auto_download` off, a model that is switched on beside such an OpenVINO runs on it: ours is
+/// not downloaded, and the answer to the save does not speak of it.
+#[test]
+fn a_model_switched_on_beside_a_loaded_openvino_downloads_none() {
+    for auto_download in [false, true] {
+        let s = Service::new(|c| c.auto_download = auto_download);
+        FAKE.set(Some(Box::new(|_, _, _| WORKING)));
+        let g = s.start();
+        s.save(|m| m.enabled = true);
+        let applied = server::apply_config(&g.next.state);
+        assert_eq!(applied.queued.is_empty(), !auto_download, "{applied:?}");
+        assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+        let m = g.next.registry.by_name("m").unwrap();
+        wait_until("ready", || m.state.is_ready());
+        drop(m);
+        if auto_download {
+            // It could not be loaded beside the other one.
+            s.install_by_hand();
+            s.tell_installed(openvino());
+        }
+        assert!(g.stays(), "auto_download {auto_download}");
+        g.retire();
+    }
+}
+
+/// The model's file is missing too. It waits for that one, not for our OpenVINO, which is downloaded as
+/// well but which no restart of this process could load.
+#[test]
+fn a_model_that_waits_beside_a_loaded_openvino_loads_without_a_restart() {
+    let mut s = on_openvino(true, |c| c.models = vec![default_entry(c)]);
+    FAKE.set(Some(Box::new(|_, _, _| WORKING)));
+    let g = s.start();
+    let m = g.next.registry.by_name("IPcam-general").unwrap();
+    wait_until("waiting", || {
+        matches!(m.state.detail_kind(), Some((_, true)))
+    });
+    // Both are in place before the downloads go on, so nothing is fetched.
+    let told = s.process.provisioner.subscribe();
+    let model = catalog::model("IPcam-general").unwrap();
+    put_default_model(&s.dir);
+    let manifest = Manifest {
+        id: model.id.into(),
+        version: model.version.into(),
+        sha256: Vec::new(),
+        files: Vec::new(),
+    };
+    let path = manager::manifest_path(model, &s.dir.join("models"));
+    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    s.install_by_hand();
+    let jobs = s.process.provisioner.manager().unwrap().statuses();
+    let both = |id| id == model.id || id == openvino().id;
+    assert!(jobs.iter().all(|j| both(j.id)), "{jobs:?}");
+    s.finish_job(&told);
+    wait_until("ready", || m.state.is_ready());
+    drop(m);
+    assert!(g.stays());
+    g.retire();
+}
+
 /// Such a model that fails for another reason shows that one on Home, not the download it can do
 /// without.
 #[test]
@@ -1492,7 +1620,15 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
             if n == 3 {
                 assert_eq!(c.request_timeout_secs, 7, "by hand: {by_hand}");
             }
-            if n == 2 { Start::Real } else { WORKING }
+            match n {
+                2 => Start::Real,
+                // OpenVINO is what it waits for.
+                1 if !by_hand => Start::Fake(LoadedRuntimes {
+                    openvino: false,
+                    ort: Some(Flavor::Cpu),
+                }),
+                _ => WORKING,
+            }
         };
         run_loop(StartConfig { config, typed }, &dir, on_start, move |user| {
             save_four(user);

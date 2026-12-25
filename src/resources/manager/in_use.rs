@@ -35,7 +35,7 @@
 //! that moment, and a load that starts within it applies a staged update at the next start
 //! instead, so [`before_load`] does not retry the exclusive lock.
 
-use super::worker::{put_files, put_in_place, remove_any};
+use super::worker::{move_in, put_files, put_in_place, remove_any};
 use super::*;
 use std::fs::{File, TryLockError};
 
@@ -53,7 +53,8 @@ pub fn pending_dir(target: &Path) -> Option<PathBuf> {
     staged_sibling(target, PENDING)
 }
 
-pub(super) fn lock_path(target: &Path) -> Option<PathBuf> {
+/// `<parent>/.<name>.in-use`: the lock file of the runtime in `target`.
+pub(crate) fn lock_path(target: &Path) -> Option<PathBuf> {
     staged_sibling(target, IN_USE)
 }
 
@@ -120,13 +121,13 @@ fn open_lock(target: &Path) -> std::io::Result<File> {
 
 /// Exclusive use of a runtime directory: no process (this one included) has it loaded, and none
 /// can load it until this is dropped.
-pub(super) struct ExclusiveUse {
+pub(crate) struct ExclusiveUse {
     file: File,
 }
 
 impl ExclusiveUse {
     /// None: some process has the runtime loaded.
-    pub(super) fn try_take(target: &Path) -> std::io::Result<Option<Self>> {
+    pub(crate) fn try_take(target: &Path) -> std::io::Result<Option<Self>> {
         let file = open_lock(target)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self { file })),
@@ -207,7 +208,7 @@ fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed>
     }
     drop(exclusive);
     remove_any(&pending)?;
-    std::fs::rename(staging, &pending)
+    move_in(staging, &pending)
         .with_context(|| format!("moving {} to {}", staging.display(), pending.display()))?;
     tracing::info!(
         "{} {} downloaded; {} is in use by a running process, so the new version replaces it the \

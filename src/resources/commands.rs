@@ -53,6 +53,9 @@ pub fn fetch_jobs(
             if let Some(e) = &m.error {
                 notes.push(format!("model '{}': {e}", m.model));
             }
+            if let Some(n) = &m.note {
+                notes.push(format!("model '{}': {n}", m.model));
+            }
         }
         for n in &r.optional {
             notes.push(format!(
@@ -251,6 +254,7 @@ pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
     for n in notes.iter().chain(&variable_note(config, &root, req)) {
         println!("note: {n}");
     }
+    let mut end = Ok(());
     if jobs.is_empty() {
         if exports.is_empty() {
             println!("Nothing to download.");
@@ -267,22 +271,47 @@ pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
         }
         let mut opts = ManagerOptions::new(&root);
         opts.on_progress = Some(manager::cli_progress());
-        manager::install_all(opts, jobs.clone())?;
-        for j in &jobs {
+        let (statuses, ended) = manager::install_each(opts, jobs.clone());
+        end = ended;
+        let came = |j: &&Job| {
+            let mut all = statuses.iter();
+            all.any(|s| s.key == j.key() && s.state == manager::State::Installed)
+        };
+        for j in jobs.iter().filter(came) {
             if let Some(note) = super::extract::install_note(j.resource) {
                 println!("note: {note}");
             }
         }
     }
+    // A download that failed does not keep the rest from being done.
+    both(end, after_downloads(config, req, hw, &root, exports))
+}
+
+/// The errors of two steps of a command, the second of which ran although the first had failed.
+pub fn both(first: Result<()>, second: Result<()>) -> Result<()> {
+    match (first, second) {
+        (Err(a), Err(b)) => bail!("{a:#}; {b:#}"),
+        (a, b) => a.and(b),
+    }
+}
+
+/// The rest of [`fetch`]: the active flavor and the `exports` that were named.
+fn after_downloads(
+    config: &Config,
+    req: &FetchRequest,
+    hw: &HardwareInfo,
+    root: &Path,
+    exports: Vec<&'static Resource>,
+) -> Result<()> {
     // The config's ORT flavor may already be installed but inactive.
     if req.for_config || (req.resources.is_empty() && !req.all_for_platform) {
-        let installed = resolve::detect_installed(config, &root, None);
+        let installed = resolve::detect_installed(config, root, None);
         let cfg = Config {
             allow_large_downloads: req.allow_large || config.allow_large_downloads,
             ..config.clone()
         };
         let r = resolve::needed(&cfg, hw, &installed);
-        if let Some(f) = manager::apply_ort_activation(&r, &root)? {
+        if let Some(f) = manager::apply_ort_activation(&r, root)? {
             println!("ONNX Runtime flavor '{f}' marked active (used from the next start)");
         }
     }
@@ -319,6 +348,9 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
                 let _ = writeln!(out, "model '{}': will run on {d}", m.model);
             }
             _ => {}
+        }
+        if let Some(n) = &m.note {
+            let _ = writeln!(out, "model '{}': {n}", m.model);
         }
     }
     // An installed version that cannot run its device (`Need::unusable`) counts as missing.
@@ -418,6 +450,9 @@ fn state_of(res: &Resource, r: &Resolution, installed: &Installed, config: &Conf
     }
     if r.optional.iter().any(|n| n.id() == res.id) {
         return "optional (large, --allow-large)".to_string();
+    }
+    if super::status::own_model(res, &super::status::target_dir(config, res)).is_some() {
+        return "your own file".to_string();
     }
     "available".to_string()
 }
@@ -631,6 +666,20 @@ mod tests {
         let open =
             answering("206 Partial Content\r\nContent-Range: bytes 0-0/1234\r\nContent-Length: 0");
         assert_eq!(ask(&open, true).unwrap(), Remote::Size(1234));
+    }
+
+    /// A config file that cannot be written does not hide the refused download (`download-models`).
+    #[test]
+    fn the_errors_of_two_steps_are_both_said() {
+        let failed = |text: &'static str| Err(anyhow::anyhow!(text));
+        let said = |a, b| both(a, b).unwrap_err().to_string();
+        assert_eq!(
+            said(failed("refused"), failed("no config")),
+            "refused; no config"
+        );
+        assert_eq!(said(failed("refused"), Ok(())), "refused");
+        assert_eq!(said(Ok(()), failed("no config")), "no config");
+        assert!(both(Ok(()), Ok(())).is_ok());
     }
 
     #[test]

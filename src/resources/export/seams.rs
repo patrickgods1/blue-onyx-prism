@@ -81,10 +81,12 @@ impl Fetcher for ManagerFetcher {
                         tracing::info!("{} (cancel to stop it)", state.describe_for(res.title));
                     }
                 }
-                Some(DownloadState::Downloading { bytes, total }) => progress(bytes, total),
+                Some(DownloadState::Downloading { bytes, total }) if self.manager.is_alive() => {
+                    progress(bytes, total)
+                }
                 _ if !self.manager.is_alive() => bail!(
                     "download of {} was not started: the download manager is not running; \
-                     restart the service (or rerun the command)",
+                     start the export or job again",
                     res.title
                 ),
                 _ => {}

@@ -24,6 +24,31 @@ fn assert_only_locks_left(tools: &Path) {
     assert_eq!(left, [".model-export.lock", ".train.lock"]);
 }
 
+/// Files of an earlier export of `res` in `models`, with their manifest.
+fn earlier_export(res: &Resource, models: &Path, onnx: &[u8], yaml: &[u8]) {
+    std::fs::create_dir_all(models).unwrap();
+    let (o, y) = catalog::export_files(res).unwrap();
+    std::fs::write(models.join(&o), onnx).unwrap();
+    std::fs::write(models.join(&y), yaml).unwrap();
+    let m = Manifest {
+        id: res.id.into(),
+        version: "old".into(),
+        sha256: [onnx, yaml].map(manager::sha256_hex).to_vec(),
+        files: vec![o, y],
+    };
+    manager::write_manifest(&manager::manifest_path(res, models), &m, models).unwrap();
+}
+
+/// *Delete files…* of yolo26n in the data root `root`.
+fn press_remove(root: &Path) -> Result<String, crate::resources::actions::ActionError> {
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        cache_dir: root.join("cache").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    crate::resources::actions::remove(None, &config, "model:yolo26n").map(|r| r.message)
+}
+
 /// RS-09: `install_outputs` moves `.yaml`, then `.onnx`, then the manifest; a failure at the
 /// last step restores the previous files and leaves no new manifest.
 #[test]
@@ -40,29 +65,23 @@ fn install_outputs_is_all_or_nothing() {
         std::fs::write(staging.join(onnx), vec![tag.as_bytes()[0]; 2048]).unwrap();
         std::fs::write(staging.join(yaml), format!("NAMES:\n{names}# {tag}\n")).unwrap();
     };
-    // A previous export by hand: old files, no manifest.
-    std::fs::write(models.join(onnx), b"old onnx").unwrap();
-    std::fs::write(models.join(yaml), b"old yaml").unwrap();
+    earlier_export(res, &models, b"old onnx", b"old yaml");
     let manifest = manager::manifest_path(res, &models);
+    let before = std::fs::read(&manifest).unwrap();
+    let go = AtomicBool::new(false);
 
     stage("new");
     FAIL_MANIFEST_RENAME.with(|f| f.set(true));
-    let err = install_outputs(res, &staging, &models, onnx, yaml).unwrap_err();
+    let err = install_outputs(res, &staging, &models, onnx, yaml, &go).unwrap_err();
     FAIL_MANIFEST_RENAME.with(|f| f.set(false));
     assert!(format!("{err:#}").contains("rolled back"), "{err:#}");
     assert_eq!(std::fs::read(models.join(onnx)).unwrap(), b"old onnx");
     assert_eq!(std::fs::read(models.join(yaml)).unwrap(), b"old yaml");
-    assert!(!manifest.exists());
-    let leftovers: Vec<String> = std::fs::read_dir(&models)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with('.'))
-        .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&models).unwrap().count(), 3);
 
     stage("new");
-    let out = install_outputs(res, &staging, &models, onnx, yaml).unwrap();
+    let out = install_outputs(res, &staging, &models, onnx, yaml, &go).unwrap();
     assert_eq!(out.classes, 80);
     assert_eq!(std::fs::read(models.join(onnx)).unwrap(), vec![b'n'; 2048]);
     assert!(
@@ -216,6 +235,12 @@ fn full_export_runs_every_stage_in_order() {
     assert_eq!(m.version, catalog::ULTRALYTICS_EXPORT_VERSION);
     assert_eq!(m.files, ["yolo26n.onnx", "yolo26n.yaml"]);
     assert_eq!(m.sha256.len(), 2);
+    // M6: with the sizes, as a download's.
+    let raw = std::fs::read(manager::manifest_path(yolo26n(), &root.join("models"))).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let yaml_len = std::fs::metadata(&out.yaml).unwrap().len();
+    let sizes = serde_json::json!({"yolo26n.onnx": 4096, "yolo26n.yaml": yaml_len});
+    assert_eq!(raw["sizes"], sizes);
     assert!(is_exported(yolo26n(), &root.join("models")));
     assert!(!j.paths.staging("yolo26n").exists());
     assert!(toolchain_state(&j.paths, MAC).ready());
@@ -236,19 +261,25 @@ fn full_export_runs_every_stage_in_order() {
     assert!(cmds[0].contains("--self-check"));
     assert!(cmds[1].contains("export_model.py --recipe"));
 
-    // Remove: model files and toolchain.
-    remove_export(yolo26n(), &j.paths, None).unwrap();
-    assert!(!is_exported(yolo26n(), &root.join("models")));
-    assert!(manifest(yolo26n(), &root.join("models")).is_none());
+    // Remove: the files of the export and the toolchain.
+    if unsupported_reason(Platform::current().os, Platform::current().arch).is_none() {
+        press_remove(&root).unwrap();
+        assert_eq!(std::fs::read_dir(root.join("models")).unwrap().count(), 0);
+        assert!(!j.paths.weights.exists());
+    }
     remove_toolchain(&j.paths).unwrap();
     assert!(!toolchain_state(&j.paths, MAC).present);
     assert_only_locks_left(&root.join("tools"));
 }
 
-/// Remove deletes everything of one export (IR of earlier versions, weights, work and staging
-/// files, set-aside files, CoreML rewrites) and nothing of other models or the toolchain.
+/// Remove deletes everything of one export (weights, work and staging files, set-aside files, CoreML
+/// rewrites) and nothing of other models or the toolchain. An OpenVINO IR of the name stays, with the
+/// class file it uses: no export writes one.
 #[test]
 fn remove_export_leaves_nothing_behind() {
+    if unsupported_reason(Platform::current().os, Platform::current().arch).is_some() {
+        return;
+    }
     let root = tmp("remove");
     let j = job(&root, MAC);
     let p = &j.paths;
@@ -259,9 +290,6 @@ fn remove_export_leaves_nothing_behind() {
     };
     let ours = [
         p.models.join("yolo26n.onnx"),
-        p.models.join("yolo26n.yaml"),
-        p.models.join("yolo26n.xml"),
-        p.models.join("yolo26n.bin"),
         manager::manifest_path(yolo26n(), &p.models),
         p.models.join(".yolo26n.onnx.old-1234"),
         p.staging("yolo26n").join("yolo26n.onnx"),
@@ -271,6 +299,9 @@ fn remove_export_leaves_nothing_behind() {
         cache.join("coreml/yolo26n-0123456789abcdef-v3.onnx"),
     ];
     let others = [
+        p.models.join("yolo26n.yaml"),
+        p.models.join("yolo26n.xml"),
+        p.models.join("yolo26n.bin"),
         p.models.join("yolo26s.onnx"),
         p.models.join("yolo26s.xml"),
         p.models.join("yolo26nano.onnx"),
@@ -283,12 +314,14 @@ fn remove_export_leaves_nothing_behind() {
     for f in ours.iter().chain(&others) {
         put(f);
     }
+    earlier_export(yolo26n(), &p.models, b"x", b"x");
     assert_eq!(
         export_leftovers(yolo26n(), p, Some(&cache)).len(),
-        // The staging, weights and work directories count once each.
-        ours.len(),
+        // The staging, weights and work directories count once each; and the class file.
+        ours.len() + 1,
     );
-    remove_export(yolo26n(), p, Some(&cache)).unwrap();
+    let said = press_remove(&root).unwrap();
+    assert!(said.contains("yolo26n.yaml stays: "), "{said}");
     for f in &ours {
         assert!(!f.exists(), "{} left behind", f.display());
     }
@@ -1518,7 +1551,7 @@ fn outdated_manifest_means_needs_export() {
     let old = Manifest {
         id: "model:rfdetr-large".into(),
         version: "4988fbacee4aa815e43c2e0666377ab26bddf1e8".into(),
-        sha256: vec!["ab".into()],
+        sha256: vec![manager::sha256_hex(b"x")],
         files: vec!["rfdetr-large.onnx".into()],
     };
     std::fs::write(
@@ -1827,10 +1860,11 @@ fn remove_toolchain_refuses_a_held_tool_lock_and_keeps_the_lock_files() {
     };
     for lock in [train_lock.clone(), p.lock_file()] {
         let held = train::TrainLock::try_acquire(&lock).unwrap();
-        assert!(tools_in_use(&p).is_some_and(|w| w.contains(&lock.display().to_string())));
+        assert!(tools_in_use(&p).is_some_and(|w| w.contains("Train area")));
         let e = remove_toolchain(&p).unwrap_err();
         assert!(e.is::<ToolsBusy>(), "{e:#}");
         assert!(format!("{e:#}").contains("wait for it to finish"), "{e:#}");
+        assert!(format!("{e:#}").contains(&lock.display().to_string()));
         assert!(p.python_installs.join("f").exists(), "nothing removed");
         assert!(p.uv_dir.join("f").exists(), "nothing removed");
         drop(held);
@@ -1842,6 +1876,50 @@ fn remove_toolchain_refuses_a_held_tool_lock_and_keeps_the_lock_files() {
         train_lock.is_file() && p.lock_file().is_file(),
         "lock files kept"
     );
+    assert_only_locks_left(&p.tools);
+}
+
+/// A child that another thread is spawning shares the open lock file until it execs: a dropped lock is
+/// free all the same.
+#[cfg(unix)]
+#[test]
+fn a_dropped_export_lock_is_free_while_a_child_shares_it() {
+    let root = tmp("export-unlock");
+    let path = root.join("lock");
+    let lock = ExportLock::try_acquire(&path).unwrap().unwrap();
+    let _child = lock.file.try_clone().unwrap();
+    assert!(lock_held_now(&path).unwrap());
+    drop(lock);
+    assert!(!lock_held_now(&path).unwrap());
+}
+
+/// N1: so does Remove of an export: a running export or training may read its weights. Without a
+/// `tools` folder nobody can, and the model files go without one being made.
+#[test]
+fn remove_export_refuses_a_held_tool_lock_and_needs_no_tools_folder() {
+    if unsupported_reason(Platform::current().os, Platform::current().arch).is_some() {
+        return;
+    }
+    let root = tmp("remove-export-locked");
+    let p = Paths::new(&root, root.join("models"));
+    let onnx = p.models.join("yolo26n.onnx");
+    earlier_export(yolo26n(), &p.models, b"x", b"x");
+    press_remove(&root).unwrap();
+    assert!(!onnx.exists());
+    assert!(!p.tools.exists());
+
+    let weights = p.weights_of("yolo26n").join("yolo26n.pt");
+    std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+    std::fs::write(&weights, b"x").unwrap();
+    earlier_export(yolo26n(), &p.models, b"x", b"x");
+    for lock in [p.tools.join(".train.lock"), p.lock_file()] {
+        let _held = train::TrainLock::try_acquire(&lock).unwrap();
+        let e = press_remove(&root).unwrap_err();
+        assert_eq!(e.status(), 409, "{e}");
+        assert!(onnx.is_file() && weights.is_file(), "nothing removed");
+    }
+    press_remove(&root).unwrap();
+    assert!(!onnx.exists() && !weights.exists());
     assert_only_locks_left(&p.tools);
 }
 
@@ -2096,4 +2174,205 @@ print("same" if got == want else f"differ: {got} != {want}")
         return;
     }
     assert_eq!(text.trim(), "same");
+}
+
+/// Every file in `dir` with its bytes.
+fn contents(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap());
+    files
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+/// N118: an export that would replace a file that is not ours stops before anything is fetched or run,
+/// and names the file and what to do. Nothing changes.
+#[test]
+fn an_export_stops_at_a_file_that_is_not_ours() {
+    const MODEL: &str = "If you made or changed it, rename these files to one new name and change the \
+        config entry that uses them: yolo26n.onnx, yolo26n.yaml. If they were left by an \
+        interrupted export, delete them and export again.";
+    const CLASSES: &str = " Rename or delete yolo26n.yaml, then export again. To go on using your class \
+        file, enter its new name as the classes file of the model.";
+    let own = |f: &'static str| move |dir: &Path| std::fs::write(dir.join(f), b"own").unwrap();
+    type Change = Box<dyn Fn(&Path)>;
+    let gone = |dir: &Path| {
+        std::fs::remove_file(dir.join("yolo26n.onnx")).unwrap();
+        std::fs::remove_file(manager::manifest_path(yolo26n(), dir)).unwrap();
+    };
+    let trained = |dir: &Path| {
+        std::fs::write(dir.join("yolo26n.provenance.json"), b"{}").unwrap();
+    };
+    // The change to an outdated export, the file named, the advice.
+    let cases: [(Change, &str, &str); 4] = [
+        (Box::new(own("yolo26n.onnx")), "yolo26n.onnx", MODEL),
+        (Box::new(own("yolo26n.yaml")), "yolo26n.yaml", CLASSES),
+        // Its model was deleted by hand: only the class file is left.
+        (Box::new(gone), "yolo26n.yaml", CLASSES),
+        (
+            Box::new(trained),
+            "yolo26n.provenance.json",
+            "yolo26n.onnx, yolo26n.yaml, yolo26n.provenance.json.",
+        ),
+    ];
+    for (change, named, advice) in cases {
+        let root = tmp("not-ours");
+        let j = job(&root, MAC);
+        let models = &j.paths.models;
+        earlier_export(yolo26n(), models, b"old", b"old");
+        change(models);
+        let before = contents(models);
+        let fake = Fake::new();
+        let e = run(&fake, &j).0.unwrap_err();
+        assert_eq!((e.stage, e.cancelled), (None, false));
+        let start = format!("{} was not exported here", models.join(named).display());
+        assert!(e.message.starts_with(&start), "{}", e.message);
+        assert!(e.message.contains(advice), "{}", e.message);
+        assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
+        assert_eq!(contents(models), before);
+    }
+}
+
+/// A model file that cannot be read stops the export too, and no stage of the toolchain is blamed.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_model_is_no_failure_of_the_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("unreadable");
+    let j = job(&root, MAC);
+    earlier_export(yolo26n(), &j.paths.models, b"old", b"old");
+    let onnx = j.paths.models.join("yolo26n.onnx");
+    std::fs::set_permissions(&onnx, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::File::open(&onnx).is_ok() {
+        return; // root reads everything
+    }
+    let fake = Fake::new();
+    let e = run(&fake, &j).0.unwrap_err();
+    assert_eq!((e.stage, e.cancelled), (None, false));
+    assert!(e.message.contains("yolo26n.onnx"), "{}", e.message);
+    assert!(fake.cmds().is_empty());
+}
+
+/// N118: an export replaces what an older export put there, also with a manifest from before 0.3.1,
+/// which has the hashes but no sizes.
+#[test]
+fn an_export_replaces_an_older_one_of_ours() {
+    let root = tmp("ours");
+    let j = job(&root, MAC);
+    let models = &j.paths.models;
+    earlier_export(yolo26n(), models, b"old", b"old");
+    let path = manager::manifest_path(yolo26n(), models);
+    let old = manager::read_manifest(&path).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(is_outdated(yolo26n(), models));
+    run(&Fake::new(), &j).0.unwrap();
+    assert!(is_exported(yolo26n(), models));
+    assert_eq!(
+        std::fs::read(models.join("yolo26n.onnx")).unwrap().len(),
+        4096
+    );
+}
+
+/// What the exporter wrote for yolo26n, in the folder `staging`, with the `.onnx` called `onnx`.
+fn staged(staging: &Path, onnx: &str) {
+    std::fs::create_dir_all(staging).unwrap();
+    let names: String = (0..80).map(|i| format!("  - c{i}\n")).collect();
+    std::fs::write(staging.join(onnx), vec![1; 2048]).unwrap();
+    std::fs::write(staging.join("yolo26n.yaml"), format!("NAMES:\n{names}")).unwrap();
+}
+
+/// N118: a file that came while the export ran is not replaced either.
+#[test]
+fn a_file_that_comes_during_the_export_is_not_replaced() {
+    let root = tmp("late");
+    let (staging, models) = (root.join("staging"), root.join("models"));
+    staged(&staging, "yolo26n.onnx");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("yolo26n.yaml"), b"own").unwrap();
+    let go = AtomicBool::new(false);
+    let e = install_outputs(
+        yolo26n(),
+        &staging,
+        &models,
+        "yolo26n.onnx",
+        "yolo26n.yaml",
+        &go,
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("was not exported here"), "{e:#}");
+    assert_eq!(contents(&models).len(), 1);
+    assert_eq!(std::fs::read(models.join("yolo26n.yaml")).unwrap(), b"own");
+}
+
+/// M5: the files are on the disk before they get their names, the names before the manifest, which
+/// comes last. A file that cannot be written out leaves everything as it was.
+#[test]
+fn an_export_is_on_the_disk_before_its_manifest() {
+    let root = tmp("durable");
+    let go = AtomicBool::new(false);
+    let install = |onnx: &str, models: &Path| {
+        let staging = root.join("staging");
+        staged(&staging, onnx);
+        install_outputs(yolo26n(), &staging, models, onnx, "yolo26n.yaml", &go)
+    };
+    install("yolo26n.onnx", &root.join("models")).unwrap();
+    assert_eq!(
+        crate::fsx::watch::under(&root),
+        [
+            "sync staging/yolo26n.yaml",
+            "sync staging/yolo26n.onnx",
+            "rename models/yolo26n.yaml",
+            "rename models/yolo26n.onnx",
+            "folder models",
+            "sync models/.yolo26n.installed.json.tmp",
+            "rename models/.yolo26n.installed.json",
+            "folder models",
+        ]
+    );
+    let full = root.join("full");
+    let e = install(crate::fsx::watch::DISK_FULL, &full).unwrap_err();
+    assert!(format!("{e:#}").contains("to the disk"), "{e:#}");
+    assert!(contents(&full).is_empty());
+}
+
+/// N93: a scanner that holds the old model file and the manifest for a moment, without letting others
+/// rename them, does not fail the install.
+#[cfg(windows)]
+#[test]
+fn an_install_waits_for_a_program_that_holds_the_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tmp("held");
+    let (staging, models) = (root.join("staging"), root.join("models"));
+    earlier_export(yolo26n(), &models, b"old", b"old");
+    staged(&staging, "yolo26n.onnx");
+    // FILE_SHARE_READ, without FILE_SHARE_DELETE. The manifest is let go after the model, so that
+    // both renames meet one.
+    let hold = |file: PathBuf, ms: u64| {
+        let mut open = std::fs::OpenOptions::new();
+        let held = open.read(true).share_mode(1).open(file).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            drop(held);
+        })
+    };
+    let held = [
+        hold(models.join("yolo26n.onnx"), 200),
+        hold(manager::manifest_path(yolo26n(), &models), 400),
+    ];
+    let go = AtomicBool::new(false);
+    install_outputs(
+        yolo26n(),
+        &staging,
+        &models,
+        "yolo26n.onnx",
+        "yolo26n.yaml",
+        &go,
+    )
+    .unwrap();
+    for h in held {
+        h.join().unwrap();
+    }
+    assert!(is_exported(yolo26n(), &models));
 }

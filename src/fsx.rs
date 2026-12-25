@@ -19,8 +19,9 @@
 //! - [`link_or_copy`] / [`copy_new`] give a file a second place that must not exist yet: a copy onto
 //!   an existing name would write through a hard link into the file it is a second name of.
 //! - Every atomic write tries its rename again while Windows says that another program holds the
-//!   file; `UsedUp` says when, and why not always. [`rename_retrying`] is the wait alone, for other
-//!   renames.
+//!   file; `UsedUp` says when, and why not always. [`rename_retrying`] (`rename_waiting`) is the wait
+//!   alone, for other renames.
+//! - `sync_written`, `sync_dir`: a file written by other means, and the names in a folder, to the disk.
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
 //!   doubling pauses, [`Pauses`]), optionally stopped early by the caller (a cancel flag).
 //!   [`take_lock`] does it for a lock file: opens or creates it, waits, and says whether the lock is
@@ -287,13 +288,82 @@ fn keep_permissions(_sys: &impl System, _f: &std::fs::File, _target: &Path) -> s
 /// means the rename may need the next sync). Windows has no folder sync through std.
 #[cfg(unix)]
 pub(crate) fn sync_dir(dir: &Path) {
+    #[cfg(test)]
+    let _ = watch::add("folder", dir);
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn sync_dir(_dir: &Path) {}
+pub(crate) fn sync_dir(_dir: &Path) {
+    #[cfg(test)]
+    let _ = watch::add("folder", _dir);
+}
+
+/// Whether `e` says that this file or file system cannot be synced, not that a write failed: some
+/// network shares and FUSE mounts.
+pub(crate) fn cannot_sync(e: &std::io::Error) -> bool {
+    /// "Not supported" by its two names; std has a kind for one of them only.
+    #[cfg(unix)]
+    const CODES: [i32; 2] = [libc::ENOTSUP, libc::EOPNOTSUPP];
+    /// `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, a share's answers to a flush.
+    #[cfg(windows)]
+    const CODES: [i32; 2] = [1, 50];
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    ) || e.raw_os_error().is_some_and(|c| CODES.contains(&c))
+}
+
+/// The file's bytes to the disk. macOS: to the drive, whose own cache the folders' sync empties
+/// afterwards; asking for that at every file takes too long.
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    let f = std::fs::File::open(path)?;
+    Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(&f))?)
+}
+
+/// The file's bytes to the disk. Opened for reading, which also a copy of a read-only image allows.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// The file's bytes to the disk. Windows flushes only a file open for writing, which a read-only one
+/// (a copied image keeps that) never is. Tried again while a virus scanner holds the new file.
+#[cfg(windows)]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.permissions().readonly() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let mut left = RENAME_ATTEMPTS;
+    loop {
+        match std::fs::OpenOptions::new().write(true).open(path) {
+            Ok(f) => return f.sync_all(),
+            Err(e) if left > 1 && is_sharing_violation(&e) => {
+                left -= 1;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The bytes of a file we just wrote to the disk ([`sync_file`]), before something names it: after a power
+/// cut a file can else have its name and size but not its contents. One that cannot be synced, or that
+/// another program keeps holding, is as good as its folder allows and no error.
+pub(crate) fn sync_written(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    watch::add("sync", path)?;
+    match sync_file(path) {
+        Err(e) if cannot_sync(&e) || is_sharing_violation(&e) => {
+            tracing::debug!("{} is not flushed to the disk: {e}", path.display());
+            Ok(())
+        }
+        r => r,
+    }
+}
 
 /// How often a write tries its rename while Windows reports a sharing violation:
 /// [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`], one second at most.
@@ -391,6 +461,14 @@ pub fn rename_retrying(
         attempts,
         || std::thread::sleep(pause),
     )
+}
+
+/// [`rename_retrying`] for [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`].
+pub(crate) fn rename_waiting(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_retrying(from, to, RENAME_ATTEMPTS, RENAME_PAUSE)?;
+    #[cfg(test)]
+    let _ = watch::add("rename", to);
+    Ok(())
 }
 
 /// `call`, tried `attempts` times (0 = once) with `pause` between them while `again` says so of its
@@ -643,3 +721,5 @@ pub fn is_windows_reserved(stem: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod watch;

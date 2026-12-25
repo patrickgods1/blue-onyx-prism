@@ -83,6 +83,34 @@ primary model.
 `list-models` lists the downloadable models; both commands are in the
 [command line reference](../reference/cli.md).
 
+**Your own model under a catalog name.** Give a model you trained a name of its own: a file called
+`IPcam-general.onnx` is taken for the catalog's. If yours has such a name, no download replaces it:
+
+- With its class file beside it (`IPcam-general.yaml`), it is used as it is.
+- Without the class file, it is used with the 80 COCO class names, and its row on the *Resources* tab says so.
+  Put the class file there if your model has other classes. A file of exactly the catalog's size is taken for
+  a damaged download instead: the model does not load, and the message says what to do.
+- A download of that model stops before it starts and names the file in the way. The same happens when you
+  changed the class file of a downloaded model: it gets no update, and the model you have goes on working.
+  `fetch` and `download-models` still get the other models and end with an error.
+
+To get the catalog's model, rename the files the message lists (`IPcam-general.onnx`, its `.yaml` and its
+`.provenance.json`) to one new name, change `path` in the config entry (and `classes`, if it names the renamed
+file), and download again. If the message is about a damaged download, delete that file instead. If the
+message names only a class file or a `.provenance.json` left without its model, rename or delete what it
+names; to go on using your class file, enter its new name as `classes` of the model.
+
+*Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded:
+
+- A model of your own under the name of a downloaded one stays, with its class file.
+- A class file that another model in the config names in `classes` stays.
+- A class file you edited stays. The next download of that model then stops until you move the file away or
+  delete it.
+- D-FINE and RF-DETR models are downloaded without a class file. A `<model>.yaml` beside one stays too. The
+  next download uses the class names in it, or stops when a `<model>.provenance.json` (of a model you trained)
+  is there as well.
+
 ## Adding a model by path
 
 A model anywhere on the machine (e.g. a fine-tuned RF-DETR `inference_model.onnx`) can be added by path,
@@ -204,7 +232,12 @@ frees it; exported models stay.
   `train` command).
 - It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
 
-**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml`.
+**Removing an exported model.** *Delete files…* in its row deletes what the export made and the weights it
+downloaded. A model of your own under that name stays, and so do one you exported by hand, an OpenVINO model
+(`.xml`, `.bin`), a class file you edited and one that another model in the config names in `classes`. It is
+refused while an export (also of another model), a training or another job of the Train area runs. A class
+file that stays [stops the next export](#what-an-export-does) of that model until you move it away or delete
+it.
 
 ### What an export does
 
@@ -214,6 +247,16 @@ frees it; exported models stay.
    auto-install off).
 3. It checks the output against the PyTorch model with ONNX Runtime.
 4. It moves `<name>.onnx` + `.yaml` into `models_dir`.
+
+**Your own model under the name of an export.** An export never replaces it. It stops before it downloads
+anything and names the file in the way. The same happens when you edited the class file of an exported model
+that has to be exported again.
+
+- To keep your model, rename the files the message lists to one new name, change the config entry that uses
+  them, and export again.
+- If only the class file (`.yaml`) is in the way, rename or delete it and export again. To go on using it,
+  enter its new name as `classes` of the model.
+- If the files were left by an interrupted export (a power cut), delete them and export again.
 
 ### Security of exports
 

@@ -10,60 +10,12 @@
 //! for writing. A copied one is synced like the other files.
 
 use super::{StopFn, Stopped};
+use crate::fsx::{cannot_sync, sync_file};
 use crate::parallel::{self, Spawned};
 use anyhow::{Context, Result};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-/// Whether `e` says that this file or file system cannot be synced, not that a write failed: some
-/// network shares and FUSE mounts. The export is then as good as the folder allows.
-fn cannot_sync(e: &io::Error) -> bool {
-    /// "Not supported" by its two names; std has a kind for one of them only.
-    #[cfg(unix)]
-    const CODES: [i32; 2] = [libc::ENOTSUP, libc::EOPNOTSUPP];
-    /// `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, a share's answers to a flush.
-    #[cfg(windows)]
-    const CODES: [i32; 2] = [1, 50];
-    matches!(
-        e.kind(),
-        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-    ) || e.raw_os_error().is_some_and(|c| CODES.contains(&c))
-}
-
-/// The file's bytes to the disk. macOS: to the drive, whose own cache the folders' sync empties
-/// afterwards; asking for that at every file takes too long beside the export itself.
-#[cfg(target_os = "macos")]
-fn sync_file(path: &Path) -> io::Result<()> {
-    let f = std::fs::File::open(path)?;
-    Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(&f))?)
-}
-
-/// The file's bytes to the disk. Opened for reading, which also a copy of a read-only image allows.
-#[cfg(not(any(target_os = "macos", windows)))]
-fn sync_file(path: &Path) -> io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
-}
-
-/// The file's bytes to the disk. Windows flushes only a file open for writing, which a read-only one
-/// (a copied image keeps that) never is. Tried again while a virus scanner holds the new file.
-#[cfg(windows)]
-fn sync_file(path: &Path) -> io::Result<()> {
-    if std::fs::metadata(path)?.permissions().readonly() {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let mut left = crate::fsx::RENAME_ATTEMPTS;
-    loop {
-        match std::fs::OpenOptions::new().write(true).open(path) {
-            Ok(f) => return f.sync_all(),
-            Err(e) if left > 1 && crate::fsx::is_sharing_violation(&e) => {
-                left -= 1;
-                std::thread::sleep(crate::fsx::RENAME_PAUSE);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
 
 /// The files of `build` to sync, and its folders, `build` first and each before what is in it.
 fn listed(build: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {

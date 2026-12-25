@@ -7,14 +7,6 @@ use crate::resources::catalog::{Part, Platform, Provides};
 use std::net::TcpListener;
 use std::sync::atomic::AtomicUsize;
 
-#[test]
-fn backoff_schedule() {
-    let s: Vec<u64> = (1..=7).map(|a| backoff(a).as_secs()).collect();
-    assert_eq!(s, [30, 60, 120, 240, 300, 300, 300]);
-    assert_eq!(backoff(0).as_secs(), 30);
-    assert_eq!(backoff(u32::MAX), BACKOFF_MAX);
-}
-
 /// A scratch folder `bop-mgr-<tag>-<uuid>`, removed on drop (also when the test fails).
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
     crate::test_dirs::TempDir::new(&format!("mgr-{tag}"))
@@ -326,15 +318,6 @@ fn lock_contention_and_install_all() {
     drop(held);
     let st = install_all(opts, vec![Job::into_dir(res, root.join("m"))]).unwrap();
     assert_eq!(st[0].state, State::Installed);
-}
-
-#[test]
-fn https_only() {
-    assert!(check_url("https://example.com/x").is_ok());
-    assert!(check_url("http://127.0.0.1:8080/x").is_ok());
-    let e = check_url("http://example.com/x").unwrap_err();
-    assert!(!retryable(&e));
-    assert!(retryable(&anyhow!("connection reset")));
 }
 
 /// Run one job without retries; the final state.
@@ -712,6 +695,7 @@ fn token() -> Option<HfToken> {
 fn gated_resource(url: &str, data: &[u8]) -> &'static Resource {
     Box::leak(Box::new(Resource {
         id: crate::resources::catalog::SAM3_ID,
+        kind: ResourceKind::ExportModel,
         ..*model_resource(url, data, None)
     }))
 }
@@ -1008,13 +992,6 @@ fn a_wrong_file_is_not_adopted() {
     assert!(!is_installed(res, &models));
 }
 
-#[test]
-fn signed_urls_lose_their_query_in_messages() {
-    assert_eq!(without_query("http://x/y?sig=1&b=2"), "http://x/y");
-    assert_eq!(without_query("http://x/y#f"), "http://x/y");
-    assert_eq!(without_query("http://x/y"), "http://x/y");
-}
-
 /// A redirect off https to a signed URL is refused without repeating the signature.
 #[test]
 fn a_refused_redirect_hides_the_signature() {
@@ -1082,21 +1059,6 @@ fn fetch_command_adds_allow_large_for_large_resources() {
         ..*small
     }));
     assert!(fetch_command(large).ends_with(" --allow-large"));
-}
-
-#[test]
-fn content_range_parsing() {
-    let r = |v: &str| {
-        let resp = axum::http::Response::builder()
-            .header("Content-Range", v)
-            .body("")
-            .unwrap();
-        content_range(&reqwest::Response::from(resp))
-    };
-    assert_eq!(r("bytes 100-299/300"), Some((100, 300)));
-    assert_eq!(r("bytes 0-0/*"), None);
-    assert_eq!(r("items 1-2/3"), None);
-    assert_eq!(r("bytes x-2/3"), None);
 }
 
 /// A served ONNX Runtime archive (a catalog entry with its one part pointed at `url`).
@@ -1758,4 +1720,619 @@ fn a_partial_that_is_a_link_is_downloaded_afresh() {
     assert_eq!(have, 0);
     assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
     assert_eq!(std::fs::read(&partial).unwrap(), b"model");
+}
+
+/// A model resource of two files on one server: `pair.onnx` and `pair.yaml`.
+fn pair_resource(url: &str, onnx: &[u8], yaml: &[u8]) -> &'static Resource {
+    let part = |data: &[u8], file_name| Part {
+        url: leak(url.to_string()),
+        sha256: leak(sha_hex(data)),
+        size: data.len() as u64,
+        file_name,
+        archive: None,
+        layout: Layout::File,
+    };
+    Box::leak(Box::new(Resource {
+        id: "model:pair",
+        parts: Box::leak(Box::new([part(onnx, "pair.onnx"), part(yaml, "pair.yaml")])),
+        provides: Provides::Model {
+            name: "pair",
+            family: ModelFamilyKind::Yolo5,
+        },
+        ..*model_resource("", b"", None)
+    }))
+}
+
+/// Our manifest in `dir` for the files of `res` with these contents, an older version.
+fn older_install(res: &Resource, dir: &Path, contents: &[&[u8]]) {
+    for (p, bytes) in res.parts.iter().zip(contents) {
+        std::fs::write(dir.join(p.file_name), bytes).unwrap();
+    }
+    let m = Manifest {
+        id: res.id.into(),
+        version: "0".into(),
+        sha256: contents.iter().map(|b| sha_hex(b)).collect(),
+        files: res.parts.iter().map(|p| p.file_name.into()).collect(),
+    };
+    write_manifest(&manifest_path(res, dir), &m, dir).unwrap();
+}
+
+/// Every file in `dir` with its bytes.
+fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(e.path()).unwrap_or_default())
+        })
+        .collect()
+}
+
+const OWN: &[u8] = b"a model somebody trained";
+const OWN_YAML: &[u8] = b"names: [heron]\n";
+const YAML: &[u8] = b"names: [person, cat]\n";
+
+/// N113: a model download never touches a file that is not ours. It fails before the first request,
+/// once, and names the file and those that belong to it.
+#[test]
+fn a_file_that_is_not_ours_stops_a_model_download() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let single = model_resource(&server.url, &data, None);
+    let pair = pair_resource(&server.url, &data, YAML);
+    // What is there, the file that is named, the files to rename.
+    type Case<'a> = (&'static Resource, &'a [&'a str], &'a str, &'a str);
+    let cases: [Case<'_>; 9] = [
+        (single, &["onnx"], "onnx", "test-model.onnx."),
+        (
+            single,
+            &["onnx", "yaml", "provenance.json"],
+            "onnx",
+            "test-model.onnx, test-model.yaml, test-model.provenance.json.",
+        ),
+        (
+            single,
+            &["provenance.json"],
+            "provenance.json",
+            " Rename or delete test-model.provenance.json, then download again.",
+        ),
+        (
+            single,
+            &["yaml", "provenance.json"],
+            "provenance.json",
+            " Rename or delete test-model.yaml and test-model.provenance.json, then download again. To",
+        ),
+        (
+            single,
+            &["onnx", "yaml", "xml"],
+            "onnx",
+            "test-model.onnx. Copy test-model.yaml to that name",
+        ),
+        (pair, &["onnx"], "onnx", "pair.onnx."),
+        (
+            pair,
+            &["yaml"],
+            "yaml",
+            " Rename or delete pair.yaml, then download again. To go on using your class file, enter",
+        ),
+        (
+            pair,
+            &["onnx", "yaml", "provenance.json"],
+            "onnx",
+            "pair.onnx, pair.yaml, pair.provenance.json.",
+        ),
+        (
+            pair,
+            &["xml", "bin", "yaml"],
+            "yaml",
+            "pair.xml, pair.bin, pair.yaml.",
+        ),
+    ];
+    for (res, there, named, renamed) in cases {
+        let root = tmp("not-ours");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = res.model_name().unwrap();
+        for ext in there {
+            let bytes = if *ext == "yaml" { OWN_YAML } else { OWN };
+            std::fs::write(dir.join(format!("{stem}.{ext}")), bytes).unwrap();
+        }
+        let before = contents(&dir);
+        let mut opts = gated_opts(&root, "127.0.0.1");
+        let events = opts.subscribers.subscribe();
+        opts.max_attempts = None;
+        let state = run_with(opts, res, &root);
+        let file = dir.join(format!("{stem}.{named}"));
+        failed_permanently(&state, &format!("{} is not the cat", file.display()));
+        failed_permanently(&state, renamed);
+        assert_eq!(contents(&dir), before);
+        // Once: no retry, so no loop.
+        assert!(matches!(events.try_recv(), Ok(Event::Failed { .. })));
+        assert!(events.try_recv().is_err());
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+/// N113: a folder or a link to nothing at the model's place is not ours either.
+#[cfg(unix)]
+#[test]
+fn a_folder_or_a_dead_link_stops_a_model_download() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    for folder in [true, false] {
+        let root = tmp("not-a-file");
+        let file = root.join("models/test-model.onnx");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if folder {
+            std::fs::create_dir(&file).unwrap();
+        } else {
+            std::os::unix::fs::symlink("unplugged/best.onnx", &file).unwrap();
+        }
+        failed_permanently(&run_once(res, &root), "is not the catalog's file");
+        assert_eq!(file.is_dir(), folder);
+        assert_eq!(file.is_symlink(), !folder);
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+/// N113: an update replaces what an older pin put there; with a class file somebody edited (of the
+/// same size here) it stops, and the old model stays whole.
+#[test]
+fn an_update_stops_at_an_edited_class_file() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = pair_resource(&server.url, &data, YAML);
+    let old: [&[u8]; 2] = [b"our older model", b"names: [person, dog]\n"];
+    for edited in [false, true] {
+        let root = tmp("not-ours-update");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        older_install(res, &dir, &old);
+        // Complete, so that the update needs no request.
+        std::fs::write(dir.join("pair.onnx.partial"), &data).unwrap();
+        std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
+        if edited {
+            std::fs::write(dir.join("pair.yaml"), b"names: [person, fox]\n").unwrap();
+        }
+        let before = contents(&dir);
+        let state = run_once(res, &root);
+        if edited {
+            failed_permanently(&state, "pair.yaml is not the catalog's file");
+            assert_eq!(contents(&dir), before);
+        } else {
+            assert_eq!(state, State::Installed);
+            assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), data);
+            assert_eq!(std::fs::read(dir.join("pair.yaml")).unwrap(), YAML);
+        }
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+/// N113: a file that came during the download stops it too, before anything is in place.
+#[test]
+fn a_file_that_comes_during_the_download_is_not_replaced() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = pair_resource(&server.url, &data, YAML);
+    let root = tmp("not-ours-late");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
+    let late = dir.join("pair.yaml");
+    let mut opts = ManagerOptions::new(root.to_path_buf());
+    let put = late.clone();
+    opts.on_progress = Some(Arc::new(move |s: &Status| {
+        if s.state == State::Verifying {
+            std::fs::write(&put, OWN_YAML).unwrap();
+        }
+    }));
+    let state = run_with(opts, res, &root);
+    failed_permanently(&state, "pair.yaml is not the catalog's file");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read(&late).unwrap(), OWN_YAML);
+    assert!(!dir.join("pair.onnx").exists());
+}
+
+/// N113: one refusal does not stop the other downloads of a command (`fetch`, `download-models`),
+/// and its error still tells of it.
+#[test]
+fn a_refused_model_does_not_stop_the_others() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let refused = pair_resource(&server.url, &data, YAML);
+    let other = model_resource(&server.url, &data, None);
+    let root = tmp("not-ours-others");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
+    let jobs = [refused, other].map(|r| Job::into_dir(r, dir.clone()));
+    let opts = ManagerOptions::new(root.to_path_buf());
+    let (statuses, end) = install_each(opts, jobs.to_vec());
+    let of = |id: &str| &statuses.iter().find(|s| s.id == id).unwrap().state;
+    assert_eq!(of(other.id), &State::Installed);
+    failed_permanently(of(refused.id), "pair.onnx is not the catalog's file");
+    let e = end.unwrap_err().to_string();
+    assert!(e.starts_with("model:pair: "), "{e}");
+    assert!(e.contains("pair.onnx is not the catalog's file"), "{e}");
+    assert!(!e.contains(other.id), "{e}");
+    assert!(is_installed(other, &dir));
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+}
+
+/// An empty file (a power cut) is nobody's model, and a damaged benchmark image is no model, nor are the
+/// weights of an export, which lie in a folder of ours: all are replaced.
+#[test]
+fn an_empty_model_and_a_damaged_image_are_replaced() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let model = model_resource(&server.url, &data, None);
+    let image: &'static Resource = Box::leak(Box::new(Resource {
+        kind: ResourceKind::BenchImages,
+        provides: Provides::BenchImages { set: "test" },
+        ..*model
+    }));
+    let weights: &'static Resource = Box::leak(Box::new(Resource {
+        kind: ResourceKind::ExportModel,
+        ..*model
+    }));
+    for (res, bytes) in [
+        (model, &b""[..]),
+        (image, &b"damaged"[..]),
+        (weights, &b"damaged"[..]),
+    ] {
+        let root = tmp("replaced");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test-model.onnx");
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(is_own_model(model, &dir, &file), !bytes.is_empty());
+        assert_eq!(run_once(res, &root), State::Installed);
+        assert_eq!(std::fs::read(&file).unwrap(), data);
+    }
+}
+
+/// M5: a downloaded file is on the disk before it gets its name, the names before the manifest, which
+/// comes last.
+#[test]
+fn a_download_is_on_the_disk_before_its_manifest() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = pair_resource(&server.url, &data, YAML);
+    let root = tmp("durable");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(
+        crate::fsx::watch::under(&dir),
+        [
+            "sync pair.onnx.partial",
+            "sync pair.yaml.partial",
+            "rename pair.onnx",
+            "rename pair.yaml",
+            "folder ",
+            "sync .pair.installed.json.tmp",
+            "rename .pair.installed.json",
+            "folder ",
+        ]
+    );
+}
+
+/// M5: a file that cannot be written out is deleted: the next try could take the bytes in the memory for
+/// written ones.
+#[test]
+fn a_download_that_does_not_reach_the_disk_is_deleted() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let one = model_resource(&server.url, &data, None);
+    let part = Part {
+        file_name: crate::fsx::watch::DISK_FULL,
+        ..one.parts[0]
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([part])),
+        ..*one
+    }));
+    let root = tmp("not-written");
+    let job = Job::into_dir(res, root.join("models"));
+    let state = &install_each(ManagerOptions::new(root.to_path_buf()), vec![job]).0[0].state;
+    assert!(
+        matches!(state, State::Failed { error, .. } if error.contains("to the disk")),
+        "{state:?}"
+    );
+    assert_eq!(root.join("models").read_dir().unwrap().count(), 0);
+}
+
+/// M5: a cancel is heard before the next file is written out.
+#[test]
+fn a_cancel_stops_the_writing_out_of_a_folder() {
+    let root = tmp("sync-cancel");
+    std::fs::write(root.join("lib.bin"), b"x").unwrap();
+    let stop = AtomicBool::new(true);
+    let e = sync_tree(&root, &stop).unwrap_err();
+    assert!(e.to_string().contains("cancelled"), "{e:#}");
+    assert!(crate::fsx::watch::under(&root).is_empty());
+    stop.store(false, Ordering::Relaxed);
+    sync_tree(&root, &stop).unwrap();
+    assert_eq!(crate::fsx::watch::under(&root), ["sync lib.bin", "folder "]);
+}
+
+/// M5: an unpacked runtime is on the disk, with its manifest, before it takes its place; merged into a
+/// folder with other files, the manifest comes last.
+#[test]
+fn an_unpacked_runtime_is_on_the_disk_before_it_takes_its_place() {
+    let archive = runtime_archive(b"lib");
+    let server = serve(archive.clone(), false);
+    let res = runtime_resource(&server.url, &archive);
+    for merged in [false, true] {
+        let root = tmp("durable-archive");
+        let target = root.join("runtime");
+        if merged {
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(target.join("own.txt"), b"own").unwrap();
+        }
+        install_all(
+            ManagerOptions::new(root.to_path_buf()),
+            vec![Job::into_dir(res, target.clone())],
+        )
+        .unwrap();
+        let files = read_manifest(&target.join(MANIFEST_FILE)).unwrap().files;
+        let seen = crate::fsx::watch::under(&root);
+        let at = |what: &str| {
+            let at = seen.iter().position(|s| s == what);
+            at.unwrap_or_else(|| panic!("no {what}: {seen:?}"))
+        };
+        let last = |what: &str| seen.iter().rposition(|s| s == what).unwrap();
+        let written = at("rename .runtime.staging/.installed.json");
+        let placed = if merged {
+            at("rename runtime/.installed.json")
+        } else {
+            at("rename runtime")
+        };
+        assert!(!files.is_empty());
+        for f in &files {
+            assert!(at(&format!("sync .runtime.staging/{f}")) < written);
+            if merged {
+                assert!(at(&format!("rename runtime/{f}")) < at("folder runtime"));
+            }
+        }
+        assert!(written < placed);
+        if merged {
+            assert!(at("folder runtime") < placed && placed < last("folder runtime"));
+        } else {
+            assert!(placed < last("folder "));
+        }
+    }
+}
+
+/// Bytes of [`body`], for the `free_space` functions, which cannot capture.
+const BODY: u64 = 300_000;
+
+/// M4: a download that would leave less than 1 GB free is refused before its first request, for good;
+/// started again with exactly enough room, it runs.
+#[test]
+fn a_download_that_would_fill_the_disk_does_not_start() {
+    let data = body();
+    assert_eq!(data.len() as u64, BODY);
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space");
+    let opts = |free_space: fn(&Path) -> Option<u64>| ManagerOptions {
+        retry: true,
+        free_space,
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - 1)), res, &root);
+    failed_permanently(&state, "not enough disk space in ");
+    failed_permanently(&state, &root.join("models").display().to_string());
+    failed_permanently(&state, "(300 kB to write, 1 GB to spare) and 1.1 GB is");
+    failed_permanently(&state, "Free at least 1 B there, then start again");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert!(!root.join("models").exists(), "nothing written");
+
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY)), res, &root);
+    assert_eq!(state, State::Installed);
+}
+
+/// M4: what a `.partial` holds is not asked for again.
+#[test]
+fn a_partial_download_needs_only_the_rest() {
+    const HAVE: u64 = 100_000;
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space-partial");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let partial = dir.join("test-model.onnx.partial");
+    std::fs::write(&partial, &data[..HAVE as usize]).unwrap();
+    let opts = |free_space: fn(&Path) -> Option<u64>| ManagerOptions {
+        free_space,
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - HAVE - 1)), res, &root);
+    failed_permanently(&state, "not enough disk space");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), HAVE, "kept");
+
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - HAVE)), res, &root);
+    assert_eq!(state, State::Installed);
+    assert_eq!(server.ranged.load(Ordering::SeqCst), 1);
+}
+
+/// M4: files that are there already need no space, however full the disk is.
+#[test]
+fn a_full_disk_does_not_stop_the_adoption_of_a_folder() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space-adopt");
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/test-model.onnx"), &data).unwrap();
+    let opts = ManagerOptions {
+        free_space: |_| Some(0),
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    assert_eq!(run_with(opts, res, &root), State::Installed);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+/// `one` with its archive twice, under two names.
+fn in_two_archives(one: &'static Resource) -> &'static Resource {
+    let second = Part {
+        file_name: "second.nupkg",
+        ..one.parts[0]
+    };
+    Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([one.parts[0], second])),
+        ..*one
+    }))
+}
+
+/// M4: the files of one download count together, plain files and archives alike: room for the
+/// first one only starts nothing.
+#[test]
+fn all_files_of_a_download_are_counted_before_the_first() {
+    static ROOM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let data = body();
+    let archive = runtime_archive(b"library");
+    let files = serve(data.clone(), false);
+    let archives = serve(archive.clone(), false);
+    let two = in_two_archives(runtime_resource(&archives.url, &archive));
+    let root = tmp("no-space-two");
+    for (res, server, first) in [
+        (pair_resource(&files.url, &data, YAML), &files, BODY),
+        (two, &archives, archive.len() as u64),
+    ] {
+        ROOM.store(MIN_FREE + first, Ordering::SeqCst);
+        let opts = ManagerOptions {
+            free_space: |_| Some(ROOM.load(Ordering::SeqCst)),
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let state = run_with(opts, res, &root);
+        failed_permanently(&state, "not enough disk space");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0, "{}", res.id);
+    }
+    assert!(!root.join(DOWNLOADS_DIR).exists());
+}
+
+/// Unpacked size of the library in the archives below; packed it is far smaller.
+const UNPACKED: u64 = 1_000_000;
+
+/// M4: room for the download but not for its unpacking: the old version stays whole, no staging
+/// folder is made, and the archive waits for the next try, which needs no request and shows that the
+/// archive is being checked.
+#[test]
+fn an_archive_is_not_unpacked_onto_a_full_disk() {
+    let old = runtime_archive(b"the old library");
+    let new = runtime_archive(&vec![7u8; UNPACKED as usize]);
+    assert!((new.len() as u64) < UNPACKED / 10);
+    let server = serve(new.clone(), false);
+    let res = runtime_resource(&server.url, &new);
+    let before: &'static Resource = Box::leak(Box::new(Resource {
+        version: "0",
+        ..*runtime_resource(&serve(old.clone(), false).url, &old)
+    }));
+    let root = tmp("no-space-unpack");
+    let dir = root.join(res.dest);
+    install_all(
+        ManagerOptions::new(root.to_path_buf()),
+        vec![Job::new(before, &root)],
+    )
+    .unwrap();
+
+    let verifying = Arc::new(AtomicUsize::new(0));
+    let install = |free_space: fn(&Path) -> Option<u64>| {
+        let seen = Arc::clone(&verifying);
+        let opts = ManagerOptions {
+            free_space,
+            on_progress: Some(Arc::new(move |s: &Status| {
+                if s.state == State::Verifying {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        install_each(opts, vec![Job::new(res, &root)]).0[0]
+            .state
+            .clone()
+    };
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            u64::MAX
+        } else {
+            MIN_FREE + UNPACKED - 1
+        })
+    });
+    failed_permanently(&state, "not enough disk space");
+    failed_permanently(&state, &format!("in {}: ", dir.display()));
+    failed_permanently(&state, "there, then run the command again");
+    assert_eq!(verifying.swap(0, Ordering::SeqCst), 1, "the download");
+    assert!(is_installed(before, &dir));
+    let library = dir.join("libonnxruntime.so");
+    assert_eq!(std::fs::read(&library).unwrap(), b"the old library");
+    assert!(!dir.with_file_name(".cpu.staging").exists());
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+    // No room is needed for the archive that is there.
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            0
+        } else {
+            MIN_FREE + UNPACKED
+        })
+    });
+    assert_eq!(state, State::Installed);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(verifying.load(Ordering::SeqCst), 1, "the archive there");
+    assert_eq!(std::fs::metadata(&library).unwrap().len(), UNPACKED);
+}
+
+/// M4: local archives (`--file`) need no room in `.downloads`, but room to be unpacked, all of them
+/// together.
+#[test]
+fn local_archives_need_room_to_be_unpacked_only() {
+    const SMALL: u64 = 1000;
+    let root = tmp("no-space-local");
+    let archives = [("a.nupkg", UNPACKED), ("b.nupkg", SMALL)].map(|(name, size)| {
+        let file = root.join(name);
+        std::fs::write(&file, runtime_archive(&vec![7u8; size as usize])).unwrap();
+        file
+    });
+    let res = in_two_archives(runtime_resource("http://127.0.0.1:9/none", b""));
+    let install = |free_space: fn(&Path) -> Option<u64>| {
+        let opts = ManagerOptions {
+            free_space,
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let job = Job {
+            local_archives: Some(archives.to_vec()),
+            ..Job::new(res, &root)
+        };
+        install_each(opts, vec![job]).0[0].state.clone()
+    };
+    let state = install(|_| Some(MIN_FREE + UNPACKED + SMALL - 1));
+    failed_permanently(&state, "there, then run the command again");
+    assert!(!root.join(res.dest).exists());
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            0
+        } else {
+            MIN_FREE + UNPACKED + SMALL
+        })
+    });
+    assert_eq!(state, State::Installed);
+}
+
+/// M4: with the free space unknown, or nothing to write, nothing is refused.
+#[test]
+fn space_is_only_refused_when_it_is_known_and_needed() {
+    let check = |needed, free| check_space(Path::new("d"), needed, free, "try again").is_ok();
+    assert!(check(u64::MAX, None));
+    assert!(check(0, Some(0)));
+    assert!(!check(1, Some(MIN_FREE)));
+    assert!(check(1, Some(MIN_FREE + 1)));
+    assert!(!check(u64::MAX, Some(u64::MAX - 1)));
 }

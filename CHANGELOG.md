@@ -50,6 +50,47 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   links to the download when the service's own copy is damaged.
 - **`ort:cuda:N` no longer shows the name of a hidden card** when `CUDA_VISIBLE_DEVICES` hides some of several
   cards.
+- **A download no longer replaces a model of your own.** A model you trained and saved under the name of a
+  catalog model (`IPcam-general.onnx`) was overwritten without a copy when its class file (`.yaml`) was
+  missing: at the next start of the service, after a device change, or by a download you started. A model
+  saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
+  edited. Now such a download stops before it starts and says which file is in the way and what to do; your
+  model is used as it is ([Models](docs/guides/models.md#catalog-models)). A downloaded model file that is
+  damaged looks the same, so it is no longer repaired by itself: delete it and download again. A missing or
+  empty one still is.
+- **An export no longer replaces a model of your own.** A model saved over one you had exported
+  (`yolo26n.onnx`) was deleted when that model had to be exported again after an update, and so was a class
+  file you had edited. Such an export now stops before it downloads anything and says which file is in the way
+  and what to do ([Models](docs/guides/models.md#what-an-export-does)).
+- **A power cut right after a download or an export no longer leaves a broken file that counts as installed.**
+  The files are written out to the disk before they count. On Windows an antivirus that holds a new file for a
+  moment no longer makes an install fail.
+- **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
+  models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
+  *Delete files…* of a catalog model did the same.
+- **Delete files… no longer deletes a model of your own under the name of a downloaded or exported one.** It
+  went by the file name, so a model you trained and saved as `IPcam-general.onnx` or `yolo26n.onnx` was
+  deleted with ours. It now stays, and so do a class file you edited, a model you exported by hand and an
+  OpenVINO model (`yolo26n.xml`); the page says which file is yours. An edited class file stops the next
+  download or export of that model until you move it away or delete it. A class file that another model in the
+  config uses stays too.
+- **Runtimes in use, and exported models during an export or a training, are not removed.** An exported model
+  could be deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the
+  CUDA libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both
+  are refused now, with the reason.
+- **A download no longer fills the disk.** It stops before it would leave less than 1 GB free, and says how
+  much to free and where. Free space is checked before the download, and for an archive again before it is
+  unpacked; what is downloaded by then is kept for the next try. It used to write until the disk was full and
+  then try again for 43 minutes ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
+  install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
+  gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
+  not run and what to do. **Download** (Config > Resources) tries again.
+- **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
+  old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
+  downloads going again after an internal error stopped them.
+- **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
+  device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says
