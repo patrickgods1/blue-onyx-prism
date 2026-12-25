@@ -1017,10 +1017,10 @@ one works, CPU last. `select.rs` decides what can run and in which order, `plan.
 the worker (`src/worker/run.rs`) does the trying; the registry (`src/registry.rs`) and the supervisor
 (`src/supervisor.rs`) decide when a model loads again.
 
-Key files: `src/backend/mod.rs`, `src/backend/device.rs`, `src/backend/ort.rs`, `src/backend/ort_plan.rs`,
-`src/backend/spec.rs`, `src/backend/detect.rs`, `src/backend/select.rs`, `src/backend/plan.rs`,
-`src/backend/vram.rs`, `src/backend/hang.rs`, `src/backend/memory.rs`, `src/backend/load_guard.rs`,
-`src/worker/run.rs`, `src/worker/reap.rs`.
+Key files: `src/backend/mod.rs`, `src/backend/device.rs` with its parts in `src/backend/device/`,
+`src/backend/ort.rs`, `src/backend/ort_plan.rs`, `src/backend/spec.rs`, `src/backend/detect.rs`,
+`src/backend/select.rs`, `src/backend/plan.rs`, `src/backend/vram.rs`, `src/backend/hang.rs`,
+`src/backend/memory.rs`, `src/backend/load_guard.rs`, `src/worker/run.rs`, `src/worker/reap.rs`.
 
 ### Model load and fallback
 
