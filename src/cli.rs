@@ -1325,9 +1325,9 @@ impl LogReloadHandle {
     }
 
     /// Make the log level and the process-wide time zone those of the config in `store`, whoever
-    /// changed it: the one way both follow it in a running server. The level's lock is held from the read to the set, so
-    /// of two callers the one with the older config never has the last word. A caller may hold
-    /// `apply_lock`; nothing under this lock takes another one of the config.
+    /// changed it: the one way both follow it in a running server. The level's lock is held from the
+    /// read to the set, so of two callers the one with the older config never has the last word. A
+    /// caller may hold `apply_lock`; nothing under this lock takes another one of the config.
     pub(crate) fn follow(&self, store: &crate::config_store::ConfigStore) -> Result<()> {
         use crate::sync::LockExt;
         let mut current = self.level.lock_recover();
