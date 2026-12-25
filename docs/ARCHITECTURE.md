@@ -1178,8 +1178,8 @@ Rules:
   on a GPU an explicit `gpu_precision` wins. The family `rfdetr` in the config does not count: stock RF-DETR
   nano to base have it too and run in f16.
 - `LoadRequest::no_cache` also turns off ORT's TensorRT/CoreML caches.
-- `ort.rs` and its tests (`ort/tests.rs`) hold all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
-  are in `ort_plan.rs`.
+- `ort.rs` holds all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape
+  pinning) are in `ort_plan.rs`.
 - `pdh.rs` owns the Windows PDH query handles.
 
 ### Devices and memory

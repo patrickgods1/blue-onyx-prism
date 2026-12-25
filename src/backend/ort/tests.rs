@@ -693,9 +693,7 @@ fn f16_output_is_widened_to_f32() {
         f32::INFINITY,
     ];
     let data: Vec<half::f16> = want.iter().map(|&v| half::f16::from_f32(v)).collect();
-    let v = Tensor::from_array((vec![2usize, 3], data))
-        .unwrap()
-        .into_dyn();
+    let v = f16_value_for_test(vec![2, 3], data);
     let mut out = NamedOutput::default();
     read_output_into("half_head", &v, &mut out).unwrap();
     assert_eq!(out.shape, [2, 3]);
