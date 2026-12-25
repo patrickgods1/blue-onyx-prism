@@ -69,10 +69,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **An RF-DETR model you trained detects as it should.** Added with *Add to config* or without choosing a
   family, it was run as a D-FINE model. And OpenVINO ran it in half precision on a GPU or an ARM CPU, where
   such a model can lose most of its confidence; now it uses full precision, which is slower. On the machine
-  that trained it there is nothing to do. For a model copied from another machine as `.onnx` and `.yaml`, add
-  the line `family: rfdetr` at the end of the `.yaml` and restart the server
-  ([why](docs/guides/models.md#adding-a-model-by-path)). Benchmark such models again: their saved results,
-  also in Tune and History, are from before.
+  that trained it the model needs no change. For a model trained with 0.3.0 or earlier and copied from another
+  machine as `.onnx` and `.yaml`, add the line `family: rfdetr` at the end of the `.yaml` and restart the
+  server ([how and why](docs/guides/models.md#adding-a-model-by-path)). Benchmark such models again and save
+  their threshold again: saved results, also in Tune and History, and a threshold picked from them are from
+  before, and it may now be too low.
 - **An export can no longer empty an image of the dataset.** With *X-AnyLabeling: also the unreviewed frames
   sent to review* ticked, a frame sent back to review while the export ran was exported twice, and the second
   copy went through a hard link onto the dataset's own image, which was left with 0 bytes. Such a frame is now

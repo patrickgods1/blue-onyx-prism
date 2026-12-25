@@ -106,9 +106,13 @@ Rules:
 - A fine-tuned RF-DETR looks like D-FINE from outside, so `auto` needs a record beside the model file to know
   it: the line `family: rfdetr` in `<model>.yaml`, else `<model>.provenance.json`. Training writes both. The
   file must have the model's own name: one chosen as `classes` is read for the class names only.
-- Without a record (a model from elsewhere, or one trained with 0.3.0 or earlier and copied without its
-  `.provenance.json`), add that line at the end of `<model>.yaml`. The family `rfdetr` chosen by hand is
-  enough for the detection, but not for the [half precision](#exportable-models) of a model you trained.
+- Without a record (a model from elsewhere, or one trained with 0.3.0 or earlier and copied or renamed without
+  its `.provenance.json`), choose the family `rfdetr` in the model's row. That is enough for the detection, but
+  not for the [half precision](#exportable-models) of a model you trained: for that, add the line
+  `family: rfdetr` at the end of `<model>.yaml`. The file must have its class names under `NAMES:` or `names:`
+  (in a plain list the line is an error), and the line may be there only once. In the installed service's
+  `models` folder this needs an editor with administrator rights
+  ([Troubleshooting](troubleshooting.md) shows how to open one), then a restart.
 - When you replace a model file by another under the same name, replace its `.yaml` too and delete the old
   `.provenance.json`: a D-FINE model beside the record of an RF-DETR would run as one.
 - Duplicate names or files are refused.
