@@ -15,7 +15,8 @@
 //! - `network`: hosts, networks, and the HTTPS port and certificate;
 //! - `detection_clients`: who may call the detection API;
 //! - `benchmark`: the benchmark's defaults;
-//! - `log`: log level and format.
+//! - `log`: log level and format;
+//! - `unknown`: names in the file that are no setting, and the log line and banner that say so.
 //!
 //! This file has the keys themselves ([`Config`], [`ModelConfig`]), their defaults, how they are
 //! read and written, and [`Config::normalize`].
@@ -40,6 +41,7 @@ mod lookup;
 mod network;
 mod paths;
 mod thresholds;
+mod unknown;
 mod validate;
 
 pub use self::benchmark::{
@@ -64,6 +66,8 @@ pub use self::thresholds::{
     ThresholdSource, clean_f32, device_threshold_key, lookup_device_threshold,
     lookup_device_threshold_entry, round_threshold, round_threshold_f64, same_device, thr,
 };
+pub(crate) use self::unknown::serde_fields;
+pub use self::unknown::{UnknownKeys, log_unknown_keys, unknown_keys, unknown_model_keys};
 pub use self::validate::{
     DEFAULT_SAVE_IMAGE_MAX_AGE_DAYS, DEFAULT_SAVE_IMAGE_MAX_MB, FilterFields, MAX_BENCH_ITERATIONS,
     MAX_GPU_INDEX, MAX_IMAGE_PIXELS, MAX_INFLIGHT_SETTING, MAX_ORT_GPU_MEM_LIMIT_MB,
@@ -657,70 +661,6 @@ impl Config {
                 m.name = None;
                 m.name = Some(m.effective_name());
             }
-        }
-    }
-}
-
-/// The key names a derived `Deserialize` of the struct `T` reads (serde's own field list,
-/// renames applied), so a test can hold every key against docs/reference/config.md, including the ones the
-/// serializer leaves out while they are unset or default (`skip_serializing_if`,
-/// `skip_serializing`). Only for structs whose `deserialize` asks for a struct (no `flatten`).
-#[cfg(test)]
-pub(crate) fn serde_fields<T, F>(deserialize: F) -> &'static [&'static str]
-where
-    F: FnOnce(test_fields::FieldsOf) -> Result<T, test_fields::Fields>,
-{
-    match deserialize(test_fields::FieldsOf) {
-        Err(test_fields::Fields(fields)) if !fields.is_empty() => fields,
-        _ => panic!("the deserializer did not ask for a struct with fields"),
-    }
-}
-
-/// The deserializer behind [`serde_fields`]: it answers a struct request with its field list
-/// (as the error) and anything else with an empty one.
-#[cfg(test)]
-pub(crate) mod test_fields {
-    /// The fields a `deserialize_struct` asked for (empty for any other request).
-    #[derive(Debug)]
-    pub struct Fields(pub &'static [&'static str]);
-
-    impl std::fmt::Display for Fields {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "fields {:?}", self.0)
-        }
-    }
-
-    impl std::error::Error for Fields {}
-
-    impl serde::de::Error for Fields {
-        fn custom<T: std::fmt::Display>(_msg: T) -> Self {
-            Fields(&[])
-        }
-    }
-
-    #[derive(Debug)]
-    pub struct FieldsOf;
-
-    impl<'de> serde::Deserializer<'de> for FieldsOf {
-        type Error = Fields;
-
-        fn deserialize_any<V: serde::de::Visitor<'de>>(self, _v: V) -> Result<V::Value, Fields> {
-            Err(Fields(&[]))
-        }
-
-        fn deserialize_struct<V: serde::de::Visitor<'de>>(
-            self,
-            _name: &'static str,
-            fields: &'static [&'static str],
-            _v: V,
-        ) -> Result<V::Value, Fields> {
-            Err(Fields(fields))
-        }
-
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
-            option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier
-            ignored_any
         }
     }
 }

@@ -330,6 +330,15 @@ pub fn parse_config_form(
     Ok(())
 }
 
+/// The end of the answer to a save of `form`: the names in its models JSON that are no setting of a
+/// model, which the save left out. Empty without any.
+pub(crate) fn left_out(form: &std::collections::HashMap<String, String>) -> String {
+    form.get("models_json")
+        .and_then(|v| crate::config::unknown_model_keys(v))
+        .map(|names| format!(" {}", names.left_out()))
+        .unwrap_or_default()
+}
+
 /// Refuse a form that changes a [`LIBRARY_PATH_SETTINGS`] entry. The value the page shows, or
 /// for an unset one an empty field, is no change, and no field at all keeps the setting too.
 fn check_library_paths(c: &Config, form: &std::collections::HashMap<String, String>) -> Result<()> {

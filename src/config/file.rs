@@ -5,7 +5,10 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-use super::{CONFIG_FORMAT, Config, ModelConfig, log_format_moves, newer_format_error};
+use super::{
+    CONFIG_FORMAT, Config, ModelConfig, log_format_moves, log_unknown_keys, newer_format_error,
+    unknown_keys,
+};
 use crate::model::ModelFamilyKind;
 
 pub const CONFIG_FILE: &str = "blue_onyx_prism_config.json";
@@ -83,6 +86,7 @@ impl Config {
             }
         };
         log_format_moves(path, text);
+        log_unknown_keys(path, unknown_keys(text).as_ref());
         Ok(config)
     }
 

@@ -1141,7 +1141,8 @@ pub(super) async fn config_submit(
             live::server_form_edit(c, &form)?;
             check_new_model_paths(&before, c, super::browse::allowed_or_missing_inside_roots)
         };
-        match save_config(&state, "config page", edit) {
+        let left_out = crate::config_form::left_out(&form);
+        match save_config(&state, "config page", edit).map(|msg| msg + &left_out) {
             Ok(msg) => {
                 // A device change to an option that needs a download was queued by
                 // `apply_config`: the model serves on what it can meanwhile; an installed runtime

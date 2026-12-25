@@ -34,9 +34,8 @@ pub const MAX_INTERVAL_S: u32 = 7 * 24 * 3600;
 pub const DEFAULT_EMPTY_NIGHT_INTERVAL_S: u32 = 120;
 /// Which test drops a near duplicate (`collect.dedup_mode`, [`super::store`]). An unknown value
 /// (a typo, or a mode of a later build) loads as [`DedupMode::Both`] with a warning instead of
-/// failing the config: the `collect` section is lenient (unknown keys only warn,
-/// [`unknown_keys`]), and `both` is the rule that drops less. Top-level enums such as `log_format`
-/// stay parse errors.
+/// failing the config, because `both` is the rule that drops less. Top-level enums such as
+/// `log_format` stay parse errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DedupMode {
@@ -233,7 +232,7 @@ impl Buckets {
 
 /// A bucket as written in the config: every field optional, missing ones take the bucket's
 /// own default ([`BucketConfig::default_for`]), so `{"empty": {"enabled": false}}` keeps the
-/// 600 s interval. An unknown key is ignored and named in a warning ([`unknown_keys`]).
+/// 600 s interval.
 #[derive(Deserialize, Default)]
 struct RawBucket {
     enabled: Option<bool>,
@@ -241,6 +240,11 @@ struct RawBucket {
     per_camera_min_interval_s: Option<u32>,
     margin: Option<f32>,
     night_interval: Option<u32>,
+}
+
+/// The settings of one bucket in the config file.
+pub(crate) fn bucket_keys() -> &'static [&'static str] {
+    crate::config::serde_fields(RawBucket::deserialize)
 }
 
 #[derive(Deserialize, Default)]
@@ -285,10 +289,7 @@ impl<'de> Deserialize<'de> for Buckets {
     }
 }
 
-/// `collect` in the config (see `docs/reference/config.md` and `docs/training/collect.md`). A key this version does not
-/// know, here or in a bucket, is ignored and named once in a warning ([`unknown_keys`]): a
-/// config written by a later version with a new `collect.*` setting still loads, and a typo
-/// still shows in the log.
+/// `collect` in the config (see `docs/reference/config.md` and `docs/training/collect.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, remote = "Self")]
 pub struct CollectConfig {
@@ -340,82 +341,9 @@ impl Serialize for CollectConfig {
 impl<'de> Deserialize<'de> for CollectConfig {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
-        warn_unknown(&v);
         // The derived `remote = "Self"` deserializer (an inherent function of the same name).
         Self::deserialize(v).map_err(|e| serde::de::Error::custom(format!("collect: {e}")))
     }
-}
-
-/// The keys of the section as written (`v`, the `collect` object) that this version does not
-/// know, as `collect.<key>` / `collect.buckets.<bucket>[.<key>]`, sorted. A key is known when a
-/// fully set section ([`known_shape`]) serializes it, so a new field is known without a list to
-/// keep.
-pub fn unknown_keys(v: &serde_json::Value) -> Vec<String> {
-    static KNOWN: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    let known = KNOWN.get_or_init(known_shape);
-    let mut out = Vec::new();
-    unknown_in(v, known, "collect", &mut out);
-    out.sort();
-    out
-}
-
-/// A section with every optional key set (each bucket with a margin and a night interval:
-/// [`RawBucket`] reads them on every bucket, validation refuses them there).
-fn known_shape() -> serde_json::Value {
-    let mut c = CollectConfig {
-        dir: Some("d".into()),
-        review_dir: Some("r".into()),
-        hidden_classes: vec![DEFAULT_CLASSES[0].to_string()],
-        size_floor: Some(super::labels::SizeFloor {
-            px: 10.0,
-            input: 384,
-        }),
-        ..CollectConfig::default()
-    };
-    for b in Bucket::ALL {
-        let bc = c.buckets.get_mut(b);
-        bc.margin = Some(DEFAULT_NEAR_MARGIN);
-        bc.night_interval_s = Some(DEFAULT_EMPTY_NIGHT_INTERVAL_S);
-    }
-    serde_json::to_value(&c).unwrap_or_default()
-}
-
-fn unknown_in(v: &serde_json::Value, known: &serde_json::Value, at: &str, out: &mut Vec<String>) {
-    let (serde_json::Value::Object(m), serde_json::Value::Object(k)) = (v, known) else {
-        return;
-    };
-    for (key, val) in m {
-        let path = format!("{at}.{key}");
-        match k.get(key) {
-            Some(kv) => unknown_in(val, kv, &path, out),
-            None => out.push(path),
-        }
-    }
-}
-
-/// Warn about the [`unknown_keys`] of `v`, each once per process (the config is parsed again
-/// at every save and disk check).
-fn warn_unknown(v: &serde_json::Value) {
-    for key in first_seen(unknown_keys(v)) {
-        tracing::warn!(
-            "config: {key} is not a setting this version knows and is ignored: a typo (the \
-             docs/reference/config.md lists every collect.* key), or a setting of a later version"
-        );
-    }
-}
-
-/// The keys of `keys` not returned by an earlier call.
-fn first_seen(keys: Vec<String>) -> Vec<String> {
-    use crate::sync::LockExt as _;
-    static SEEN: std::sync::Mutex<std::collections::BTreeSet<String>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
-    if keys.is_empty() {
-        return keys;
-    }
-    let mut seen = SEEN.lock_recover();
-    keys.into_iter()
-        .filter(|k| seen.insert(k.clone()))
-        .collect()
 }
 
 impl Default for CollectConfig {

@@ -300,12 +300,15 @@ pub fn validate_filter_rules(prefix: &str, f: &FilterFields<'_>) -> Result<()> {
         // QA-044: accepted (a file that loaded before must still load) but skipped by
         // `filters::apply`; said once per field and label, not on every save or disk check.
         if r.is_self_overlap() && first_self_overlap(&format!("{field}:{}", r.drop)) {
-            tracing::warn!(
-                "{field}: `drop` and `if_overlaps` both name \"{}\", so the rule has no effect \
-                 (it would remove both of two overlapping \"{}\" boxes); name another label in \
-                 `if_overlaps`, such as \"potted plant\", or remove the rule",
-                r.drop,
-                r.drop
+            // Said once, and the start checks the config before logging is set up.
+            crate::logbuf::early(
+                tracing::Level::WARN,
+                format!(
+                    "{field}: `drop` and `if_overlaps` both name \"{}\", so the rule has no effect \
+                     (it would remove both of two overlapping \"{}\" boxes); name another label in \
+                     `if_overlaps`, such as \"potted plant\", or remove the rule",
+                    r.drop, r.drop
+                ),
             );
         }
     }

@@ -38,6 +38,13 @@ its files are missing they are downloaded first. With `auto_download` off they a
 and the log say how to get them; a save on a page that changes the models counts as your choice of all that
 are switched on, this one included.
 
+A name in the file that is no setting (a typo, or a setting of a later version) does nothing. The rest of the
+file is used. The log and every page name it
+([A page says the config file has a setting it does not
+know](../guides/troubleshooting.md#a-page-says-the-config-file-has-a-setting-it-does-not-know)), and the next
+save that changes a setting removes it from the file. JSON has no comments; a name that starts with `_`, `/`,
+`#` or `$`, such as `_comment`, is taken for a note and not mentioned, but a save removes it as well.
+
 "Applies" says when a change takes effect: *at once* (on save, from the Config page or an edit of
 the file), *model reload* (on save, only that model is reloaded), *restart* (the Config page's
 **Restart server**, which reloads the config in the same process, or a process restart) or *process

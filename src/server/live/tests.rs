@@ -425,6 +425,75 @@ async fn a_refused_file_comes_and_goes_for_a_poll_with_its_etag() {
     assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "error");
 }
 
+/// N65: a misspelled setting is on every page of someone signed in, by name only, and comes and goes
+/// for a poll with its ETag though no setting changes. An error or a replaced file comes first.
+/// Nobody else gets the name.
+#[tokio::test]
+async fn an_unknown_setting_comes_and_goes_for_a_poll_with_its_etag() {
+    fn port(port: u16) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
+        move |c| {
+            c.port = port;
+            Ok(())
+        }
+    }
+    let state = test_state();
+    super::super::save_config(&state, "test", port(4000)).unwrap();
+    let good = std::fs::read_to_string(&state.config_path).unwrap();
+    let odd = good.replacen('{', "{\"confidence_treshold\": \"hunter2\",", 1);
+    let mut etag: Option<String> = None;
+    let mut poll = async |status: StatusCode| -> Value {
+        let (s, h, b) = call(&state, config_get(etag.as_deref())).await;
+        assert_eq!(s, status);
+        etag = Some(h[header::ETAG].to_str().unwrap().to_string());
+        assert!(!String::from_utf8_lossy(&b).contains("hunter2"));
+        serde_json::from_slice(&b).unwrap_or_default()
+    };
+    let j = poll(StatusCode::OK).await;
+    assert_eq!(j["fileNotice"], Value::Null);
+    let revision = j["revision"].clone();
+
+    std::fs::write(&state.config_path, &odd).unwrap();
+    let j = poll(StatusCode::OK).await;
+    let notice = &j["fileNotice"];
+    assert_eq!(
+        (&notice["kind"], &notice["saveQuestion"], &j["fileError"]),
+        (&json!("unknown"), &Value::Null, &Value::Null)
+    );
+    let line = notice["line"].as_str().unwrap().to_string();
+    assert!(line.contains("\"confidence_treshold\""), "{line}");
+    let more = notice["more"].to_string();
+    assert!(more.contains("did you mean"), "{more}");
+    assert_eq!(j["revision"], revision, "no change of the config");
+    poll(StatusCode::NOT_MODIFIED).await;
+
+    // Meanwhile, for everyone else.
+    for uri in ["/v1/config", "/v1/status", "/login", "/setup"] {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let (_, _, b) = call(&state, anonymous(from_peer(req, REMOTE))).await;
+        let text = String::from_utf8_lossy(&b);
+        for secret in ["fileNotice", "treshold", "hunter2"] {
+            assert!(!text.contains(secret), "{uri} holds {secret}: {text}");
+        }
+    }
+
+    std::fs::write(&state.config_path, "{ not json").unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "error");
+    std::fs::write(&state.config_path, &odd).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "unknown");
+    std::fs::write(&state.config_path, &good).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"], Value::Null);
+    std::fs::write(&state.config_path, &odd).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "unknown");
+    super::super::save_config(&state, "test", port(4001)).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"], Value::Null);
+
+    std::fs::write(&state.config_path, "{ not json").unwrap();
+    super::super::save_config(&state, "test", port(4002)).unwrap();
+    std::fs::write(&state.config_path, &odd).unwrap();
+    let j = poll(StatusCode::OK).await;
+    assert_eq!(j["fileNotice"]["kind"], "replaced");
+}
+
 /// The minimal answer (a request that is not signed in) is cached as well, and follows the
 /// store.
 #[tokio::test]

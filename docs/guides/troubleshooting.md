@@ -23,6 +23,8 @@ Symptoms, the ones a new install meets first:
   wait](#the-password-is-forgotten-or-the-sign-in-page-says-to-wait)
 - [The GPU is not used, or `executionProvider` says CPU](#the-gpu-is-not-used-or-executionprovider-says-cpu)
 - [A page says the config file cannot be used](#a-page-says-the-config-file-cannot-be-used)
+- [A page says the config file has a setting it does not
+  know](#a-page-says-the-config-file-has-a-setting-it-does-not-know)
 - [The service may not read its own files](#the-service-may-not-read-its-own-files)
 - [The service does not start after a change to the config
   file](#the-service-does-not-start-after-a-change-to-the-config-file)
@@ -310,6 +312,17 @@ no restart.
 - **"cannot read its config file"**: the account the service runs as has no right to read the file, or
   another program holds it. No setting can be saved.
   [Give the file back to the service](#the-service-may-not-read-its-own-files).
+
+## A page says the config file has a setting it does not know
+
+**Cause.** A name in the config file is misspelled (`confidence_treshold`), stands in the wrong section, or
+belongs to a later version. The service uses the rest of the file and ignores that setting, so its default
+applies. *More* in the grey box shows the setting that was probably meant. The log says the same, also when a
+command reads the file.
+
+**Fix.** Correct the name in the file and save it. The service reads it again within 2 s and the box goes away.
+Every setting is in the [configuration reference](../reference/config.md). Do it before you save something on a
+page: the next save that changes a setting removes the unknown name, and its value, from the file.
 
 ## The service may not read its own files
 

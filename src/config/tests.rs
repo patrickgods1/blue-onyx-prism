@@ -2668,6 +2668,30 @@ fn validate_night_rules() {
     );
 }
 
+/// The warning about a rule with one label on both sides is said once. The start's check comes before
+/// logging is set up: it is kept for the log then, not lost.
+#[test]
+fn a_rule_without_effect_is_in_the_log_of_a_start() {
+    if !crate::test_dirs::in_own_process(
+        "config::tests::a_rule_without_effect_is_in_the_log_of_a_start",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("selfrule");
+    let path = dir.join("config.json");
+    let text = r#"{"suppress_overlaps": [{"drop": "person", "if_overlaps": "Person"}]}"#;
+    std::fs::write(&path, text).unwrap();
+    for lines in [1, 0] {
+        Config::load(&path).unwrap();
+        let said = crate::logbuf::take_early();
+        assert_eq!(said.len(), lines, "{said:?}");
+        assert!(
+            said.iter()
+                .all(|(_, m)| m.contains("the rule has no effect"))
+        );
+    }
+}
+
 fn profiled(map: &[(&str, f32)]) -> Config {
     let mut c = Config {
         models: vec![ModelConfig {
