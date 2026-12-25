@@ -1,7 +1,8 @@
-//! The slots of the detection path: the requests in flight and the uploads being read, counted per
-//! client ([`peer_group`]). While two or more clients contend for them each gets its fair share
-//! ([`fair_share_allows`]); a lone one may take every slot. A slot is held by a permit
-//! ([`InflightPermit`], [`BodyReadPermit`]) and goes back when that is dropped.
+//! The slots of the detection path: the requests in flight and the uploads being read. While two
+//! or more clients ([`peer_group`]) contend for them each gets its fair share
+//! ([`fair_share_allows`]). A lone client may take every request slot; the uploads being read are
+//! also limited per address. A slot is held by a permit ([`InflightPermit`], [`BodyReadPermit`])
+//! and goes back when that is dropped.
 
 use super::Metrics;
 use crate::sync::LockExt;
@@ -252,12 +253,11 @@ impl Metrics {
             .unwrap_or(0)
     }
 
-    /// Start reading one more upload from `peer` when it has fewer than `limit` being read;
-    /// `None` when it has them all (the caller answers 503 and counts it as
-    /// [`RejectReason::PeerBodyReads`](super::RejectReason::PeerBodyReads)).
-    /// An IPv4 client on a dual-stack socket is one peer with its
-    /// plain IPv4 address. The address is the whole key on purpose: a shared IPv6 /64 would tie
-    /// a Blue Iris machine to whatever else sits on its LAN.
+    /// Start reading one more upload from `peer` when it has fewer than `limit` being read; `None`
+    /// when it has them all (the caller answers 503 and counts it as
+    /// [`RejectReason::PeerBodyReads`](super::RejectReason::PeerBodyReads)). An IPv4 client on a
+    /// dual-stack socket is one peer with its plain IPv4 address. The address is the whole key on
+    /// purpose: a shared IPv6 /64 would tie a Blue Iris machine to whatever else sits on its LAN.
     pub fn try_begin_body_read(
         self: &Arc<Self>,
         peer: IpAddr,
