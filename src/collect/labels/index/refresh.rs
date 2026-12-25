@@ -65,11 +65,14 @@ struct ThreadDone(Arc<Index>);
 impl Drop for ThreadDone {
     fn drop(&mut self) {
         let index = &self.0;
+        // Under the lock a query waits with, and cancelled first: rows of a build that stopped part-done
+        // would else pass for all of them, since nothing is to come any more.
+        let mut hub = HUB.lock_recover();
+        index.cancelled.store(true, Ordering::Release);
         index.building.store(false, Ordering::Release);
         index.catching_up.store(false, Ordering::Release);
         index.full_due.store(false, Ordering::SeqCst);
         index.full_running.store(false, Ordering::SeqCst);
-        let mut hub = HUB.lock_recover();
         let panicked = std::thread::panicking();
         if hub.of(index).is_some() {
             hub.remove(index);
@@ -82,7 +85,6 @@ impl Drop for ThreadDone {
                 hub.refuse(&index.dir, Some(Instant::now() + super::AFTER_PANIC));
             }
         }
-        index.cancelled.store(true, Ordering::Release);
         CHANGED.notify_all();
         // Up to the ceiling's worth of rows and names go with the last handle, a moment after.
         crate::backend::memory::trim_soon("review index ended");

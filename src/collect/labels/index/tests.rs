@@ -3625,6 +3625,44 @@ mod cases {
         assert!(refused.until.is_some(), "for a while, not for good");
     }
 
+    /// While the thread of a build that panicked ends, the index never looks built: a query in between took
+    /// its rows so far for the whole folder.
+    #[test]
+    fn a_build_that_panicked_never_looks_finished() {
+        let dir = Dir::new();
+        generate(&dir, 31, 20, false);
+        // Held at the first frame of a day of two or more, the panic at its second: no day's rows go in
+        // between, which takes the lock held below.
+        let mut days: Vec<(String, u64)> = by_day(&dir)
+            .into_iter()
+            .map(|(key, n)| (key, n as u64))
+            .collect();
+        days.sort_by_key(|(key, _)| {
+            let date = key.rsplit('/').next().unwrap().to_string();
+            std::cmp::Reverse((date, key.clone()))
+        });
+        let day = days.iter().position(|(_, n)| *n > 1).unwrap();
+        let before: u64 = days[..day].iter().map(|(_, n)| n).sum();
+        panic_at(&dir, before + 1);
+        let hold = hold_after(&dir, before);
+        let first = super::super::answer(&dir, &all_any(), None, None).unwrap();
+        assert!(first.indexing.is_some());
+        assert!(hold.reached());
+        let index = index_of(&dir).unwrap();
+        let hub = HUB.lock_recover();
+        hold.release();
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            assert!(
+                index.building.load(Ordering::Acquire) || index.cancelled(),
+                "neither building nor cancelled: its rows pass for all of them"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(hub);
+        assert!(super::super::answer(&dir, &all_any(), None, None).is_none());
+    }
+
     #[test]
     fn a_folder_switch_drops_the_other_index() {
         let (a, b) = (Dir::new(), Dir::new());

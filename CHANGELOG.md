@@ -455,6 +455,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   marked on the Dataset and Train tabs, and the strip no longer calls every reviewed frame new since that
   export. Review's Recommended order uses your held-out days and training results again as soon as their files
   can be read; before, that took a change of the file or a restart.
+- **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
+  stopped on such an error, the next frame and the counts could come from the part read so far.
 
 ### Security
 
