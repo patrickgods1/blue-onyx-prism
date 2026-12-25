@@ -335,8 +335,8 @@ adopted without it); each is then applied to the running service as far as it ca
 restart, or a runtime that got installed, builds a new *generation* (one model registry plus its `AppState`)
 while the old one keeps serving.
 
-Key files: `src/config.rs`, `config_store.rs` (with `config_store/file_error.rs`), `config_merge.rs`,
-`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
+Key files: `src/config.rs` and `src/config/`, `config_store.rs` (with `config_store/file_error.rs`),
+`config_merge.rs`, `src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
 `src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:

@@ -62,7 +62,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Config, &str), Problem> {
 
 /// The other half, whose answer can change while the file does not: it looks at the folders the
 /// config names. It runs at every check of a refused file, so what it logs is logged once per
-/// process (`config::first_self_overlap`).
+/// process (`config::validate::first_self_overlap`).
 pub(super) fn validate(config: &Config) -> Result<(), Problem> {
     config
         .validate()
