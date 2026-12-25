@@ -1,9 +1,11 @@
 //! Loading a model on the worker thread: the wait for its downloads, the walk over the device
 //! candidates (compile under the runtimes lock, then [`warm_up`]) and the state it ends in. After a
-//! warm-up that ran out of time ([`WarmupTimeout`]) or was stopped ([`LoadStopped`]) an inference
-//! may still run, so its backend goes to a reaper ([`Abandoned`]); after any other error the
-//! backend is dropped here.
+//! warm-up that failed while an inference still runs (it ran out of time, [`WarmupTimeout`], was
+//! stopped, [`LoadStopped`], or another slot failed), the backend goes to a reaper
+//! ([`Abandoned`]); with nothing running it is dropped here, so its memory is free for the retry
+//! after "out of memory".
 
+use super::super::reap::Handed;
 use super::super::watch::{SlowCompile, watch_slow_compile};
 use super::super::{COMPILING_ON, POLL, auto_queue_size, millis_u64};
 use super::log::load_failure_message;
@@ -40,6 +42,10 @@ impl std::fmt::Display for LoadStopped {
 }
 
 impl std::error::Error for LoadStopped {}
+
+/// Longest a retry after "out of memory" waits for the failed copy that a reaper frees: a device
+/// that answers has stopped its inference well before.
+const FREED_WAIT: Duration = Duration::from_secs(2);
 
 impl WorkerCtx {
     /// Block until the model's downloads are installed (true: load now). Keeps the state
@@ -145,13 +151,18 @@ impl WorkerCtx {
                 }
                 return Err(e);
             }
-            let mut attempt = self.load_on(cand);
+            let mut handed_off = false;
+            let mut attempt = self.load_on(cand, &mut handed_off);
             if Some(cand.device) == first
                 && let Err(e) = &attempt
                 && !self.shutdown.is_cancelled()
                 && self.room_made(cand, e)
             {
-                attempt = self.load_on(cand);
+                // The retry needs the failed copy's memory too.
+                if handed_off {
+                    self.reapers().wait_idle(FREED_WAIT);
+                }
+                attempt = self.load_on(cand, &mut handed_off);
             }
             if better.is_none()
                 && !self.shutdown.is_cancelled()
@@ -255,8 +266,9 @@ impl WorkerCtx {
 
     /// Compile (under the runtimes lock), create the requests and warm up on one candidate.
     /// Returns the engine with its compile and warm-up times (the warm-up is the inference
-    /// only; decode and preprocess run on the prep pool).
-    fn load_on(&self, cand: &Candidate) -> Result<(Engine, u64, u64)> {
+    /// only; decode and preprocess run on the prep pool). `handed_off`: set when it failed and a
+    /// reaper frees its backend.
+    fn load_on(&self, cand: &Candidate, handed_off: &mut bool) -> Result<(Engine, u64, u64)> {
         self.state
             .set_initializing(format!("{COMPILING_ON} {}", cand.device));
         #[cfg(test)]
@@ -315,23 +327,25 @@ impl WorkerCtx {
         let outs = match warm_up(&mut backend, chw, &extra, warmup_timeout, &self.shutdown) {
             Ok(outs) => outs,
             Err(e) => {
-                if e.is::<WarmupTimeout>() || e.is::<LoadStopped>() {
+                if (0..backend.slots()).any(|s| backend.is_busy(s)) {
                     // An inference is still running, perhaps on a device that does not answer.
                     // Dropping the backend here would wait for it (OpenVINO cancels and waits,
                     // ONNX Runtime waits `ABORT_TIMEOUT`): a reaper does, so this thread goes
                     // on, after a timeout to the next candidate (CPU last), and the model still
                     // serves. The device counts as hung once the warm-up has had its whole time
-                    // to answer: at once after a timeout, later when it was only stopped.
+                    // to answer: at once after a timeout, later when it was stopped or another
+                    // slot failed.
                     if e.is::<WarmupTimeout>() {
                         error!(model = %self.cfg.name, "{e:#}; abandoning the device");
                     }
-                    self.reapers().hand_off(
+                    let handed = self.reapers().hand_off(
                         &self.cfg.name,
                         &device,
                         warm_up_started,
                         warm_up_started + warmup_timeout,
                         Abandoned(backend),
                     );
+                    *handed_off = handed == Handed::Reaper;
                 }
                 return Err(e);
             }
@@ -397,8 +411,8 @@ impl std::error::Error for WarmupTimeout {}
 /// timed (its outputs are returned, with the inference time in ms), then every other slot at
 /// once (first runs allocate per request / session). Waits on the backend's completion channel
 /// so a hung device yields [`WarmupTimeout`] instead of blocking in `collect`, in slices of
-/// [`POLL`] so a cancelled `stop` yields [`LoadStopped`] within one slice. Either way an
-/// inference may still be in flight: the caller hands the backend to a reaper.
+/// [`POLL`] so a cancelled `stop` yields [`LoadStopped`] within one slice. After an error a slot
+/// is busy only while its inference may still run: the caller then hands the backend to a reaper.
 pub(crate) fn warm_up(
     backend: &mut Backend,
     chw: &[f32],
@@ -445,9 +459,11 @@ pub(crate) fn warm_up(
     for _ in others.clone() {
         wait(backend).context("warm-up inference")?;
     }
-    for s in others {
-        let o = backend.collect(s).context("warm-up inference")?;
-        backend.recycle(s, o);
+    // Every slot has finished: all are collected before an error ends this, so that none counts as
+    // still running.
+    let collected: Vec<_> = others.map(|s| (s, backend.collect(s))).collect();
+    for (s, o) in collected {
+        backend.recycle(s, o.context("warm-up inference")?);
     }
     while backend.completions().try_recv().is_ok() {}
     Ok((outs, warmup_ms))

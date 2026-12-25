@@ -553,7 +553,7 @@ fn a_device_that_hangs_is_not_benchmarked() {
     );
     assert!(format!("{e:#}").contains("ort:cuda:0 still does not answer"));
     assert!(script.compiles().is_empty(), "nothing compiled on it");
-    // Refused only because every reaper is busy: the device itself may be fine.
+    // Refused only because no reaper is free: the device itself may be fine.
     let busy = anyhow::Error::from(crate::worker::Hung {
         device: "ort:cuda:0".into(),
         blocked: 0,

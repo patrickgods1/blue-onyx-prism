@@ -6,10 +6,12 @@
 use super::watch::{BROKEN_PREFIX, STUCK_PREFIX};
 use super::*;
 use crate::backend::Candidate;
-use crate::backend::fake::{Call, FakeScript, Step, yolo26_output};
+use crate::backend::fake::{Call, FakeScript, Step, WarmupFault, yolo26_output};
 use crate::image::RgbImage;
-use crate::metrics::RouteFallback;
+use crate::metrics::{ModelMetrics, RouteFallback};
 use crate::model::ModelFamilyKind;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
 mod lazy;
@@ -655,8 +657,14 @@ fn spawn_on(
     faults: TestFaults,
     shutdown: CancellationToken,
 ) -> WorkerHandle {
+    let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
+    spawn_worker(runtimes, faulty_cfg(faults), metrics, shutdown)
+}
+
+/// The worker config of [`spawn_on`].
+fn faulty_cfg(faults: TestFaults) -> WorkerConfig {
     let path = PathBuf::from("fake.onnx");
-    let cfg = WorkerConfig {
+    WorkerConfig {
         name: "fake".into(),
         model: ModelConfig {
             path: path.clone(),
@@ -683,9 +691,7 @@ fn spawn_on(
         make_room: None,
         recovering_from: None,
         faults: isolated(faults),
-    };
-    let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
-    spawn_worker(runtimes, cfg, metrics, shutdown)
+    }
 }
 
 /// A warm-up that never answers: the worker goes on to the next candidate at once, and the
@@ -694,7 +700,7 @@ fn spawn_on(
 #[test]
 fn an_abandoned_warm_up_is_freed_by_a_reaper_and_the_worker_goes_on() {
     let mut script = FakeScript::new(1, INPUT);
-    script.warmup_hangs = true;
+    script.warmup_faults = vec![(0, WarmupFault::Hangs)];
     script.abort_hangs = true;
     let faults = TestFaults {
         candidates: Some(vec![
@@ -1630,6 +1636,75 @@ fn collected_frames_get_their_buckets_and_a_full_queue_never_delays_replies() {
     checker.stop();
 }
 
+/// A panic in the verify lane does not end the verification: a new lane is started, at most one per
+/// backoff however many requests come, and verifies again.
+#[test]
+fn a_verify_lane_that_panicked_is_started_again_once_per_backoff() {
+    const BACKOFF: Duration = super::SPAWN_BACKOFF;
+    let peers = Peers::new();
+    let checker = Harness::start_named("checker", 1, live_with_night(None), peers.clone());
+    // Every lane ends at its first request while `broken`: `lanes` counts them.
+    let broken = Arc::new(AtomicBool::new(true));
+    let lanes = Arc::new(AtomicUsize::new(0));
+    let faults = TestFaults {
+        verify: Some(Arc::new({
+            let (broken, lanes) = (broken.clone(), lanes.clone());
+            move || {
+                if broken.load(Ordering::SeqCst) {
+                    lanes.fetch_add(1, Ordering::SeqCst);
+                    panic!("expected: the verify lane panics");
+                }
+            }
+        })),
+        ..TestFaults::default()
+    };
+    let live = live_verified("checker", |_| {});
+    let primary = Harness::start_faulty("primary", 1, live, peers.clone(), faults);
+    peers.publish([&primary.handle, &checker.handle]);
+    let verified = |o| primary.handle.metrics.verified(o);
+    // A request inside a lane when it panics gets no answer (its client an error at once), and so
+    // may one sent before that lane is quite gone.
+    let send = || {
+        primary.script.push([det(1, 0)]);
+        let mut reply = ir(&primary, "x.jpg");
+        let t = Instant::now();
+        loop {
+            match reply.0.try_recv() {
+                Ok(r) => {
+                    assert_eq!(labels(&r), ["c1"], "kept, verified or not");
+                    return;
+                }
+                Err(oneshot::error::TryRecvError::Closed) => return,
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(t.elapsed() < SOON, "no reply");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    };
+    let started = Instant::now();
+    for _ in 0..30 {
+        send();
+    }
+    // One at the start, one per backoff, one for the rounding.
+    let most = 2 + started.elapsed().as_millis() / BACKOFF.as_millis();
+    let ended = lanes.load(Ordering::SeqCst);
+    assert!(ended >= 1 && ended as u128 <= most, "{ended} of {most}");
+    assert!(verified(Outcome::Unverified) >= 1);
+    assert_eq!(verified(Outcome::Kept), 0);
+
+    broken.store(false, Ordering::SeqCst);
+    let t = Instant::now();
+    while verified(Outcome::Kept) == 0 {
+        assert!(t.elapsed() < SOON, "never verified again");
+        checker.script.push([whole(1, 0.9, 0)]);
+        send();
+        std::thread::sleep(BACKOFF / 20);
+    }
+    primary.stop();
+    checker.stop();
+}
+
 // ---- Saved images (`save_image_path`) ----
 
 /// The save is queued after the reply went out (here nothing writes it until the test does),
@@ -1812,31 +1887,7 @@ fn a_stop_between_candidates_tries_no_further_device_and_makes_no_room() {
         })),
         ..TestFaults::default()
     };
-    let path = PathBuf::from("fake.onnx");
     let cfg = WorkerConfig {
-        name: "fake".into(),
-        model: ModelConfig {
-            path: path.clone(),
-            family: ModelFamilyKind::Yolo26,
-            ..ModelConfig::default()
-        },
-        device: DeviceSpec::Auto,
-        load: LoadRequest {
-            path,
-            requested: "auto".into(),
-            gpu_precision: None,
-            no_cache: false,
-        },
-        classes: classes(),
-        live: LiveSettings::default().shared(),
-        queue_size: QUEUE,
-        lazy: false,
-        can_use_gpu: false,
-        wait: None,
-        concurrency: None,
-        prep: Some(PrepPool::new(1)),
-        peers: Peers::new(),
-        only: None,
         make_room: Some(MakeRoom::new({
             let rooms = rooms.clone();
             move || {
@@ -1844,8 +1895,7 @@ fn a_stop_between_candidates_tries_no_further_device_and_makes_no_room() {
                 true
             }
         })),
-        recovering_from: None,
-        faults: isolated(faults),
+        ..faulty_cfg(faults)
     };
     let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
     let handle = spawn_worker(runtimes, cfg, metrics, shutdown);
@@ -1895,7 +1945,7 @@ fn a_stop_during_the_compile_drops_the_model_without_warming_it_up() {
 #[test]
 fn a_stop_during_a_hung_warm_up_frees_the_backend_and_exits() {
     let mut script = FakeScript::new(1, INPUT);
-    script.warmup_hangs = true;
+    script.warmup_faults = vec![(0, WarmupFault::Hangs)];
     let runtimes = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let shutdown = CancellationToken::new();
     let handle = spawn_on(runtimes, TestFaults::default(), shutdown.clone());
@@ -2197,6 +2247,85 @@ fn a_device_that_hangs_during_the_wait_for_the_runtimes_is_skipped() {
     handle.join();
 }
 
+/// Load on a GPU, then a CPU, with `warmup_faults` on both: the names of the threads the two
+/// backends were freed on.
+fn freed_on(warmup_faults: &[(usize, WarmupFault)]) -> Vec<String> {
+    let freed = Arc::new(Mutex::new(Vec::new()));
+    let mut script = FakeScript::new(3, INPUT);
+    script.warmup_faults = warmup_faults.to_vec();
+    script.on_drop = Some(crate::backend::fake::DropFn(Arc::new({
+        let freed = freed.clone();
+        move || {
+            let thread = std::thread::current().name().unwrap_or("").to_string();
+            freed.lock().unwrap().push(thread);
+        }
+    })));
+    let candidates = vec![
+        candidate("openvino:gpu", false),
+        candidate("openvino:cpu", true),
+    ];
+    let faults = TestFaults {
+        candidates: Some(candidates),
+        ..TestFaults::default()
+    };
+    let (handle, shutdown) = spawn_faulty(&script, faults);
+    wait_until("the load to end", || {
+        matches!(handle.state.get(), ModelState::Failed(_))
+    });
+    assert_eq!(compiled_on(&script), ["openvino:gpu", "openvino:cpu"]);
+    wait_until("the backends to be freed", || script.alive() == 0);
+    shutdown.cancel();
+    handle.join();
+    freed.lock().unwrap().clone()
+}
+
+/// A slot that fails while another slot's warm-up never answers: the worker thread must not free
+/// that backend itself (it would wait for the device for good), whatever the error. With nothing
+/// left running it does, so that the memory is free when the load is tried again.
+#[test]
+fn a_failed_warm_up_with_another_slot_running_goes_to_a_reaper() {
+    use WarmupFault::{Fails, Hangs, Refused};
+    assert_eq!(freed_on(&[(1, Hangs), (2, Refused)]), ["reap-fake"; 2]);
+    let on_the_worker = freed_on(&[(1, Refused)]);
+    assert_eq!(on_the_worker.len(), 2);
+    assert!(
+        on_the_worker.iter().all(|t| !t.starts_with("reap-")),
+        "{on_the_worker:?}"
+    );
+    // Slot 2 has finished too when slot 1's error is read.
+    assert_eq!(freed_on(&[(1, Fails)]), on_the_worker);
+}
+
+/// The retry after "out of memory" waits until a reaper has freed the failed copy: it never
+/// compiles beside it.
+#[test]
+fn a_retry_for_memory_waits_for_the_copy_a_reaper_frees() {
+    let mut script = FakeScript::new(3, INPUT);
+    script.warmup_faults = vec![(1, WarmupFault::Hangs), (2, WarmupFault::Refused)];
+    script.on_drop = Some(crate::backend::fake::DropFn(Arc::new(|| {
+        std::thread::sleep(Duration::from_millis(200));
+    })));
+    let faults = TestFaults {
+        candidates: Some(vec![candidate("openvino:gpu", false)]),
+        ..TestFaults::default()
+    };
+    let cfg = WorkerConfig {
+        make_room: Some(MakeRoom::new(|| true)),
+        ..faulty_cfg(faults)
+    };
+    let runtimes = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
+    let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
+    let shutdown = CancellationToken::new();
+    let handle = spawn_worker(runtimes, cfg, metrics, shutdown.clone());
+    wait_until("the load to end", || {
+        matches!(handle.state.get(), ModelState::Failed(_))
+    });
+    assert_eq!(compiled_on(&script), ["openvino:gpu"; 2]);
+    assert_eq!(script.max_alive(), 1, "compiled beside the failed copy");
+    shutdown.cancel();
+    handle.join();
+}
+
 /// A device that let a whole warm-up pass counts as hung at once: neither the next candidate on
 /// that GPU nor another model tries it.
 #[test]
@@ -2212,7 +2341,7 @@ fn a_warm_up_that_never_answers_keeps_its_gpu_from_the_next_candidate_and_model(
     };
     // No CPU candidate: this script's warm-up hangs on every device.
     let mut hangs = FakeScript::new(1, INPUT);
-    hangs.warmup_hangs = true;
+    hangs.warmup_faults = vec![(0, WarmupFault::Hangs)];
     hangs.abort_hangs = true;
     let (first, stop_first) = spawn_faulty(
         &hangs,
@@ -2259,7 +2388,7 @@ fn a_warm_up_that_never_answers_keeps_its_gpu_from_the_next_candidate_and_model(
 fn a_stopped_warm_up_does_not_count_as_a_hang_at_once() {
     let reapers = super::reap::Reapers::leaked();
     let mut script = FakeScript::new(1, INPUT);
-    script.warmup_hangs = true;
+    script.warmup_faults = vec![(0, WarmupFault::Hangs)];
     script.abort_hangs = true;
     let gpu = candidate("ort:cuda:0", false);
     let faults = TestFaults {

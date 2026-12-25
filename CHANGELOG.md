@@ -229,6 +229,17 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   service does not start on such a GPU, and labelling with one of your models uses the next device.
   In a benchmark, the row of such a GPU now says that saving the run replaces the model's earlier results on
   every device (History keeps them), and advises to benchmark all its devices again once the GPU answers.
+  Home also says so when the model had left that GPU for lack of memory and it stopped answering at a later try.
+- **A model no longer keeps loading for good when its GPU stops answering in the middle of the load.** When one
+  of its first inferences failed while another never returned, the model could stay at "initializing" until a
+  restart, and so could the models after it. Now it goes on to the next device.
+- **A second GPU is no longer passed over while the service frees models on another one.** After several stopped
+  loads at once, a model could land on the CPU although the second GPU was fine.
+- **Annotated images go on being saved after an internal error in one of them.** Such an error ended the saving
+  until a restart, and the log said that the queue was full. Now only that image can be missing.
+- **The check by a second model (`verify`) comes back after an internal error in it.** It stayed off until the
+  model was loaded again. The requests being checked at that moment still get an error; later ones are answered
+  unchecked until it runs again, about 10 s at most.
 - **Compare no longer calls a model clearly worse after one camera day.** With labelled objects on a single
   camera day (a single image on the built-in sets) every difference looked certain. Now such results show
   without a ±, the models share a rank, and the headline says that there are too few camera days to tell

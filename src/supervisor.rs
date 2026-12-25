@@ -6,7 +6,7 @@
 //! which is how the upstream blue-onyx service "stopped detecting" after days of uptime. Each
 //! generation runs one supervisor thread ([`spawn`]) that polls the workers and reloads such a
 //! model through [`ModelRegistry::recover_model`] (a fresh worker on the model's planned
-//! devices; the stuck thread is left behind, see `registry::retire_worker`).
+//! devices; the stuck thread is left behind, see `registry::retire::retire_worker`).
 //!
 //! The reload waits for a backoff that doubles with every consecutive failure, from
 //! [`FIRST_DELAY`] to at most [`MAX_DELAY`], and the count resets once the model has served for

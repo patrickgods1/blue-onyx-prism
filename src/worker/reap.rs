@@ -12,7 +12,8 @@
 //! recording it as a better device that may come back), the supervisor holds its upgrade tries
 //! (audit 2026-11, RA-082) and the benchmark refuses it. Without this a driver that never answers
 //! got a new backend per upgrade try (hourly, for ever), every one past the bound leaked. While
-//! every reaper is busy no device but a CPU is tried (a new hang there would leak).
+//! every reaper is busy a new hang would leak, so then no device is tried that one of them frees a
+//! backend of, a hang or not yet; and once they all wait on hangs, no device but a CPU.
 //!
 //! A reaper is not the only one a hang can hold: the worker stays blocked in a stuck inference or
 //! in stopping one, and an ONNX Runtime backend's drop is bounded, so its reaper ends while the
@@ -46,8 +47,8 @@ pub(crate) fn wait_for_reapers(wait: Duration) -> bool {
     REAPERS.wait_idle(wait)
 }
 
-/// Why `device` must not be tried now (None: it may be): it hangs, or every reaper is busy. See
-/// the module docs.
+/// Why `device` must not be tried now (None: it may be): it hangs, or no reaper is free for
+/// it. See the module docs.
 pub(crate) fn hung_device(device: &Device) -> Option<Hung> {
     REAPERS.hung(device, Instant::now())
 }
@@ -64,12 +65,12 @@ pub(crate) struct Hung {
     pub(crate) blocked: usize,
     /// How long the oldest of them has waited.
     pub(crate) longest: Duration,
-    /// Every reaper is busy.
+    /// No reaper is free for a new hang of it.
     pub(crate) saturated: bool,
 }
 
 impl Hung {
-    /// The device itself hangs; false when it is refused only because every reaper is busy.
+    /// The device itself hangs; false when it is refused only because no reaper is free.
     pub(crate) fn hangs(&self) -> bool {
         self.blocked > 0
     }
@@ -80,10 +81,10 @@ impl std::fmt::Display for Hung {
         if !self.hangs() {
             return write!(
                 f,
-                "every thread that frees backends ({MAX_REAPERS}) waits for a device that does \
-                 not answer (the device driver may have hung); not trying {} until one is free, \
-                 so a new hang cannot leak a backend; restart the service, or the machine if \
-                 that does not help, to recover the devices",
+                "every thread that frees backends ({MAX_REAPERS}) is busy, perhaps with a device \
+                 that does not answer (the device driver may have hung); not trying {} until one \
+                 is free, so a new hang cannot leak a backend; if that lasts, restart the \
+                 service, or the machine if that does not help",
                 self.device
             );
         }
@@ -202,21 +203,24 @@ impl Reapers {
         if device.is_cpu() {
             return None;
         }
-        // Copied: the first look at the hardware may take a moment, not under the lock.
-        let (blocked, saturated) = {
+        // Copied: the first look at the hardware may take a moment, not under the lock. Each: its
+        // device, whether it counts as a hang, how long it has waited.
+        let jobs: Vec<(Option<Device>, bool, Duration)> = {
             let jobs = self.running.lock_recover();
-            let blocked: Vec<(Device, Duration)> = jobs
-                .iter()
-                .filter(|j| j.counts_from <= now)
-                .filter_map(|j| Some((j.device?, now.saturating_duration_since(j.since))))
-                .collect();
-            (blocked, jobs.len() >= self.limit)
+            let waited = |j: &Job| now.saturating_duration_since(j.since);
+            jobs.iter()
+                .map(|j| (j.device, j.counts_from <= now, waited(j)))
+                .collect()
         };
-        let waits: Vec<Duration> = blocked
+        let on_card: Vec<(bool, Duration)> = jobs
             .iter()
-            .filter(|(d, _)| same_card(detect::hardware(), d, device))
-            .map(|(_, waited)| *waited)
+            .filter(|(d, ..)| d.is_some_and(|d| same_card(detect::hardware(), &d, device)))
+            .map(|&(_, hangs, waited)| (hangs, waited))
             .collect();
+        let waits: Vec<Duration> = on_card.iter().filter(|j| j.0).map(|j| j.1).collect();
+        // A busy reaper of this card may turn out to wait on a hang: another try there could leak.
+        let saturated =
+            jobs.len() >= self.limit && (!on_card.is_empty() || jobs.iter().all(|j| j.1));
         let calls = self.hangs.hung(device, now);
         if waits.is_empty() && calls.is_none() && !saturated {
             return None;
@@ -254,7 +258,7 @@ impl Reapers {
                 model = %model,
                 device = %device,
                 reapers = self.limit,
-                "a hung device already holds every thread that frees backends; leaking this \
+                "every thread that frees backends is busy (a device may hang); leaking this \
                  one, so its memory stays in use; restart the service if GPU memory runs short"
             );
             std::mem::forget(what);

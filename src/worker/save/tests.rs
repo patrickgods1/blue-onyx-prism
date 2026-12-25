@@ -22,6 +22,14 @@ fn job(dir: &std::path::Path) -> SaveJob {
     }
 }
 
+/// [`job`] for the image `name`.
+fn named(dir: &std::path::Path, name: &str) -> SaveJob {
+    SaveJob {
+        image_name: name.into(),
+        ..job(dir)
+    }
+}
+
 /// A budget on a drive with plenty of room.
 fn roomy() -> Budget {
     Budget::with_free(Box::new(|_| Some(u64::MAX)))
@@ -53,9 +61,74 @@ fn a_full_queue_drops_with_one_warning() {
         "written in place by a rename, no temporary file"
     );
     assert!(rx.try_recv().is_err(), "the dropped ones are gone");
-    // A writer that is gone drops too.
+    // A writer that is gone is no full queue.
     drop(rx);
-    assert!(matches!(saver.submit(job(&dir)), Submitted::Dropped { .. }));
+    assert_eq!(saver.submit(job(&dir)), Submitted::Stopped);
+    assert_eq!(saver.queued.load(Ordering::Acquire), 1, "only the first");
+}
+
+/// A panic while one image is saved costs that image: the next one is written by the same thread,
+/// with a new budget, and none counts as queued any more.
+#[test]
+fn a_panic_costs_only_the_image_it_hit() {
+    let dir = crate::test_dirs::TempDir::unmade("save-panic");
+    let budgets = Arc::new(AtomicUsize::new(0));
+    let made = budgets.clone();
+    // The first budget panics when it is asked for the free space, in the middle of a save.
+    let w = Writer::start(move || {
+        let first = made.fetch_add(1, Ordering::SeqCst) == 0;
+        Budget::with_free(Box::new(move |_| {
+            assert!(!first, "expected: a save panics");
+            Some(u64::MAX)
+        }))
+    })
+    .unwrap();
+    let queued = w.saver.queued.clone();
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        assert_eq!(w.saver.submit(named(&dir, name)), Submitted::Queued);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    assert_eq!(w.finish(deadline), Flushed::Drained);
+    assert_eq!(files_in(&dir), ["b_od.jpg", "c_od.jpg"]);
+    assert_eq!(queued.load(Ordering::Acquire), 0);
+    assert_eq!(
+        budgets.load(Ordering::SeqCst),
+        2,
+        "a new one after the panic"
+    );
+}
+
+/// A writer whose thread has ended.
+fn ended() -> Writer {
+    let (saver, rx) = Saver::unstarted(1);
+    let thread = std::thread::spawn(move || drop(rx));
+    while !thread.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Writer { saver, thread }
+}
+
+/// The next image replaces a writer whose thread has ended and is written; threads that keep
+/// ending are started once per backoff, not once per image.
+#[test]
+fn an_ended_writer_is_replaced_once_per_backoff() {
+    let dir = crate::test_dirs::TempDir::unmade("save-again");
+    let deadline = || Instant::now() + Duration::from_secs(30);
+    let mut g = Global::new();
+    g.writer = Some(ended());
+    let t0 = Instant::now();
+    assert_eq!(g.submit(named(&dir, "a.jpg"), t0), Submitted::Queued);
+    let second = g.writer.replace(ended()).unwrap();
+    assert_eq!(second.finish(deadline()), Flushed::Drained);
+    for _ in 0..2 {
+        let soon = t0 + SPAWN_BACKOFF / 2;
+        assert_eq!(g.submit(named(&dir, "b.jpg"), soon), Submitted::Stopped);
+    }
+    let later = t0 + SPAWN_BACKOFF;
+    assert_eq!(g.submit(named(&dir, "c.jpg"), later), Submitted::Queued);
+    let third = g.writer.take().unwrap();
+    assert_eq!(third.finish(deadline()), Flushed::Drained);
+    assert_eq!(files_in(&dir), ["a_od.jpg", "c_od.jpg"]);
 }
 
 fn files_in(dir: &std::path::Path) -> Vec<String> {
@@ -74,13 +147,9 @@ fn files_in(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn finish_writes_the_queue_and_ends_the_thread() {
     let dir = crate::test_dirs::TempDir::unmade("save-flush");
-    let w = Writer::start(4).unwrap();
+    let w = Writer::start(Budget::default).unwrap();
     for name in ["a.jpg", "b.jpg", "c.jpg"] {
-        let j = SaveJob {
-            image_name: name.into(),
-            ..job(&dir)
-        };
-        assert_eq!(w.saver.submit(j), Submitted::Queued);
+        assert_eq!(w.saver.submit(named(&dir, name)), Submitted::Queued);
     }
     let queued = w.saver.queued.clone();
     assert_eq!(
@@ -96,7 +165,7 @@ fn finish_writes_the_queue_and_ends_the_thread() {
 #[test]
 fn finish_past_the_deadline_reports_what_is_left() {
     let dir = crate::test_dirs::TempDir::unmade("save-late");
-    let w = Writer::start(4).unwrap();
+    let w = Writer::start(Budget::default).unwrap();
     // Large frames: encoding them takes long enough that none is done at once.
     let big = || RgbImage {
         width: 2000,
@@ -146,10 +215,7 @@ fn the_global_saver_starts_again_after_a_flush() {
     assert_eq!(submit(None, job(&dir)), Submitted::Queued);
     assert_eq!(flush(deadline()), Flushed::Drained);
     written(&["cam1_od.jpg"]);
-    let again = SaveJob {
-        image_name: "cam2.jpg".into(),
-        ..job(&dir)
-    };
+    let again = named(&dir, "cam2.jpg");
     assert_eq!(submit(None, again), Submitted::Queued, "a new writer");
     assert_eq!(flush(deadline()), Flushed::Drained);
     written(&["cam1_od.jpg", "cam2_od.jpg"]);

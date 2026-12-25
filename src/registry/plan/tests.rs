@@ -5,6 +5,7 @@ use super::*;
 use crate::backend::select::{EpStatus, OpenVinoProbe, OrtProbe, OvDevice, RuntimeProbe, select};
 use crate::backend::spec::Target;
 use crate::backend::{GpuAdapter, GpuVendor, HardwareInfo, Selection, plan_for};
+use std::sync::Arc;
 
 /// A machine with the runtimes a test names, planned the way [`Runtimes`] does it.
 struct Fake {
@@ -494,4 +495,29 @@ fn provision_without_needs_changes_nothing() {
     .unwrap();
     assert_eq!(plans[0].outcome, PlanOutcome::Spawn);
     assert!(plans[0].wait.is_none());
+}
+
+#[test]
+fn bounded_lock_wait_gives_up_on_a_busy_lock() {
+    let m = Arc::new(Mutex::new(1u32));
+    assert_eq!(
+        try_lock_within(&m, Duration::from_millis(10)).map(|g| *g),
+        Some(1)
+    );
+    // Held for the whole wait (a compiling model): give up after about `wait`.
+    let held = m.lock().unwrap();
+    let t = Instant::now();
+    assert!(try_lock_within(&m, Duration::from_millis(100)).is_none());
+    let waited = t.elapsed();
+    assert!(waited >= Duration::from_millis(100), "{waited:?}");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    drop(held);
+    // Released during the wait: taken.
+    let m2 = m.clone();
+    let g = m.lock().unwrap();
+    let h = std::thread::spawn(move || try_lock_within(&m2, Duration::from_secs(5)).map(|g| *g));
+    std::thread::sleep(Duration::from_millis(50));
+    drop(g);
+    assert_eq!(h.join().unwrap(), Some(1));
+    assert_eq!(RELOAD_LOCK_WAIT, Duration::from_secs(2));
 }

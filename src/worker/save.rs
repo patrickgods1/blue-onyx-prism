@@ -9,6 +9,12 @@
 //! thread's own throttle, with the error of the save that gets through and the count held back:
 //! such a write fails at once, so the queue never fills and every frame would log.
 //!
+//! A panic while one image is saved costs that image only: it is caught, and the thread goes on at
+//! once with the next one and a new [`Budget`]. The panic hook logs a line for each
+//! ([`crate::panic`]); only the thread's own warning is throttled. Should the thread end all the
+//! same, the next image starts another one, at most once per [`SPAWN_BACKOFF`]
+//! ([`Global::submit`]); the images in between are not saved ([`Submitted::Stopped`]).
+//!
 //! The worker and its verify lane both hand an answered request on through [`After`] (the
 //! collector's record first, then the save, both after the reply), and build the save with
 //! [`SaveJob::for_answer`].
@@ -31,12 +37,14 @@
 //! is queued and end; what is still queued then is logged as lost, never silently. The next save
 //! after a flush starts a new thread (the Windows service restarts in process).
 
+use super::SPAWN_BACKOFF;
 use crate::api::Prediction;
 #[cfg(test)]
 use crate::image::RgbImage;
 use crate::metrics::LogThrottle;
 use crate::sync::LockExt;
-use crossbeam_channel::{Receiver, Sender, TrySendError};
+use crossbeam_channel::{Receiver, Sender};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -243,10 +251,12 @@ impl After {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Submitted {
     Queued,
-    /// The queue was full (or the writer gone); `warned` when this drop logged the warning.
+    /// The queue was full; `warned` when this drop logged the warning.
     Dropped {
         warned: bool,
     },
+    /// No writer thread takes saves: it has ended, or could not start ([`Global::submit`] warns).
+    Stopped,
 }
 
 /// The writer's queue.
@@ -254,8 +264,8 @@ pub(super) enum Submitted {
 pub(crate) struct Saver {
     tx: Sender<SaveJob>,
     dropped: AtomicU64,
-    log: LogThrottle,
-    clock: Instant,
+    /// Throttle of the "queue is full" warning.
+    full_log: LogThrottle,
     /// Saves queued and not written yet (the writer counts down after each write).
     queued: Arc<AtomicUsize>,
 }
@@ -267,8 +277,7 @@ impl Saver {
         let saver = Self {
             tx,
             dropped: AtomicU64::new(0),
-            log: LogThrottle::default(),
-            clock: Instant::now(),
+            full_log: LogThrottle::default(),
             queued: Arc::default(),
         };
         (saver, rx)
@@ -281,11 +290,13 @@ impl Saver {
         self.queued.fetch_add(1, Ordering::AcqRel);
         match self.tx.try_send(job) {
             Ok(()) => Submitted::Queued,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+            Err(e) => {
                 self.queued.fetch_sub(1, Ordering::AcqRel);
                 self.dropped.fetch_add(1, Ordering::Relaxed);
-                let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let held_back = self.log.allow(now);
+                if e.is_disconnected() {
+                    return Submitted::Stopped;
+                }
+                let held_back = self.full_log.allow_now();
                 if let Some(held_back) = held_back {
                     warn!(
                         model = %model,
@@ -331,31 +342,41 @@ pub enum Flushed {
 const FLUSH_POLL: Duration = Duration::from_millis(10);
 
 impl Writer {
-    /// A saver whose `image-save` thread writes every queued save (None: no thread).
-    fn start(capacity: usize) -> Option<Self> {
-        let (saver, rx) = Saver::unstarted(capacity);
+    /// A saver whose `image-save` thread writes every queued save. `new_budget` makes the thread's
+    /// [`Budget`], at its start and after each panic, which may have left the old one half changed.
+    fn start(new_budget: impl Fn() -> Budget + Send + 'static) -> std::io::Result<Self> {
+        let (saver, rx) = Saver::unstarted(QUEUE);
         let queued = saver.queued.clone();
-        let spawned = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("image-save".into())
             .spawn(move || {
                 let failures = LogThrottle::default();
-                let mut budget = Budget::default();
+                let panics = LogThrottle::default();
+                let mut budget = new_budget();
                 let clock = Instant::now();
                 while let Ok(job) = rx.recv() {
-                    write_logged(job, &failures, &mut budget, clock);
+                    let model = job.model.clone();
+                    // Unwind safe: the job is gone after a panic, the budget is replaced, and the
+                    // throttle holds only atomics.
+                    let wrote = catch_unwind(AssertUnwindSafe(|| {
+                        write_logged(job, &failures, &mut budget, clock)
+                    }));
                     queued.fetch_sub(1, Ordering::AcqRel);
+                    if let Err(payload) = wrote {
+                        budget = new_budget();
+                        if let Some(held_back) = panics.allow_now() {
+                            warn!(
+                                model = %model,
+                                similar_since_last_warning = held_back,
+                                "saving an annotated image panicked ({}); it may be missing; \
+                                 the detection was answered; this is a bug, please report the log",
+                                crate::panic::payload_message(payload.as_ref())
+                            );
+                        }
+                    }
                 }
-            });
-        match spawned {
-            Ok(thread) => Some(Self { saver, thread }),
-            Err(e) => {
-                warn!(
-                    "could not start the image-save thread ({e}); save_image_path images are \
-                     not written; the system is out of threads or memory; restart the service"
-                );
-                None
-            }
-        }
+            })?;
+        Ok(Self { saver, thread })
     }
 
     /// Close the queue and wait, until `deadline`, for the thread to write what is queued.
@@ -388,38 +409,69 @@ impl Writer {
 
 /// The process-wide writer.
 #[derive(Debug)]
-enum Global {
-    /// Not started yet, or flushed: the next save starts it.
-    Idle,
-    Running(Writer),
-    /// Its thread could not start (warned once); saves are dropped until the next flush.
-    Failed,
+struct Global {
+    /// None: not started yet, flushed, or its thread could not start.
+    writer: Option<Writer>,
+    /// Paces the starts of its thread.
+    starts: LogThrottle,
 }
 
-static GLOBAL: Mutex<Global> = Mutex::new(Global::Idle);
+impl Global {
+    const fn new() -> Self {
+        Self {
+            writer: None,
+            starts: LogThrottle::new(SPAWN_BACKOFF),
+        }
+    }
+
+    /// Queue `job`, on a new thread when none runs and the last start is [`SPAWN_BACKOFF`] ago.
+    fn submit(&mut self, job: SaveJob, now: Instant) -> Submitted {
+        if let Some(ended) = self.writer.take_if(|w| w.thread.is_finished()) {
+            let lost = ended.saver.queued.load(Ordering::Acquire);
+            warn!(
+                lost,
+                "the image-save thread has ended (the log says why); {lost} queued \
+                 save_image_path image(s) are lost; starting it again, at most once per {} s",
+                SPAWN_BACKOFF.as_secs()
+            );
+        }
+        if self.writer.is_none()
+            && let Some(skipped) = self.starts.allow_at(now)
+        {
+            match Writer::start(Budget::default) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => warn!(
+                    similar_since_last_warning = skipped,
+                    "could not start the image-save thread ({e}); save_image_path images are \
+                     not written; trying again in {} s; the system is out of threads or memory",
+                    SPAWN_BACKOFF.as_secs()
+                ),
+            }
+        }
+        match &self.writer {
+            Some(w) => w.saver.submit(job),
+            None => Submitted::Stopped,
+        }
+    }
+}
+
+static GLOBAL: Mutex<Global> = Mutex::new(Global::new());
 
 /// Queue `job` on `to`, else on the process-wide saver (started on first use).
 pub(super) fn submit(to: Option<&Saver>, job: SaveJob) -> Submitted {
     if let Some(s) = to {
         return s.submit(job);
     }
-    let mut g = GLOBAL.lock_recover();
-    if matches!(*g, Global::Idle) {
-        *g = Writer::start(QUEUE).map_or(Global::Failed, Global::Running);
-    }
-    match &*g {
-        Global::Running(w) => w.saver.submit(job),
-        Global::Idle | Global::Failed => Submitted::Dropped { warned: false },
-    }
+    GLOBAL.lock_recover().submit(job, Instant::now())
 }
 
 /// Stop the process-wide saver: write what is queued, until `deadline` (see the module doc).
 /// Saves submitted meanwhile go to a new writer.
 pub(crate) fn flush(deadline: Instant) -> Flushed {
-    let taken = std::mem::replace(&mut *GLOBAL.lock_recover(), Global::Idle);
-    match taken {
-        Global::Running(w) => w.finish(deadline),
-        Global::Idle | Global::Failed => Flushed::Drained,
+    let taken = std::mem::replace(&mut *GLOBAL.lock_recover(), Global::new());
+    match taken.writer {
+        Some(w) => w.finish(deadline),
+        None => Flushed::Drained,
     }
 }
 

@@ -256,8 +256,11 @@ preprocessing to the shared prep pool, runs inference, postprocesses on its own 
 order. The registry replaces a model's worker on a config change; the supervisor reloads models that fail
 while serving.
 
-Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its
-parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+Key files: `src/registry.rs` with its parts in `src/registry/` (`plan.rs` what a model runs on, `start.rs` a
+generation's start, `slots.rs` the served models, `reload.rs` replacing one, `retire.rs` stopping workers),
+`src/worker/` (`mod.rs` what goes over a worker's channel, `handle.rs` starting a worker and its
+`WorkerHandle`, `live.rs` `LiveSettings`, `gate.rs` the `LoadGate`, `run.rs` the run loop with its parts in
+`run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
 `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models
@@ -276,6 +279,8 @@ parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pip
 - A memory failure retires the old worker and tries again (`LoadFailure` in `backend/plan.rs`, `make_room`).
 - A Failed or stuck model is retired first: it has nothing worth keeping.
 - A model on a fallback after a memory or device-lost failure retries the better candidate (`retry_better`).
+  A try that fails leaves its reason on the worker that serves (`finish_replacement`), so Home can say that the
+  device hangs; when the tries come does not change.
 - `worker/reap.rs` frees abandoned backends.
 
 ### Model health
@@ -289,6 +294,13 @@ parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pip
   ([Model load and fallback](#model-load-and-fallback)).
 - A device that hangs is left alone until it answers ([Hung devices](#hung-devices)). The model's row on Home
   says so while it lasts, and a banner for the default model (`server::home::gpu_hung`).
+- A panic in a helper thread does not end its work:
+  - The image writer (`worker/save.rs`, one for the process) loses only the image it was saving. Should its
+    thread end, the next image starts a new one (`Global::submit`).
+  - A verify lane (`worker/verify.rs`) that panicked is dropped and started again (`WorkerCtx::hand_off`). The
+    requests inside it at that moment get an error; later ones are answered unverified until it runs again.
+  - Each starts at most once per `worker::SPAWN_BACKOFF` (10 s), so that a panic that repeats starts no thread
+    per request.
 
 ### Service logs
 
@@ -1034,13 +1046,13 @@ One model's load, from the ranked candidates to Ready or Failed, and the later r
 ```mermaid
 flowchart TD
   accTitle: Model load and fallback
-  accDescr: The worker walks the ranked candidates. A device that hangs is skipped. Each other candidate is compiled and warmed up. A memory failure of the first candidate of a replacement retires the old worker and retries once. A warm-up past the timeout hands the backend to a reaper. Failures move to the next candidate, CPU last; none left means Failed. A model on a fallback gets its better device tried again later by the supervisor.
+  accDescr: The worker walks the ranked candidates. A device that hangs is skipped. Each other candidate is compiled and warmed up. A memory failure of the first candidate of a replacement retires the old worker and retries once. A warm-up past the timeout, or one that fails while another slot still runs, hands the backend to a reaper. Failures move to the next candidate, CPU last; none left means Failed. A model on a fallback gets its better device tried again later by the supervisor.
   rank["select.rs ranks the devices; plan.rs turns them into candidates (plan_for, auto_candidates)"] --> next{"Next candidate?"}
   next -->|"none left"| failed["Failed: every device failed"]
   next -->|"yes"| hung{"Does this device hang? (hung_device; asked again under the runtimes lock)"}
   hung -->|"yes: skipped as a lost device"| better
   hung -->|"no"| load["load_on: compile under the runtimes lock, then warm-up"]
-  load -->|"warm-up past WARM_UP_LIMIT"| reap["Reapers::hand_off: a reaper thread frees the backend"]
+  load -->|"warm-up past WARM_UP_LIMIT, or failed with a slot still running"| reap["Reapers::hand_off: a reaper thread frees the backend"]
   reap --> room
   load -->|"compile or warm-up error"| room{"First candidate, LoadFailure::Memory, replacement beside a serving worker?"}
   room -->|"yes: make_room retires the old worker; same candidate once more"| load
@@ -1056,11 +1068,14 @@ flowchart TD
   per-model load candidates: compile + warm-up, falling down the list, CPU last (`try_candidates`).
 - A failure is classified by `LoadFailure` (`backend/plan.rs`): `Memory`, `DeviceLost` or `Other`. Only the
   first two may pass, so only they are kept as the better device to try again (`Better`).
-- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in `src/registry.rs`).
-  This happens only for the first candidate of a replacement loading beside the worker that serves; the old
-  worker is retired and the same candidate tried once more.
+- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in
+  `src/registry/reload.rs`). This happens only for the first candidate of a replacement loading beside the
+  worker that serves; the old worker is retired and the same candidate tried once more.
 - A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is handed to a
   reaper (`worker/reap.rs`), which frees it once the device answers, and the next candidate is tried.
+- A warm-up that fails in another way goes to a reaper too while one of its slots still runs. With none running
+  the worker frees the backend itself, before anything else is tried. The retry after a memory failure needs
+  that memory, so it waits up to 2 s (`FREED_WAIT` in `worker/run/load.rs`) when a reaper frees that copy.
 - A device that hangs is skipped ([Hung devices](#hung-devices)).
 - A model on a fallback after a memory or device-lost failure retries the better candidate (`retry_better`):
   the supervisor starts a replacement on that candidate only, beside the worker that serves, which takes over
@@ -1088,9 +1103,10 @@ holds its upgrade tries, and `ModelRegistry::retry_better` and the benchmark ref
     `WARM_UP_LIMIT` (180 s): a first inference can be slow. With none running it counts `BLOCKED_AFTER` after
     the drop: a session that only frees slowly sends no model to the CPU.
 - **Reapers**, each from the instant its caller gave: at once after a warm-up timeout, `WARM_UP_LIMIT` after
-  the start of a warm-up that was only stopped, `BLOCKED_AFTER` after the oldest running inference of an
-  engine given up on. While all `MAX_REAPERS` are busy no device but a CPU is tried (a new hang could not be
-  freed); that alone is not shown as a hung GPU.
+  the start of a warm-up that was stopped or failed in another slot, `BLOCKED_AFTER` after the oldest running
+  inference of an engine given up on. While all `MAX_REAPERS` are busy a new hang could not be freed. So no
+  device is tried then that one of them frees a backend of, counted or not, and no device but a CPU once they
+  all count; that alone is not shown as a hung GPU.
 
 Rules:
 
@@ -1106,6 +1122,8 @@ Rules:
 - Not seen: a hang inside a compile, a compiled model dropped before its backend exists, a backend leaked past
   `MAX_REAPERS`, the benchmark's own inference (no watchdog), the time before the watchdog fires (two request
   timeouts), and a hang in another process.
+- Not seen either: an ONNX Runtime session that hangs in a warm-up which was stopped or failed in another slot,
+  from about 12 s after that (its reaper has given it up) to 180 s after the start (its mark counts).
 
 ### Runtime wrappers
 
@@ -1307,6 +1325,7 @@ Key files: `src/image_stats.rs`, `src/model/filters.rs`, `src/static_memory.rs`,
 - `verify`: `src/verify.rs` holds the pure decision, `worker/verify.rs` the per-worker lane.
 - Night person candidates are re-checked by another model, fail-open.
 - It never blocks the inference thread.
+- A lane that panicked is started again ([Model health](#model-health)).
 - It reads `VisionDetectionResponse.dropped`, never message text.
 - `benchmark --variants` (`benchmark/variant.rs`) runs stats -> enhance -> filters like the service.
 
@@ -3687,8 +3706,8 @@ the replacement beside the old worker, which serves until the new one is Ready.
 **Why.** The first GPU start compiles each model, 20-60 s on an iGPU ([Install](guides/install.md)); the old
 worker keeps a healthy reload out of that wait.
 
-**Evidence.** `startup::ModelState`; `Slots::pending` and `finish_replacement` in
-[`registry.rs`](../src/registry.rs); RR-R4 in the [November 2026 release
+**Evidence.** `startup::ModelState`; `Slots::pending` in [`registry/slots.rs`](../src/registry/slots.rs) and
+`finish_replacement` in [`registry/reload.rs`](../src/registry/reload.rs); RR-R4 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review).
 
 ### A verifier that cannot check a box keeps it (fail-open)

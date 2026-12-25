@@ -132,7 +132,8 @@ fn a_blocked_reaper_holds_its_device_until_it_finishes() {
 }
 
 /// A reaper counts as a hang from the instant its caller gave: a normal free (a stopped
-/// warm-up, an abort that returns) never keeps the device from the next load.
+/// warm-up, an abort that returns) does not keep the device from the next load, unless every
+/// reaper is busy: a hang there would leak then. Another GPU stays free until all of them count.
 #[test]
 fn a_reaper_counts_as_a_hang_from_the_given_instant() {
     static H: Hangs = Hangs::new();
@@ -151,15 +152,29 @@ fn a_reaper_counts_as_a_hang_from_the_given_instant() {
         assert_eq!(hung.blocked, 1);
         assert_eq!(hung.longest, Duration::from_secs(180));
     }
-    release.send(()).unwrap();
-    dropped.recv_timeout(SOON).unwrap();
+    let mut held = vec![(release, dropped)];
+    for _ in 1..4 {
+        let (value, release, dropped) = blocking();
+        R.hand_off("m", "openvino:gpu", since, from, value);
+        held.push((release, dropped));
+    }
+    let (gpu, other) = (dev("openvino:gpu"), dev("openvino:gpu.1"));
+    let sooner = from - Duration::from_secs(1);
+    let full = R.hung(&gpu, sooner).expect("no reaper is free");
+    assert!(full.saturated && !full.hangs(), "{full}");
+    assert_eq!(R.hung(&other, sooner), None);
+    assert!(R.hung(&other, from).is_some_and(|h| h.saturated));
+    for (release, dropped) in held {
+        release.send(()).unwrap();
+        dropped.recv_timeout(SOON).unwrap();
+    }
     assert!(R.wait_idle(SOON));
-    assert_eq!(R.hung(&dev("openvino:gpu"), from), None);
+    assert_eq!(R.hung(&gpu, from), None);
 }
 
-/// Every reaper busy: no device but a CPU is tried, since a new hang there would leak.
+/// Every reaper waits on a hang: no device but a CPU is tried, since a new hang there would leak.
 #[test]
-fn with_every_reaper_busy_only_a_cpu_is_tried() {
+fn with_every_reaper_on_a_hang_only_a_cpu_is_tried() {
     static H: Hangs = Hangs::new();
     static R: Reapers = Reapers::new(1, &H);
     let (value, release, dropped) = blocking();
