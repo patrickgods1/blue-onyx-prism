@@ -10,9 +10,7 @@ use crate::training::service::RunState;
 use std::cell::Cell;
 
 fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop_steer_{name}_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("steer-{name}"))
 }
 
 /// A finished run measured over every scene (person: `gt` objects, `missed` missed).

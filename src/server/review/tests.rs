@@ -227,8 +227,7 @@ async fn the_folder_under_review_can_be_another_folder_in(way: Way) {
     let (_, page) = get_text(&d.state, "/train/review").await;
     assert!(page.contains("Back to the dataset folder"), "{page}");
     // A file, a missing folder, a folder outside the browsable ones: refused, unchanged.
-    let outside = std::env::temp_dir().join(format!("bop-review-out-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = crate::test_dirs::TempDir::new("review-out");
     let file = imported.join("ir/drive/2026-10-21/20261021T010203004Z_a.jpg");
     // (A folder outside the roots only on Unix: on Windows every drive is a root.)
     let mut refused = vec![file, d.root.join("nope")];
@@ -236,7 +235,7 @@ async fn the_folder_under_review_can_be_another_folder_in(way: Way) {
     std::fs::create_dir_all(d.root.join("auth")).unwrap();
     refused.extend([d.root.clone(), d.root.join("auth")]);
     if cfg!(unix) {
-        refused.push(outside.clone());
+        refused.push(outside.to_path_buf());
     }
     for p in refused {
         let body = serde_json::json!({ "dir": p.display().to_string() }).to_string();
@@ -248,14 +247,14 @@ async fn the_folder_under_review_can_be_another_folder_in(way: Way) {
     // when chosen, often as a native pick, which expires after an hour).
     if cfg!(unix) {
         save_config(&d.state, "test", |c| {
-            crate::collect::config::set_review_dir(c, Some(outside.clone()))
+            crate::collect::config::set_review_dir(c, Some(outside.to_path_buf()))
         })
         .unwrap();
         let body = serde_json::json!({ "dir": outside.display().to_string() }).to_string();
         let (s, v) = json(&d.state, post_json("/v1/review/folder", &body)).await;
         assert_eq!(s, StatusCode::OK, "{v}");
     }
-    let _ = std::fs::remove_dir_all(&outside);
+    drop(outside);
     // S1 review: a value saved before the folder rules (here the data root, which holds
     // `auth`) re-saved unchanged is not refused; only a change is checked.
     save_config(&d.state, "test", |c| {
@@ -298,8 +297,7 @@ async fn reviewed_frame(d: &Ds) {
 async fn export_and_import_folders_must_be_browsable_or_picked() {
     let d = ds();
     reviewed_frame(&d).await;
-    let outside = std::env::temp_dir().join(format!("bop-review-fold-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = crate::test_dirs::TempDir::new("review-fold");
     let text = outside.display().to_string();
     let export = serde_json::json!({"format": "coco", "out_dir": text}).to_string();
     let import = serde_json::json!({ "dir": text }).to_string();
@@ -340,7 +338,6 @@ async fn export_and_import_folders_must_be_browsable_or_picked() {
     let (s, v) = json(&d.state, post_json("/v1/review/export", &body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(outside.join("new/export.json").is_file(), "{v}");
-    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// An export never goes inside the data root's protected folders, also through a link or as
@@ -4388,9 +4385,8 @@ async fn a_bulk_accept_through_the_route_honours_the_hidden_classes() {
 #[tokio::test]
 async fn a_dataset_folder_nothing_was_collected_into_yet_is_just_empty() {
     // A fresh install: the default dataset folder does not exist yet.
-    let root = std::env::temp_dir().join(format!("bop-review-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r = root.clone();
+    let root = crate::test_dirs::TempDir::new("review-new");
+    let r = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r));
     let (s, v) = json(
         &state,
@@ -4399,7 +4395,6 @@ async fn a_dataset_folder_nothing_was_collected_into_yet_is_just_empty() {
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v.get("folder_missing").is_none(), "{v}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 /// The frames `GET /v1/review/next` with `params` goes through, Next after Next until it
 /// wraps, each with its `event_rank`.

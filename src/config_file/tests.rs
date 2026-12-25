@@ -12,7 +12,7 @@ use std::sync::mpsc;
 const STEP: Duration = Duration::from_secs(20);
 
 /// `cfg.json` in a new temporary folder, removed with the guard.
-struct Tmp(PathBuf);
+struct Tmp(crate::test_dirs::TempDir);
 
 impl Tmp {
     fn path(&self) -> PathBuf {
@@ -20,16 +20,8 @@ impl Tmp {
     }
 }
 
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn tmp() -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop_cfgfile_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new("cfgfile"))
 }
 
 fn model(name: &str) -> ModelConfig {

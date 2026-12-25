@@ -5,22 +5,15 @@
 
 use super::*;
 use crate::server::test_util::*;
+use crate::test_dirs::TempDir;
 use rustls::pki_types::pem::PemObject;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_listen_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("listen"))
 }
 
 fn plan(root: &Scratch, port: u16) -> HttpsPlan {
@@ -28,7 +21,7 @@ fn plan(root: &Scratch, port: u16) -> HttpsPlan {
         address: [127, 0, 0, 1].into(),
         port,
         source: crate::tls::Source::Generated {
-            data_root: root.0.clone(),
+            data_root: root.0.to_path_buf(),
         },
     }
 }

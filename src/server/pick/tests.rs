@@ -265,16 +265,16 @@ fn platform_decisions() {
 
 #[test]
 fn find_in_path_and_start_folder() {
-    let dir = std::env::temp_dir().join(format!("bo_pick_{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("pick-start");
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("tool"), b"").unwrap();
-    let pv = std::env::join_paths([dir.join("nope"), dir.clone()]).unwrap();
+    let pv = std::env::join_paths([dir.join("nope"), dir.to_path_buf()]).unwrap();
     assert!(find_in_path("tool", Some(&pv)).is_some());
     assert!(find_in_path("other", Some(&pv)).is_none());
     assert!(find_in_path("tool", None).is_none());
 
     let cfg = crate::config::Config {
-        download_dir: Some(dir.clone()),
+        download_dir: Some(dir.to_path_buf()),
         ..Default::default()
     };
     let canon = |p: PathBuf| strip_verbatim(&p.canonicalize().unwrap().to_string_lossy());
@@ -283,14 +283,16 @@ fn find_in_path_and_start_folder() {
         Some(canon(dir.join("sub")))
     );
     // A file or a missing path starts in the nearest existing folder.
-    assert_eq!(start_folder(&cfg, Some("tool")), Some(canon(dir.clone())));
+    assert_eq!(
+        start_folder(&cfg, Some("tool")),
+        Some(canon(dir.to_path_buf()))
+    );
     assert_eq!(
         start_folder(&cfg, Some("\"sub/missing/x.onnx\"")),
         Some(canon(dir.join("sub")))
     );
     assert_eq!(start_folder(&cfg, Some("  ")), None);
     assert_eq!(start_folder(&cfg, None), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -370,8 +372,7 @@ fn picked_paths_ignore_the_verbatim_prefix() {
 
 #[test]
 fn record_pick_needs_an_existing_absolute_path() {
-    let dir = std::env::temp_dir().join(format!("bo_pick_rec_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("pick-rec");
     assert!(!picked_covers(&dir));
     record_pick(&dir.join("missing").to_string_lossy());
     record_pick("relative/dir");
@@ -379,7 +380,6 @@ fn record_pick_needs_an_existing_absolute_path() {
     record_pick(&dir.to_string_lossy());
     assert!(picked_covers(&dir.join("child")));
     assert!(picked_covers(&dir.canonicalize().unwrap().join("child")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -418,9 +418,8 @@ fn run_reads_output_and_stops_on_timeout_or_abandon() {
 #[cfg(unix)]
 #[test]
 fn an_open_dialog_is_recorded_until_it_is_reaped() {
-    let root = std::env::temp_dir().join(format!("bop-pick-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let reg = crate::children::Registry::new(&root);
+    let root = crate::test_dirs::TempDir::new("pick-dialog");
+    let reg = crate::children::Registry::new(&*root);
     let cmd = PickCommand {
         tool: Tool::Zenity,
         program: "/bin/sh".into(),
@@ -429,7 +428,7 @@ fn an_open_dialog_is_recorded_until_it_is_reaped() {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
-        let (stop, root) = (stop.clone(), root.clone());
+        let (stop, root) = (stop.clone(), root.to_path_buf());
         std::thread::spawn(move || run(&cmd, Duration::from_secs(60), &stop, Some(&root)))
     };
     let until = Instant::now() + Duration::from_secs(20);
@@ -449,7 +448,6 @@ fn an_open_dialog_is_recorded_until_it_is_reaped() {
         reg.entries().unwrap().is_empty(),
         "still listed after the reap"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Loopback peers reached through a proxy or under a foreign host name are refused.

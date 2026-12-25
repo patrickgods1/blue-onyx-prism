@@ -3,21 +3,13 @@
 
 use super::super::User;
 use super::*;
-use std::path::PathBuf;
+use crate::test_dirs::TempDir;
 use std::sync::Arc;
 
-pub(crate) struct Scratch(pub(crate) PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+pub(crate) struct Scratch(pub(crate) TempDir);
 
 pub(crate) fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_sessions_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("sessions"))
 }
 
 fn user(name: &str, generation: u64) -> User {

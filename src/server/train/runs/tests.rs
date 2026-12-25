@@ -209,7 +209,7 @@ fn the_target_follows_the_run_until_it_is_detached() {
 fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_itself() {
     use crate::collect::labels::bulk::test_support::put_frame;
     use crate::collect::labels::{self, Frame, LabelFile, Status};
-    let root = std::env::temp_dir().join(format!("bop-unrev-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("unrev");
     let dir = root.join("review");
     let mut config = Config::default();
     config.collect.review_dir = Some(dir.clone());
@@ -229,7 +229,6 @@ fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_its
         unreviewed_now(&config),
         crate::training::unreviewed_frames(&config)
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn form(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -754,8 +753,7 @@ fn dataset_folders_are_offered_or_allowed() {
 
 #[test]
 fn folder_settings_are_checked() {
-    let dir = std::env::temp_dir().join(format!("bop-train-folder-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-folder");
     let file = dir.join("f.txt");
     std::fs::write(&file, b"x").unwrap();
     let allow = |raw: &str| -> Result<PathBuf, String> {
@@ -763,7 +761,7 @@ fn folder_settings_are_checked() {
             .canonicalize()
             .map_err(|_| format!("{raw} does not exist"))
     };
-    let root = dir.as_path();
+    let root = &*dir;
     assert_eq!(checked_folder("x", None, root, &allow).unwrap(), None);
     assert_eq!(checked_folder("x", Some("  "), root, &allow).unwrap(), None);
     assert_eq!(
@@ -782,7 +780,6 @@ fn folder_settings_are_checked() {
     assert!(e.to_string().contains("is not a folder"), "{e}");
     let e = checked_folder("training folder", Some("/usr/lib"), root, &allow).unwrap_err();
     assert!(e.to_string().contains("system directory"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// *Install the model in* takes no folder inside the data root's protected folders, also through a
@@ -942,8 +939,7 @@ fn latency_hints_split_into_class_and_text() {
 
 #[test]
 fn use_as_writes_the_default_night_and_verify_models() {
-    let dir = std::env::temp_dir().join(format!("bop-train-use-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-use");
     let onnx = dir.join("night-x.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
     let yaml = dir.join("night-x.yaml");
@@ -977,13 +973,11 @@ fn use_as_writes_the_default_night_and_verify_models() {
     assert!(apply_use(&mut c, &out, "night", Some("night-x"), &opts).is_err());
     assert!(apply_use(&mut c, &out, "boss", None, &opts).is_err());
     assert!(apply_use(&mut c, &out, "night", Some("nope"), &opts).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn use_as_verifier_asks_before_replacing_and_default_refuses_a_stale_page() {
-    let dir = std::env::temp_dir().join(format!("bop-train-use-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-use-as");
     let onnx = dir.join("new-x.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
     let yaml = dir.join("new-x.yaml");
@@ -1030,7 +1024,6 @@ fn use_as_verifier_asks_before_replacing_and_default_refuses_a_stale_page() {
     assert!(msg.contains("new-x is now the default model"), "{msg}");
     let p = c.previous_default.as_ref().unwrap();
     assert_eq!(p.model, "IPcam-general");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1038,9 +1031,8 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
     use crate::config::PreviousDefault;
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-rev-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-rev");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.default_model = Some("<b>evil</b>".into());
@@ -1086,16 +1078,14 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
     let (s, text) = get_text(&state, "/v1/train/switch-preview?id=nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(text.contains("no run nope"), "{text}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_poll_answer_is_the_light_one_only_when_asked_and_jobs_carry_tasks() {
     use crate::server::test_util::{get_text, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-poll-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-poll");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let get = |path: &'static str| {
         let state = state.clone();
@@ -1118,16 +1108,14 @@ async fn the_poll_answer_is_the_light_one_only_when_asked_and_jobs_carry_tasks()
     assert!(jobs.get("task").is_none() && jobs["jobs"].get("active").is_some());
     let jobs = get("/v1/train/jobs?task=nope&tasks=busy").await;
     assert!(jobs["task"].is_null() && jobs["tasks"].is_array(), "{jobs}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_page_and_json_render_and_bad_forms_say_why() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-page-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-page");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let (s, page) = get_text(&state, "/train/train").await;
     assert_eq!(s, StatusCode::OK);
@@ -1299,7 +1287,6 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     assert!(state.config_read().training.dir.is_some());
     let (_, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(state.config_read().training.dir, None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A running job shows Pause and Cancel, a paused one Resume and Cancel; the JSON says
@@ -1309,9 +1296,8 @@ async fn metric_columns_are_listed_saved_and_checked() {
     use crate::server::test_util::{REMOTE, call, from_peer, get_text, test_state_with};
     use axum::body::Body;
     use axum::http::{Request, header};
-    let root = std::env::temp_dir().join(format!("bop-train-cols-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-cols");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let post = |body: &str| {
         Request::post("/v1/train/metric-columns")
@@ -1418,16 +1404,14 @@ async fn metric_columns_are_listed_saved_and_checked() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert!(state.config_read().training.metric_columns.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn busy_jobs_show_pause_resume_and_cancel() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     use crate::training::task::{TaskKind, TaskRecord};
-    let root = std::env::temp_dir().join(format!("bop-train-pause-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-pause");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let _queue = own_queue(&state).await;
     let svc = service(&Shared::from(state.clone()));
@@ -1518,7 +1502,6 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
         svc.put_task_record(rec(id, RunState::Cancelled));
         svc.remove(id).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1775,10 +1758,10 @@ fn truck_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn merged_classes_count_in_the_preview_and_the_class_list() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-mrg-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-mrg");
     let export = root.join("exports/review-1");
     truck_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -1818,7 +1801,7 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     // The dataset's drive is gone, and with it the list of days held out for good: the page is
     // answered, with the reason in the plan's place.
     let gone = root.join("drive/frames");
-    let (r2, e2, g2) = (root.clone(), export.clone(), gone.clone());
+    let (r2, e2, g2) = (root.to_path_buf(), export.clone(), gone.clone());
     let unplugged = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -2008,10 +1991,10 @@ fn tiny_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
     use crate::server::test_util::{REMOTE, call, from_peer, get_text, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-cls-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-cls");
     let export = root.join("exports/review-1");
     tiny_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -2062,7 +2045,6 @@ async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn scene_ap(v: f64) -> crate::training::job::SceneAp {
@@ -2173,7 +2155,7 @@ pub(in crate::server) fn record(
 fn the_switch_preview_compares_the_default_with_the_trained_model() {
     use crate::server::test_util::test_state_with;
     use crate::training::job::Baseline;
-    let root = std::env::temp_dir().join(format!("bop-train-prev-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-prev");
     std::fs::create_dir_all(root.join("models")).unwrap();
     let yaml = |name: &str, classes: &str| {
         let p = root.join("models").join(name);
@@ -2184,7 +2166,7 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
     let new = yaml("trained.yaml", "  - person\n");
     let onnx = root.join("models/trained.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.models[0].classes = Some(old);
@@ -2248,7 +2230,6 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
     );
     assert!(v["compare"].as_str().unwrap().contains("not loaded"), "{v}");
     assert!(v["trained_on"].as_str().unwrap().contains("50%"), "{v}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn group_records() -> Vec<RunRecord> {
@@ -2446,9 +2427,8 @@ fn the_random_picks_column_follows_the_fifty_frame_rule() {
 #[tokio::test]
 async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-rnd-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-rnd");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let render = |recs: Vec<RunRecord>| {
         let page = view_with(
@@ -2490,7 +2470,6 @@ async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
     let hidden = render(records_with_random_picks(49));
     assert!(!hidden.contains(">Random picks</button>"), "{hidden}");
     assert!(!hidden.contains("picked at random ("), "{hidden}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -2498,8 +2477,8 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     use crate::server::test_util::{call, post_form, test_state_with};
     // The retry route moves the process's queue to this test's folder.
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-retry-{}", uuid::Uuid::new_v4()));
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-retry");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let mut recs = group_records();
     let dir = root.join("training").join("r9");
@@ -2603,7 +2582,6 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     )
     .await;
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The runs' files may have second names in another run, an export or a staging folder, and deleting a
@@ -2691,9 +2669,8 @@ async fn a_removal_changes_the_sizes_of_the_other_runs_at_once() {
 #[test]
 fn the_results_list_groups_runs_by_comparable_heldout_set() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-groups-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-groups");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let done = |id: &str, person: Option<f64>, print: Option<&str>| {
         let mut r = record(
@@ -2850,7 +2827,6 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         "{card}"
     );
     every_row_spans_the_header(card);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Every full-width row of the Models table (`colspan`) spans exactly its header's columns: a
@@ -2878,8 +2854,7 @@ fn every_row_spans_the_header(card: &str) {
 #[test]
 fn a_disabled_default_is_said_on_the_models_tab() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-off-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("train-off");
     let mut r = record(
         "off",
         SceneFilter::DAY,
@@ -2901,7 +2876,7 @@ fn a_disabled_default_is_said_on_the_models_tab() {
         device: "mps".into(),
         train_seconds: 1.0,
     });
-    let (r2, n2) = (root.clone(), name.clone());
+    let (r2, n2) = (root.to_path_buf(), name.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.models = vec![crate::config::ModelConfig {
@@ -2936,7 +2911,6 @@ fn a_disabled_default_is_said_on_the_models_tab() {
         !page.contains("<span class=\"chip ok\">default</span>"),
         "{page}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2995,9 +2969,8 @@ fn a_default_with_runs_only_in_history_links_them() {
 #[tokio::test]
 async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     use crate::server::test_util::{get_text, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-cmp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-cmp");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let mut recs = group_records();
     recs[2].output = Some(TrainOutput {
@@ -3201,7 +3174,6 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     let (s, text) = get_text(&state, "/v1/train/compare?group=cmp-nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains("cmp-nope"));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3458,10 +3430,10 @@ fn skewed_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders() {
     use crate::server::test_util::{REMOTE, call, from_peer, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-bal-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-bal");
     let export = root.join("exports/review-1");
     skewed_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -3582,7 +3554,6 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     let (s, _, b) = call(&state, post(big)).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(json(&b)["success"], false);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3733,7 +3704,7 @@ fn env_queue() -> Arc<TrainingService> {
 
 /// A training environment on disk under a fresh root.
 fn env_on_disk(tag: &str) -> (PathBuf, TrainPaths) {
-    let root = std::env::temp_dir().join(format!("bop-remove-env-{tag}-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::of_this_test(&format!("remove-env-{tag}"));
     let paths = TrainPaths::new(&root, root.join("models"));
     std::fs::create_dir_all(&paths.export.env).unwrap();
     std::fs::write(paths.export.env.join("pyvenv.cfg"), b"home = x").unwrap();
@@ -3857,9 +3828,9 @@ fn remove_env_refuses_a_busy_queue() {
 #[tokio::test]
 async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     use crate::server::test_util::{call, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-remove-env-route-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("remove-env-route");
     std::fs::create_dir_all(root.join("my-runs")).unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let paths = TrainPaths::for_config(&state.config_read());
     std::fs::create_dir_all(&paths.export.env).unwrap();
@@ -3935,7 +3906,6 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     let (s, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(state.config_read().training.dir, None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The text of the button an Enter in a text field of the form marked `form_attr` submits: its

@@ -147,15 +147,14 @@ fn coreml_startup() -> crate::registry::StartupDevices {
 #[tokio::test]
 async fn devices_answer_from_the_startup_probe_while_a_worker_compiles() {
     use std::sync::{Arc, mpsc};
-    let dir = std::env::temp_dir().join(format!("bo_srv_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("srv-devices");
     let startup = coreml_startup();
     // The live runtimes (a fake) differ from the startup facts, so each answer shows which
     // one it came from.
     let rt = crate::backend::Runtimes::fake(crate::backend::fake::FakeScript::new(1, (64, 64)));
     let registry = crate::registry::ModelRegistry::idle_for_test(rt, startup.clone());
     let config = crate::config::Config {
-        download_dir: Some(dir.clone()),
+        download_dir: Some(dir.to_path_buf()),
         ..Default::default()
     };
     let state = Arc::new(crate::server::AppState::new(
@@ -227,7 +226,6 @@ async fn devices_answer_from_the_startup_probe_while_a_worker_compiles() {
     let snap = super::devices_snapshot(&state);
     assert_eq!(snap.probe, crate::backend::select::RuntimeProbe::default());
     assert_eq!(super::super::pages::ort_version(&state.registry), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

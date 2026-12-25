@@ -145,13 +145,12 @@ fn log_timezone_is_read_into_timezone() {
     let v = serde_json::json!({"log_timezone": "Asia/Tokyo"});
     let c: Config = serde_json::from_value(v).unwrap();
     assert_eq!(c.timezone, "Asia/Tokyo".parse().unwrap());
-    let dir = std::env::temp_dir().join(format!("bop-cfg-tz-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-tz");
     let path = dir.join("c.json");
     std::fs::write(&path, r#"{"log_timezone":"Asia/Tokyo"}"#).unwrap();
     let parsed = Config::parse_file(&path).map(|c| c.timezone);
     let loaded = Config::load(&path).map(|c| c.timezone);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir);
     assert_eq!(parsed, Some("Asia/Tokyo".parse().unwrap()));
     assert_eq!(loaded.unwrap(), "Asia/Tokyo".parse().unwrap());
 }
@@ -279,8 +278,7 @@ fn every_spelling_of_a_unc_prefix_is_refused() {
 
 #[test]
 fn dir_setting_refuses_an_existing_file() {
-    let dir = std::env::temp_dir().join(format!("bop-dirset-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("dirset");
     let file = dir.join("f.txt");
     std::fs::write(&file, b"x").unwrap();
     // Absolute, and relative to the root.
@@ -293,10 +291,9 @@ fn dir_setting_refuses_an_existing_file() {
     }
     // A folder, and a folder that does not exist yet, stay fine.
     let got = super::validate_dir_setting("log_path", &dir.display().to_string(), &dir);
-    assert_eq!(got.unwrap(), Some(dir.clone()));
+    assert_eq!(got.unwrap(), Some(dir.to_path_buf()));
     let got = super::validate_dir_setting("log_path", "not-yet", &dir).unwrap();
     assert_eq!(got, Some(dir.join("not-yet")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -849,26 +846,24 @@ fn ort_lookup_searches_download_dir() {
     if std::env::var_os(crate::backend::libs::ENV_ORT_DYLIB_PATH).is_some() {
         return;
     }
-    let root = std::env::temp_dir().join(format!("bop-ortdl-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("ortdl");
     let flavor = root.join(crate::backend::libs::ORT_DIR_NAME).join("cpu");
     std::fs::create_dir_all(&flavor).unwrap();
     let lib = flavor.join(crate::backend::libs::ort_library_file_name());
     std::fs::write(&lib, b"").unwrap();
     let c = super::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Default::default()
     };
     assert_eq!(
         c.ort_options().lookup().library.as_deref(),
         Some(lib.as_path())
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
 fn legacy_config_is_renamed_once() {
-    let dir = std::env::temp_dir().join(format!("bop-legacy-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("legacy");
     // No files: the current name is returned and nothing is created.
     let p = super::migrate_legacy(&dir, super::CONFIG_FILE, super::LEGACY_CONFIG_FILE);
     assert_eq!(p, dir.join(super::CONFIG_FILE));
@@ -882,7 +877,6 @@ fn legacy_config_is_renamed_once() {
     let p = super::migrate_legacy(&dir, super::CONFIG_FILE, super::LEGACY_CONFIG_FILE);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "{}");
     assert!(dir.join(super::LEGACY_CONFIG_FILE).exists());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 use super::*;
@@ -926,8 +920,7 @@ fn roundtrip_and_defaults() {
 
 #[test]
 fn unnamed_models_are_named_on_load_and_save() {
-    let dir = std::env::temp_dir().join(format!("bo-cfg-names-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-names");
     let path = dir.join("c.json");
     std::fs::write(
         &path,
@@ -955,7 +948,6 @@ fn unnamed_models_are_named_on_load_and_save() {
         Config::load(&path).unwrap().models[3].effective_name(),
         "dfine-s"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1943,8 +1935,7 @@ fn rule_check_threshold_and_range_helpers() {
 
 #[test]
 fn load_rejects_invalid_values_naming_the_key() {
-    let dir = std::env::temp_dir().join(format!("bop-cfg-val-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-val");
     let path = dir.join("c.json");
     std::fs::write(&path, r#"{"confidence_threshold":5}"#).unwrap();
     let err = format!("{:#}", Config::load(&path).unwrap_err());
@@ -1954,7 +1945,6 @@ fn load_rejects_invalid_values_naming_the_key() {
     );
     std::fs::write(&path, r#"{"port":4000}"#).unwrap();
     assert_eq!(Config::load(&path).unwrap().port, 4000);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1981,8 +1971,7 @@ fn format_is_written_and_a_file_without_one_is_read_into_the_current_format() {
 
 #[test]
 fn a_config_of_a_later_format_is_refused_and_left_alone() {
-    let dir = std::env::temp_dir().join(format!("bop-cfg-fmt-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-fmt");
     let path = dir.join("c.json");
     let later = CONFIG_FORMAT + 1;
     // A later format may change a value's type: still the format error, not a parse error.
@@ -2024,7 +2013,6 @@ fn a_config_of_a_later_format_is_refused_and_left_alone() {
     let err = format!("{:#}", Config::load(&path).unwrap_err());
     assert!(err.contains("cannot be used"), "{err}");
     assert!(err.contains("not of the kind its setting takes"), "{err}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// S2b: `max_image_pixels` moved from 50 MP to 24 MP. A file of an older format (or none, as
@@ -2037,8 +2025,7 @@ fn the_old_pixel_default_moves_once_through_the_format() {
     assert_eq!(MAX_IMAGE_PIXELS_DEFAULT, 24_000_000);
     assert_eq!(OLD_MAX_IMAGE_PIXELS_DEFAULT, 50_000_000);
     assert_eq!(Config::default().max_image_pixels, 24_000_000);
-    let dir = std::env::temp_dir().join(format!("bop-cfg-px-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-px");
     let path = dir.join("c.json");
     let cur = CONFIG_FORMAT;
     for (text, want, moved) in [
@@ -2103,7 +2090,6 @@ fn the_old_pixel_default_moves_once_through_the_format() {
         assert!(format_moves(&again).is_empty(), "{again}");
         assert_eq!(Config::load(&path).unwrap().max_image_pixels, want);
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Extra 49: the one "file, else the default" loader of the commands that edit the config.
@@ -2111,8 +2097,7 @@ fn the_old_pixel_default_moves_once_through_the_format() {
 /// default (which a save would write over the user's file).
 #[test]
 fn load_or_default_never_replaces_a_broken_file_with_the_default() {
-    let dir = std::env::temp_dir().join(format!("bop-cfg-lod-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-lod");
     let path = dir.join("c.json");
     assert_eq!(Config::load_or_default(&path).unwrap(), Config::default());
     assert!(!path.exists(), "loading creates nothing");
@@ -2125,7 +2110,6 @@ fn load_or_default_never_replaces_a_broken_file_with_the_default() {
         "{err}"
     );
     assert!(err.contains(&path.display().to_string()), "{err}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A config file in a folder this account may not look into is not a missing one: an error that
@@ -2156,8 +2140,7 @@ fn a_config_file_that_may_not_be_looked_at_is_an_error() {
 
 #[test]
 fn save_is_atomic_and_leaves_no_temp_file() {
-    let dir = std::env::temp_dir().join(format!("bop-cfg-save-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-save");
     let path = dir.join("c.json");
     std::fs::write(&path, "old").unwrap();
     let c = Config {
@@ -2184,7 +2167,6 @@ fn save_is_atomic_and_leaves_no_temp_file() {
     let err = format!("{:#}", c.save(&bad).unwrap_err());
     assert!(err.starts_with("writing config "), "{err}");
     assert_eq!(names(), ["c.json", "sub"]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Saves keep the file's mode: the installers' `chmod 0640` survives the service's first save.
@@ -2192,23 +2174,20 @@ fn save_is_atomic_and_leaves_no_temp_file() {
 #[test]
 fn save_keeps_the_files_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("bop-cfg-mode-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-mode");
     let path = dir.join("c.json");
     std::fs::write(&path, "{}").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     Config::default().save(&path).unwrap();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o640);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Two writers saving the same file at once (as the service and a CLI command can) never
 /// leave a mixed file: every read loads as one of the two configs.
 #[test]
 fn concurrent_saves_never_mix() {
-    let dir = std::env::temp_dir().join(format!("bop-cfg-race-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("cfg-race");
     let path = std::sync::Arc::new(dir.join("c.json"));
     let configs: Vec<Config> = [1111u16, 2222]
         .into_iter()
@@ -2244,7 +2223,6 @@ fn concurrent_saves_never_mix() {
     Config::load(&path).unwrap();
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(left.len(), 1, "no temporary file is left");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

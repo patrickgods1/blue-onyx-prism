@@ -986,10 +986,9 @@ async fn cross_site_anonymous_and_token_callers_change_nothing() {
 #[tokio::test]
 async fn changes_go_to_the_start_data_root() {
     let state = test_state();
-    let elsewhere = std::env::temp_dir().join(format!("bo_acct_other_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = crate::test_dirs::TempDir::new("acct-other");
     let mut moved = (*state.running()).clone();
-    moved.download_dir = Some(elsewhere.clone());
+    moved.download_dir = Some(elsewhere.to_path_buf());
     state.running.store(Arc::new(moved));
     assert_ne!(state.running().data_root(), state.auth.data_root());
     let (s, _, b) = call(
@@ -1028,7 +1027,6 @@ async fn changes_go_to_the_start_data_root() {
         !Store::open(&elsewhere).path().exists(),
         "nothing elsewhere"
     );
-    let _ = std::fs::remove_dir_all(&elsewhere);
 }
 
 // ---------------------------------------------------------------------------------------------

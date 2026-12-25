@@ -26,8 +26,7 @@ fn plain_keeps_a_name_that_is_not_utf8() {
 }
 
 fn setup() -> (PathBuf, Config) {
-    let root = std::env::temp_dir().join(format!("bop-browse-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::of_this_test("browse");
     // What `allowed_path` returns: canonical, without Windows' `\\?\`.
     let root = plain(&root.canonicalize().unwrap());
     std::fs::create_dir_all(root.join("models/Zdir")).unwrap();
@@ -47,16 +46,6 @@ fn setup() -> (PathBuf, Config) {
         ..Default::default()
     };
     (root, cfg)
-}
-
-trait CanonOrSelf {
-    fn canonicalize_or_self(self) -> PathBuf;
-}
-impl CanonOrSelf for PathBuf {
-    fn canonicalize_or_self(self) -> PathBuf {
-        std::fs::create_dir_all(&self).ok();
-        self.canonicalize().unwrap_or(self)
-    }
 }
 
 fn names(l: &Listing) -> Vec<&str> {
@@ -221,8 +210,7 @@ fn outside_paths_are_refused() {
 #[test]
 fn symlink_escaping_a_root_is_refused() {
     let (root, cfg) = setup();
-    let other = std::env::temp_dir().join(format!("bop-browse-out-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&other).unwrap();
+    let other = crate::test_dirs::TempDir::new("browse-out");
     std::fs::write(other.join("m.onnx"), b"x").unwrap();
     std::os::unix::fs::symlink(&other, root.join("models/link")).unwrap();
     let e = list(&cfg, Some("models/link"), None).unwrap_err();
@@ -233,7 +221,6 @@ fn symlink_escaping_a_root_is_refused() {
     std::os::unix::fs::symlink(root.join("models/adir"), root.join("models/inner")).unwrap();
     assert!(list(&cfg, Some("models/inner"), None).is_ok());
     let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&other);
 }
 
 #[test]
@@ -283,14 +270,14 @@ fn inside_any_ignores_the_verbatim_prefix() {
 #[cfg(unix)]
 #[test]
 fn natively_picked_paths_are_trusted_by_the_forms_only() {
-    let (root, cfg) = setup();
-    let other = std::env::temp_dir().join(format!("bop-browse-pick-{}", uuid::Uuid::new_v4()));
+    let (_root, cfg) = setup();
+    let outer = crate::test_dirs::TempDir::new("browse-pick");
+    let other = outer.join("picked");
     std::fs::create_dir_all(other.join("clips")).unwrap();
     std::fs::write(other.join("clips/m.onnx"), b"x").unwrap();
     let sibling = PathBuf::from(format!("{}-2", other.display()));
     std::fs::create_dir_all(&sibling).unwrap();
-    let outside = std::env::temp_dir().join(format!("bop-browse-esc-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = crate::test_dirs::TempDir::new("browse-esc");
     std::os::unix::fs::symlink(&outside, other.join("escape")).unwrap();
     let s = |p: &Path| p.to_string_lossy().into_owned();
 
@@ -337,9 +324,6 @@ fn natively_picked_paths_are_trusted_by_the_forms_only() {
     // The page's listing keeps the roots rule.
     let e = list(&cfg, Some(&s(&other)), Some("folder")).unwrap_err();
     assert_eq!(e.status(), StatusCode::FORBIDDEN);
-    for d in [&root, &other, &sibling, &outside] {
-        let _ = std::fs::remove_dir_all(d);
-    }
 }
 
 #[test]
@@ -380,10 +364,8 @@ fn missing_paths_inside_roots_are_accepted_for_saving() {
         ok("not-yet/sub/later.onnx").unwrap(),
         root.join("not-yet/sub/later.onnx")
     );
-    let other = std::env::temp_dir()
-        .join(format!("bop-browse-miss-{}", uuid::Uuid::new_v4()))
-        .canonicalize_or_self();
-    std::fs::create_dir_all(&other).unwrap();
+    let out = crate::test_dirs::TempDir::new("browse-miss");
+    let other = out.canonicalize().unwrap();
     let in_home = ["HOME", "USERPROFILE"].iter().any(|v| {
         std::env::var_os(v)
             .and_then(|h| PathBuf::from(h).canonicalize().ok())
@@ -402,7 +384,6 @@ fn missing_paths_inside_roots_are_accepted_for_saving() {
     let e = ok("models/../../x.onnx").unwrap_err();
     assert_eq!(e.status(), StatusCode::BAD_REQUEST);
     let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&other);
 }
 
 #[test]
