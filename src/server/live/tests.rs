@@ -601,3 +601,52 @@ fn threshold_cell_texts() {
     assert_eq!(device_key(Some("auto")), "");
     assert_eq!(device_key(None), "");
 }
+
+/// N142: a `benchmark.json` that does not load is no "No benchmark results yet." on the Config
+/// page, which names the file and the reason. One that cannot be read now has the same stamp when it
+/// can be read again: its answer is kept for [`UNREADABLE_KEPT`] only.
+#[tokio::test]
+async fn results_that_do_not_load_are_named_on_the_config_page() {
+    let state = test_state_with(|c| *c = cfg());
+    let path = crate::benchmark::results_path(&state.config_path);
+    let page = async || get_text(&state, "/config").await.1;
+    assert!(page().await.contains("No benchmark results yet."));
+
+    std::fs::write(&path, "{ broken").unwrap();
+    let html = page().await;
+    assert!(!html.contains("No benchmark results yet."), "{html}");
+    assert!(html.contains("benchmark results did not load"), "{html}");
+    assert!(html.contains("benchmark.json"), "{html}");
+
+    write_profiled_bench(&state);
+    let html = page().await;
+    assert!(html.contains("Last benchmark: "), "{html}");
+}
+
+/// See [`results_that_do_not_load_are_named_on_the_config_page`].
+#[cfg(unix)]
+#[test]
+fn results_that_can_be_read_again_are_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = test_state_with(|c| *c = cfg());
+    write_profiled_bench(&state);
+    let path = crate::benchmark::results_path(&state.config_path);
+    let mode = |m| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let cache = Mutex::new(None);
+    let start = Instant::now();
+    let error = |now| {
+        let summary = bench_summary_at(&cache, &path, now);
+        summary.as_ref().as_ref().unwrap().error.clone()
+    };
+    mode(0o000);
+    if std::fs::read(&path).is_ok() {
+        return; // root reads everything
+    }
+    let closed = error(start);
+    mode(0o644);
+    assert!(closed.unwrap().contains("cannot be read now"));
+    assert!(error(start).is_some(), "not read again for every question");
+    assert_eq!(error(start + UNREADABLE_KEPT), None);
+}

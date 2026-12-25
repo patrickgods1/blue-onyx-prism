@@ -71,13 +71,13 @@ pub(super) const LIVE_WARNING: &str = "Benchmarking runs on the same CPU/GPU as 
      busy. Run it when the cameras are quiet.";
 
 /// The files [`not_loaded`] names, in words.
-const RESULTS: &str = "benchmark results";
+pub(super) const RESULTS: &str = "benchmark results";
 const HISTORY: &str = "benchmark history";
 const PREDICTIONS: &str = "benchmark's stored predictions";
 
 /// Why the file of the `what` ([`RESULTS`], ...) that is there did not load (`e`), and what to do.
 /// The pages add "Reload the page ..." to it.
-fn why_not_loaded(what: &str, e: &anyhow::Error) -> String {
+pub(super) fn why_not_loaded(what: &str, e: &anyhow::Error) -> String {
     if is_unreadable(e) {
         format!(
             "The {what} cannot be read now: {e:#}. The file is still there: check that no other \
@@ -101,7 +101,7 @@ fn not_loaded(what: &str, e: &anyhow::Error) -> Refused {
 /// The log line of a file that did not load for an answer that is polled or asked for per image. A
 /// damaged file is read once (its answer is kept); one that cannot be read is tried again each time,
 /// so it is no warning each time.
-fn log_not_loaded(e: &anyhow::Error) {
+pub(super) fn log_not_loaded(e: &anyhow::Error) {
     if is_unreadable(e) {
         tracing::debug!("{e:#}");
     } else {

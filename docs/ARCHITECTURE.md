@@ -2920,9 +2920,10 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - The CLI and the service save through one `benchmark/save.rs::commit`: merge, seeds, stamp, regrade,
   write.
 - Stored runs are picked by `StoredPreds::run_for`.
-- On Compare, Tune, Images and History "no results yet" means that there is no file. One that is there and
-  does not load is a 500 with the reason (`server::benchmark::not_loaded`), so that nobody takes an hour of
-  results for lost. The Config page still says "No benchmark results yet." then (`server/live.rs`).
+- On Compare, Tune, Images, History and the Config page "no results yet" means that there is no file. One that
+  is there and does not load is a 500 with the reason (`server::benchmark::not_loaded`), so that nobody takes
+  an hour of results for lost. The Config page shows the reason in that sentence's place
+  (`live::bench_summary`, which keeps an unreadable file's answer for 10 s: `UNREADABLE_KEPT`).
 - `GET /v1/benchmark` goes on without a damaged history or predictions file (`unless_damaged`): only the
   History page needs the whole history. `?only=run` answers whatever does not load, because the next run is
   what replaces a damaged file.

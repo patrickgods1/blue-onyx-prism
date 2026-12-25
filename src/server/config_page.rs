@@ -1033,6 +1033,9 @@ pub(super) fn config_template(
             }
         };
         let last = match (*bench).as_ref() {
+            Some(live::BenchSummary {
+                error: Some(why), ..
+            }) => why.clone(),
             Some(r) => {
                 let when = chrono::DateTime::parse_from_rfc3339(&r.timestamp)
                     .map(crate::clock::display)
