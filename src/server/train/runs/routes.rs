@@ -331,7 +331,7 @@ pub(in crate::server) async fn cancel(
 }
 
 /// `POST /train/jobs/finish` (`id`): stop the running run after its current epoch and export its
-/// best epoch ([`TrainingService::finish`]).
+/// best epoch ([`crate::training::service::TrainingService::finish`]).
 pub(in crate::server) async fn finish(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
