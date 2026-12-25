@@ -629,6 +629,9 @@ pub fn remove(
             )));
         }
         ResourceKind::Model => {
+            let Some(model) = res.parts.first().map(|p| dir.join(p.file_name)) else {
+                return Err(ActionError::Failed(format!("{} has no files", res.title)));
+            };
             // All of them are looked at before the first one goes.
             let mut files = Vec::new();
             let never = std::sync::atomic::AtomicBool::new(false);
@@ -636,7 +639,7 @@ pub fn remove(
             for p in res.parts.iter().filter(there) {
                 let f = dir.join(p.file_name);
                 if is_classes_file(&f)
-                    && let Some(other) = model_beside(&f, &dir.join(res.parts[0].file_name))
+                    && let Some(other) = model_beside(&f, &model)
                 {
                     stays = format!("{}; ", class_file_stays(&f, &other));
                     continue;
@@ -661,7 +664,6 @@ pub fn remove(
             // What a trained model of the name left. Its class file stays, also where the catalog's model
             // has none (D-FINE, RF-DETR) and would use it; then the provenance file stays too and stops
             // the next download, which names both. Without a class file it goes, to stop none.
-            let model = dir.join(res.parts[0].file_name);
             let (yaml, p) = (
                 model.with_extension("yaml"),
                 model.with_extension("provenance.json"),
