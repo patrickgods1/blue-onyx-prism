@@ -244,7 +244,7 @@ fn shared_page(
             last_line_with(k, also, all, tasks)
         }),
         jobs_busy: tasks.iter().any(|t| t.state.is_busy()) || all.iter().any(|r| r.state.is_busy()),
-        // The history's runs and the Models tab's results ([`result_items`]).
+        // The history's runs and the Models tab's results ([`models_tab::result_items`]).
         charts: (tab == JOBS && !all.is_empty())
             || (tab == MODELS && all.iter().any(|r| r.output.is_some())),
     }

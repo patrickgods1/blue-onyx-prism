@@ -34,7 +34,7 @@ pub(in crate::server) struct AutolabelTab {
     pub(super) shared: TrainPage,
     /// Where the open-vocabulary labelers run (PyTorch on Metal or CUDA), or why they cannot.
     labeler_device: String,
-    /// The GPUs the labelers may run on ([`TrainTab::gpu_choices`]).
+    /// The GPUs the labelers may run on ([`super::train_tab::TrainTab::gpu_choices`]).
     gpu_choices: Vec<GpuChoice>,
     /// What a run may need over the large-download gate ([`ImportTab::import_large`]).
     autolabel_large: Option<String>,

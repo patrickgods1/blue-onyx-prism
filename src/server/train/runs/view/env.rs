@@ -25,7 +25,7 @@ pub(super) struct EnvView {
     pub(super) download: String,
     pub(super) gpu_choices: Vec<GpuChoice>,
     /// What a GPU on another PyTorch build than the automatic pick's would download, when not set
-    /// up ([`TrainTab::other_env`]).
+    /// up ([`super::train_tab::TrainTab::other_env`]).
     pub(super) other_env: Option<String>,
 }
 
