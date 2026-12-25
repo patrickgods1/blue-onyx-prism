@@ -268,7 +268,7 @@ impl PlanRuntimes for Busy {
 /// `kinds` (true: a runtime, false: a model file) on a manager that never runs them.
 fn plan_waiting<R: PlanRuntimes>(runtimes: &R, present: bool, kinds: &[bool]) -> ModelPlan {
     plan_blocked(runtimes, present, kinds, |p| {
-        assert!(p.wait_for("m").is_some());
+        assert!(p.wait_for("m", false).is_some());
         p
     })
 }
@@ -360,6 +360,18 @@ fn a_model_whose_runtime_was_given_up_serves_on_a_fallback() {
     }
 }
 
+/// Where another OpenVINO is loaded, ours is not missed, also once it was given up: a model whose file
+/// still downloads waits for that.
+#[test]
+fn a_model_waits_for_its_file_though_our_openvino_was_given_up() {
+    let runtimes = Fake::cpu_only();
+    let plan = plan_blocked(&runtimes, false, &[true, false], |p| p.given_up("deleted"));
+    assert_eq!(plan.outcome, PlanOutcome::Spawn);
+    let wait = plan.wait.unwrap();
+    assert_eq!(wait.blocks().len(), 1);
+    assert!(!wait.blocks()[0].is_runtime());
+}
+
 /// Runtimes busy compiling another model (no answer within the reload's wait): it waits.
 #[test]
 fn busy_runtimes_keep_the_wait() {
@@ -396,7 +408,7 @@ fn plan_by_hand<R: PlanRuntimes>(
         .map(|b| b.resource.id)
         .collect();
     assert_eq!(waits_for, [catalog::OPENVINO_RUNTIME_ID]);
-    assert!(provision.manual_failure("m").is_some());
+    assert!(provision.manual_failure("m", false).is_some());
     // What waits for OpenVINO on another device depends on the machine the test runs on.
     config.models[0].device = Some(device.into());
     if !present {

@@ -114,7 +114,7 @@ pub struct ResourceRow {
     pub blocking: Vec<String>,
     /// The ONNX Runtime flavor marked active (`active.txt`) or loaded.
     pub active: bool,
-    /// Loaded by this process right now (cannot be removed before a restart).
+    /// Loaded by this process right now, ours (it cannot be removed then) or one of the user's.
     pub loaded: bool,
     /// Remove is possible now.
     pub removable: bool,
@@ -753,6 +753,13 @@ fn models_using(res: &Resource, config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// `file` is in the folder `dir`, in any spelling of the two; as written too, as a file that is gone has
+/// no canonical path.
+pub(crate) fn is_inside(file: &Path, dir: &Path) -> bool {
+    let real = file.canonicalize().ok().zip(dir.canonicalize().ok());
+    file.starts_with(dir) || real.is_some_and(|(file, dir)| file.starts_with(dir))
+}
+
 /// Why `res` cannot be removed right now (None = it can).
 pub(super) fn remove_blocked(
     ctx: Option<&ResourcesCtx>,
@@ -766,6 +773,12 @@ pub(super) fn remove_blocked(
     let restart = || {
         let by_hand = remove_by_hand(&target_dir(config, res));
         Some(format!("in use: loaded by this server; {by_hand}"))
+    };
+    // The loaded library is ours: not the user's (`openvino_dir`, a variable) or the system's. So is one
+    // that this process marked in use, as at a restart of the server beside a loaded one: the mark stays.
+    let ours_loaded = |lib: Option<PathBuf>| {
+        let dir = target_dir(config, res);
+        lib.is_none_or(|lib| is_inside(&lib, &dir)) || manager::loaded_here(&dir)
     };
     let exporting = ctx
         .and_then(|c| c.provisioner.exporter())
@@ -807,10 +820,16 @@ pub(super) fn remove_blocked(
                 return Some(why);
             }
         }
-        ResourceKind::OpenVinoRuntime if ctx.is_some_and(|c| c.openvino_loaded) => {
+        ResourceKind::OpenVinoRuntime
+            if ctx.is_some_and(|c| c.openvino_loaded)
+                && ours_loaded(crate::backend::libs::loaded_openvino_c()) =>
+        {
             return restart();
         }
-        ResourceKind::OnnxRuntime(f) if ctx.is_some_and(|c| c.ort_loaded == Some(f)) => {
+        ResourceKind::OnnxRuntime(f)
+            if ctx.is_some_and(|c| c.ort_loaded == Some(f))
+                && ours_loaded(crate::backend::held_onnxruntime()) =>
+        {
             return restart();
         }
         ResourceKind::CudaLibs
@@ -838,13 +857,12 @@ pub(super) fn status_of<'a>(statuses: &'a [Status], id: &str) -> Option<&'a Stat
 
 /// Rows for `/v1/resources` and the Resources card.
 pub fn rows(ctx: Option<&ResourcesCtx>, config: &Config) -> Vec<ResourceRow> {
-    let hw = crate::backend::detect::hardware();
     let statuses: Vec<Status> = ctx
         .and_then(|c| c.provisioner.manager())
         .map(|m| m.statuses())
         .unwrap_or_default();
     let installed = installed_snapshot(ctx, config);
-    let res: Resolution = resolve::needed(config, hw, &installed);
+    let res: Resolution = resolve::needed_here(config, &installed);
     // Once per call, not per export row (RS-14).
     let platform = Platform::current();
     let paths = export::Paths::for_config(config);

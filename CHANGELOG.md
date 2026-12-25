@@ -91,8 +91,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   downloads going again after an internal error stopped them.
 - **A download asked for right after its job was cancelled is no longer lost.** While the cancelled one was still
   stopping, the new request did nothing. Now the download starts again once the old one has stopped.
-- **The diagnostics zip has the logs of the folder in use.** After a changed `log_path`, and before the restart that
-  applies it, the zip looked in the new folder and held no log files.
+- **The diagnostics zip of the web page has the logs of the folder in use.** After a changed `log_path`, and
+  before the restart that applies it, the zip looked in the new folder and held no log files. The one of the
+  command `diagnostics` still looks there.
 - **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
   device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**

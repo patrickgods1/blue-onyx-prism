@@ -20,11 +20,12 @@
 //!   planning, what waits beside any runtime that is not in use is swapped in, when it is the
 //!   catalog's version, and a runtime that a crash left missing mid-swap is put back.
 //! - **An install whose files are gone again** (an antivirus program) is downloaded again, until
-//!   it was installed [`MAX_LOST_INSTALLS`] times in one run. Then its models load on what else runs
-//!   them, or are `Failed`, until a person presses Download.
+//!   it was installed [`MAX_LOST_INSTALLS`] times in one folder in one run. Then its models load on what
+//!   else runs them, or are `Failed`, until a person presses Download.
 //! - **`auto_download: false`**: nothing is downloaded; blocked models are `Failed` with
-//!   [`Resolution::manual_message`] (the missing resources and the command to run). One that lacks
-//!   only our OpenVINO runs all the same where another one is loaded (`registry::plan`).
+//!   [`Resolution::manual_message`] (the missing resources and the command to run). Where another
+//!   OpenVINO is loaded, one that lacks only ours runs all the same (`registry::plan`), and one that
+//!   lacks its file too waits for a download of that file alone.
 //! - Downloads are queued model files first, then CPU-fallback runtimes (small, so something can
 //!   run early), then the rest.
 
@@ -45,8 +46,8 @@ use tracing::{info, warn};
 /// How long the service waits for another process's download lock before retrying later.
 pub const SERVICE_LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// After this many installs of a resource in one run whose files were gone again, the service no
-/// longer downloads it by itself: each install of a runtime restarts the server.
+/// After this many installs of a resource into one folder in one run whose files were gone again, the
+/// service no longer downloads it there by itself: each install of a runtime restarts the server.
 pub const MAX_LOST_INSTALLS: u32 = 3;
 
 /// Whose resources these are, and test hooks.
@@ -100,8 +101,9 @@ impl std::fmt::Debug for ProvisionOptions {
 pub struct Provisioner {
     manager: ManagerSlot,
     exporter: std::sync::Mutex<Option<Arc<super::export::Exporter>>>,
-    /// By resource id: installs of this run whose files were gone again ([`Self::count_lost`]).
-    lost: std::sync::Mutex<HashMap<&'static str, u32>>,
+    /// By resource id and [`Job::key`]: installs of this run whose files were gone again
+    /// ([`Self::count_lost`]).
+    lost: std::sync::Mutex<HashMap<(&'static str, String), u32>>,
     /// Who hears of finished downloads ([`Self::subscribe`]).
     subscribers: Subscribers,
     opts: ProvisionOptions,
@@ -313,13 +315,14 @@ impl Provisioner {
         }
     }
 
-    /// How many installs of `job`'s resource were gone again ([`is_gone`]) in this run. Asked before
+    /// How many installs of `job` were gone again ([`is_gone`]) in this run: another folder has a count
+    /// of its own, as what deletes them (an antivirus program) may leave that one alone. Asked before
     /// the service queues `job` by itself, which it does up to [`MAX_LOST_INSTALLS`]. An install that
     /// is gone is counted here, once: its status is dropped.
     pub(super) fn count_lost(&self, job: &Job) -> u32 {
         // Before the status is read, so that two callers never count one install twice.
         let mut lost = self.lost.lock_recover();
-        let count = lost.entry(job.resource.id).or_default();
+        let count = lost.entry((job.resource.id, job.key())).or_default();
         if let Some(m) = self.manager()
             && m.status(&job.key())
                 .is_some_and(|s| s.state == State::Installed)
@@ -334,9 +337,9 @@ impl Provisioner {
         *count
     }
 
-    /// A person downloads the resource `id`: what was lost of it no longer counts.
+    /// A person downloads the resource `id`: what was lost of it, in any folder, no longer counts.
     pub(super) fn forget_lost(&self, id: &str) {
-        self.lost.lock_recover().remove(id);
+        self.lost.lock_recover().retain(|(of, _), _| *of != id);
     }
 
     /// [`Self::prepare`] for a new generation: the only one that moves the downloads to the data root
@@ -386,7 +389,6 @@ impl Provisioner {
     /// loaded in an earlier generation (it cannot change before the process restarts).
     pub fn prepare(&self, config: &Config, loaded_ort: Option<Flavor>) -> Provision {
         let root = config.data_root();
-        let hw = crate::backend::detect::hardware();
         // Before anything looks at what is installed: a runtime a crash left missing in the
         // middle of an update's swap is put back (RA resources-10), and what was downloaded for a
         // runtime in use is put in place (RA resources-11), also beside what is left of a damaged
@@ -406,14 +408,7 @@ impl Provisioner {
         if loaded_ort.is_some() {
             installed.active_ort = loaded_ort;
         }
-        let mut resolution = resolve::needed(config, hw, &installed);
-        // Ours would not be used: nothing waits for it, a model says instead why it does not load.
-        // Where the system has one, ours stays planned: that one may not load, and the server starts
-        // without a runtime only where none is there or one is planned.
-        if useless_variable(&root).is_some() && libs::openvino_source(None).is_none() {
-            let openvino = |n: &Need| n.resource.kind == ResourceKind::OpenVinoRuntime;
-            resolution.needs.retain(|n| !openvino(n));
-        }
+        let mut resolution = resolve::needed_here(config, &installed);
         resolution.fetch.clone_from(&self.opts.fetch);
         if resolution.ort_activation().is_some() {
             match manager::apply_ort_activation(&resolution, &root) {
@@ -550,6 +545,7 @@ impl Provisioner {
             in_flight,
             refused,
             installed: installed.resources,
+            openvino_unused: resolve::openvino_unused(&root),
             folder_warnings: folder_warnings(config),
         }
     }
@@ -749,6 +745,8 @@ pub struct Provision {
     refused: HashMap<String, String>,
     /// Ids of the runtimes and libraries that were installed when this plan was made.
     installed: BTreeSet<String>,
+    /// No generation loads our OpenVINO ([`resolve::openvino_unused`]).
+    openvino_unused: bool,
     /// What is wrong with the runtime folders the config names ([`folder_warnings`]).
     pub folder_warnings: Vec<String>,
 }
@@ -844,10 +842,10 @@ impl Wait {
 
 #[cfg(test)]
 impl Provision {
-    /// Nothing the models wait for is downloaded any more, for the reason `why`.
+    /// No runtime the models wait for is downloaded any more, for the reason `why`.
     pub(crate) fn given_up(mut self, why: &str) -> Self {
-        let keys = self.blocks.values().flatten().map(|b| b.key.clone());
-        self.refused = keys.map(|k| (k, why.to_string())).collect();
+        let runtimes = self.blocks.values().flatten().filter(|b| b.is_runtime());
+        self.refused = runtimes.map(|b| (b.key.clone(), why.to_string())).collect();
         self
     }
 
@@ -878,13 +876,6 @@ impl std::fmt::Debug for Wait {
 impl Wait {
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
-    }
-
-    /// The wait for all but our OpenVINO; None when that is all it waits for.
-    pub fn without_openvino(mut self) -> Option<Self> {
-        self.blocks
-            .retain(|b| b.resource.kind != ResourceKind::OpenVinoRuntime);
-        (!self.blocks.is_empty()).then_some(self)
     }
 
     pub fn poll(&self) -> WaitStatus {
@@ -991,6 +982,7 @@ impl Provision {
             in_flight: Default::default(),
             refused: HashMap::new(),
             installed: BTreeSet::new(),
+            openvino_unused: false,
             folder_warnings: Vec::new(),
         }
     }
@@ -1016,15 +1008,27 @@ impl Provision {
         !self.resolution.needs.is_empty()
     }
 
-    /// The wait handle for a blocked model (None when it is not blocked or nothing downloads).
-    pub fn wait_for(&self, model: &str) -> Option<Wait> {
-        let blocks = self.blocks(model);
-        if blocks.is_empty() || !self.downloading_all(model) {
+    /// [`Self::blocks`] without our OpenVINO where one is loaded (`openvino_loaded`): no restart loads
+    /// ours beside it ([`Self::restart_for`]), so a wait for it would not end.
+    fn waits_on(&self, model: &str, openvino_loaded: bool) -> Vec<Block> {
+        let ours = |b: &Block| b.resource.kind == ResourceKind::OpenVinoRuntime;
+        let blocks = self.blocks(model).iter();
+        blocks
+            .filter(|b| !(openvino_loaded && ours(b)))
+            .cloned()
+            .collect()
+    }
+
+    /// The wait handle for a blocked model (None when it is not blocked or nothing downloads), for a
+    /// process that has an OpenVINO loaded or not.
+    pub fn wait_for(&self, model: &str, openvino_loaded: bool) -> Option<Wait> {
+        let blocks = self.waits_on(model, openvino_loaded);
+        if blocks.is_empty() || !self.downloading_all(&blocks) {
             return None;
         }
         Some(Wait {
             manager: self.manager.clone()?,
-            blocks: blocks.to_vec(),
+            blocks,
             needs_process_restart: Default::default(),
             #[cfg(test)]
             script: None,
@@ -1033,22 +1037,29 @@ impl Provision {
 
     /// `Failed` message for a blocked model when `auto_download` is off, or no longer downloads what
     /// blocks it: what blocks this model (never another model's needs, never an update, which blocks
-    /// nothing).
-    pub fn manual_failure(&self, model: &str) -> Option<String> {
-        let blocks = self.blocks(model);
-        if blocks.is_empty() || self.downloading_all(model) {
+    /// nothing). Our OpenVINO beside one that is loaded (`openvino_loaded`) only when it is all the
+    /// model lacks: `registry::plan` asks before whether the loaded one runs it.
+    pub fn manual_failure(&self, model: &str, openvino_loaded: bool) -> Option<String> {
+        let mut blocks = self.waits_on(model, openvino_loaded);
+        if blocks.is_empty() {
+            blocks = self.blocks(model).to_vec();
+        }
+        if self.downloading_all(&blocks) {
             return None;
         }
         let refused = blocks.iter().find_map(|b| self.refused.get(&b.key));
-        refused
-            .cloned()
-            .or_else(|| self.resolution.manual_message_for(model))
+        refused.cloned().or_else(|| {
+            let mut missing = self.resolution.clone();
+            let named = |n: &Need| blocks.iter().any(|b| b.resource.id == n.id());
+            missing.needs.retain(named);
+            missing.manual_message_for(model)
+        })
     }
 
-    /// Every resource `model` waits for is being downloaded (with `auto_download`: all but what was
-    /// lost too often).
-    fn downloading_all(&self, model: &str) -> bool {
-        self.blocks(model).iter().all(|b| {
+    /// Every one of `blocks` is being downloaded (with `auto_download`: all but what was lost too
+    /// often).
+    fn downloading_all(&self, blocks: &[Block]) -> bool {
+        blocks.iter().all(|b| {
             if self.auto_download {
                 !self.refused.contains_key(&b.key)
             } else {
@@ -1137,9 +1148,10 @@ impl Provision {
         }
     }
 
-    /// The runtimes a model on `device` uses by this plan.
+    /// The runtimes of ours a model on `device` uses by this plan.
     fn runtimes_of(&self, device: Device) -> Vec<ResourceKind> {
         match device.runtime {
+            Runtime::OpenVino if self.openvino_unused => Vec::new(),
             Runtime::OpenVino => vec![ResourceKind::OpenVinoRuntime],
             Runtime::Ort => {
                 let flavor = self.resolution.ort_flavor.map(ResourceKind::OnnxRuntime);

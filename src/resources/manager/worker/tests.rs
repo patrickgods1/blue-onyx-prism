@@ -1676,6 +1676,51 @@ fn cancel_stops_the_retries() {
     m.shutdown();
 }
 
+/// A cancel at the moment a retry comes due: the download ends as cancelled, not as queued, which it would
+/// stay for ever.
+#[test]
+fn a_cancel_while_a_retry_comes_due_is_kept() {
+    let limit = Duration::from_secs(20);
+    let (port, _) = dead_port();
+    let data = body();
+    let res = model_resource(&format!("http://127.0.0.1:{port}/gone"), &data, None);
+    let root = tmp("cancel-due");
+    let manager: Arc<std::sync::OnceLock<Arc<Manager>>> = Arc::default();
+    let (to_cancel, queued) = (manager.clone(), AtomicUsize::new(0));
+    let m = Arc::new(Manager::start(ManagerOptions {
+        retry: true,
+        backoff: |_| Duration::from_millis(20),
+        // Called before the state is there for others to read.
+        on_progress: Some(Arc::new(move |s: &Status| {
+            if s.state != State::Queued || queued.fetch_add(1, Ordering::SeqCst) != 1 {
+                return;
+            }
+            let m = to_cancel.get().unwrap().clone();
+            let key = s.key.clone();
+            let cancel = std::thread::spawn(move || m.cancel(&key));
+            // Time for a cancel that nothing holds up.
+            let t = Instant::now();
+            while !cancel.is_finished() && t.elapsed() < Duration::from_millis(500) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })),
+        ..ManagerOptions::new(root.to_path_buf())
+    }));
+    assert!(manager.set(m.clone()).is_ok());
+    let events = m.subscribe();
+    let key = m.enqueue(Job::into_dir(res, root.join("models")));
+    loop {
+        // The first try fails, then the retry is cancelled.
+        if let Event::Failed { retry_at: None, .. } = events.recv_timeout(limit).unwrap() {
+            break;
+        }
+    }
+    // Waits for the worker, which may still store the state it was at.
+    m.shutdown();
+    let state = m.status(&key).unwrap().state;
+    assert!(is_cancelled(&state), "{state:?}");
+}
+
 /// A waiter's give-up cancels only a job nobody else wants: not while another waiter or a
 /// plain enqueue (a Download button) wants it, and dropping a waiter cancels nothing.
 #[test]

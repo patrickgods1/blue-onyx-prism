@@ -4,6 +4,8 @@
 use super::*;
 use crate::backend::detect::{GpuAdapter, GpuVendor, HardwareInfo};
 use crate::config::ModelConfig;
+use crate::resources::actions;
+use crate::resources::status::{self, ResourcesCtx};
 
 /// After a *Restart server* with an `onnxruntime_dir` that holds no library (or none named any
 /// more), the library this process loaded still serves: nothing is planned as missing.
@@ -405,6 +407,123 @@ fn a_variable_that_names_a_useless_folder_is_told_and_stops_the_download() {
     // Ours is there: `prepare_environment` says that the variable keeps it from use.
     install(&dir, openvino(), openvino().version);
     assert_eq!(folder_warnings(&config), Vec::<String>::new());
+}
+
+/// Whether to run the test `name`: only in a process of its own whose `OPENVINO_INSTALL_DIR` names an
+/// empty folder, and not where the system has an OpenVINO, beside which ours stays planned.
+fn alone_with_a_useless_variable(name: &str) -> bool {
+    let empty = crate::test_dirs::TempDir::new("provision-useless");
+    let name = format!("resources::provision::tests::{name}");
+    crate::test_dirs::in_own_process_with(&name, &[("OPENVINO_INSTALL_DIR", &empty)])
+        && openvino_sys::library::find().is_none()
+}
+
+/// What the pages know of a server with `config` that has loaded no runtime.
+fn nothing_loaded(p: &Arc<Provisioner>, config: &Config) -> ResourcesCtx {
+    ResourcesCtx {
+        provisioner: p.clone(),
+        provision: Arc::new(p.prepare(config, None)),
+        openvino_loaded: false,
+        ort_loaded: None,
+    }
+}
+
+/// A change of device does not queue ours either, so no message says that it is downloaded and that
+/// the model then switches to it.
+#[test]
+fn a_useless_variable_keeps_a_device_change_from_downloading() {
+    if !alone_with_a_useless_variable("a_useless_variable_keeps_a_device_change_from_downloading") {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused-queue");
+    let _held = lock(&dir);
+    let p = Arc::new(patient());
+    let _stop = Stopped(&p);
+    let mut config = downloads_openvino(&dir);
+    for auto_download in [true, false] {
+        config.auto_download = auto_download;
+        let queued = actions::queue_needs(&nothing_loaded(&p, &config), &config);
+        assert_eq!(queued, Vec::<String>::new());
+    }
+}
+
+/// Nor does the *Resources* row say that it is needed.
+#[test]
+fn a_useless_variable_leaves_openvino_only_available() {
+    if !alone_with_a_useless_variable("a_useless_variable_leaves_openvino_only_available") {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused-row");
+    let p = Arc::new(Provisioner::new());
+    let config = config_on("openvino:cpu", &dir);
+    let rows = status::rows(Some(&nothing_loaded(&p, &config)), &config);
+    let row = rows.into_iter().find(|r| r.id == openvino().id).unwrap();
+    assert_eq!(row.state, status::RowState::Available, "{row:?}");
+    assert!(row.blocking.is_empty(), "{row:?}");
+}
+
+/// The Download button does what a person asks, and says why it changes nothing yet.
+#[test]
+fn a_download_that_a_useless_variable_keeps_from_use_says_so() {
+    if !alone_with_a_useless_variable("a_download_that_a_useless_variable_keeps_from_use_says_so") {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused-press");
+    let _held = lock(&dir);
+    let p = Arc::new(patient());
+    let _stop = Stopped(&p);
+    let config = downloads_openvino(&dir);
+    let ctx = nothing_loaded(&p, &config);
+    let said = actions::download(&ctx, &config, openvino().id, false).unwrap();
+    assert!(said.contains("OPENVINO_INSTALL_DIR"), "{said}");
+    assert!(!said.contains("the server restarts"), "{said}");
+}
+
+/// Downloaded all the same, it starts no generation, which could not load it: neither when the
+/// download ends nor at the next config change.
+#[test]
+fn a_useless_variable_keeps_a_downloaded_openvino_from_restarting() {
+    if !alone_with_a_useless_variable(
+        "a_useless_variable_keeps_a_downloaded_openvino_from_restarting",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused-restart");
+    let config = config_on("openvino:cpu", &dir);
+    let p = Provisioner::new();
+    let started = p.prepare(&config, None);
+    let ask = started.restart_for(openvino(), &["m".into()], Loaded::default(), |_| true);
+    assert!(ask.is_err(), "the download ended");
+    install(&dir, openvino(), openvino().version);
+    let plan = p.prepare(&config, None);
+    assert!(plan.installed.contains(openvino().id));
+    assert_eq!(ask_for(&started, &plan, Loaded::default()), None);
+}
+
+/// Nor is a device offered as one that its download makes usable.
+#[test]
+fn a_useless_variable_leaves_openvino_devices_without_a_download() {
+    use crate::backend::select::{OpenVinoProbe, OrtProbe, RuntimeProbe, select};
+    if !alone_with_a_useless_variable(
+        "a_useless_variable_leaves_openvino_devices_without_a_download",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused-offer");
+    let config = config_on("auto", &dir);
+    let hw = HardwareInfo::new("linux", "x86_64", vec![]);
+    let installed = resolve::Installed::default();
+    let on_openvino = |d: &Device| d.runtime == Runtime::OpenVino;
+    let all = resolve::downloadable_options(&config, &hw, &installed, true);
+    assert!(all.iter().any(|d| on_openvino(&d.device)), "{all:?}");
+    let probe = RuntimeProbe {
+        openvino: OpenVinoProbe::unavailable("missing"),
+        ort: OrtProbe::not_in_build(),
+    };
+    let mut sel = select(&hw, &probe, true);
+    resolve::annotate_selection(&mut sel, &config, &hw, &installed, true);
+    let mut offered = sel.options.iter().filter(|o| o.download.is_some());
+    assert!(!offered.any(|o| on_openvino(&o.spec)), "{:?}", sel.options);
 }
 
 /// It names the folder the download goes into: that one is downloaded, used and updated.
@@ -1102,7 +1221,7 @@ fn a_running_download_keeps_its_manager() {
     p.start_generation(&config_a, None);
     let old = p.manager_for(&config_a);
     let key = old.enqueue(Job::new(res, &a));
-    let waits = |plan: &Provision| plan.wait_for(&config_model(plan)).is_some();
+    let waits = |plan: &Provision| plan.wait_for(&config_model(plan), false).is_some();
     assert!(waits(&p.prepare(&config_a, None)));
     let plan = p.start_generation(&config_b, None);
     assert!(!waits(&plan), "it goes to the old root");
@@ -1179,8 +1298,9 @@ fn a_dead_download_thread_is_replaced_until_the_stop() {
     assert!(Arc::ptr_eq(&late, &new) && !late.is_alive());
 }
 
-/// Lost installs are counted once each, also when the thread that made them is gone, and neither a new
-/// manager nor another root starts the downloads again.
+/// Lost installs are counted once each, also when the thread that made them is gone, and a new manager
+/// does not start the downloads again. Another root has a count of its own; a press on Download forgets
+/// them all.
 #[test]
 fn lost_installs_are_counted_across_managers() {
     let (a, b) = (
@@ -1197,8 +1317,8 @@ fn lost_installs_are_counted_across_managers() {
     let elsewhere = downloads_openvino(&b);
     let gives_up = |plan: &Provision| {
         let model = config_model(plan);
-        let why = plan.manual_failure(&model);
-        assert_eq!(why.is_some(), plan.wait_for(&model).is_none());
+        let why = plan.manual_failure(&model, false);
+        assert_eq!(why.is_some(), plan.wait_for(&model, false).is_none());
         why.is_some_and(|w| w.contains("antivirus"))
     };
     for n in 0..MAX_LOST_INSTALLS {
@@ -1220,10 +1340,13 @@ fn lost_installs_are_counted_across_managers() {
     assert!(gives_up(&p.prepare(&config, None)));
     p.manager_for(&config).shutdown();
     assert!(gives_up(&p.prepare(&config, None)));
-    assert!(gives_up(&p.start_generation(&elsewhere, None)));
+    assert!(!gives_up(&p.start_generation(&elsewhere, None)));
+    assert!(gives_up(&p.start_generation(&config, None)), "as before");
 
     // A person downloads it again.
+    assert_eq!(p.lost.lock_recover().len(), 2);
     p.forget_lost(res.id);
+    assert!(p.lost.lock_recover().is_empty());
     assert!(!gives_up(&p.start_generation(&config, None)));
     drop(stop);
     drop(held);
@@ -1293,7 +1416,7 @@ fn a_download_stopped_by_a_file_that_is_not_ours_is_no_lost_install() {
 
     for n in 0..=MAX_LOST_INSTALLS {
         let plan = p.start_generation(&config, None);
-        let wait = plan.wait_for(&config_model(&plan)).unwrap();
+        let wait = plan.wait_for(&config_model(&plan), false).unwrap();
         let ev = told.recv_timeout(SOON).unwrap();
         assert!(
             matches!(&ev, manager::Event::Failed { retry_at: None, .. }),
@@ -1344,14 +1467,14 @@ fn a_staged_repair_is_never_given_up() {
     put_manifest(&staged, res, res.version, &[]);
     for _ in 0..=MAX_LOST_INSTALLS {
         let plan = p.prepare(&config, None);
-        assert!(plan.wait_for(&config_model(&plan)).is_some());
+        assert!(plan.wait_for(&config_model(&plan), false).is_some());
         let m = p.manager().unwrap();
         until(&m, &job.key(), |s| *s == State::Installed);
     }
     // Fetched by hand it counts as well; its model says what to do.
     config.auto_download = false;
     let plan = p.prepare(&config, None);
-    let wait = plan.wait_for(&config_model(&plan)).unwrap();
+    let wait = plan.wait_for(&config_model(&plan), false).unwrap();
     assert!(matches!(wait.poll(), WaitStatus::AwaitingRestart(_)));
 }
 
@@ -1372,7 +1495,47 @@ fn a_runtime_fetched_by_hand_and_lost_is_missing() {
     std::fs::remove_dir_all(&job.target).unwrap();
     let plan = p.prepare(&config, None);
     let model = config_model(&plan);
-    assert!(plan.wait_for(&model).is_none());
-    let why = plan.manual_failure(&model).unwrap();
+    assert!(plan.wait_for(&model, false).is_none());
+    let why = plan.manual_failure(&model, false).unwrap();
     assert!(why.contains("auto_download is off"), "{why}");
+}
+
+/// A model lacks its file and our OpenVINO, `auto_download` is off, and another OpenVINO is loaded: the
+/// file is all that is missing, and once a download of it was started, all that the model waits for.
+#[test]
+fn a_missing_file_is_all_a_model_waits_for_beside_another_openvino() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_missing_file_is_all_a_model_waits_for_beside_another_openvino",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-only-the-file");
+    let _held = lock(&dir);
+    let p = patient();
+    let _stop = Stopped(&p);
+    let res = catalog::model("IPcam-general").unwrap();
+    let mut config = config_on("openvino:cpu", &dir);
+    config.models[0].path = dir.join("models").join(res.parts[0].file_name);
+    let plan = p.prepare(&config, None);
+    let model = config_model(&plan);
+    let missing = |loaded| {
+        let why = plan.manual_failure(&model, loaded).unwrap();
+        [res, openvino()].map(|r| why.contains(&r.describe()))
+    };
+    assert_eq!(missing(false), [true, true]);
+    assert_eq!(missing(true), [true, false]);
+    assert!(plan.wait_for(&model, true).is_none(), "nobody downloads it");
+
+    let mut file = plan.resolution.needs.clone();
+    file.retain(|n| n.id() == res.id);
+    for job in manager::jobs_for(&plan.resolution, &file, &dir) {
+        p.manager_for(&config).enqueue(job);
+    }
+    let plan = p.prepare(&config, None);
+    assert_eq!(plan.manual_failure(&model, true), None);
+    let wait = plan.wait_for(&model, true).unwrap();
+    let ids: Vec<_> = wait.blocks().iter().map(|b| b.resource.id).collect();
+    assert_eq!(ids, [res.id]);
+    // Without another one it needs both.
+    assert!(plan.wait_for(&model, false).is_none());
 }

@@ -1285,7 +1285,8 @@ fn provisionable_options(
 }
 
 /// Add to `sel` the downloadable options ([`downloadable_options`]) and those that only a restart of
-/// the process makes usable (`restart_options`); `auto` is unchanged.
+/// the process makes usable (`restart_options`); `auto` is unchanged. Our OpenVINO is not offered where
+/// it would not be used (`openvino_unused`).
 pub fn annotate_selection(
     sel: &mut Selection,
     config: &Config,
@@ -1293,7 +1294,11 @@ pub fn annotate_selection(
     installed: &Installed,
     has_onnx: bool,
 ) {
+    let unused = openvino_unused(&config.data_root());
     for d in downloadable_options(config, hw, installed, has_onnx) {
+        if unused && d.device.runtime == Runtime::OpenVino {
+            continue;
+        }
         sel.offer_download(
             d.device,
             &d.label,

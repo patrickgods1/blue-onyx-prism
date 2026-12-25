@@ -622,7 +622,8 @@ On Linux and Docker this zip holds no log unless the config sets `log_path`. Att
 - **It holds**: version and OS, devices, resources, the config, the newest 5 MB of the log files,
   metrics and a benchmark summary.
 - **It never holds**: camera frames, labels, datasets, model weights, the admin token or a Hugging
-  Face token (their values are also scrubbed from every file).
+  Face token. Their values are also scrubbed from every file; the command `diagnostics` knows only
+  those in the data folder that the config file names.
 - **Check before posting**: camera names and file paths stay in it, because the config and the logs
   name them. Look through it before posting it publicly.
 
