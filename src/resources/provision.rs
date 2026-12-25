@@ -130,7 +130,6 @@ impl super::export::Fetcher for DownloadsNow {
         progress: &mut dyn FnMut(u64, u64),
         cancel: &std::sync::atomic::AtomicBool,
     ) -> anyhow::Result<()> {
-        use super::export::Fetcher as _;
         let now = self.0.lock_recover().manager.clone();
         let manager = now.ok_or_else(|| anyhow::anyhow!("there is no download manager"))?;
         super::export::ManagerFetcher::new(manager).fetch(res, dir, progress, cancel)

@@ -176,8 +176,8 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                 let retry = shared.opts.retry && retryable && !exhausted;
                 if shared.opts.retry && retryable && exhausted {
                     error = format!(
-                        "{error} (gave up after {attempts} attempts; check the network \
-                         connection, proxy and firewall, then {})",
+                        "{error} (gave up after {attempts} attempts; {}{})",
+                        network_advice(&e),
                         retry_advice(job.resource)
                     );
                 }
@@ -217,17 +217,27 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
     }
 }
 
+/// What to check before trying again: nothing on the network when a file operation here failed.
+fn network_advice(e: &anyhow::Error) -> &'static str {
+    let network = e.chain().any(|c| c.is::<reqwest::Error>());
+    if !network && e.chain().any(|c| c.is::<std::io::Error>()) {
+        ""
+    } else {
+        "check the network connection, proxy and firewall, then "
+    }
+}
+
 /// How to start a download again by hand. Only what [`crate::resources::catalog::find`] resolves
 /// has a Download button and a `fetch` command; the training pins (`autolabel:*`, `train-base:*`)
-/// come back with the job that needs them.
+/// come back with the job that needs them, and so do the weights and the tools of an export.
 fn retry_advice(res: &Resource) -> String {
     let here = crate::resources::catalog::Platform::current();
     match crate::resources::catalog::find(res.id, here.os, here.arch) {
-        Some(_) => format!(
+        Some(r) if !matches!(r.kind, ResourceKind::ExportModel | ResourceKind::Tool) => format!(
             "press Download on the Config page or run `{}`",
             fetch_command(res)
         ),
-        None => "start again what asked for this download".to_string(),
+        _ => "start again what asked for this download".to_string(),
     }
 }
 

@@ -1026,6 +1026,12 @@ fn the_give_up_text_only_names_what_fetch_can_resolve() {
 
     let model = crate::resources::catalog::model("IPcam-general").unwrap();
     assert!(retry_advice(model).contains("fetch --resource model:IPcam-general"));
+
+    // The weights and tools of an export have no Download button either.
+    let all = crate::resources::catalog::for_platform(here.os, here.arch);
+    for r in all.filter(|r| matches!(r.kind, ResourceKind::ExportModel | ResourceKind::Tool)) {
+        assert_eq!(retry_advice(r), advice, "{}", r.id);
+    }
 }
 
 /// RS-10: hashing stops as soon as the stop flag is set.
@@ -2097,6 +2103,37 @@ fn a_cancel_stops_the_writing_out_of_a_folder() {
     stop.store(false, Ordering::Relaxed);
     sync_tree(&root, &stop).unwrap();
     assert_eq!(crate::fsx::watch::under(&root), ["sync lib.bin", "folder "]);
+}
+
+/// M5: an unpacked file that a scanner took is no trouble with the network, and the message says what to
+/// do.
+#[cfg(unix)]
+#[test]
+fn an_unpacked_file_a_scanner_took_names_the_folders_to_exclude() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("sync-taken");
+    let staging = root.join(".cpu.staging");
+    std::fs::create_dir(&staging).unwrap();
+    let file = staging.join("lib.bin");
+    std::fs::write(&file, b"x").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&file).is_ok() {
+        return; // root reads everything
+    }
+    let e = sync_staging(&staging, &root.join("cpu"), &AtomicBool::new(false)).unwrap_err();
+    let said = format!("{e:#}");
+    assert!(
+        said.starts_with("an antivirus program may have removed a file"),
+        "{said}"
+    );
+    assert!(said.contains(&format!(
+        "{} and {}",
+        staging.display(),
+        root.join("cpu").display()
+    )));
+    assert!(said.contains("lib.bin"), "{said}");
+    assert_eq!(network_advice(&e), "");
+    assert!(network_advice(&anyhow!("HTTP 500")).contains("proxy"));
 }
 
 /// M5: an unpacked runtime is on the disk, with its manifest, before it takes its place; merged into a

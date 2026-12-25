@@ -101,7 +101,8 @@ message names only a class file or a `.provenance.json` left without its model, 
 names; to go on using your class file, enter its new name as `classes` of the model.
 
 *Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
-still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded:
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded, and
+a `<model>.provenance.json` left without a class file of yours:
 
 - A model of your own under the name of a downloaded one stays, with its class file.
 - A class file that another model in the config names in `classes` stays.
