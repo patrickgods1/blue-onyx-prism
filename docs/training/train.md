@@ -797,7 +797,7 @@ root keeps a list of the runs trained here and the SHA-256 of what each failed r
 | left no checkpoint when it failed | The file there now was added later | Train it again |
 | finished or was cancelled, it did not fail | Such a run has no checkpoint to export | Train it again |
 | is still being checked after the last stop | After a crash or a stop, the next start reads the checkpoint once, in the background (if the training folder's drive is missing then: the next use of the Train area with it) | Try again shortly |
-| has not been checked yet | The service was already running when you switched to this training folder, when a `train` command crashed in it, or another process owned the folder when its drive came back | Restart the service, then try again |
+| has not been checked yet | The service was already running when you switched to this training folder, when a `train` command crashed in it, another process owned the folder when its drive came back, or jobs had run in the folder while its drive was away | Restart the service, then try again |
 
 **What a failed run keeps.** Once a run has failed and its trainer has exited, it deletes the scratch that no
 retry reads: RF-DETR's dataset layout with its augmented copies (`work/rfdetr-data`), its per-epoch

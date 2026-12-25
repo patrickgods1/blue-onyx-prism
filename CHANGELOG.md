@@ -376,7 +376,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   show without a restart, and a run that was interrupted before keeps its **Retry export**. A review export into
   the missing folder is refused too. One to another folder no longer adds held-out days to a camera that has too
   few, because a run on that drive may have trained on them. A `training.dir` you write into the config file is
-  now made only when the folder above it exists; otherwise create the training folder yourself ([Training folder](docs/training/train.md#training-folder)).
+  now made only when the folder above it exists; otherwise create the training folder yourself ([Training
+  folder](docs/training/train.md#training-folder)).
 - **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
   run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
   it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
