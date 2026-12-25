@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::test_dirs::TempDir;
-use crate::training::ledger::State;
+use crate::training::ledger::{Entry, State};
 use crate::training::service::RUNS_FILE;
 use crate::training::task;
 
@@ -605,6 +605,10 @@ impl Interrupted {
         let p = Place::new(tag);
         let folder = p.drive().join("training");
         std::fs::create_dir(p.drive()).unwrap();
+        Self::in_folder(p, folder)
+    }
+
+    fn in_folder(p: Place, folder: PathBuf) -> Self {
         let job = p.job(&folder);
         let svc = p.start(
             &folder,
@@ -623,9 +627,13 @@ impl Interrupted {
         it
     }
 
-    fn state(&self) -> State {
+    fn entry(&self, run: &str) -> Entry {
         let v = Ledger::in_root(&self.p.data()).entries().unwrap();
-        v.into_iter().find(|e| e.run == self.job.id).unwrap().state
+        v.into_iter().find(|e| e.run == run).unwrap()
+    }
+
+    fn state(&self) -> State {
+        self.entry(&self.job.id).state
     }
 
     fn unplug(&self) {
@@ -646,7 +654,8 @@ impl Interrupted {
 }
 
 /// N131: starts without the drive leave an interrupted run's entry open. Once the drive is back its
-/// checkpoint is checked, without a restart, and the retry works.
+/// checkpoint is checked, without a restart, and the retry works. An entry opened since the start is none
+/// of its business.
 #[test]
 fn a_run_interrupted_before_a_start_without_the_drive_can_be_retried_once_it_is_back() {
     let it = Interrupted::new("folder-ledger");
@@ -662,23 +671,73 @@ fn a_run_interrupted_before_a_start_without_the_drive_can_be_retried_once_it_is_
     let e = svc.enqueue_retry(retry_of(&it.job)).unwrap_err();
     assert!(e.starts_with("The training folder is not available"), "{e}");
     assert_eq!(it.state(), State::Open);
+    let ledger = Ledger::in_root(&it.p.data());
+    ledger
+        .open("later", &it.folder, TrainFamily::Yolo26)
+        .unwrap();
     it.plug();
+    std::fs::create_dir(it.folder.join("later")).unwrap();
     can_be_retried(&it, &svc);
+    svc.wait_settled("later");
+    assert_eq!(it.entry("later").state, State::Open);
 }
 
-/// The same with a mount point that stays as an empty folder while the drive is away.
+/// The same with a training folder that is there, empty, while the drive is away (a mount point): the
+/// queue owns it, and looks for the drive's records.
 #[cfg(unix)]
 #[test]
 fn a_run_interrupted_before_a_start_on_an_empty_mount_point_can_be_retried_too() {
     let it = Interrupted::new("folder-ledger-mount");
     it.unplug();
-    std::fs::create_dir(it.p.drive()).unwrap();
+    std::fs::create_dir_all(&it.folder).unwrap();
     let svc = it.p.start(&it.folder, TrainFake::new());
+    assert!(svc.owns_folder());
     svc.refresh();
     svc.wait_settled(&it.job.id);
     assert_eq!(it.state(), State::Open);
     std::fs::rename(it.p.drive(), it.p.tmp.join("under the mount")).unwrap();
     it.plug();
+    can_be_retried(&it, &svc);
+}
+
+/// A run trained in the mount point while the drive was away: the folder has records then, but not the
+/// interrupted run's. Its entry still waits for the drive.
+#[test]
+fn records_written_without_the_drive_do_not_cost_an_interrupted_run_its_checkpoint() {
+    let it = Interrupted::new("folder-ledger-records");
+    it.unplug();
+    std::fs::create_dir_all(&it.folder).unwrap();
+    let mut j = it.p.job(&it.folder);
+    j.name = "other".into();
+    let svc = it.p.start(&it.folder, TrainFake::new());
+    let id = svc.enqueue(j).unwrap();
+    let r = svc.wait(&id, WAIT).unwrap();
+    assert_eq!(r.state, RunState::Done, "{}", r.describe());
+    stop(&svc);
+    drop(svc);
+    let svc = it.p.start(&it.folder, TrainFake::new());
+    svc.wait_settled(&it.job.id);
+    assert_eq!(it.state(), State::Open);
+    stop(&svc);
+    drop(svc);
+    std::fs::rename(it.p.drive(), it.p.tmp.join("under the mount")).unwrap();
+    it.plug();
+    let svc = it.p.start(&it.folder, TrainFake::new());
+    can_be_retried(&it, &svc);
+}
+
+/// The drive goes while the checkpoint is checked: the entry stays open for the next start.
+#[test]
+fn a_drive_that_goes_during_the_check_leaves_the_entry_open() {
+    let it = Interrupted::new("folder-ledger-goes");
+    it.unplug();
+    let svc = it.p.start(&it.p.tmp.join("elsewhere"), TrainFake::new());
+    svc.check_one(&it.folder, it.entry(&it.job.id));
+    svc.wait_settled(&it.job.id);
+    assert_eq!(it.state(), State::Open);
+    stop(&svc);
+    it.plug();
+    let svc = it.p.start(&it.folder, TrainFake::new());
     can_be_retried(&it, &svc);
 }
 
@@ -738,13 +797,22 @@ fn a_drive_that_comes_back_settles_nothing_for_a_guest_or_after_a_move() {
     can_be_retried(&it, &svc);
 }
 
-/// With the drive there, a run whose folder is gone left no checkpoint, for good.
+/// A run that is listed but whose folder is gone was deleted, and so was one in the default folder, listed
+/// or not: no checkpoint, for good.
 #[test]
 fn an_interrupted_run_whose_folder_was_deleted_has_no_checkpoint() {
+    let gone = |it: Interrupted, delete: &Path| {
+        std::fs::remove_dir_all(delete).unwrap();
+        let svc = it.p.start(&it.folder, TrainFake::new());
+        svc.wait_settled(&it.job.id);
+        assert_eq!(it.state(), State::Failed { checkpoint: None });
+        stop(&svc);
+    };
     let it = Interrupted::new("folder-ledger-gone");
-    std::fs::remove_dir_all(&it.job.run_dir).unwrap();
-    let svc = it.p.start(&it.folder, TrainFake::new());
-    svc.wait_settled(&it.job.id);
-    assert_eq!(it.state(), State::Failed { checkpoint: None });
-    stop(&svc);
+    let dir = it.job.run_dir.clone();
+    gone(it, &dir);
+    let p = Place::new("folder-ledger-default");
+    let folder = p.data().join("training");
+    let it = Interrupted::in_folder(p, folder.clone());
+    gone(it, &folder);
 }

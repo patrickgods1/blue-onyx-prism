@@ -734,8 +734,10 @@ prepared datasets, held-out sets, logs, import work and the Dataset tab's export
   it is, no job starts (one that was waiting fails when its turn comes), and `runs.json` and `tasks.json` are
   not written. With the drive back the runs show again, without a restart. A run that a power cut or a stop
   interrupted keeps its **Retry export**: when the service starts without the drive, it checks the run's
-  checkpoint once the drive is back. Do not connect the drive to a computer you do not trust in between: a
-  checkpoint changed there would be loaded. A run that was training when the drive went away keeps none.
+  checkpoint when the Train area is next used with the drive connected, at the latest when you click **Retry
+  export**. A checkpoint that someone changed before that would be loaded. So if the drive was in a computer you
+  do not trust in the meantime, train the run again instead. A run that was training when the drive went away
+  keeps no **Retry export**.
 - **When a missing folder is made:** the default folder always. A folder you wrote into the config file is
   made at its first use when the folder above it exists. Otherwise the tabs say that it is not available and
   ask you to connect the drive or, if the folder is new, to create it: create the training folder itself (all
@@ -794,8 +796,8 @@ root keeps a list of the runs trained here and the SHA-256 of what each failed r
 | the checkpoint ... is not the one this run's training left there | A file was changed, added or removed since the run failed | Put the original back, or train it again |
 | left no checkpoint when it failed | The file there now was added later | Train it again |
 | finished or was cancelled, it did not fail | Such a run has no checkpoint to export | Train it again |
-| is still being checked after the last stop | After a crash or a stop, the next start reads the checkpoint once, in the background (without the training folder's drive: once it is back) | Try again shortly |
-| has not been checked yet | The service was already running when you switched to this training folder, or when a `train` command crashed in it | Restart the service, then try again |
+| is still being checked after the last stop | After a crash or a stop, the next start reads the checkpoint once, in the background (if the training folder's drive is missing then: the next use of the Train area with it) | Try again shortly |
+| has not been checked yet | The service was already running when you switched to this training folder, when a `train` command crashed in it, or another process owned the folder when its drive came back | Restart the service, then try again |
 
 **What a failed run keeps.** Once a run has failed and its trainer has exited, it deletes the scratch that no
 retry reads: RF-DETR's dataset layout with its augmented copies (`work/rfdetr-data`), its per-epoch

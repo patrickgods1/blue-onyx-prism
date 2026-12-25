@@ -2756,14 +2756,19 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - The web queue usually starts at its first use, because it then owns the folder and `train` commands are
   refused. When the ledger has open entries of the configured folder, the service starts it at once instead
   (`train::runs::begin`, from `src/runner.rs`, on a thread of its own), so the files are trusted no longer than
-  until the next start.
+  until the next start with the folder's drive.
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
   are, and so does a start while the run's `.busy` marker is Live.
-- A start without the training folder's drive settles nothing, or a checkpoint that is there would count as
-  none for good. The entries stay open while the folder is away, and in a folder without any record (an empty
-  mount point) for each run whose own folder is missing. `refresh` settles them when it opens the folder as its
-  owner (`Stores::settle_owed`), not as a guest and not after a switch of the folder.
+- A start without the training folder's drive must not take a checkpoint that is on it for none, because that
+  is for good. All entries stay open while the folder is away. In a chosen folder that is there (a mount point,
+  perhaps with records written meanwhile), so does the entry of each run that has no folder there and is not in
+  `runs.json` (`service::may_be_on_drive`). In the default folder such a run was deleted: no checkpoint.
+  - The queue remembers exactly those entries (`Stores::owed`). `refresh` has them checked when it opens the
+    folder with them as its owner: not as a guest, not after a switch of the folder, and no entry opened since.
+  - Runs that may be on a drive do not alone make the service start the queue (`service::start_settles`), or
+    `train` commands would be refused for good after a chosen folder was emptied. The first use checks them.
+  - A run folder that goes while its checkpoint is hashed leaves the entry open for the next start.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
@@ -2775,7 +2780,7 @@ rights, and a training folder can be prepared or edited by someone else, so noth
   write. A file that cannot be read, or a newer version's, is never written over; a damaged one goes through
   `json_aside`, and its runs are then unknown.
 - Known limit: a file changed between a crash or stop and the next start is trusted; when that start is
-  without the drive, one changed until the service opens the folder again too. Accepted by the owner
+  without the drive, one changed until the queue opens the folder with it too. Accepted by the owner
   (2026-12-25), so that an interrupted run keeps its Retry export.
 
 ### Training worker count
