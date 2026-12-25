@@ -39,6 +39,7 @@ pub(super) async fn download(State(state): State<Arc<AppState>>) -> Response {
         resources,
         metrics: Some(metrics),
         running: Some(state.running()),
+        auth_root: Some(state.auth.data_root().to_path_buf()),
         recent_logs: recent_log(&state),
         notes: Vec::new(),
     };
@@ -152,25 +153,33 @@ mod tests {
     }
 
     /// The log goes on in the folder it was opened in when a save names another one, and what it holds
-    /// is scrubbed of the secrets of the data root the service runs with.
+    /// is scrubbed of the secrets of the data root the service runs with, and of the one it started
+    /// with, where the accounts stay when *Restart server* takes another one.
     #[tokio::test]
     async fn the_zip_has_the_log_files_of_the_opened_folder() {
         let logs = TempDir::new("diag-logs");
         let name = "blue_onyx_prism.log.2026-12-24";
         std::fs::write(logs.join(name), format!("a line {HF}\n")).unwrap();
         let state = test_state_with(|c| c.log_path = Some(logs.to_path_buf()));
-        let token = crate::resources::hf_token::saved_token_path(&state.running().data_root());
-        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-        std::fs::write(token, HF).unwrap();
+        let started_with = state.auth.data_root().to_path_buf();
+        let mut running = crate::config::Config::clone(&state.running());
+        running.download_dir = Some(logs.join("restarted"));
+        state.running.store(std::sync::Arc::new(running));
         let update = |c: &mut crate::config::Config| {
             c.download_dir = Some(logs.join("root"));
             c.log_path = Some(logs.join("new"));
             Ok(())
         };
         state.config.update("test", update).unwrap();
-        let req = Request::get("/v1/diagnostics").body(Body::empty());
-        let (_, _, body) = call(&state, req.unwrap()).await;
-        let want = (format!("logs/{name}"), "a line [redacted]\n".to_string());
-        assert!(entries(&body).contains(&want));
+        for root in [state.running().data_root(), started_with] {
+            let token = crate::resources::hf_token::saved_token_path(&root);
+            std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+            std::fs::write(&token, HF).unwrap();
+            let req = Request::get("/v1/diagnostics").body(Body::empty());
+            let (_, _, body) = call(&state, req.unwrap()).await;
+            let want = (format!("logs/{name}"), "a line [redacted]\n".to_string());
+            assert!(entries(&body).contains(&want), "{}", root.display());
+            std::fs::remove_file(&token).unwrap();
+        }
     }
 }

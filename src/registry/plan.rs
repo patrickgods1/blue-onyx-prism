@@ -199,10 +199,11 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
     };
 
     // Downloads this model waits for (phase 7.3).
+    let openvino_loaded = runtimes.openvino_loaded();
     // What was lost too often is given up, but not a model that something else runs.
     let runs_on_another = |p: &Provision| {
         p.auto_download
-            && p.manual_failure(&name).is_some()
+            && p.manual_failure(&name, openvino_loaded).is_some()
             && p.blocks(&name).iter().all(Block::is_runtime)
             && serves_now(spec, &path, runtimes)
     };
@@ -210,16 +211,12 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
         !runs_without_ours(p.blocks(&name), spec, &path, runtimes) && !runs_on_another(p)
     });
     if let Some(p) = provision
-        && let Some(msg) = p.manual_failure(&name)
+        && let Some(msg) = p.manual_failure(&name, openvino_loaded)
     {
         plan.outcome = PlanOutcome::Failed(msg);
         return plan;
     }
-    let mut wait = provision.and_then(|p| p.wait_for(&name));
-    if runtimes.openvino_loaded() {
-        // No restart loads ours beside it (`Provision::restart_for`): a wait for it would not end.
-        wait = wait.and_then(Wait::without_openvino);
-    }
+    let mut wait = provision.and_then(|p| p.wait_for(&name, openvino_loaded));
     if let Some(w) = &wait {
         let only_runtimes = w.blocks().iter().all(|b| b.is_runtime());
         if only_runtimes && path.is_file() {

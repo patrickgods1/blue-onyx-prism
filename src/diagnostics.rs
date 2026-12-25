@@ -48,6 +48,9 @@ pub struct Live {
     /// What the service runs with; a save can have changed the config since. Its `log_path` is where the
     /// log files go (None: the config's), and its secrets can stand in them.
     pub running: Option<Arc<Config>>,
+    /// The data root the service started with, where the accounts and tokens in force stay when a
+    /// restart of the server takes another one ([`crate::accounts::Auth::data_root`]).
+    pub auth_root: Option<PathBuf>,
     /// The in-memory log, one line per event.
     pub recent_logs: Option<String>,
     /// Why a part is missing (e.g. "the service is not running").
@@ -281,8 +284,15 @@ pub fn build(config: &Config, config_path: &Path, live: Live) -> Result<Vec<u8>>
     let mut secrets = known_secrets(config);
     if let Some(running) = &live.running {
         secrets.extend(known_secrets(running));
-        longest_first(&mut secrets);
     }
+    if let Some(root) = &live.auth_root {
+        let running = live.running.as_deref().unwrap_or(config);
+        secrets.extend(known_secrets(&Config {
+            download_dir: Some(root.clone()),
+            ..running.clone()
+        }));
+    }
+    longest_first(&mut secrets);
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut problems: Vec<String> = live.notes.clone();
     let json = |v: &serde_json::Value| serde_json::to_string_pretty(v).unwrap_or_default();

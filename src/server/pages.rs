@@ -295,12 +295,7 @@ fn another_openvino_runs(
     data_root: &std::path::Path,
 ) -> bool {
     let ours = data_root.join(crate::backend::libs::BUNDLED_DIR_NAME);
-    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
-    let is_ours = loaded.is_some_and(|lib| {
-        // As written too: a file that is gone has no canonical path.
-        let real = canonical(lib).zip(canonical(&ours));
-        lib.starts_with(&ours) || real.is_some_and(|(lib, ours)| lib.starts_with(ours))
-    });
+    let is_ours = loaded.is_some_and(|lib| crate::resources::status::is_inside(lib, &ours));
     !devices.is_empty() && !is_ours
 }
 

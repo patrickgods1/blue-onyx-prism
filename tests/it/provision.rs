@@ -156,7 +156,7 @@ fn model_download_goes_initializing_to_ready_without_restart() {
         ["model:fixture-model"],
         "OpenVINO comes from openvino_dir"
     );
-    assert!(plan.wait_for("fixture-model").is_some());
+    assert!(plan.wait_for("fixture-model", false).is_some());
 
     let metrics = std::sync::Arc::new(Metrics::new("test"));
     let token = CancellationToken::new();

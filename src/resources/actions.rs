@@ -182,11 +182,18 @@ pub fn download(
         ));
     }
     let old = update.then(|| installed.installed_version(res.id).unwrap_or("version"));
-    Ok(format!(
-        "downloading {} ({})",
-        res.describe(),
+    let unused =
+        res.kind == ResourceKind::OpenVinoRuntime && resolve::openvino_unused(&config.data_root());
+    let after = if unused {
+        format!(
+            "it is not used while the environment variable {} names a folder without OpenVINO: correct \
+             or unset the variable, then restart the service or the program",
+            crate::backend::libs::ENV_INSTALL_DIR
+        )
+    } else {
         after_download(res.kind, old, ctx.loaded(), &target)
-    ))
+    };
+    Ok(format!("downloading {} ({after})", res.describe()))
 }
 
 /// What becomes of a download of `kind` to `target` when it is done. `old`: the installed version it
@@ -1125,13 +1132,13 @@ fn describe_outcomes(out: &[crate::download::AddOutcome]) -> String {
 }
 
 /// Download what `config` needs (respecting `allow_large_downloads`): used after the config
-/// page changes a device to a downloadable option. Returns the queued resource titles. With
-/// `auto_download` off our OpenVINO is left out while one is loaded: the model runs on that. With it
-/// on, so is what was lost too often (`Provisioner::count_lost`).
+/// page changes a device to a downloadable option. Returns the queued resource titles. Our OpenVINO is
+/// left out where it would not be used (`resolve::needed_here`), and with `auto_download` off also while
+/// one is loaded: the model runs on that. With it on, so is what was lost too often
+/// (`Provisioner::count_lost`).
 pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
-    let hw = crate::backend::detect::hardware();
     let installed = installed_snapshot(Some(ctx), config);
-    let r = resolve::needed(config, hw, &installed);
+    let r = resolve::needed_here(config, &installed);
     let mut jobs = manager::jobs_for(&r, &r.needs, &config.data_root());
     jobs.retain(|j| {
         if config.auto_download {

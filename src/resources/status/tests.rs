@@ -278,6 +278,89 @@ fn a_merged_install_is_not_ours_to_remove() {
     assert!(!ours(res, &c));
 }
 
+/// Why the row of `id` cannot be removed on a server with `config` that has loaded OpenVINO and the ONNX
+/// Runtime flavor `ort`.
+fn why_kept(config: &Config, ort: Option<Flavor>, id: &str) -> String {
+    let ctx = ResourcesCtx {
+        provisioner: Arc::new(Provisioner::new()),
+        provision: Arc::new(Provision::none(config)),
+        openvino_loaded: true,
+        ort_loaded: ort,
+    };
+    let row = rows(Some(&ctx), config).into_iter().find(|r| r.id == id);
+    row.unwrap().remove_blocked.unwrap()
+}
+
+/// The OpenVINO in use is the user's own (here by the variable): the row does not say to delete our folder,
+/// where there is none. It does for ours.
+#[test]
+fn only_our_loaded_openvino_is_deleted_by_hand() {
+    const VAR: &str = "OPENVINO_INSTALL_DIR";
+    let root = crate::test_dirs::TempDir::new("status-loaded");
+    if !crate::test_dirs::in_own_process_with(
+        "resources::status::tests::only_our_loaded_openvino_is_deleted_by_hand",
+        &[(VAR, &root.join("openvino"))],
+    ) {
+        return;
+    }
+    let loaded = PathBuf::from(std::env::var_os(VAR).unwrap());
+    crate::test_dirs::put_openvino(&loaded);
+    let here = Platform::current();
+    let res = catalog::openvino_runtime(here.os, here.arch).unwrap();
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: Vec::new(),
+        files: Vec::new(),
+    };
+    let text = serde_json::to_vec(&m).unwrap();
+    std::fs::write(loaded.join(manager::MANIFEST_FILE), &text).unwrap();
+    let other = crate::test_dirs::TempDir::new("status-not-loaded");
+    let why = |root: &Path| {
+        let config = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        why_kept(&config, None, res.id)
+    };
+    let by_hand = |dir: &Path| format!("delete the folder {}", dir.display());
+    let ours = why(loaded.parent().unwrap());
+    assert!(ours.contains(&by_hand(&loaded)), "{ours}");
+    let theirs = why(&other);
+    assert!(theirs.contains("user-managed"), "{theirs}");
+    assert!(!theirs.contains("delete the folder"), "{theirs}");
+    // Ours beside it, which a restart of the server marked in use: Remove would refuse it.
+    let beside = other.join("openvino");
+    std::fs::create_dir_all(&beside).unwrap();
+    std::fs::write(beside.join(manager::MANIFEST_FILE), &text).unwrap();
+    manager::before_load(&beside);
+    let marked = why(&other);
+    assert!(marked.contains(&by_hand(&beside)), "{marked}");
+}
+
+/// The same for an ONNX Runtime in the user's `onnxruntime_dir`.
+#[cfg(feature = "onnxruntime")]
+#[test]
+fn a_loaded_onnxruntime_of_the_users_is_not_ours_to_delete() {
+    if !crate::test_dirs::in_own_process(
+        "resources::status::tests::a_loaded_onnxruntime_of_the_users_is_not_ours_to_delete",
+    ) {
+        return;
+    }
+    let root = crate::test_dirs::TempDir::new("status-own-ort");
+    let own = root.join("own");
+    crate::test_dirs::put_onnxruntime(&own);
+    let lib = crate::backend::libs::find_ort_library_in(&own).unwrap();
+    crate::backend::ort::hold_for_test(&lib);
+    let config = Config {
+        download_dir: Some(root.join("data")),
+        onnxruntime_dir: Some(own),
+        ..Default::default()
+    };
+    let why = why_kept(&config, Some(Flavor::Cpu), Flavor::Cpu.resource_id());
+    assert!(why.contains("user-managed"), "{why}");
+}
+
 /// The "update available" tail: an update blocks nobody and says when it is used.
 #[test]
 fn update_note_says_when_the_update_is_used() {

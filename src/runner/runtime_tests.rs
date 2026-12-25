@@ -1251,8 +1251,8 @@ fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
 
         // An elevated server never puts it in place, however often it is restarted.
         wait_until("told again", ended);
-        let waits = user.provisioner.prepare(&user.config, None).wait_for("m");
-        let waits = waits.unwrap();
+        let waits = user.provisioner.prepare(&user.config, None);
+        let waits = waits.wait_for("m", false).unwrap();
         wait_until("downloaded", ended);
         let elevated = |f: &dyn Fn() -> String| {
             use crate::backend::load_guard::{Class, Elevation, with_test_policy};

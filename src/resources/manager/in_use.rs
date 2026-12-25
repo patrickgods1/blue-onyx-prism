@@ -215,7 +215,7 @@ fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed>
 static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 
 /// This process loaded the runtime in `dir` (holds its shared lock, see [`before_load`]).
-pub(super) fn loaded_here(dir: &Path) -> bool {
+pub(in crate::resources) fn loaded_here(dir: &Path) -> bool {
     HELD.lock_recover().iter().any(|(d, _)| d == dir)
 }
 

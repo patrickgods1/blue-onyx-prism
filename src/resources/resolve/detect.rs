@@ -1,10 +1,11 @@
 //! Installed-state detection, the only I/O of the resolver: [`detect_installed`] reads what is under
 //! the download root ([`download_root`]) and beside the configured models into an [`Installed`]
-//! snapshot.
+//! snapshot. Also here, as it asks the environment: whether our OpenVINO would be used at all
+//! ([`openvino_unused`]), and what this machine needs in view of that ([`needed_here`]).
 
-use super::super::catalog::{self, Flavor};
+use super::super::catalog::{self, Flavor, ResourceKind};
 use super::super::{export, extract, manager};
-use super::{Installed, catalog_model_for, model_files};
+use super::{Installed, Resolution, catalog_model_for, model_files, needed};
 use crate::backend::detect::GpuVendor;
 use crate::backend::select::RuntimeProbe;
 use crate::config::Config;
@@ -59,6 +60,27 @@ pub(crate) fn system_cuda(nvidia: bool, extra: &[&Path]) -> bool {
     } else {
         crate::backend::libs::system_cuda_present()
     }
+}
+
+/// An OpenVINO in the data root `root` would not be used, there or yet to be downloaded:
+/// `OPENVINO_INSTALL_DIR` names another folder, without OpenVINO. Not said where the system has one:
+/// that one may not load, and the server starts without a runtime only where none is there or one is
+/// planned.
+pub(crate) fn openvino_unused(root: &Path) -> bool {
+    use crate::backend::libs;
+    let ours = root.join(libs::BUNDLED_DIR_NAME);
+    libs::openvino_dir_instead_of(&ours).is_some() && libs::openvino_source(None).is_none()
+}
+
+/// [`needed`] on this machine for a server, without our OpenVINO where it would not be used
+/// ([`openvino_unused`]): nothing waits for it, a model says instead why it does not load.
+pub(in crate::resources) fn needed_here(config: &Config, installed: &Installed) -> Resolution {
+    let mut r = needed(config, crate::backend::detect::hardware(), installed);
+    if openvino_unused(&config.data_root()) {
+        let openvino = ResourceKind::OpenVinoRuntime;
+        r.needs.retain(|n| n.resource.kind != openvino);
+    }
+    r
 }
 
 /// Snapshot of what is installed under `root` (see [`download_root`]) for `config`.

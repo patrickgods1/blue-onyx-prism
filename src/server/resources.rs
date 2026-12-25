@@ -654,8 +654,19 @@ mod tests {
             row(&resources(&state).await, "model:fixture-model")["state"],
             "available"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        // A loaded runtime is not removed: in use.
+    /// A loaded runtime is not removed: in use. In a process of its own: an OpenVINO that this shell names
+    /// would count as the loaded one.
+    #[tokio::test]
+    async fn a_loaded_runtime_is_not_removed() {
+        if !crate::test_dirs::in_own_process(
+            "server::resources::tests::a_loaded_runtime_is_not_removed",
+        ) {
+            return;
+        }
+        let (state, root) = resources_state();
         std::fs::create_dir_all(root.join("openvino")).unwrap();
         std::fs::write(
             root.join("openvino/.installed.json"),

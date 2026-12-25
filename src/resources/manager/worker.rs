@@ -93,11 +93,14 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
         let (due, later): (Vec<_>, Vec<_>) = retries.drain(..).partition(|(d, _, _)| *d <= now);
         retries = later;
         for (_, job, attempts) in due {
-            // A retry cancelled while it waited stays cancelled.
-            if shared.is_cancelled(&job.key()) {
+            // One lock until it is queued: a retry that was cancelled while it waited stays cancelled, and a
+            // cancel that comes now finds it queued.
+            let cancels = shared.cancels.lock_recover();
+            if cancels.keys.contains(&job.key()) {
                 continue;
             }
             shared.set(&job, State::Queued);
+            drop(cancels);
             queue.push_back((job, attempts));
         }
         let Some((job, attempts)) = queue.pop_front() else {

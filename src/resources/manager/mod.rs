@@ -118,6 +118,7 @@ mod progress;
 mod queue;
 mod worker;
 
+pub(in crate::resources) use in_use::loaded_here;
 pub(crate) use in_use::{
     ExclusiveUse, apply_pending, lock_path, next_start, to_use, waits_for_next_start,
 };

@@ -981,8 +981,10 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   downloaded into (`libs::openvino_dir_instead_of`). With the library in its folder it counts as installed, like
   `openvino_dir`: ours is neither downloaded nor updated, and when it does not load and no other runtime does,
   the start ends with that error. Without it, it does not count, `folder_warnings` names
-  the variable, and `Provisioner::prepare` plans no download, which would not be used. Only beside an
-  OpenVINO of the system does ours stay planned, so that the server starts also when that one does not load.
+  the variable, and ours would not be used (`resolve::openvino_unused`): no plan, change of device or
+  *Resources* row needs it (`resolve::needed_here`), no device is offered with its download, and one that a
+  person downloads starts no generation. Only beside an OpenVINO of the system does ours stay planned, so that
+  the server starts also when that one does not load, until ours is installed.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
   else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
   Windows, and on Unix `backend/libs/ov.rs` loads `openvino_c` from it by path. Without such a folder the finder
@@ -1441,7 +1443,8 @@ Remove of a runtime holds the same lock exclusively until the deletion has ended
 is refused (409) while any process that could mark it has the runtime loaded, this one included, also when it
 loaded but did not start. Without a working lock file nobody can tell, so it is refused too (500), with what
 to do. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
-holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
+holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`). Not
+for a loaded library outside our folder: that runtime is the user's.
 
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
@@ -1538,14 +1541,15 @@ these ask for that (`AppState::restart_for_runtime`):
 
 Our OpenVINO beside one that is loaded (the system's) starts no generation either: a process keeps the first. A
 model runs on that one meanwhile, also with `auto_download` off, where a save then queues none
-(`actions::queue_needs`). One whose file is missing too waits for that file only (`registry::plan`,
-`Wait::without_openvino`).
+(`actions::queue_needs`). One whose file is missing too needs that file only, also when ours was given up
+(`Provision::wait_for`, `manual_failure`).
 
 An install whose files are gone again when the next plan is made (an antivirus program) is downloaded again, and
-each one restarts the server. So `Provisioner::count_lost` counts them per resource, across generations. After
-`MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more. The log says so, and a model
-that needs it serves on what else runs it (`plan_model`) or is `Failed` with the reason and what to do. A press
-on *Download*, or a restart of the service or the program, starts the count again. A copy staged for the next
+each one restarts the server. So `Provisioner::count_lost` counts them per resource and folder, across
+generations. After `MAX_LOST_INSTALLS` (3) in one run nothing queues that resource for that folder by itself
+any more; a new `download_dir` is another folder. The log says so, and a model that needs it serves on what
+else runs it (`plan_model`) or is `Failed` with the reason and what to do. A press on *Download* (for every
+folder), or a restart of the service or the program, starts the count again. A copy staged for the next
 process does not count, nor does a model download that stopped at [a file that is not
 ours](#the-users-own-model-files): that is a failure, tried again at the next start or when a
 model is reloaded after a config change.
@@ -3547,7 +3551,8 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   thread named `main` (`main_thread::run`; the service's server thread gets the same stack), because a debug
   build's clap parse alone overflows Windows' 1 MiB main stack.
 - **Diagnostics bundle.** `blue-onyx-prism diagnostics` / `GET /v1/diagnostics` (`src/diagnostics.rs`) scrub
-  known tokens and never include token files, frames or labels
+  known tokens, on the web page also those of the data root the service started with (`Auth::data_root`), and
+  never include token files, frames or labels
   ([Collecting diagnostics](guides/troubleshooting.md#collecting-diagnostics-for-a-bug-report)).
 - **VC++ runtime.** The VC++ DLLs ship app-local (`packaging/windows/stage-vcruntime.ps1`).
 - **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: a push must have started `ci.yml`
