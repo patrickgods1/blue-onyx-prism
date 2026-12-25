@@ -594,10 +594,12 @@ pub fn remove(
             )));
         }
         ResourceKind::Model => {
+            let model = res.parts.first().map(|p| dir.join(p.file_name));
             for p in res.parts {
                 let f = dir.join(p.file_name);
                 if is_classes_file(&f)
-                    && let Some(other) = model_beside(&f, &dir.join(res.parts[0].file_name))
+                    && let Some(model) = &model
+                    && let Some(other) = model_beside(&f, model)
                 {
                     stays = format!("; {}", class_file_stays(&f, &other));
                 } else if f.exists() {
@@ -605,10 +607,10 @@ pub fn remove(
                 }
             }
             // Left alone, it would stop the next download.
-            let p = dir
-                .join(res.parts[0].file_name)
-                .with_extension("provenance.json");
-            if p.symlink_metadata().is_ok() && model_beside(&p, &p).is_none() {
+            if let Some(p) = model.map(|m| m.with_extension("provenance.json"))
+                && p.symlink_metadata().is_ok()
+                && model_beside(&p, &p).is_none()
+            {
                 std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
             }
             let m = manager::manifest_path(res, &dir);
