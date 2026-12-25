@@ -427,6 +427,9 @@ fn configured_resolved(
 /// configured model whether an `.onnx` sits beside it (the `auto` selection checks it), the
 /// worker's view (state, detail, provider, device, threshold) and its planned device, and the
 /// names of this generation's workers. The epoch and the config path never change for a state.
+/// Not compared: whether the process is tied to its runtime folders ([`config_merge::pending`]
+/// asks). Only the start of a generation can change that: it serves with a new state, or its
+/// failure ends in `ConfigStore::adopt`, a new serial.
 pub(super) struct Inputs {
     view: ConfigRef,
     running: Arc<Config>,

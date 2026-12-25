@@ -13,7 +13,8 @@
 //!   cannot use these routes at all (manage accounts with `blue-onyx-prism user ...` on the
 //!   server, or sign in).
 //! - **Answers:** browsers get the Config page again at the card (`#accounts`) with a notice or
-//!   an error and the route's status; other clients JSON (`success`, `message`). Removing your
+//!   an error and the route's status, after a refused new account with its name as typed (never a
+//!   password); other clients JSON (`success`, `message`). Removing your
 //!   own account and signing out everywhere end this browser's session too: 303 to `/login`.
 //! - **What ends what:** a removed account's sessions and device cookies go at once; a password
 //!   change ends every other session of the account (its generation goes up) and gives this
@@ -29,6 +30,7 @@
 //! written to the data root the process started with ([`crate::accounts::Auth::data_root`]).
 
 use super::auth::{self, SignedIn, Via};
+use super::config_page::{PageCtx, accounts_result};
 use super::{AppState, blocking, wants_html};
 use crate::accounts::lockout;
 use crate::accounts::sessions::{ABSOLUTE_SECS, SessionId};
@@ -94,10 +96,12 @@ pub(super) struct AccountsPanel {
     pub(super) rows: Vec<AccountRow>,
     /// The accounts file cannot be used (or is missing): why, instead of the list.
     pub(super) closed: Option<String>,
-    /// The signed-in account, when the page knows it.
+    /// The signed-in account; None with the API token.
     pub(super) me: Option<String>,
     /// Signed in with the API token: the forms are left out.
     pub(super) token: bool,
+    /// The username of a refused *Add an account*, shown again as typed. Never a password.
+    pub(super) typed_name: String,
     /// The command that resets a forgotten password on the server.
     pub(super) reset_command: ShownCommand,
 }
@@ -164,6 +168,7 @@ impl AccountsPanel {
             closed,
             me: None,
             token: false,
+            typed_name: String::new(),
             reset_command: shown::shown_for(&state.config_path, "user reset-password NAME"),
         }
     }
@@ -194,6 +199,8 @@ struct Ctx {
     peer: Option<SocketAddr>,
     headers: HeaderMap,
     html: bool,
+    /// The username typed in *Add an account* (`add` sets it): a refusal shows it again.
+    typed_name: String,
 }
 
 impl Ctx {
@@ -219,6 +226,7 @@ impl Ctx {
             peer,
             headers,
             html,
+            typed_name: String::new(),
         };
         if ctx.signed.via != Via::Session {
             if let Some(dropped) = TOKEN_WARNS.allow_now() {
@@ -258,15 +266,17 @@ impl Ctx {
             };
         }
         let state = Arc::clone(&self.state);
-        let signed = self.signed.clone();
-        let peer = self.peer;
-        let headers = self.headers.clone();
-        let mut resp = blocking(move || {
-            super::config_page::accounts_result(&state, &signed, peer, &headers, message, error)
-        })
-        .await;
-        *resp.status_mut() = status;
-        resp
+        let page = PageCtx {
+            signed: Some(self.signed.clone()),
+            peer: self.peer,
+            headers: self.headers.clone(),
+        };
+        let typed = if error.is_some() {
+            self.typed_name.clone()
+        } else {
+            String::new()
+        };
+        blocking(move || accounts_result(&state, &page, status, message, error, typed)).await
     }
 
     async fn ok(&self, message: String) -> Response {
@@ -548,7 +558,7 @@ pub(super) async fn add(
     headers: HeaderMap,
     form: Result<Form<AddForm>, FormRejection>,
 ) -> Response {
-    let ctx = match Ctx::new(state, signed, peer, headers) {
+    let mut ctx = match Ctx::new(state, signed, peer, headers) {
         Ok(c) => c,
         Err(resp) => return *resp,
     };
@@ -556,6 +566,8 @@ pub(super) async fn add(
         Ok(Form(f)) => f,
         Err(e) => return ctx.unreadable(&e).await,
     };
+    // As long as the field allows.
+    ctx.typed_name = f.name.chars().take(accounts::NAME_MAX).collect();
     let name = match accounts::normalize_name(f.name.trim()) {
         Ok(n) => n,
         Err(e) => {

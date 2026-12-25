@@ -21,6 +21,7 @@
 //! absent or empty. Both say the page is probably out of date: the pages always send them.
 
 use super::answer::Refused;
+pub(super) use crate::config_form::truthy;
 use axum::http::StatusCode;
 use std::collections::HashMap;
 
@@ -92,15 +93,6 @@ pub(super) fn num<T: std::str::FromStr>(
                 .map_err(|_| anyhow::anyhow!("{what}: '{v}' is not a number"))
         })
         .transpose()
-}
-
-/// Whether a form value means on: anything but empty, `0`, `false`, `off` or `no` (any case,
-/// surrounding blanks ignored).
-pub(super) fn truthy(v: &str) -> bool {
-    !matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "off" | "no"
-    )
 }
 
 /// Whether the first `k` field of `f` is present and [`truthy`].
