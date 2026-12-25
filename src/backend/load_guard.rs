@@ -21,7 +21,7 @@
 //! The choke points, one per kind: OpenVINO in [`super::libs::prepare_environment`] (the folder
 //! of the `openvino_c` library the finder picked, which [`super::OvCore::new`] then loads), a
 //! library opened by path in [`super::libs::open_path`] (ONNX Runtime's version read, the Apple
-//! property call), the CUDA loads (`cuda-libs` preload, the CUDA probes, `libs::open_cuda_lib`),
+//! property call), the CUDA loads (`cuda-libs` preload, the CUDA probes, `libs::cuda::open_cuda_lib`),
 //! ONNX Runtime in `ort::OrtRuntime::new`, and the one spawn path of tools,
 //! `resources::export`'s `Tree::spawn`. System libraries the OS loader finds by name
 //! (`open_system`: the NVIDIA driver, NVML, DXGI) and short helper programs ([`crate::command`])

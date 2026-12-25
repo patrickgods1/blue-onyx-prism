@@ -232,7 +232,7 @@ pub(super) fn prepend_to_path(dirs: &[PathBuf]) {
         }
     };
     ORIGINAL_PATH.get_or_init(|| current.clone());
-    // SAFETY: see `prepare_environment`.
+    // SAFETY: see `super::ov::prepare_environment`.
     unsafe { std::env::set_var("PATH", joined) };
     for d in &new {
         note(format!("prepended {} to PATH", d.display()));

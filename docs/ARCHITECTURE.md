@@ -1205,7 +1205,7 @@ root](guides/network-and-accounts.md#commands-run-as-administrator-or-root).
   (`manager::before_load`, `leftovers::recover_missing` / `settle_set_aside`).
 - It reads no compiled-model cache (`load_guard::no_cache`).
 - System CUDA comes from the PATH it started with plus `CUDA_PATH`, never the Windows folder, System32,
-  SysWOW64 or Sysnative (`libs::without_system_folders`). A relative `CUDA_PATH` names nothing.
+  SysWOW64 or Sysnative (`libs::cuda::without_system_folders`). A relative `CUDA_PATH` names nothing.
 - A found folder that fails is skipped with one warning (`load_guard::passes`, which records nothing; none
   left = not found). Only a named one (`CUDA_PATH` / `CUDA_HOME`, the ORT dir, `cuda-libs`) is refused.
 - A folder that passes goes first on the PATH.
