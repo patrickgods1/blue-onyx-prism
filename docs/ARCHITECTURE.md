@@ -171,6 +171,13 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
   threads](#the-http-runtime-has-two-threads-and-file-or-cpu-work-runs-on-the-blocking-pool)).
 - fs-heavy handlers (file reads and walks, library probes, page rendering) run in `server::blocking`, tokio's
   blocking pool; a panic there becomes a 500 through the router's `catch_panic`.
+- One file check stays on the two threads on purpose: `accounts::Cached::get` stats `auth/users.json` at every
+  sign-in check, so that a removed account or a new password counts from the next request on. The file is read
+  there too, but only after a change, or again while it cannot be read. On a local disk the stat takes about
+  20 µs. Through the blocking pool it took about 55 µs, and on a busy machine 6 ms or more for one request in
+  twenty (a small program that hands the same stat to a waiting thread; Apple M1, all 8 cores busy, 2026-12-25),
+  and every signed-in request would pay it. In return, a data root that does not answer (a network share that is
+  gone) can hold up both threads, and detection with them: keep it on a local disk.
 - Routes are listed per area: `routes()` in `server/train/`, `review.rs`, `refine/`, `benchmark/`; the core
   lists (`open_routes`, `admin_routes`, `login_routes`) in `server.rs`.
 - **URL rule.** A route that is not a page (JSON, an image, a zip) is under `/v1/`. A page's form posts are
@@ -805,6 +812,9 @@ Further rules of the signed-in routes:
 - `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll, which leaves the session's idle clock
   alone.
 - `users.json` missing -> browsers get 303 `/setup`; broken -> 503, never setup.
+- `GET /setup` takes `auth/.lock` only to make a code. One that is there is found without it
+  (`accounts::setup::ensure_code`), so that a process stuck with the lock does not hold up every request. The
+  code is read before `users.json`, because the first account is written before its code is deleted.
 - Unauthenticated answers are `no-store`.
 - HTML pages get the user name at `<!--bop:user-->` and the zone at `<html data-tz="<!--bop:tz-->">`
   (`auth::personalize`; the outer `auth::fill_zone`, inside only `guard::security_headers`, fills the zone on
@@ -920,7 +930,9 @@ TLS (`tls.rs`):
 - names the `bind_address` of the time it is made, when that is one address (`Identity::of_this_machine`); a later
   change of address does not replace it;
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
-  change;
+  change; files that do not load or are gone are one warning per change, and the one in memory keeps serving. They
+  are tried again at each check (at most every `tls::CHECK_EVERY`, 10 s), because a repair of their rights does
+  not change their time or size;
 - one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
   `auth/.lock`, and all but `tls-regenerate` read it again under the lock and use what another process made
   meanwhile (`tls::make_pair`), so a printed fingerprint is that of the certificate in use (until the service

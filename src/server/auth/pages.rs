@@ -47,6 +47,8 @@ const WRONG: &str = "Wrong username or password.";
 /// locked-out client could log thousands a second. The warnings after a password was checked
 /// stay one per attempt: hashing and the per-address limit already pace them.
 static REFUSED_WARNS: Throttle = Throttle::new(WARN_EVERY);
+/// The setup code could not be made: anyone can ask for `/setup` again and again.
+static NO_CODE_WARNS: Throttle = Throttle::new(WARN_EVERY);
 
 // ---------------------------------------------------------------------------------------------
 // /login
@@ -518,13 +520,22 @@ pub(in crate::server) async fn setup_page(
         Snapshot::Broken(why) => return closed(why, &headers),
         Snapshot::Missing => {}
     }
-    blocking(move || {
-        if let Err(e) = accounts::setup::ensure_code(state.auth.data_root()) {
-            warn!("could not make the setup code: {e:#}");
+    blocking(move || open_setup(&state)).await
+}
+
+/// The form of `GET /setup`, with a setup code made if there is none; to `/login` when an account
+/// was made since the caller looked.
+fn open_setup(state: &AppState) -> Response {
+    match accounts::setup::ensure_code(state.auth.data_root()) {
+        Ok(accounts::setup::Ensured::AccountsExist) => return see_other("/login"),
+        Ok(_) => {}
+        Err(e) => {
+            if let Some(dropped) = NO_CODE_WARNS.allow_now() {
+                warn!(dropped, "could not make the setup code: {e:#}");
+            }
         }
-        setup_form(&state, StatusCode::OK, "", None)
-    })
-    .await
+    }
+    setup_form(state, StatusCode::OK, "", None)
 }
 
 /// The body of `POST /setup`. No `Debug`: it holds the code and the password.

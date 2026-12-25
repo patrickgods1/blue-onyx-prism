@@ -103,6 +103,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
   and the service's config file, and that the service has to be restarted afterwards. The short one looked at
   another config file.
+- **A deleted HTTPS certificate is reported in the log.** When `cert.pem`, `key.pem` or a file of your own
+  certificate was deleted while the service ran, nothing said so until the next start, which made a new
+  certificate or, with your own files, left the web UI down. The log now names the missing file, and the service
+  keeps using the certificate it has until it is restarted. Files it was not allowed to read are used soon after
+  you give it the right, without a restart.
+- **Sign-in comes back by itself when the accounts file could not be read for a moment**, because an antivirus
+  held it or its rights were wrong. It stayed closed until the file changed or the service was restarted.
+- **The page for the first account no longer waits when another process holds the accounts lock.** It could take
+  30 seconds to open.
 - **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
   outside it reaches.
 - **With `bind_address` set to one network address of the server, the addresses shown are the ones that answer.**

@@ -776,6 +776,73 @@ async fn the_setup_page_explains_and_shows_no_fingerprint() {
     assert!(!html.contains(&fp[..20]), "no fingerprint on the page");
 }
 
+/// `GET /setup` takes `auth/.lock` (its file is made then) only to make a code: with one there, a
+/// process that keeps the lock holds up nobody's page.
+#[tokio::test]
+async fn the_setup_page_needs_no_lock_for_a_code_that_is_there() {
+    let (state, code) = setup_state();
+    let lock = Store::open(&root(&state))
+        .dir()
+        .join(crate::accounts::lock::LOCK_FILE);
+    std::fs::remove_file(&lock).unwrap();
+    let get = || anon(REMOTE, "GET", "/setup", true);
+    let (s, _, b) = call(&state, get()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(text(&b).contains("action=\"/setup\""));
+    assert!(!lock.exists(), "the lock was taken");
+    let read = || crate::accounts::setup::read_code(&root(&state)).unwrap();
+    assert_eq!(read().unwrap().reveal(), code);
+    // Without a code the page still makes one, under the lock.
+    crate::accounts::setup::clear_code(&root(&state)).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(call(&state, get()).await.0, StatusCode::OK);
+    assert!(read().is_some());
+    assert!(lock.exists());
+}
+
+/// An account made after `GET /setup` looked at the accounts, and before it has its code, closes
+/// the page for that request too.
+#[test]
+fn an_account_made_meanwhile_closes_the_setup_page() {
+    let state = test_state();
+    let file = Store::open(&root(&state))
+        .dir()
+        .join(crate::accounts::setup::FILE_NAME);
+    // A code left behind beside the account opens nothing either.
+    for leftover in [false, true] {
+        if leftover {
+            let code = crate::accounts::setup::generate();
+            std::fs::write(&file, code.reveal()).unwrap();
+        }
+        let resp = open_setup(&state);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{leftover}");
+        assert_eq!(location(resp.headers()), "/login");
+    }
+    assert!(!file.exists());
+}
+
+/// A setup code that cannot be used is logged at most once a minute, not per `GET /setup`.
+#[test]
+fn a_damaged_setup_code_is_logged_at_most_once_a_minute() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let (state, _) = setup_state();
+    let auth = Store::open(&root(&state)).dir();
+    std::fs::write(auth.join(crate::accounts::setup::FILE_NAME), "no code").unwrap();
+    let buf = crate::logbuf::LogBuffer::new(100);
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
+    // With a second subscriber no other test's thread decides that the line is unwanted.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    for _ in 0..20 {
+        assert_eq!(open_setup(&state).status(), StatusCode::OK);
+    }
+    let entries = buf.since(0, None, 100).entries;
+    let lines = entries
+        .iter()
+        .filter(|e| e.message.contains("could not make the setup code"))
+        .count();
+    assert_eq!(lines, 1, "no other test logs this line");
+}
+
 /// Setup creates the first account and signs the browser in; afterwards it is closed.
 #[tokio::test]
 async fn setup_creates_the_first_account_and_signs_in() {
@@ -1065,8 +1132,8 @@ async fn concurrent_wrong_logins_for_one_account_are_judged_one_at_a_time() {
     );
 }
 
-/// At the longest wait a burst gets one guess: 99 recorded (an hour ago) and 30 at once leave
-/// exactly one checked and 100 recorded; the account then waits 15 minutes, never more.
+/// At the longest wait a burst gets one guess: 98 recorded (an hour ago) and 30 at once leave
+/// exactly one checked and 99 recorded; the account then waits 15 minutes, never more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_burst_at_the_longest_wait_gets_one_guess() {
     let state = test_state();
@@ -1164,10 +1231,9 @@ async fn a_stolen_device_cookie_skips_the_wait_for_its_budget_only() {
 #[tokio::test]
 async fn sign_in_writes_to_the_data_root_it_started_with() {
     let state = test_state();
-    let elsewhere = std::env::temp_dir().join(format!("bo_srv_other_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = crate::test_dirs::TempDir::new("srv-other");
     let mut moved = (*state.running()).clone();
-    moved.download_dir = Some(elsewhere.clone());
+    moved.download_dir = Some(elsewhere.to_path_buf());
     state.running.store(Arc::new(moved));
     assert_ne!(state.running().data_root(), state.auth.data_root());
     let (s, _, _) = call(
@@ -1210,7 +1276,6 @@ async fn sign_in_writes_to_the_data_root_it_started_with() {
     .unwrap();
     let r = bearer(req(REMOTE, "GET", "/config", false), &token_a());
     assert_eq!(call(&state, r).await.0, StatusCode::OK);
-    let _ = std::fs::remove_dir_all(&elsewhere);
 }
 
 /// A wrong password for an account is answered before its failure is written (the write is
