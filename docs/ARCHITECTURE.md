@@ -2571,11 +2571,13 @@ The Models tab shows one row per run:
   (`training/retry/sizes.rs`):
   - for 10 minutes (`KEEP`), and only while the run has the same state and end;
   - one view walks folders for about 300 ms (`PAGE_BUDGET`), the newest runs first, but always one. The other
-    rows have no size, and later views measure them. A folder that could not be read whole has none either;
+    rows have no size, and later views measure them. A folder that could not be read whole has none for the
+    10 minutes, so that it does not take the time of the others on every view;
   - all kept sizes are dropped when a run's folder is deleted (`retry::delete_run_files`), when the Storage
-    card or the daily sweep deletes something (`storage::remove_counted`) and when a run's dataset is
-    prepared, because runs, exports and staging folders share files as hard links. What another process or a
-    person changes shows after the 10 minutes at the latest.
+    card or the daily sweep deletes something (`storage::remove_counted`), when a run's dataset is prepared
+    and when a run fails or is cancelled, because runs, exports and staging folders share files as hard
+    links. What anything else changes (another process, a person, a frame deleted from the dataset) shows
+    after the 10 minutes at the latest.
 - *Remove and delete files* shows while the run's folder is there, whether its size is known or not. An
   unknown size is left out of the button and its question, never shown as 0. The removal measures for itself.
 

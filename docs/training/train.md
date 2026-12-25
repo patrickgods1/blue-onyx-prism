@@ -770,7 +770,8 @@ One process trains and exports. So that a failure late in a run does not take th
 1. When `work` holds the best checkpoint the run left, the run's row (or `train retry-export <run>`) offers
    **Retry export**: a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install,
    config and benchmark as usual, under the run's own name.
-2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size.
+2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size once it is
+   measured.
 3. Cancelling a retry returns the run to its failure. You can retry a run as often as you need.
 
 | Family | Checkpoint | From a run that died while training |

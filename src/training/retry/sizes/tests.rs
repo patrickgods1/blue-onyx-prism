@@ -54,7 +54,7 @@ fn a_size_is_measured_once_for_ten_minutes() {
     }
     assert_eq!(walks(&cache), 1);
     assert_eq!(disk_use(&r.run_dir), size.total, "what Remove measures");
-    assert_eq!(cache.get(&r, Instant::now()), Ok(size));
+    assert_eq!(cache.get(&r, Instant::now()), Ok(Some(size)));
     assert!(cache.get(&r, Instant::now() + KEEP).is_err());
 }
 
@@ -124,24 +124,32 @@ fn a_forgotten_size_is_measured_again_and_a_walk_from_before_is_not_kept() {
     let epoch = cache.get(&r, Instant::now()).unwrap_err();
     cache.forget();
     let size = RunSize { total: 10, work: 0 };
-    cache.keep(&r, size, Instant::now(), epoch);
+    cache.keep(&r, Some(size), Instant::now(), epoch);
     assert!(cache.get(&r, Instant::now()).is_err());
     assert_eq!(view(&cache).of(&r), Some(size));
     assert_eq!(walks(&cache), 2);
 }
 
-/// A folder that cannot be read whole has no size, and the next view tries again.
+/// A folder that cannot be read whole has no size. The next view does not walk it again, so its time
+/// goes to the runs after it.
 #[test]
-fn a_walk_that_failed_is_not_kept() {
+fn a_walk_that_failed_does_not_take_the_time_of_the_other_runs() {
     let d = TempDir::new("sizes-failed");
-    let r = run(&d.join("r"));
+    let (bad, good) = (run(&d.join("bad")), run(&d.join("good")));
+    put(&good.run_dir.join("a.bin"), 10);
     let cache = SizeCache::new();
-    for n in 1..=2 {
-        assert_eq!(view(&cache).of(&r), None);
-        assert_eq!(walks(&cache), n);
-    }
-    put(&r.run_dir.join("a.bin"), 10);
-    assert_eq!(view(&cache).of(&r).unwrap().total, 10);
+    let sizes = || {
+        let page = PageSizes::of_cache(&cache, Duration::from_nanos(1));
+        [&bad, &good].map(|r| page.of(r).map(|s| s.total))
+    };
+    assert_eq!(sizes(), [None, None]);
+    assert_eq!(sizes(), [None, Some(10)]);
+    assert_eq!(walks(&cache), 2);
+    // It is tried again like any other.
+    assert!(cache.get(&bad, Instant::now() + KEEP).is_err());
+    put(&bad.run_dir.join("a.bin"), 20);
+    cache.forget();
+    assert_eq!(view(&cache).of(&bad).unwrap().total, 20);
 }
 
 #[cfg(unix)]
@@ -163,6 +171,7 @@ fn a_part_that_cannot_be_read_leaves_no_size() {
         // Root reads everything: nothing to show then.
         if denied {
             assert_eq!(size, None, "{part}");
+            cache.forget();
             assert_eq!(view(&cache).of(&r).unwrap().total, 20, "{part}");
         }
     }

@@ -9,7 +9,7 @@
 //! - this process deleted files that runs may share as hard links, or gave a run links to an earlier
 //!   run's images: [`forget`], called by [`super::delete_run_files`],
 //!   [`crate::storage::remove_counted`] (the Storage card's Clear, a removed export, the daily sweep)
-//!   and the queue once a run's dataset is prepared;
+//!   and the queue once a run's dataset is prepared, or a run failed or was cancelled;
 //! - anything else changed the files (another process, a frame deleted from the dataset, a person):
 //!   [`KEEP`];
 //! - the folder is gone: the page looks for it on every view, before it asks here.
@@ -30,8 +30,7 @@ use std::time::{Duration, Instant};
 const KEEP: Duration = Duration::from_secs(10 * 60);
 
 /// How long one page view measures. A walk that has begun is finished, so each view walks at least one
-/// folder more, however slow the disk is. One that cannot be read whole is walked again on every view:
-/// when it takes this long by itself, the runs after it get no size.
+/// folder more, however slow the disk is.
 const PAGE_BUDGET: Duration = Duration::from_millis(300);
 
 /// What deleting a run's folder frees.
@@ -47,7 +46,9 @@ struct Measured {
     state: RunState,
     finished: Option<String>,
     at: Instant,
-    size: RunSize,
+    /// None: a part of the folder could not be read. Kept as a size is, or every view would walk this
+    /// run first and might have no time left for the others.
+    size: Option<RunSize>,
 }
 
 /// [`SizeCache`]'s content; `epoch` counts the [`SizeCache::forget`] calls.
@@ -84,8 +85,9 @@ impl SizeCache {
         }
     }
 
-    /// The size of `r` kept at `now`, else the epoch a walk for it starts in ([`Self::keep`]).
-    fn get(&self, r: &RunRecord, now: Instant) -> Result<RunSize, u64> {
+    /// What the last walk of `r` found, kept at `now`; else the epoch a walk for it starts in
+    /// ([`Self::keep`]).
+    fn get(&self, r: &RunRecord, now: Instant) -> Result<Option<RunSize>, u64> {
         let kept = self.kept.lock_recover();
         kept.runs
             .get(&r.run_dir)
@@ -97,7 +99,7 @@ impl SizeCache {
 
     /// Keep the `size` of `r`, whose walk started at `at` in `epoch`. Not after a [`Self::forget`]
     /// since then: the walk may have read files that are gone.
-    fn keep(&self, r: &RunRecord, size: RunSize, at: Instant, epoch: u64) {
+    fn keep(&self, r: &RunRecord, size: Option<RunSize>, at: Instant, epoch: u64) {
         let mut kept = self.kept.lock_recover();
         if kept.epoch != epoch {
             return;
@@ -145,11 +147,11 @@ impl<'a> PageSizes<'a> {
     }
 
     /// The size of `r`: kept, or measured now while the view has time left. None: not known, because
-    /// the time is used up or a part of the folder could not be read (which is not kept).
+    /// the time is used up or a part of the folder could not be read.
     pub(crate) fn of(&self, r: &RunRecord) -> Option<RunSize> {
         let start = Instant::now();
         let epoch = match self.cache.get(r, start) {
-            Ok(size) => return Some(size),
+            Ok(size) => return size,
             Err(epoch) => epoch,
         };
         let left = self.left.get();
@@ -162,9 +164,7 @@ impl<'a> PageSizes<'a> {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let size = measure(&r.run_dir);
         self.left.set(left.saturating_sub(start.elapsed()));
-        if let Some(size) = size {
-            self.cache.keep(r, size, start, epoch);
-        }
+        self.cache.keep(r, size, start, epoch);
         size
     }
 }

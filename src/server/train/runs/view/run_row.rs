@@ -49,9 +49,10 @@ pub(in crate::server::train::runs) struct RunRow {
 pub(in crate::server::train::runs) struct RunFiles {
     /// Its folder is there: the row has Remove and delete files, whether `size` is known or not.
     pub(in crate::server::train::runs) there: bool,
-    /// "1.2 GB" (bytes deleting the folder frees), empty when it is not known ([`PageSizes::of`]).
+    /// "1.2 GB" (bytes deleting the folder frees), empty when it is not known ([`PageSizes::of`]) or
+    /// frees nothing (every file has another name elsewhere).
     pub(in crate::server::train::runs) size: String,
-    /// "Run files: 1.2 GB on disk, 900 MB of it checkpoints", empty when it is not known.
+    /// "Run files: 1.2 GB on disk, 900 MB of it checkpoints", empty as `size` is.
     pub(in crate::server::train::runs) text: String,
 }
 
@@ -70,7 +71,7 @@ impl RunFiles {
         if r.state.is_busy() || !r.run_dir.is_dir() {
             return Self::none();
         }
-        let Some(s) = sizes.of(r) else {
+        let Some(s) = sizes.of(r).filter(|s| s.total > 0) else {
             return Self {
                 there: true,
                 ..Self::none()

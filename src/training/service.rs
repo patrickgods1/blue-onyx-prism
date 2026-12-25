@@ -2878,6 +2878,10 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
         claim.finish();
     }
     drop(claimed);
+    if result.is_err() {
+        // Links to an earlier run's images may have been made, or deleted with its dataset.
+        super::retry::sizes::forget();
+    }
     // Before `runs.json` says how it ended; the record stays Running meanwhile.
     if let Some(folder) = recorded {
         record_end(inner, &job, &folder, &result);
