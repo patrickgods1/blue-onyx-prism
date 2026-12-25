@@ -172,9 +172,3 @@ pub fn apply_ort_activation(
     }
     Ok(None)
 }
-
-/// [`install_each`], an error when any job is not installed.
-pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> {
-    let (statuses, end) = install_each(opts, jobs);
-    end.map(|()| statuses)
-}
