@@ -103,7 +103,14 @@ Rules:
   `openvino` or `onnxruntime` (`config_form::check_classes_file`). `add-model` and the config file take any
   file name, and an entry that already names another kind of file keeps working.
 - A classes file that cannot be read is reported with the line or the entry at fault, never with its text.
-- Fine-tuned RF-DETR needs `--family rfdetr` (`auto` treats DETR ports as D-FINE).
+- A fine-tuned RF-DETR looks like D-FINE from outside, so `auto` needs a record beside the model file to know
+  it: the line `family: rfdetr` in `<model>.yaml`, else `<model>.provenance.json`. Training writes both. The
+  file must have the model's own name: one chosen as `classes` is read for the class names only.
+- Without a record (a model from elsewhere, or one trained with 0.3.0 or earlier and copied without its
+  `.provenance.json`), add that line at the end of `<model>.yaml`. The family `rfdetr` chosen by hand is
+  enough for the detection, but not for the [half precision](#exportable-models) of a model you trained.
+- When you replace a model file by another under the same name, replace its `.yaml` too and delete the old
+  `.provenance.json`: a D-FINE model beside the record of an RF-DETR would run as one.
 - Duplicate names or files are refused.
 
 ## Exporting models
@@ -150,9 +157,15 @@ MegaDetector (camera-trap animal / person / vehicle detector) and the ExDark fin
 candidates; see [Night and IR](night-ir.md) for what they score on the night sets. MegaDetector's `vehicle`
 is its own class, not COCO's `car`.
 
-**Half precision.** RF-DETR large and DEIMv2 L/X overflow half precision (NaN or garbage with OpenVINO's
-f16, the GPU default and the CPU default on ARM). OpenVINO runs them in f32 (`gpu_precision` still overrides
-on GPU), which is slower; prefer the smaller DEIMv2 / RF-DETR models on an iGPU.
+**Half precision.** OpenVINO's f16 is the default on a GPU and on an ARM CPU. These models run in f32, which
+is slower, so prefer the smaller DEIMv2 / RF-DETR models on an iGPU:
+
+- RF-DETR large and DEIMv2 L/X: f16 gives NaN or garbage.
+- The ExDark RF-DETRs, and every RF-DETR you trained: fine-tuned ones can lose most of their confidence in
+  f16. A trained one is known by its [record](#adding-a-model-by-path), not by the family `rfdetr`, which the
+  downloaded RF-DETR nano to base have too; those run in f16.
+
+On a GPU, a model's `gpu_precision` in the config wins over this. On an ARM CPU it does nothing.
 
 ### The export toolchain
 

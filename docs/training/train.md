@@ -472,8 +472,8 @@ A queued run goes through eight stages; the page and `train run` show them with 
 5. **train**: `train_model.py` trains, then exports and checks the ONNX; a failure at any later point keeps
    `<run>/work`, see [Retry export](#retry-export). Progress, out-of-memory restarts and memory:
    [The train stage](#the-train-stage).
-6. **install**: `<name>.onnx`, `<name>.yaml` (the class names) and `<name>.provenance.json` into the models
-   folder, or the folder given in *Install the model in* / `--install-dir`
+6. **install**: `<name>.onnx`, `<name>.yaml` (class names, family, size) and `<name>.provenance.json` into the
+   models folder, or the folder given in *Install the model in* / `--install-dir`
    ([Install](#install-register-and-benchmark)). The checkpoints in `<run>/work` are deleted.
 7. **register**: the same code as `add-model` adds the model to the config, disabled (enable it, or use one of
    the actions on the [Trained models](trained-models.md) tab, which also enable it).
@@ -658,6 +658,8 @@ browsable folder or one picked in the native dialog, not one inside the data roo
 
 - The config entry, the benchmark and *Use as* use the file where it was installed (an absolute path outside
   the data root).
+- The `.yaml` names the family beside the classes: `auto` knows a trained RF-DETR
+  [by it](../guides/models.md#adding-a-model-by-path). The size is there for you to read.
 - The `.provenance.json` holds the licence and note, family, size, recipe, base weights with URL and SHA-256,
   datasets with their licences and counts, `exdark_used: false`, device, training time, the ONNX's SHA-256 and
   the Blue Onyx Prism version.

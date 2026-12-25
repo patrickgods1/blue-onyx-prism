@@ -1,5 +1,6 @@
-//! Loading one model on one device ([`load_model`]): reading it, static shapes, the hint and the
-//! precision of the compile ([`hint_properties`]), and its compile cache.
+//! Loading one model on one device ([`load_model`]): reading it, static shapes, the hint
+//! ([`hint_properties`]) and the precision ([`needs_f32`], [`gpu_precision`]) of the compile, and
+//! its compile cache.
 //!
 //! Model cache: before each compile, CACHE_DIR of the device's plugin is pointed at the model's
 //! own subfolder `<cache>/openvino-<class>-<precision>/<stem>-<key16>/`
@@ -14,6 +15,9 @@ use super::super::{Candidate, LoadRequest, ModelInfo, OvCompiled};
 use super::ports::{introspect, make_static, read_model};
 use super::properties::{compiled_property, core_property, core_set_property, full_device_name};
 use super::{DeviceInfo, dynamic_image_shape, find_image_input, image_input_size};
+use crate::model::PortSpec;
+use crate::model::detr::is_detr;
+use crate::model::record::trained_rfdetr_at_load;
 use crate::profile::{DeviceTuning, PerfHint};
 use anyhow::{Context, Result};
 use openvino::{DeviceType, Model, PropertyKey, RwPropertyKey};
@@ -23,7 +27,7 @@ use std::time::Instant;
 /// the first change so later models get it back.
 static CPU_DEFAULT_PRECISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// CPU: f32 for models that need it ([`crate::resources::catalog::F32_MODELS`]); otherwise the
+/// CPU: f32 for models that need it ([`needs_f32`]); otherwise the
 /// plugin default, restored if an earlier model changed it (the hint is a Core-wide setting).
 fn set_cpu_precision(core: &mut openvino::Core, dt: &DeviceType, needs_f32: bool) {
     if !needs_f32 && CPU_DEFAULT_PRECISION.get().is_none() {
@@ -199,6 +203,26 @@ pub(crate) fn hint_properties(hint: PerfHint) -> [HintProp; 1] {
     }]
 }
 
+/// Whether the model file `path` with these ports needs f32: a catalog model that does, by its file
+/// name ([`crate::resources::catalog::F32_MODELS`]), or a trained RF-DETR of any size, by the
+/// record beside it ([`crate::model::record`]): the fine-tunes measured (nano and small) lose most
+/// of their confidence in f16. A stock RF-DETR has no such record.
+fn needs_f32(path: &std::path::Path, inputs: &[PortSpec], outputs: &[PortSpec]) -> bool {
+    path.file_name()
+        .and_then(|f| f.to_str())
+        .is_some_and(crate::resources::catalog::needs_f32)
+        || (is_detr(inputs, outputs) && trained_rfdetr_at_load(path))
+}
+
+/// The inference precision on a GPU: the config's when it names one, else f32 for a model that
+/// needs it, else f16. Pure.
+fn gpu_precision(configured: Option<&str>, needs_f32: bool) -> String {
+    configured
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(if needs_f32 { "f32" } else { "f16" })
+        .to_ascii_lowercase()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_on(
     core: &mut openvino::Core,
@@ -353,17 +377,8 @@ pub(crate) fn load_model(
         );
         primary = intel;
     }
-    // Models whose activations overflow f16 (DEIMv2 L/X, RF-DETR L) default to f32.
-    let needs_f32 = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(crate::resources::catalog::needs_f32);
-    let precision = req
-        .gpu_precision
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(if needs_f32 { "f32" } else { "f16" })
-        .to_ascii_lowercase();
+    let needs_f32 = needs_f32(path, &inputs, &outputs);
+    let precision = gpu_precision(req.gpu_precision.as_deref(), needs_f32);
     let compiled = compile_on(
         core,
         cache_root,

@@ -66,6 +66,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way
   keeps its checkpoint: **Retry export** finishes it.
+- **An RF-DETR model you trained detects as it should.** Added with *Add to config* or without choosing a
+  family, it was run as a D-FINE model. And OpenVINO ran it in half precision on a GPU or an ARM CPU, where
+  such a model can lose most of its confidence; now it uses full precision, which is slower. On the machine
+  that trained it there is nothing to do. For a model copied from another machine as `.onnx` and `.yaml`, add
+  the line `family: rfdetr` at the end of the `.yaml` and restart the server
+  ([why](docs/guides/models.md#adding-a-model-by-path)). Benchmark such models again: their saved results,
+  also in Tune and History, are from before.
 - **An export can no longer empty an image of the dataset.** With *X-AnyLabeling: also the unreviewed frames
   sent to review* ticked, a frame sent back to review while the export ran was exported twice, and the second
   copy went through a hard link onto the dataset's own image, which was left with 0 bytes. Such a frame is now

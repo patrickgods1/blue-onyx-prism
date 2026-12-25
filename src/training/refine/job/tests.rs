@@ -288,6 +288,8 @@ type OnCall = Box<dyn FnMut(&[Image]) + Send>;
 #[derive(Default)]
 struct PredictorFake {
     calls: AtomicUsize,
+    /// The calls whose model has the record of a trained RF-DETR beside it.
+    with_record: AtomicUsize,
     /// What each call was asked: (model, frames).
     asked: Mutex<Vec<(FoldModel, Vec<String>)>>,
     /// Called during the first call: a reviewer saving frames while the check runs.
@@ -307,6 +309,9 @@ impl FoldPredictor for PredictorFake {
         assert_eq!(threshold, judge::MATCH_MIN_SCORE);
         assert!(model.onnx.is_file() && model.yaml.is_file());
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if crate::model::record::trained_rfdetr(&model.onnx).0 {
+            self.with_record.fetch_add(1, Ordering::SeqCst);
+        }
         self.asked.lock().unwrap().push((
             model.clone(),
             images.iter().map(|i| i.frame.clone()).collect(),
@@ -575,6 +580,8 @@ fn a_check_writes_suggestions_and_the_report_and_nothing_else() {
     assert_eq!(fake.trains.load(Ordering::SeqCst), 4);
     let asked = predictor.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 4);
+    // The backend runs a fold model in f32 by its record.
+    assert_eq!(predictor.with_record.load(Ordering::SeqCst), 4);
     let mut checked: Vec<String> = asked.iter().flat_map(|(_, f)| f.clone()).collect();
     checked.sort();
     let mut all = rels.clone();

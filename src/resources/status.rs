@@ -16,7 +16,7 @@
 //!   alone when the install it was meant for is gone.
 //! - **Add to config** appends an installed catalog model to `models` with the same rules as
 //!   `download-models --add-to-config`, or a model file found in `models_dir` that no config
-//!   entry references (id `local:<file>`, see [`local_models`]; family `auto`).
+//!   entry references (id `local:<file>`, see [`local_models`]).
 //!
 //! - **Export** (Ultralytics YOLO, RF-DETR L, DEIMv2; [`super::actions::export`]): queues a
 //!   user-confirmed export on the [`super::export`] exporter (the toolchain download needs
@@ -446,7 +446,8 @@ pub struct LocalModel {
     pub also: Option<String>,
     pub size: u64,
     pub size_text: String,
-    /// Always `auto` (picked from the model's outputs at load).
+    /// `rfdetr` when a record beside the file says a trained one ([`crate::model::record`]), else
+    /// `auto` (picked when it loads).
     pub family: &'static str,
     /// Full path.
     pub path: String,
@@ -546,7 +547,12 @@ pub fn local_models(ctx: Option<&ResourcesCtx>, config: &Config) -> Vec<LocalMod
             also: other.and_then(|o| o.file_name().map(|n| n.to_string_lossy().to_string())),
             size,
             size_text: catalog::format_size(size),
-            family: "auto",
+            // Read for each page: a damaged record is logged when the model loads.
+            family: if crate::model::record::trained_rfdetr(main).0 {
+                "rfdetr"
+            } else {
+                "auto"
+            },
             path: main.display().to_string(),
             note: if is_onnx {
                 "ONNX: runs on OpenVINO and ONNX Runtime (CoreML, CUDA, DirectML, CPU)"
