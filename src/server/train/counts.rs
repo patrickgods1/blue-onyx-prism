@@ -195,7 +195,7 @@ pub(in crate::server) fn tally_of(dir: &Path, wait: Duration) -> Option<Arc<Tall
 }
 
 /// [`tally_of`] with the [`AutoGap`] of the same walk.
-pub(super) fn walked_of(dir: &Path, wait: Duration) -> Option<Walked> {
+fn walked_of(dir: &Path, wait: Duration) -> Option<Walked> {
     walked_with(dir, wait, Duration::ZERO, spawn_walk)
 }
 

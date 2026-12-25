@@ -48,7 +48,7 @@
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",
     // The Train area's counts: one definition per word, the same number wherever it shows
-    // (src/server/train/mod.rs Summary; the strip, the rail, Collect, Dataset, Refine).
+    // (src/server/train/next_step.rs Summary; the strip, the rail, Collect, Dataset, Refine).
     frames_collected: "Frames listed in the dataset folder's index files (collected and imported), the count Home and the Collect tab show too.",
     frames_to_review: "Unreviewed frames in the Review list, the Review tab's default list (unreviewed frames never sent to it count as not sent to review).",
     frames_not_sent: "Unreviewed frames of the dataset folder that are not in the Review list (auto-label still looks at them, and Review lists them with source all).",
