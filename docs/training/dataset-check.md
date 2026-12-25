@@ -130,6 +130,10 @@ link to the Review tab (`/train/review?auto=refine&refine_kind=<kind>`).
 - The counts are taken over the label files of the folder under review (`refine::live`: answered and stale
   ones are not counted). They are kept 60 s and dropped when a check starts or ends, so a Review save shows
   within the minute: the card says *Counts refresh within a minute*.
+- Label files and folders that could not be read are counted in `open.unreadable`, and the card says
+  *2 files or folders could not be read, so the counts here may be too low.* The Static objects card and the
+  table under [Where the data is thin](#where-the-data-is-thin) say the same of their own walks
+  (`RefineFloor.unreadLine`).
 - `GET /v1/refine` answers both last reports, `report` (the full check's `report.json`) and `quick_report`
   (`report-quick.json`), each with its own problem (`report_problem`, `quick_report_problem`). The card shows
   the newer one (`RefineFloor.reports`):
@@ -361,7 +365,7 @@ night, ir):
 queue filters on). So it holds exactly the frames its link
 `/train/review?status=unreviewed&source=all&scene=<scene>&camera=<camera>&label=person` opens, frames of the
 review queue and the index files nobody opened yet among them (no label file: the sidecar's predictions say
-person). A frame whose sidecar does not read is listed nowhere and counted nowhere (a test builds the queue
+person). A frame whose sidecar does not read is in no row, only in `unreadable` (a test builds the queue
 per row and compares, frames without a label file included). That build reads every candidate's sidecar
 (synthetic frames of `tests/it/review_walk.rs`, warm: 1.65 s at 50,000 frames on an M1, release build,
 [PRODUCTION_REVIEW](../history/PRODUCTION_REVIEW.md); on Windows, debug build, 20,000 frames: 3.4 s, against
@@ -383,12 +387,17 @@ The route answers:
 {success, folder_missing, message?,
  rows: [{camera, scene, reviewed, persons, vehicles, vehicle_frames, empty, empty_confirmed,
          unreviewed_person_frames, person: {boxes, found, recall, low, high}|null, vehicle: {...}|null}],
- totals: {rows, reviewed, persons, vehicles, vehicle_frames, empty, empty_confirmed, unreviewed_person_frames}}
+ totals: {rows, reviewed, persons, vehicles, vehicle_frames, empty, empty_confirmed, unreviewed_person_frames},
+ unreadable}
 ```
 
-It makes one walk over the label files (`queue::labelled_map`, status any) and one build of the Review queue,
-in `server::blocking`, kept 60 s per folder and class list (at most 4 kept), dropped when a check starts or
-ends and by the Static objects and Too small cards' writes; the report's recall is joined on every request.
+`unreadable` is the larger of what its two walks could not read, since both meet the same label files and
+folders: the card says *At least N files or folders could not be read ...*.
+
+It makes one walk over the label files (`queue::labelled_map_checked`, status any) and one build of the Review
+queue, in `server::blocking`, kept 60 s per folder and class list (at most 4 kept), dropped when a check
+starts or ends and by the Static objects and Too small cards' writes; the report's recall is joined on every
+request.
 
 ### What the page loads
 
@@ -400,7 +409,8 @@ ends and by the Static objects and Too small cards' writes; the report's recall 
   {success, folder_missing, message?,
    spots: [{id, camera, object, label, bbox, frames, days, stay_days, scenes, by_day, labelled, open_adds,
             crop, sample, sample_size}],
-   truncated, totals: {spots, labelled_boxes, open_adds}, static_cap, static_cap_default, static_cap_max}
+   truncated, totals: {spots, labelled_boxes, open_adds}, unreadable,
+   static_cap, static_cap_default, static_cap_max}
   ```
 
   (`bbox` and `crop` normalised; `sample` is the newest labelled frame's rel path, `sample_size` its pixels).

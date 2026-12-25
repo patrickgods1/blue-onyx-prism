@@ -588,7 +588,8 @@
   // frames_* keys). "To review" is the Review list (frames_queued; Review's own count leaves out
   // the frames whose details file is missing or unreadable, which it lists as unreadable); the
   // unreviewed frames never sent to it show as "not sent to review" (on Collect too) so the
-  // number never reads as lost work. `counted` false: the review counts show "…".
+  // number never reads as lost work. `counted` false: the review counts show "…". Files and folders
+  // the count could not read stand last, since the counts leave their frames out.
   function stripItems(s) {
     var unknown = s.counted ? null : "…";
     var plural = function (n, one, many) { return n === 1 ? one : many; };
@@ -606,6 +607,10 @@
       { tab: "train", n: s.runs, word: plural(s.runs, "run", "runs") },
       { tab: "models", n: s.models, word: plural(s.models, "model", "models") }
     );
+    if (!unknown && s.unreadable > 0) {
+      out.push({ tab: "dataset", href: "/train/dataset#coverage", n: s.unreadable,
+        word: plural(s.unreadable, "file or folder", "files or folders") + " not read" });
+    }
     return out;
   }
 

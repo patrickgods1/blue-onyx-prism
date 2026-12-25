@@ -232,7 +232,7 @@ async fn without_a_report_the_answer_has_none_and_no_problem() {
     assert_eq!(v["folder_missing"], false);
     assert_eq!(
         v["open"],
-        serde_json::json!({"add":0,"verify":0,"relabel":0,"tighten":0,"frames":0})
+        serde_json::json!({"add":0,"verify":0,"relabel":0,"tighten":0,"frames":0,"unreadable":0})
     );
     // RF-DETR L's weights are not here: the form's box starts unticked.
     assert_eq!(v["capability"]["tighten_default"], false);
@@ -304,7 +304,9 @@ async fn open_suggestions_are_counted_per_kind_and_answered_or_stale_ones_are_no
     let (_, v) = json(&state, get("/v1/refine")).await;
     assert_eq!(
         v["open"],
-        serde_json::json!({"add": 1, "verify": 1, "relabel": 1, "tighten": 1, "frames": 2}),
+        serde_json::json!({
+            "add": 1, "verify": 1, "relabel": 1, "tighten": 1, "frames": 2, "unreadable": 0
+        }),
         "{v}"
     );
 }

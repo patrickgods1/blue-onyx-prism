@@ -773,3 +773,29 @@ async fn the_cap_is_saved_bounded_and_refused_out_of_range() {
         assert_eq!(state.config_read().training.static_cap, 100_000, "{body}");
     }
 }
+
+/// N134: the listing says how many label files, details files and folders its walk could not read.
+#[tokio::test]
+async fn the_listing_counts_what_could_not_be_read() {
+    let dir = crate::test_dirs::TempDir::new("spots-unread");
+    let review = dir.join("dataset");
+    for (camera, stem) in [
+        ("yard", "c0"),
+        ("yard", "c1"),
+        ("yard", "c2"),
+        ("gate", "g0"),
+    ] {
+        frame(&review, camera, "2026-10-21", stem, vec![]);
+    }
+    let state = state_in(&dir);
+    let (s, v) = json(&state, get("/v1/refine/spots")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["unreadable"], 0, "{v}");
+    let yard = review.join("ir/yard/2026-10-21");
+    std::fs::write(yard.join("c0.labels.json"), b"{ not json").unwrap();
+    std::fs::write(yard.join("c1.json"), b"{ not json").unwrap();
+    let _broken = crate::collect::layout::break_off(&review.join("ir").join("gate"), 0);
+    CACHE.forget();
+    let (_, v) = json(&state, get("/v1/refine/spots")).await;
+    assert_eq!(v["unreadable"], 3, "{v}");
+}

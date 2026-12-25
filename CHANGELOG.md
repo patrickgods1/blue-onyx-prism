@@ -437,8 +437,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
   Now they and the Config page say what is wrong with which file. History does the same for
   `benchmark-history.json` and no longer shows the last results as if they were all there is. A delete in History
-  could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame pictures and `GET /v1/benchmark` also stayed
-  empty after the file could be read again, for as long as something kept asking for them; now they come back.
+  could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame
+  pictures and `GET /v1/benchmark` also stayed empty after the file could be read again, for as long as something
+  kept asking for them; now they come back.
 - **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
   it.
 - **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
@@ -448,6 +449,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   the export under it. Now it says why not, also when no such command runs and the list cannot be read.
 - ***Clear* on the Storage card names what it could not delete**, for example an old log file that is open in another
   program. It said "nothing to clear".
+- **The Train area says when files or folders could not be read.** They were left out without a word, so the
+  status strip, the Dataset tab and the Findings, Static objects and Coverage cards of Refine showed counts
+  that were too low. Now each says how many it could not read. An export whose `export.json` cannot be read is
+  marked, and the strip no longer calls every reviewed frame new since that export. Review's Recommended order
+  uses your held-out days and training results again as soon as their files can be read; before, that took a
+  change of the file or a restart.
 
 ### Security
 

@@ -66,6 +66,9 @@ shows. How to use each tab: [Train area](../training/README.md#train-area).
     list, unsure ones left out (an export can train on fewer: it leaves out reopened frames,
     frames it cannot read and boxes under the size floor);
   - *exports*: the dataset folders the Train tab offers.
+
+  *Files or folders not read* shows last when the count could not read some: the review numbers are then too
+  low by the frames in them.
 - **One suggested next action**, where it leads somewhere (`GET /v1/train/summary`).
 
 `/train` opens the most useful tab.

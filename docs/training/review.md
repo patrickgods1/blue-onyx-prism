@@ -535,6 +535,8 @@ The terms:
   - the recall table (cached on `runs.json`'s time and size);
   - the days `heldout-days.json` lists (cached on its time and size, read only: a newer or damaged file lists
     nothing, with a warning, and the hash split's days are held out alone);
+  - a `runs.json` or `heldout-days.json` that cannot be read counts as nothing for that request and is read
+    again at the next one;
   - the folder's parked spots, by the export's rules (`need::spot_obs`: reviewed frames without a pending box
     or a label off the class list, boxes at whole pixels), built on a background thread from the review
     index's rows when the folder has one (no label file read; again when they changed, at most every minute),

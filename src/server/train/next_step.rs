@@ -94,11 +94,17 @@ pub(crate) struct Summary {
     pub(crate) unfiled_queued: u64,
     pub(crate) never_auto_labelled: u64,
     pub(crate) frames_reviewed: u64,
+    /// Label files, index files and folders the walk could not read ([`Tally::unreadable`]): the
+    /// review counts here leave their frames out.
+    pub(crate) unreadable: u64,
     /// Review export folders offered to training ([`crate::training::offered_exports`]: the
     /// Train tab's Datasets list and the Dataset tab's Exports card).
     pub(crate) exports: u64,
-    /// Frames of the newest export.
+    /// Frames of the newest export (0 without one, and with `export_unread`).
     pub(crate) exported_frames: u64,
+    /// The newest export's `export.json` is there but does not say how many frames it holds
+    /// ([`super::ExportRow::report_unread`]): how many were reviewed since is not known, so no step says it.
+    pub(crate) export_unread: bool,
     /// Every training run on the list.
     pub(crate) runs: u64,
     /// Runs that made a model.
@@ -278,7 +284,11 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
     if let Some(n) = autolabel_gap(s) {
         return n;
     }
-    let unexported = s.frames_reviewed.saturating_sub(s.exported_frames);
+    let unexported = if s.export_unread {
+        0
+    } else {
+        s.frames_reviewed.saturating_sub(s.exported_frames)
+    };
     if s.frames_reviewed >= ENOUGH_TO_EXPORT && unexported >= ENOUGH_TO_EXPORT {
         return export_step(unexported);
     }

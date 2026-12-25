@@ -350,16 +350,19 @@ pub fn load_or_move_aside<T: DeserializeOwned>(path: &Path) -> Loaded<T> {
 /// newer format) is skipped, and the file is never renamed, moved aside or written, whatever it
 /// holds. Its owner ([`load_or_move_aside`], the training queue) deals with damage.
 pub fn read_records<T: DeserializeOwned>(path: &Path) -> Vec<T> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
-        return Vec::new();
-    };
-    list.iter()
+    try_read_records(path).unwrap_or_default()
+}
+
+/// [`read_records`] for a reader that keeps the answer: a file that is missing or cannot be read is an
+/// error, since that says nothing about what it holds. A damaged one is no records.
+pub fn try_read_records<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec<T>> {
+    let bytes = std::fs::read(path)?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(list
+        .iter()
         .filter(|v| record_format(v).is_ok())
         .filter_map(|v| T::deserialize(v).ok())
-        .collect()
+        .collect())
 }
 
 /// [`load_or_move_aside`] with the rename step of a move aside given (tests make it fail).
@@ -727,9 +730,11 @@ mod tests {
             v
         };
         assert!(read_records::<serde_json::Value>(&path).is_empty());
+        assert!(try_read_records::<serde_json::Value>(&path).is_err());
         for bytes in [&b"{ not json"[..], b"{\"a\": 1}", b""] {
             std::fs::write(&path, bytes).unwrap();
             assert!(read_records::<serde_json::Value>(&path).is_empty());
+            assert!(try_read_records::<serde_json::Value>(&path).is_ok_and(|v| v.is_empty()));
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
             assert_eq!(listing(), ["runs.json"]);
         }

@@ -5,18 +5,20 @@
 //! on the request path, and nothing here writes a file.
 //!
 //! Held-out days. The `camera/date` keys of the review folder's `heldout-days.json`
-//! ([`crate::collect::labels::heldout::load`], read only: never written, locked or moved aside
+//! ([`crate::collect::labels::heldout::parse`], read only: never written, locked or moved aside
 //! here), one cached entry keyed on the file's (path, modification time, length) like the recall's.
 //! A missing file lists nothing; a newer or damaged one lists nothing too, with a warning once per
 //! change of the key, and the order then holds out the hash split's days alone (an export refuses
-//! such a file, so no export follows it until it is fixed). A list read again that is the same
-//! keeps its `Arc`.
+//! such a file, so no export follows it until it is fixed). One that cannot be read lists nothing for
+//! now and is read again at the next request, since neither its time nor its length changes when it can be
+//! read again (one warning until then); so is a `runs.json` that cannot be read. A list read again that
+//! is the same keeps its `Arc`.
 //!
 //! Recall. A [`Measured`] from `runs.json` through [`crate::training::bench::measured_recall`],
 //! one cached entry keyed on `runs.json`'s (path, modification time, length): a request costs one
 //! `stat` while nothing changed, and the table is rebuilt only after the training queue saved a run
 //! (it rewrites the whole file). Records come from the started queue, else from the file through
-//! the pure [`crate::training::task::read_records`] ([`crate::server::train::runs::records_read_only`]):
+//! the pure [`crate::training::task::try_read_records`] ([`crate::server::train::runs::records_read_only`]):
 //! a damaged `runs.json` is no measured run here, and is never renamed, moved aside or written (the
 //! queue deals with it when it starts). A missing file, or one without measured runs, is None,
 //! logged once per change of the key; never an error to the request.
@@ -445,8 +447,9 @@ struct Key {
     len: u64,
 }
 
-/// The one cached table (None = the file was missing or measured nothing).
+/// The one cached table (None = the file was missing, could not be read or measured nothing).
 struct Entry {
+    /// None = missing, or could not be read: a file that is there is read at the next ask.
     key: Option<Key>,
     path: PathBuf,
     value: Option<Arc<Measured>>,
@@ -462,9 +465,9 @@ pub fn recall(state: &AppState) -> Option<Arc<Measured>> {
     })
 }
 
-/// The key of `path` now; None when it cannot be read (missing). Unlike
-/// [`crate::benchmark::search::file_stamp`] it needs a regular file, and an unreadable one is
-/// missing: no `runs.json` to read is no recall, whichever the reason.
+/// The key of `path` now; None when it is missing, is no regular file (unlike
+/// [`crate::benchmark::search::file_stamp`]) or cannot be looked at. A file that is there may still fail to
+/// be read: what the callers do then is theirs.
 fn key_of(path: &Path) -> Option<Key> {
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     Some(Key {
@@ -475,13 +478,13 @@ fn key_of(path: &Path) -> Option<Key> {
 }
 
 /// [`recall`] over `cache` for the `runs.json` at `path`, reading the records with `read` only
-/// when the key changed.
+/// when the key changed or the last read failed.
 fn cached(
     cache: &Mutex<Option<Entry>>,
     path: &Path,
-    read: impl FnOnce() -> Vec<RunRecord>,
+    read: impl FnOnce() -> std::io::Result<Vec<RunRecord>>,
 ) -> Option<Arc<Measured>> {
-    let key = key_of(path);
+    let mut key = key_of(path);
     let mut c = cache.lock_recover();
     if let Some(e) = c.as_ref()
         && e.path == path
@@ -489,7 +492,8 @@ fn cached(
     {
         return e.value.clone();
     }
-    let value = match &key {
+    let records = key.as_ref().map(|_| read());
+    let value = match records {
         None => {
             tracing::debug!(
                 "no {}: the Review queue has no measured recall to steer by",
@@ -497,8 +501,17 @@ fn cached(
             );
             None
         }
-        Some(_) => {
-            let v = crate::training::bench::measured_recall(&read()).map(Arc::new);
+        Some(Err(e)) => {
+            tracing::debug!(
+                "{} cannot be read ({e}): the Review queue has no measured recall to steer by until \
+                 it can",
+                path.display()
+            );
+            key = None;
+            None
+        }
+        Some(Ok(records)) => {
+            let v = crate::training::bench::measured_recall(&records).map(Arc::new);
             if v.is_none() {
                 tracing::debug!(
                     "{} holds no finished run with per-class held-out recall: the Review queue \
@@ -519,8 +532,11 @@ fn cached(
 
 /// The one cached list of held-out days.
 struct Listed {
+    /// As [`Entry::key`].
     key: Option<Key>,
     path: PathBuf,
+    /// The last read failed, and the log says so.
+    unread: bool,
     value: Arc<BTreeSet<String>>,
 }
 
@@ -535,7 +551,7 @@ pub fn heldout_listed(dir: &Path) -> Arc<BTreeSet<String>> {
 fn listed_in(cache: &Mutex<Option<Listed>>, dir: &Path) -> Arc<BTreeSet<String>> {
     use crate::collect::labels::heldout;
     let path = dir.join(heldout::FILE);
-    let key = key_of(&path);
+    let mut key = key_of(&path);
     let mut c = cache.lock_recover();
     if let Some(e) = c.as_ref()
         && e.path == path
@@ -543,9 +559,11 @@ fn listed_in(cache: &Mutex<Option<Listed>>, dir: &Path) -> Arc<BTreeSet<String>>
     {
         return e.value.clone();
     }
-    let read = match &key {
+    let bytes = key.as_ref().map(|_| std::fs::read(&path));
+    let mut unread = false;
+    let read = match bytes {
         None => BTreeSet::new(),
-        Some(_) => match heldout::load(dir) {
+        Some(Ok(bytes)) => match heldout::parse(&path, &bytes) {
             Ok(file) => file.keys(),
             Err(e) => {
                 tracing::warn!(
@@ -555,6 +573,18 @@ fn listed_in(cache: &Mutex<Option<Listed>>, dir: &Path) -> Arc<BTreeSet<String>>
                 BTreeSet::new()
             }
         },
+        Some(Err(e)) => {
+            let told = c.as_ref().is_some_and(|l| l.path == path && l.unread);
+            if !told {
+                tracing::warn!(
+                    "review queue: {} cannot be read ({e}). Until it can, the Recommended order holds \
+                     out only the days the export's hash split does",
+                    path.display()
+                );
+            }
+            (key, unread) = (None, true);
+            BTreeSet::new()
+        }
     };
     let value = match c.as_ref() {
         Some(e) if e.path == path && *e.value == read => e.value.clone(),
@@ -563,6 +593,7 @@ fn listed_in(cache: &Mutex<Option<Listed>>, dir: &Path) -> Arc<BTreeSet<String>>
     *c = Some(Listed {
         key,
         path,
+        unread,
         value: value.clone(),
     });
     value

@@ -257,6 +257,10 @@ A count specific to one page has another name:
 - Collect's disk line names the frames retention never deletes (reviewed, or with boxes waiting for a
   decision).
 
+Label files, index files and folders that could not be read are left out of the review counts. The strip then
+ends with *N files or folders not read*, linking the Dataset tab's coverage, which says that its counts may be
+too low.
+
 The counts can still differ for a moment after a save: the strip keeps the last walk (at most one every
 5 minutes for the rail) and the collector's brief summary is kept briefly.
 
@@ -364,6 +368,9 @@ counts and one suggested action: the first rule below that applies.
      (`server::train::counts::auto_gap`, after `queue::tally`, kept with it), never from the request.
    - The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review.
+   - When the newest export's `export.json` is there but cannot be read or gives no frame count, how many
+     frames are new is not known: the export is not suggested, and the Dataset tab marks it *export.json not
+     readable*. An export without one counts as holding none.
    - The review step counts the Review list's frames and effort in boxes:
      *M boxes on N frames to review.* when every frame to review has a label file, else
      *N frames (M boxes) to review.*, since boxes only a sidecar proposes are not counted
