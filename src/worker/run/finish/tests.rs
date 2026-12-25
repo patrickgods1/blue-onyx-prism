@@ -1,5 +1,5 @@
 //! Tests of the way from an inference to its answer ([`super`]): the threshold a request runs and
-//! postprocesses at and its source, and the backoff of the verify lane's start.
+//! postprocesses at and its source.
 
 use super::*;
 use crate::config::ThresholdSource;
@@ -63,23 +63,4 @@ fn post_threshold_goes_below_only_for_the_collector() {
     assert!((post_threshold(0.5, Some(0.1)) - 0.4).abs() < 1e-6);
     let floor = crate::model::nms::MIN_CONFIDENCE_FLOOR;
     assert!((post_threshold(0.05, Some(0.1)) - floor).abs() < 1e-6);
-}
-
-/// The verify lane's start is tried again only after the backoff, and the warning of the
-/// next failure counts the requests that went unverified without a try.
-#[test]
-fn a_failed_verifier_start_backs_off() {
-    let t0 = Instant::now();
-    let mut b = SpawnBackoff::new();
-    assert!(b.may_try(t0));
-    assert_eq!(b.failed(t0), 0);
-    for s in 0..9 {
-        assert!(!b.may_try(t0 + Duration::from_secs(s)), "{s}");
-    }
-    assert!(b.may_try(t0 + VERIFY_SPAWN_BACKOFF));
-    assert_eq!(b.failed(t0 + VERIFY_SPAWN_BACKOFF), 9);
-    assert!(!b.may_try(t0 + VERIFY_SPAWN_BACKOFF));
-    b.started();
-    assert!(b.may_try(t0 + VERIFY_SPAWN_BACKOFF));
-    assert_eq!(b.skipped, 0);
 }

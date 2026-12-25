@@ -2,24 +2,24 @@
 //! where it came from, collect (under the stuck watchdog when no completion arrived in time),
 //! postprocess, the night / IR filters and the static memory, then the reply, and after it the
 //! collector and the image saver. A request with verifier candidates goes to the verify lane
-//! instead ([`WorkerCtx::hand_off`]), which is started on first use and, after a failed start,
-//! tried again only after [`VERIFY_SPAWN_BACKOFF`].
+//! instead ([`WorkerCtx::hand_off`]), which is started when a request needs it and none runs, at
+//! most once per [`SPAWN_BACKOFF`].
 
 use super::super::pipeline::InFlight;
 use super::super::save::{self, After, SaveJob};
 use super::super::verify::{Lane, LaneCtx, Pending};
 use super::super::watch::collect_watched;
-use super::super::{effective_threshold, millis_u64, ms};
+use super::super::{SPAWN_BACKOFF, effective_threshold, millis_u64, ms};
 use super::intake::may_verify;
 use super::log::DoneLine;
 use super::slots::outputs_degenerate;
 use super::{Engine, WorkerCtx};
 use crate::api::VisionDetectionResponse;
 use crate::image_stats::Scene;
+use crate::logthrottle::Throttle;
 use crate::model::PostParams;
 use crate::model::filters::{SuppressCounts, SuppressReason};
 use anyhow::Result;
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::warn;
@@ -363,33 +363,38 @@ impl WorkerCtx {
         None
     }
 
-    /// Give a request with verifier candidates to the verify lane (started on first use). If
-    /// the lane cannot run, the request is answered here with its candidates unverified.
+    /// Give a request with verifier candidates to the verify lane (started on first use, and again
+    /// once its thread has ended). If the lane cannot run, the request is answered here with its
+    /// candidates unverified.
     fn hand_off(&self, pending: Box<Pending>) {
         let mut lane = self.verify_lane.borrow_mut();
-        let now = Instant::now();
-        if lane.is_none() && VERIFY_SPAWN.with_borrow_mut(|b| b.may_try(now)) {
+        if lane.is_none()
+            && let Some(skipped) = VERIFY_SPAWN.with(Throttle::allow_now)
+        {
             match Lane::spawn(self.lane_ctx()) {
-                Ok(l) => {
-                    *lane = Some(l);
-                    VERIFY_SPAWN.with_borrow_mut(SpawnBackoff::started);
-                }
-                Err(e) => {
-                    let skipped = VERIFY_SPAWN.with_borrow_mut(|b| b.failed(now));
-                    warn!(
-                        model = %self.cfg.name,
-                        similar_since_last_warning = skipped,
-                        "could not start the verifier thread ({e}); answering unverified and \
-                         trying again in {} s; the system is out of threads or memory",
-                        VERIFY_SPAWN_BACKOFF.as_secs()
-                    );
-                }
+                Ok(l) => *lane = Some(l),
+                Err(e) => warn!(
+                    model = %self.cfg.name,
+                    similar_since_last_warning = skipped,
+                    "could not start the verifier thread ({e}); answering unverified and \
+                     trying again in {} s; the system is out of threads or memory",
+                    SPAWN_BACKOFF.as_secs()
+                ),
             }
         }
         let pending = match lane.as_ref() {
             Some(l) => match l.submit(pending) {
                 Ok(()) => return,
-                Err(p) => p,
+                Err(p) => {
+                    *lane = None;
+                    warn!(
+                        model = %self.cfg.name,
+                        "the verifier thread has ended (the log says why); answering unverified \
+                         until it is started again, within {} s",
+                        SPAWN_BACKOFF.as_secs()
+                    );
+                    p
+                }
             },
             None => pending,
         };
@@ -408,59 +413,17 @@ impl WorkerCtx {
             peers: self.cfg.peers.clone(),
             saver: self.saver(),
             frames: self.frames(),
+            #[cfg(test)]
+            faults: self.cfg.faults.clone(),
         }
-    }
-}
-
-/// Least time between two tries to start a worker's verify lane after one failed: a failed
-/// start means the system is out of threads or memory, and trying (and warning) on every
-/// verified request would only add load on the worker thread.
-const VERIFY_SPAWN_BACKOFF: Duration = Duration::from_secs(10);
-
-/// When a worker may try to start its verify lane again after a failed start, and how many
-/// requests went unverified without a try meanwhile (reported by the next failure's warning).
-#[derive(Debug, Default)]
-struct SpawnBackoff {
-    /// No try before this (None: try now).
-    next: Option<Instant>,
-    skipped: u64,
-}
-
-impl SpawnBackoff {
-    const fn new() -> Self {
-        Self {
-            next: None,
-            skipped: 0,
-        }
-    }
-
-    /// Whether a start may be tried at `now` (a refusal is counted).
-    fn may_try(&mut self, now: Instant) -> bool {
-        if self.next.is_some_and(|n| now < n) {
-            self.skipped = self.skipped.saturating_add(1);
-            return false;
-        }
-        true
-    }
-
-    /// The try at `now` failed: none again for [`VERIFY_SPAWN_BACKOFF`]. The requests skipped
-    /// since the last failure.
-    fn failed(&mut self, now: Instant) -> u64 {
-        self.next = now.checked_add(VERIFY_SPAWN_BACKOFF);
-        std::mem::take(&mut self.skipped)
-    }
-
-    /// A start succeeded: forget earlier failures.
-    fn started(&mut self) {
-        *self = Self::new();
     }
 }
 
 thread_local! {
-    /// The verify lane's start backoff of the worker on this thread. Per thread because the lane
-    /// slot ([`WorkerCtx::verify_lane`]) is: one worker thread per model, and a reload starts a
-    /// new thread with a fresh backoff.
-    static VERIFY_SPAWN: RefCell<SpawnBackoff> = const { RefCell::new(SpawnBackoff::new()) };
+    /// Paces the starts of the verify lane of the worker on this thread. Per thread because the
+    /// lane slot ([`WorkerCtx::verify_lane`]) is: one worker thread per model, and a reload starts
+    /// a new thread with a fresh pace.
+    static VERIFY_SPAWN: Throttle = const { Throttle::new(SPAWN_BACKOFF) };
 }
 
 /// Request `f`'s confidence threshold on `device` (the one the model loaded on) and where it
