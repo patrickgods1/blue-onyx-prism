@@ -71,10 +71,7 @@ pub(super) fn job_counts(list: &jobs::Jobs) -> JobCounts {
 
 /// The newest model when nothing uses it: not the default, no night model or verifier; with the
 /// id of the run that made it.
-pub(super) fn unused_model(
-    cfg: &crate::config::Config,
-    runs: &[RunRecord],
-) -> Option<(String, String)> {
+fn unused_model(cfg: &crate::config::Config, runs: &[RunRecord]) -> Option<(String, String)> {
     let (run, newest) = runs
         .iter()
         .rev()

@@ -13,8 +13,7 @@ use super::next_step::{
 };
 use super::summary::{
     BENCHMARK_READS, BenchmarkedCache, HISTORY_READS, HistoryRunsCache, benchmarked,
-    benchmarked_in, current_job, history_runs_in, job_counts, last_autolabel, unused_model,
-    with_article,
+    benchmarked_in, current_job, history_runs_in, job_counts, last_autolabel, with_article,
 };
 use super::*;
 use crate::collect::labels::queue::{self, Tally};
