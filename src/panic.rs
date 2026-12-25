@@ -210,10 +210,13 @@ mod tests {
         let joined = std::thread::Builder::new()
             .name("panic-test-worker".into())
             .spawn(move || {
+                // With a second subscriber no other test's thread decides that the line is unwanted.
+                let _second = tracing::Dispatch::new(tracing_subscriber::registry());
                 tracing::subscriber::with_default(sub, || {
-                    // Other tests' threads use the hook's callsites with no subscriber of
-                    // theirs; their cached "never" must not hide this one's events.
-                    tracing::callsite::rebuild_interest_cache();
+                    // Such a thread, without a subscriber: alone in the process it is the first to use the
+                    // hook's line.
+                    let other = std::thread::spawn(|| panic!("another test's failure"));
+                    assert!(other.join().is_err());
                     panic!("synthetic failure 42");
                 })
             })

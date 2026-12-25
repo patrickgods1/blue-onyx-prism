@@ -1135,7 +1135,8 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
     }
     let buf = crate::logbuf::LogBuffer::new(1000);
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
-    tracing::callsite::rebuild_interest_cache();
+    // With a second subscriber no other test's thread decides that the line is unwanted.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     for _ in 0..20 {
         let (s, _, _) = call(&state, post("/v1/accounts/unlock", &wrong, false)).await;
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
