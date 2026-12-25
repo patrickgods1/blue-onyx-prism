@@ -42,7 +42,7 @@ pub use filters::{AutoFilter, Filters, Order, QueueSource, StatusFilter};
 pub use frame_classes::frame_labels;
 pub(super) use frame_classes::{file_confidence, proposed_labels, reply_confidence};
 pub(super) use labelled::over_days;
-pub use labelled::{labelled, labelled_map, reviewed_obs};
+pub use labelled::{labelled, labelled_map, labelled_map_checked, reviewed_obs};
 pub(super) use range::MsSpan;
 pub use range::{DaySpan, TimeRange};
 pub(super) use rank::SortKey;

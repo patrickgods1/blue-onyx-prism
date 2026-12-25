@@ -368,14 +368,15 @@ pub(in crate::server) fn records(state: &AppState) -> Vec<RunRecord> {
 }
 
 /// [`records`] for a reader that must never touch the files: the started queue's runs, else the
-/// records of `runs.json` that parse ([`crate::training::task::read_records`]), the file left as it
-/// is, damaged or not (the queue moves a damaged one aside when it starts).
-pub(in crate::server) fn records_read_only(state: &AppState) -> Vec<RunRecord> {
+/// records of `runs.json` that parse ([`crate::training::task::try_read_records`]; an error when it
+/// cannot be read), the file left as it is, damaged or not (the queue moves a damaged one aside when it
+/// starts).
+pub(in crate::server) fn records_read_only(state: &AppState) -> std::io::Result<Vec<RunRecord>> {
     match started_queue() {
-        Some(s) => s.records(),
-        None => {
-            crate::training::task::read_records(&crate::training::runs_file(&state.config_read()))
-        }
+        Some(s) => Ok(s.records()),
+        None => crate::training::task::try_read_records(&crate::training::runs_file(
+            &state.config_read(),
+        )),
     }
 }
 

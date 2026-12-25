@@ -280,3 +280,26 @@ fn a_save_drops_the_count_only_around_unanswered_suggestions() {
     assert!(save_changes_open(Some(&none), &live));
     assert!(save_changes_open(None, &live));
 }
+
+/// N134: a label file and a folder that do not read are counted beside the suggestions that were read.
+#[test]
+fn what_could_not_be_read_is_counted_beside_the_suggestions() {
+    let dir = crate::test_dirs::TempDir::new("open-unread");
+    let review = dir.join("dataset");
+    for (camera, stem) in [("patio", "a1"), ("patio", "a2"), ("front", "b1")] {
+        let add = vec![suggestion(Kind::Add, None, Some(FAR))];
+        frame_with(&review, camera, stem, add);
+    }
+    let classes = vec!["car".to_string()];
+    let counts = || {
+        let o = count_open(&review, &classes, &[]);
+        (o.add, o.frames, o.unreadable)
+    };
+    assert_eq!(counts(), (3, 3, 0));
+    let a2 = review.join("ir/patio/2026-10-21/a2.labels.json");
+    assert!(a2.is_file());
+    std::fs::write(&a2, b"{ not json").unwrap();
+    assert_eq!(counts(), (2, 2, 1));
+    let _broken = crate::collect::layout::break_off(&review.join("ir").join("front"), 0);
+    assert_eq!(counts(), (1, 1, 2));
+}

@@ -1950,7 +1950,10 @@ flowchart LR
   `layout::index_lines`, `layout::queue_lines` and `layout::list`, which say when they failed (a listing that broke
   off part way too, with the entries read so far) and log each such file or folder once until it reads again.
   What a caller does with it:
-  - lists and counts add 1 to what they call unreadable (`queue::candidates_checked`, `Summary::damaged_lines`);
+  - lists and counts add 1 to what they call unreadable (`queue::candidates_checked`,
+    `Summary::damaged_lines`, `queue::labelled_map_checked`), and the page says it beside the numbers it makes
+    too low: the Train area's strip, the Dataset tab's coverage, and the Findings, Static objects and Coverage
+    cards of Refine;
   - an export warns and names it (`labels::scan_labels`, `ExportReport::unreadable_folders`);
   - `labels::strays` and the index repair judge no frame whose line may be in the unread file, and the repair
     names each file and folder that kept it from doing so (`Found::unread`);
@@ -2249,6 +2252,8 @@ walk-through is [How the queue orders frames](training/review.md#how-the-queue-o
   (`server::review::steer`), so both give the same order. The snapshot takes:
   - recall from runs.json, read-only;
   - the listed days from heldout-days.json, read-only;
+  - both are kept until the file's time or size changes, a damaged file's nothing too. After a read that
+    failed the next request reads again: neither changes when the file can be read again (`steer.rs`);
   - the spot table from the index rows or a small folder's walk, both through `need::spot_obs` (the export's
     rules).
 
@@ -2459,6 +2464,8 @@ Key files: `server/train/`, `templates/train/`, `assets/train-area.js`, `server/
 - `job.state` is running|paused|queued.
 - `jobs` is counted from the Jobs tab's own list (`jobs::view`, memory only).
 - The check steps' counts come from `server::refine::open_cached`, never waited for.
+- `unreadable` is `Tally.unreadable`. An `export.json` that is not there is an export without a report; one
+  that is there and gives no frame count is `export_unread` (`exports::export_row`).
 
 ### Train area counts
 
@@ -2477,6 +2484,7 @@ A changed meaning gets a new JSON key, never an old key repurposed.
 - `benchmark_model` is the only step that leaves the area. The names in `benchmark.json` are cached per
   file stamp (`BENCHMARKED`).
 - `use_model` links to `/train/models#run-<id>`, which opens that run's Details.
+- With `export_unread` no step says how many frames were reviewed since the last export.
 - GET /train never leaves the area (`entry_link`).
 
 ### Jobs tab

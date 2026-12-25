@@ -393,6 +393,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.
+- **The Train area says when files or folders could not be read.** They were left out without a word, so the
+  status strip, the Dataset tab and the Findings, Static objects and Coverage cards of Refine showed counts
+  that were too low. Now each says how many it could not read. An export whose `export.json` cannot be read is
+  marked, and the strip no longer calls every reviewed frame new since that export. Review's Recommended order
+  uses your held-out days and training results again as soon as their files can be read; before, that took a
+  change of the file or a restart.
 
 ### Security
 

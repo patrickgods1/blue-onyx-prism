@@ -6,7 +6,9 @@ use super::counts::{
     AutoGap, KEPT, KEPT_MAX, Kept, RAIL_GAP, SpawnWalk, auto_gap, keep_for, prune_kept, spawn_walk,
     walked_with,
 };
-use super::dataset_tab::{COVERAGE_CAMERAS, coverage, size_floor_line, wanted_coverage};
+use super::dataset_tab::{
+    COVERAGE_CAMERAS, coverage, size_floor_line, unread_line, wanted_coverage,
+};
 use super::next_step::{
     ENOUGH_NEW_TO_AUTOLABEL, ENOUGH_NIGHT_TO_AUTOLABEL, ENOUGH_TO_AUTOLABEL, ENOUGH_TO_EXPORT, Job,
     JobCounts, JobState, Summary,
@@ -1035,6 +1037,127 @@ fn export_rows_read_the_report_and_survive_without_one() {
     let r = export_row(&plain);
     assert_eq!((r.when.as_str(), r.frames), ("my-export", None));
     assert!(r.split.is_empty() && r.classes.is_empty());
+}
+
+/// N134: an `export.json` that is there and does not say how many frames it holds is not one that is
+/// missing.
+#[test]
+fn an_unreadable_export_report_is_not_a_missing_one() {
+    let dir = crate::test_dirs::TempDir::new("export-unread");
+    let row = || {
+        let r = export_row(&dir);
+        (r.frames, r.report_unread)
+    };
+    let report = dir.join("export.json");
+    assert_eq!(row(), (None, false), "missing");
+    for bytes in ["{ not json", "", "{}"] {
+        std::fs::write(&report, bytes).unwrap();
+        assert_eq!(row(), (None, true), "{bytes:?}");
+    }
+    std::fs::write(&report, r#"{"frames": 0}"#).unwrap();
+    assert_eq!(row(), (Some(0), false));
+    // A folder in its place fails a read on every OS.
+    std::fs::remove_file(&report).unwrap();
+    std::fs::create_dir(&report).unwrap();
+    assert_eq!(row(), (None, true));
+}
+
+/// N134: with the newest export's report unreadable nothing says how many frames are new since it.
+#[test]
+fn an_unreadable_export_report_gives_no_advice_on_new_frames() {
+    let known = Summary {
+        frames_collected: 500,
+        frames_reviewed: 500,
+        exports: 1,
+        runs: 1,
+        ..counted()
+    };
+    assert_eq!(key(&known), "export");
+    let unread = Summary {
+        export_unread: true,
+        ..known
+    };
+    assert_eq!(key(&unread), "done");
+    let few = Summary {
+        frames_reviewed: 8,
+        ..unread.clone()
+    };
+    assert_eq!(key(&few), "done");
+    let review = Summary {
+        frames_to_review: 5,
+        frames_queued: 5,
+        ..unread
+    };
+    assert_eq!(key(&review), "review");
+}
+
+/// N134: the strip's answer and the Dataset tab's Exports card tell an unreadable report from a missing
+/// one.
+#[tokio::test]
+async fn an_unreadable_export_report_is_said_on_the_dataset_tab() {
+    let dir = crate::test_dirs::TempDir::new("export-unread-tab");
+    let export = dir.join("training/exports/20261106T064704883Z");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    let state = state_in(&dir);
+    let said = async || {
+        let (s, _) = summary_of(&state, Duration::ZERO, Duration::ZERO);
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        assert!(html.contains("20261106T064704883Z"), "{html}");
+        (
+            s.exported_frames,
+            s.export_unread,
+            html.contains("export.json not readable"),
+        )
+    };
+    assert_eq!(said().await, (0, false, false), "missing");
+    std::fs::write(export.join("export.json"), "{ not json").unwrap();
+    assert_eq!(said().await, (0, true, true));
+    std::fs::write(export.join("export.json"), r#"{"frames": 26}"#).unwrap();
+    assert_eq!(said().await, (26, false, false));
+}
+
+/// N134: files and folders the walk could not read are said on the Dataset tab and in the strip's
+/// answer; the boxes are then not "none yet".
+#[tokio::test]
+async fn what_the_walk_could_not_read_is_said() {
+    use crate::collect::labels::bulk::test_support::put_frame_at;
+    assert_eq!(unread_line(0), None);
+    assert_eq!(
+        unread_line(1).unwrap(),
+        "1 file or folder could not be read, so the counts here may be too low."
+    );
+    let said = async |dir: &crate::test_dirs::TempDir| {
+        let state = state_in(dir);
+        walk_finished(&state);
+        let (s, body) = get_text(&state, "/v1/train/summary").await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        (v["summary"]["unreadable"].as_u64(), html)
+    };
+    let whole = crate::test_dirs::TempDir::new("train-read");
+    let broken = crate::test_dirs::TempDir::new("train-unread");
+    for dir in [&whole, &broken] {
+        for camera in ["a", "b"] {
+            put_frame_at(&dir.join("dataset"), camera, "f1", (64, 48), None, vec![]);
+        }
+    }
+    let ir = broken.join("dataset").join("ir");
+    std::fs::write(ir.join("a/2026-10-21/f1.labels.json"), b"{ not json").unwrap();
+    let _broken = crate::collect::layout::break_off(&ir.join("b"), 0);
+    let (n, html) = said(&whole).await;
+    assert_eq!(n, Some(0));
+    assert!(html.contains("No reviewed boxes yet in"), "{html}");
+    assert!(!html.contains("coverage-unread"), "{html}");
+    let (n, html) = said(&broken).await;
+    assert_eq!(n, Some(2));
+    assert!(html.contains(&unread_line(2).unwrap()), "{html}");
+    assert!(!html.contains("No reviewed boxes yet"), "{html}");
+    assert!(
+        html.contains("No reviewed boxes in what could be read of"),
+        "{html}"
+    );
 }
 
 #[test]

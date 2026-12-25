@@ -1945,6 +1945,7 @@ process.stdout.write(JSON.stringify({
   unreadable_none: F.unreadableLine(0),
   unreadable_one: F.unreadableLine(1),
   unreadable_many: F.unreadableLine(3),
+  unread: [F.unreadLine(0), F.unreadLine(undefined), F.unreadLine(1), F.unreadLine(3), F.unreadLine(3, true)],
 }));
 "#;
     let refine = asset("train-refine.js");
@@ -2016,6 +2017,17 @@ process.stdout.write(JSON.stringify({
     assert_eq!(
         got["unreadable_many"],
         "3 label files could not be read; their frames were left out"
+    );
+    // What a card's own walk could not read; none and an answer without the number say nothing.
+    assert_eq!(
+        got["unread"],
+        json!([
+            "",
+            "",
+            "1 file or folder could not be read, so the counts here may be too low.",
+            "3 files or folders could not be read, so the counts here may be too low.",
+            "At least 3 files or folders could not be read, so the counts here may be too low.",
+        ])
     );
 }
 

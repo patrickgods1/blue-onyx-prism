@@ -764,7 +764,71 @@ assert.strictEqual(items(Object.assign({}, s, {frames_not_sent: 0})).length, 6);
 const counting = JSON.parse(JSON.stringify(items(Object.assign({}, s, {counted: false}))));
 assert.deepStrictEqual(counting.map(i => i.n), [17491, '…', '…', 1, 16, 16]);
 assert.strictEqual(counting[1].note, '');
+// N134: what the count could not read stands last and leads to the Dataset tab's sentence; nothing
+// about it while the first count runs.
+const last = o => { const l = items(Object.assign({}, s, o)); return JSON.parse(JSON.stringify(l[l.length - 1])); };
+assert.deepStrictEqual(last({unreadable: 3}),
+  {tab: 'dataset', href: '/train/dataset#coverage', n: 3, word: 'files or folders not read'});
+assert.strictEqual(last({unreadable: 1}).word, 'file or folder not read');
+assert.strictEqual(last({unreadable: 0}).word, 'models');
+assert.strictEqual(last({unreadable: 3, counted: false}).word, 'models');
 console.log('ok');
+"##);
+}
+
+/// N134: the Findings, Static objects and Coverage cards of the Refine tab say how many files and folders
+/// their walk could not read, over the numbers and also when there are none; then "none yet" is not
+/// claimed. With everything read, no card says a word of it.
+#[test]
+fn the_refine_cards_say_what_could_not_be_read() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const src = fs.readFileSync(path.join(ASSETS, 'train-refine.js'), 'utf8');
+  const spot = {id: 's1', camera: 'yard', label: 'car', labelled: 12, days: 2, open_adds: 0};
+  const row = {camera: 'yard', scene: 'day', reviewed: 3, persons: 1, vehicles: 0, vehicle_frames: 0, empty: 0,
+    empty_confirmed: 0, unreviewed_person_frames: 0, person: null, vehicle: null};
+  const cards = async (n, some) => {
+    // Every element the script looks up by its id, empty.
+    const ids = Array.from(new Set(Array.from(src.matchAll(/\$\('([\w-]+)'\)/g), m => m[1])));
+    const root = h('div', {id: 'refine-tab'}, ids.map(id => h('div', {id})));
+    const el = id => root.querySelector('#' + id);
+    el('refine-form').elements = {folds: {value: '4'}, epochs: {value: '8'}, scene: {value: ''}, camera: {value: ''},
+      allow_large: {checked: false}, model: {value: ''}};
+    el('refine-ignore-form').elements = {mode: []};
+    const W = page({path: '/train/refine', body: h('body', {}, [root]), scripts: [], route: req => ({json: {
+      '/v1/refine': {success: true, folder_missing: false, report: null, quick_report: null, job: null, last: null,
+        capability: {models: []}, open: {add: some, verify: 0, relabel: 0, tighten: 0, frames: some, unreadable: n}},
+      '/v1/refine/spots': {success: true, folder_missing: false, static_cap: 20, static_cap_max: 100000, truncated: false,
+        spots: some ? [spot] : [], totals: {spots: some, labelled_boxes: 12, open_adds: 0}, unreadable: n},
+      '/v1/refine/coverage': {success: true, folder_missing: false, rows: some ? [row] : [], unreadable: n},
+      '/v1/refine/floor': {success: true, folder_missing: false, saved: null, shown: null, counts: null,
+        suggested: {px: 10, input: 384, from: 'default'}, ignore_mode: 'background'},
+    }[req.url] || {}})});
+    W.ctx.PrismMemory = {ticked: () => false};
+    W.load('train-area.js');
+    W.load('train-refine.js');
+    await flush();
+    return ['refine-findings-body', 'refine-statics-body', 'refine-thin-body'].map(id => el(id).textContent);
+  };
+  const line = '3 files or folders could not be read, so the counts here may be too low.';
+  for (const some of [1, 0]) {
+    const [findings, statics, thin] = await cards(3, some);
+    assert.ok(findings.includes(line), findings);
+    assert.ok(statics.includes(line), statics);
+    assert.ok(thin.includes('At least ' + line), thin);
+    assert.ok(!/ yet\. A spot|review yet/.test(statics + thin), statics + thin);
+    assert.strictEqual(statics.includes('No static spots in what could be read.'), !some);
+    assert.strictEqual(thin.includes('No frames in what could be read'), !some);
+  }
+  const whole = await cards(0, 0);
+  assert.ok(!whole.join().includes('could not be read'), whole.join());
+  assert.ok(whole[1].includes('No static spots yet. A spot'), whole[1]);
+  assert.ok(whole[2].includes('No frames in the folder under review yet.'), whole[2]);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
 "##);
 }
 

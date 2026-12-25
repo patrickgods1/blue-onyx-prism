@@ -39,13 +39,16 @@ pub(in crate::server) struct Open {
     pub(in crate::server) tighten: usize,
     /// Frames holding at least one.
     pub(in crate::server) frames: usize,
+    /// Label files and folders that could not be read ([`queue::labelled_map_checked`]): their
+    /// suggestions are not counted.
+    pub(in crate::server) unreadable: u64,
 }
 
 /// The open suggestions of the label files of `dir` ([`suggestions::live`]: answered, stale and
 /// skipped-frame ones are not counted), judged against the class list as the Review routes are.
 fn count_open(dir: &Path, classes: &[String], hidden: &[String]) -> Open {
     let wanted = Wanted { classes, hidden };
-    let per_frame = queue::labelled_map(dir, &Filters::default(), &|_| true, &|_rel, file| {
+    let each = |_rel: &str, file: LabelFile| {
         let live = suggestions::live(&file, Some(&wanted));
         if live.is_empty() {
             return None;
@@ -61,8 +64,13 @@ fn count_open(dir: &Path, classes: &[String], hidden: &[String]) -> Open {
             }
         }
         (n.iter().sum::<usize>() > 0).then_some(n)
-    });
-    let mut open = Open::default();
+    };
+    let (per_frame, unreadable) =
+        queue::labelled_map_checked(dir, &Filters::default(), &|_| true, &each);
+    let mut open = Open {
+        unreadable,
+        ..Open::default()
+    };
     for n in per_frame {
         open.add += n[0];
         open.verify += n[1];

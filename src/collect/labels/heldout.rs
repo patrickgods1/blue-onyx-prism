@@ -290,6 +290,12 @@ pub fn load(dir: &Path) -> Result<HeldoutFile> {
             path.display()
         ),
     };
+    parse(&path, &bytes)
+}
+
+/// The list in `bytes`, read from `path` ([`FILE`]): refused as [`load`] says when it is newer or
+/// damaged. For a reader that has to tell those from a file it could not read.
+pub fn parse(path: &Path, bytes: &[u8]) -> Result<HeldoutFile> {
     let damaged = |why: String| {
         anyhow::anyhow!(
             "{} is damaged ({why}): it lists the camera days held out for good, and a shorter \
@@ -300,7 +306,7 @@ pub fn load(dir: &Path) -> Result<HeldoutFile> {
         )
     };
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?;
+        serde_json::from_slice(bytes).map_err(|e| damaged(e.to_string()))?;
     let version = value.get("version").and_then(serde_json::Value::as_u64);
     match version {
         Some(v) if v > u64::from(VERSION) => bail!(
