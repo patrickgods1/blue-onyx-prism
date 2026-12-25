@@ -291,7 +291,7 @@ impl Process {
         let workers = shutdown.child_token();
         // Before the plan is made: a download that ends right after it is heard of.
         let events = self.provisioner.subscribe();
-        let provision = Arc::new(self.provisioner.prepare(config, loaded_ort));
+        let provision = Arc::new(self.provisioner.start_generation(config, loaded_ort));
         for text in &provision.folder_warnings {
             warn!("{text}");
         }

@@ -788,6 +788,8 @@ fn free_space_of_a_real_dir_is_known() {
     assert!(free_space_warning(d.path(), u64::MAX / BYTES_PER_MB).is_some());
     assert!(free_space_warning(d.path(), 0).is_none());
     assert!(free_space_warning(&d.path().join("not/yet"), 0).is_none());
+    assert!(free_bytes(&d.path().join("not/yet")).is_some());
+    assert!(free_bytes(Path::new("not-there-yet")).is_some());
 }
 
 // --- Audit 2026-11 phase 6: prune cost, cancel, idle walks ---

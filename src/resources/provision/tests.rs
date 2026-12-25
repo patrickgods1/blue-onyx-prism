@@ -849,3 +849,454 @@ fn a_runtime_no_plan_lists_is_loaded_for_a_model_planned_on_it() {
     let on_ort = holding(Some(Some(Flavor::Cpu)));
     assert_eq!(plan.restart_for(res, &[], on_ort, |_| true), Ok(()));
 }
+
+/// Our OpenVINO lands beside one that is loaded: no restart could load it, whatever the plan says of it.
+#[test]
+fn an_openvino_beside_a_loaded_one_needs_no_new_generation() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    let blocked = plan_on("openvino:cpu", &[Flavor::Cpu.resource_id()], None);
+    let need = blocked.resolution.needs.iter().find(|n| n.id() == OV);
+    let need = need.unwrap().clone();
+    let mut offered = plan_on("openvino:cpu", &[Flavor::Cpu.resource_id()], None);
+    offered.resolution.needs.clear();
+    offered.resolution.optional = vec![need.clone()];
+    for (what, plan) in [("needed", blocked), ("offered", offered)] {
+        let ask = |openvino| {
+            let loaded = Loaded {
+                openvino,
+                ..Default::default()
+            };
+            plan.restart_for(need.resource, &["m".into()], loaded, |_| true)
+        };
+        assert_eq!(ask(false), Ok(()), "{what}");
+        let why = ask(true).unwrap_err();
+        assert!(why.contains("restart the service"), "{what}: {why}");
+    }
+}
+
+/// Stops the download thread of a provisioner when dropped: the locks that keep it from downloading.
+struct Stopped<'a>(&'a Provisioner);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.stop_for_exit(std::time::Instant::now() + SOON);
+    }
+}
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// Hold the download lock of `root`, so that nothing is downloaded there. A manager that just started
+/// has it for a moment.
+fn lock(root: &Path) -> manager::DownloadLock {
+    let t = std::time::Instant::now();
+    loop {
+        if let Some(held) = manager::DownloadLock::try_acquire(root).unwrap() {
+            return held;
+        }
+        assert!(t.elapsed() < SOON, "{} stays locked", root.display());
+    }
+}
+
+/// `config_on` OpenVINO in `dir` with `auto_download`, where all it needs but OpenVINO is installed.
+fn downloads_openvino(dir: &Path) -> Config {
+    let mut config = config_on("openvino:cpu", dir);
+    for need in Provisioner::new().prepare(&config, None).resolution.needs {
+        if need.id() != openvino().id {
+            install(dir, need.resource, need.resource.version);
+        }
+    }
+    config.auto_download = true;
+    config
+}
+
+/// A provisioner whose jobs wait for the download lock for as long as it takes.
+fn patient() -> Provisioner {
+    Provisioner::with_options(ProvisionOptions {
+        backoff: Some(|_| Duration::from_millis(20)),
+        max_attempts: Some(u32::MAX),
+        ..Default::default()
+    })
+}
+
+fn openvino() -> &'static Resource {
+    let here = catalog::Platform::current();
+    catalog::openvino_runtime(here.os, here.arch).unwrap()
+}
+
+/// Wait until the job `key` of `m` is in a state that `is` accepts.
+fn until(m: &Manager, key: &str, is: impl Fn(&State) -> bool) {
+    let t = std::time::Instant::now();
+    while !m.status(key).is_some_and(|s| is(&s.state)) {
+        assert!(t.elapsed() < SOON, "{:?}", m.status(key));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `m` works in the data root `root`.
+fn works_in(m: &Manager, root: &Path) -> bool {
+    format!("{m:?}").contains(&format!("{root:?}"))
+}
+
+/// `download_dir` changed: the next generation moves the downloads to a manager in the new root (its
+/// lock file, its archives), and nothing before it does. The old one is stopped, and who listens hears
+/// of the new one.
+#[test]
+fn a_generation_with_a_new_data_root_moves_the_downloads() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-root-a"),
+        crate::test_dirs::TempDir::new("provision-root-b"),
+    );
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    let p = patient();
+    let _stop = Stopped(&p);
+    let told = p.subscribe();
+    p.start_generation(&config_a, None);
+    assert!(p.manager().is_none(), "nothing was downloaded");
+    // A page or a save that has read the new file already.
+    let old = p.manager_for(&config_b);
+    assert!(works_in(&old, &a), "{old:?}");
+    p.prepare(&config_b, None);
+    assert!(Arc::ptr_eq(&old, &p.manager_for(&config_b)));
+    p.start_generation(&config_a, None);
+    assert!(Arc::ptr_eq(&old, &p.manager().unwrap()));
+
+    p.start_generation(&config_b, None);
+    let new = p.manager().unwrap();
+    assert!(works_in(&new, &b), "{new:?}");
+    assert!(!old.is_alive() && new.is_alive());
+
+    let res = openvino();
+    install(&b, res, res.version);
+    new.enqueue(Job::new(res, &b));
+    let ev = told.recv_timeout(SOON).unwrap();
+    assert!(
+        matches!(&ev, manager::Event::Installed { target, .. } if target.starts_with(&*b)),
+        "{ev:?}"
+    );
+}
+
+/// The exporter lives for the whole run. It downloads with the manager of now: the one of a new data
+/// root, and the one that took over from a dead one when the next export is asked for.
+#[test]
+fn an_export_downloads_with_the_present_manager() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-export-a"),
+        crate::test_dirs::TempDir::new("provision-export-b"),
+    );
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    // In place, so nothing is fetched.
+    let res = openvino();
+    install(&b, res, res.version);
+    let p = patient();
+    let _stop = Stopped(&p);
+    p.start_generation(&config_a, None);
+    let exporter = p.exporter_for(&config_a);
+    let fetch = || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let to = b.join(res.dest);
+        exporter.fetcher().fetch(res, &to, &mut |_, _| (), &cancel)
+    };
+
+    p.start_generation(&config_b, None);
+    fetch().unwrap();
+    let new = p.manager().unwrap();
+    assert!(works_in(&new, &b));
+    assert!(new.statuses().iter().any(|s| s.id == res.id));
+
+    new.shutdown();
+    let again = p.exporter_for(&config_b);
+    assert!(Arc::ptr_eq(&again, &exporter));
+    fetch().unwrap();
+}
+
+/// A download that is queued or runs is finished where it was started; the generation after that
+/// moves. Meanwhile, and afterwards, what is installed in the old root is none for the new one.
+#[test]
+fn a_running_download_keeps_its_manager() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-busy-a"),
+        crate::test_dirs::TempDir::new("provision-busy-b"),
+    );
+    // Neither root downloads anything.
+    let (held, _held) = (lock(&a), lock(&b));
+    let p = patient();
+    let _stop = Stopped(&p);
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    let res = openvino();
+    p.start_generation(&config_a, None);
+    let old = p.manager_for(&config_a);
+    let key = old.enqueue(Job::new(res, &a));
+    let waits = |plan: &Provision| plan.wait_for(&config_model(plan)).is_some();
+    assert!(waits(&p.prepare(&config_a, None)));
+    let plan = p.start_generation(&config_b, None);
+    assert!(!waits(&plan), "it goes to the old root");
+    assert!(Arc::ptr_eq(&old, &p.manager_for(&config_b)));
+    assert!(old.is_alive());
+
+    install(&a, res, res.version);
+    drop(held);
+    until(&old, &key, |s| *s == State::Installed);
+    assert!(!waits(&p.prepare(&config_b, None)));
+    p.start_generation(&config_b, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+}
+
+/// A download that only waits for its next try does not keep the old root, whose disk may be full. It is
+/// cancelled, but not while a training, an import or an export waits for it.
+#[test]
+fn a_download_between_two_tries_is_cancelled_unless_a_job_waits_for_it() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-retry-a"),
+        crate::test_dirs::TempDir::new("provision-retry-b"),
+    );
+    // No lock file can be made there, so every try fails at once.
+    std::fs::create_dir(a.join(".downloads.lock")).unwrap();
+    let p = Provisioner::with_options(ProvisionOptions {
+        backoff: Some(|_| Duration::from_secs(3600)),
+        ..Default::default()
+    });
+    let _stop = Stopped(&p);
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    p.start_generation(&config_a, None);
+    let old = p.manager_for(&config_a);
+    let waiter = old.enqueue_waiting(Job::new(openvino(), &a));
+    let key = waiter.key().to_string();
+    until(&old, &key, |s| {
+        matches!(
+            s,
+            State::Failed {
+                retry_at: Some(_),
+                ..
+            }
+        )
+    });
+    p.start_generation(&config_b, None);
+    assert!(old.is_alive() && Arc::ptr_eq(&old, &p.manager().unwrap()));
+
+    drop(waiter);
+    p.start_generation(&config_b, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+    // Nobody waits for a try that never comes.
+    assert!(old.status(&key).unwrap().state.is_final());
+}
+
+/// Any call gets the downloads going again after their thread ended, in the same root. A run that was
+/// stopped gets no new thread, also not for another root.
+#[test]
+fn a_dead_download_thread_is_replaced_until_the_stop() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-dead-a"),
+        crate::test_dirs::TempDir::new("provision-dead-b"),
+    );
+    let config_b = config_on("openvino:cpu", &b);
+    let p = Provisioner::new();
+    p.start_generation(&config_on("openvino:cpu", &a), None);
+    let old = p.manager_for(&config_b);
+    old.shutdown();
+    assert!(!old.is_alive());
+    let new = p.manager_for(&config_b);
+    assert!(new.is_alive() && works_in(&new, &a), "{new:?}");
+
+    p.stop_for_exit(std::time::Instant::now() + SOON);
+    p.start_generation(&config_b, None);
+    let late = p.manager_for(&config_b);
+    assert!(Arc::ptr_eq(&late, &new) && !late.is_alive());
+}
+
+/// Lost installs are counted once each, also when the thread that made them is gone, and neither a new
+/// manager nor another root starts the downloads again.
+#[test]
+fn lost_installs_are_counted_across_managers() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-lost-a"),
+        crate::test_dirs::TempDir::new("provision-lost-b"),
+    );
+    let _b = lock(&b);
+    let mut held = Some(lock(&a));
+    let p = patient();
+    let stop = Stopped(&p);
+    let res = openvino();
+    let job = Job::new(res, &a);
+    let config = downloads_openvino(&a);
+    let elsewhere = downloads_openvino(&b);
+    let gives_up = |plan: &Provision| {
+        let model = config_model(plan);
+        let why = plan.manual_failure(&model);
+        assert_eq!(why.is_some(), plan.wait_for(&model).is_none());
+        why.is_some_and(|w| w.contains("antivirus"))
+    };
+    for n in 0..MAX_LOST_INSTALLS {
+        // Prepared more than once, as by every save.
+        for _ in 0..2 {
+            assert!(!gives_up(&p.prepare(&config, None)), "after {n}");
+        }
+        install(&a, res, res.version);
+        drop(held.take());
+        let m = p.manager().unwrap();
+        until(&m, &job.key(), |s| *s == State::Installed);
+        // Its thread ends; the next plan finds out.
+        if n > 0 {
+            m.shutdown();
+        }
+        held = Some(lock(&a));
+        std::fs::remove_dir_all(&job.target).unwrap();
+    }
+    assert!(gives_up(&p.prepare(&config, None)));
+    p.manager_for(&config).shutdown();
+    assert!(gives_up(&p.prepare(&config, None)));
+    assert!(gives_up(&p.start_generation(&elsewhere, None)));
+
+    // A person downloads it again.
+    p.forget_lost(res.id);
+    assert!(!gives_up(&p.start_generation(&config, None)));
+    drop(stop);
+    drop(held);
+}
+
+/// A model download that stops at a file that is not ours has failed; it is no lost install. The model
+/// names the file at every start, however many there were, nothing tries again in between, and the old
+/// data root is not kept for it.
+#[test]
+fn a_download_stopped_by_a_file_that_is_not_ours_is_no_lost_install() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-not-ours-a"),
+        crate::test_dirs::TempDir::new("provision-not-ours-b"),
+    );
+    // Nothing answers there.
+    let part = |file_name| catalog::Part {
+        url: "http://127.0.0.1:9/",
+        sha256: "00",
+        size: 10_000,
+        file_name,
+        archive: None,
+        layout: catalog::Layout::File,
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        id: "model:pair",
+        parts: Box::leak(Box::new([part("pair.onnx"), part("pair.yaml")])),
+        provides: catalog::Provides::Model {
+            name: "pair",
+            family: crate::model::ModelFamilyKind::Yolo5,
+        },
+        ..*catalog::model("IPcam-general").unwrap()
+    }));
+    let mut config = downloads_openvino(&a);
+    install(&a, openvino(), openvino().version);
+    config.models[0].path = a.join("pair.onnx");
+    config.auto_download = false;
+    let p = Provisioner::with_options(ProvisionOptions {
+        extra_models: vec![res],
+        ..Default::default()
+    });
+    let _stop = Stopped(&p);
+    let needs = p.start_generation(&config, None).resolution.needs;
+    let ids: Vec<_> = needs.iter().map(Need::id).collect();
+    assert_eq!(ids, [res.id], "nothing else may be downloaded");
+    config.auto_download = true;
+
+    // Installed in this run. Then somebody deletes the model and leaves a class file they changed.
+    for part in res.parts {
+        std::fs::write(a.join(part.file_name), b"ours").unwrap();
+    }
+    let manifest = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: Vec::new(),
+        files: Vec::new(),
+    };
+    let text = serde_json::to_vec(&manifest).unwrap();
+    std::fs::write(manager::manifest_path(res, &a), text).unwrap();
+    let job = Job::into_dir(res, a.to_path_buf());
+    let told = p.subscribe();
+    let old = p.manager_for(&config);
+    let key = old.enqueue(job.clone());
+    let ev = told.recv_timeout(SOON).unwrap();
+    assert!(matches!(&ev, manager::Event::Installed { .. }), "{ev:?}");
+    std::fs::remove_file(a.join("pair.onnx")).unwrap();
+    std::fs::write(a.join("pair.yaml"), b"names: [heron]").unwrap();
+
+    for n in 0..=MAX_LOST_INSTALLS {
+        let plan = p.start_generation(&config, None);
+        let wait = plan.wait_for(&config_model(&plan)).unwrap();
+        let ev = told.recv_timeout(SOON).unwrap();
+        assert!(
+            matches!(&ev, manager::Event::Failed { retry_at: None, .. }),
+            "{ev:?}"
+        );
+        let WaitStatus::Failed(why) = wait.poll() else {
+            panic!("start {n}: {:?}", wait.poll());
+        };
+        assert!(why.contains("pair.yaml is not the catalog's file"), "{why}");
+        assert!(told.try_recv().is_err(), "start {n}: once");
+    }
+    assert_eq!(p.count_lost(&job), 1, "only the install that was deleted");
+
+    // Also not while a job still holds on to it.
+    let _waiter = old.enqueue_waiting(job);
+    until(&old, &key, State::is_final);
+    config.auto_download = false;
+    config.download_dir = Some(b.to_path_buf());
+    p.start_generation(&config, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+}
+
+/// The only model of `plan`.
+fn config_model(plan: &Provision) -> String {
+    plan.resolution.models[0].model.clone()
+}
+
+/// A repair that waits for the next process is not lost: every plan finds it "installed" and still
+/// needed.
+#[test]
+fn a_staged_repair_is_never_given_up() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_staged_repair_is_never_given_up",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-staged");
+    let _held = lock(&dir);
+    let p = patient();
+    let _stop = Stopped(&p);
+    let mut config = downloads_openvino(&dir);
+    let res = openvino();
+    let job = Job::new(res, &dir);
+    put_manifest(&job.target, res, res.version, &[]);
+    manager::before_load(&job.target);
+    put_manifest(&job.target, res, res.version, &["lib"]);
+    let staged = manager::pending_dir(&job.target).unwrap();
+    put_manifest(&staged, res, res.version, &[]);
+    for _ in 0..=MAX_LOST_INSTALLS {
+        let plan = p.prepare(&config, None);
+        assert!(plan.wait_for(&config_model(&plan)).is_some());
+        let m = p.manager().unwrap();
+        until(&m, &job.key(), |s| *s == State::Installed);
+    }
+    // Fetched by hand it counts as well; its model says what to do.
+    config.auto_download = false;
+    let plan = p.prepare(&config, None);
+    let wait = plan.wait_for(&config_model(&plan)).unwrap();
+    assert!(matches!(wait.poll(), WaitStatus::AwaitingRestart(_)));
+}
+
+/// With `auto_download` off, a runtime fetched by hand whose files are gone again is missing, not
+/// waited for.
+#[test]
+fn a_runtime_fetched_by_hand_and_lost_is_missing() {
+    let dir = crate::test_dirs::TempDir::new("provision-by-hand");
+    let p = patient();
+    let _stop = Stopped(&p);
+    let config = config_on("openvino:cpu", &dir);
+    let res = openvino();
+    let job = Job::new(res, &dir);
+    install(&dir, res, res.version);
+    let m = p.manager_for(&config);
+    let key = m.enqueue(job.clone());
+    until(&m, &key, |s| *s == State::Installed);
+    std::fs::remove_dir_all(&job.target).unwrap();
+    let plan = p.prepare(&config, None);
+    let model = config_model(&plan);
+    assert!(plan.wait_for(&model).is_none());
+    let why = plan.manual_failure(&model).unwrap();
+    assert!(why.contains("auto_download is off"), "{why}");
+}

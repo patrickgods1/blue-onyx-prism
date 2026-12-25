@@ -6,7 +6,7 @@
 use super::catalog::{self, Platform, Resource, ResourceKind};
 use super::export;
 use super::manager::{self, Job, Status};
-use super::provision::Loaded;
+use super::provision::{Loaded, MAX_LOST_INSTALLS};
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
@@ -169,6 +169,7 @@ pub fn download(
     // Downloaded already, to replace a copy that is in use.
     let waits = manager::waits_for_next_start(res, &job.target);
     let target = job.target.clone();
+    ctx.provisioner.forget_lost(res.id);
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
@@ -214,10 +215,7 @@ fn after_download(
         (_, Some(old)) => format!(
             "replaces the installed {old}; if that one is in use now, {next} to use the new one"
         ),
-        (kind, None)
-            if loaded.rules_out(kind)
-                || kind == ResourceKind::OpenVinoRuntime && loaded.openvino =>
-        {
+        (kind, None) if loaded.rules_out(kind) => {
             format!(
                 "this process keeps the runtime libraries it loaded first; {next} to use what was \
                  downloaded, Restart server is not enough{cuda}"
@@ -1131,17 +1129,26 @@ fn describe_outcomes(out: &[crate::download::AddOutcome]) -> String {
 }
 
 /// Download what `config` needs (respecting `allow_large_downloads`): used after the config
-/// page changes a device to a downloadable option. Returns the queued resource titles.
+/// page changes a device to a downloadable option. Returns the queued resource titles. With
+/// `auto_download` off our OpenVINO is left out while one is loaded: the model runs on that. With it
+/// on, so is what was lost too often (`Provisioner::count_lost`).
 pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
     let hw = crate::backend::detect::hardware();
     let installed = installed_snapshot(Some(ctx), config);
     let r = resolve::needed(config, hw, &installed);
-    if r.needs.is_empty() {
+    let mut jobs = manager::jobs_for(&r, &r.needs, &config.data_root());
+    jobs.retain(|j| {
+        if config.auto_download {
+            ctx.provisioner.count_lost(j) < MAX_LOST_INSTALLS
+        } else {
+            !(ctx.openvino_loaded && j.resource.kind == ResourceKind::OpenVinoRuntime)
+        }
+    });
+    if jobs.is_empty() {
         return Vec::new();
     }
     let manager = ctx.provisioner.manager_for(config);
-    manager::jobs_for(&r, &r.needs, &config.data_root())
-        .into_iter()
+    jobs.into_iter()
         .map(|j| {
             let title = j.resource.describe();
             manager.forget(&j.key());

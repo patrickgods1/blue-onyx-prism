@@ -67,6 +67,19 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   could be deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the
   CUDA libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both
   are refused now, with the reason.
+- **A download no longer fills the disk.** It stops before it would leave less than 1 GB free, and says how
+  much to free and where. Free space is checked before the download, and for an archive again before it is
+  unpacked; what is downloaded by then is kept for the next try. It used to write until the disk was full and
+  then try again for 43 minutes ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
+  install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
+  gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
+  not run and what to do. **Download** (Config > Resources) tries again.
+- **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
+  old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
+  downloads going again after an internal error stopped them.
+- **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
+  device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says

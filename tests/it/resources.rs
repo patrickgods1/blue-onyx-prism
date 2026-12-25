@@ -2217,3 +2217,12 @@ fn fetch_routes_yolo26_to_the_exporter() {
     )));
     assert!(requested_exports(&req, "windows", "x86_64").is_empty());
 }
+
+/// The manager asks the real disk. The crate's own tests cannot see it: there the default is
+/// "unknown".
+#[test]
+fn the_download_manager_knows_the_free_disk_space() {
+    let root = std::env::temp_dir();
+    let opts = blue_onyx_prism::resources::manager::ManagerOptions::new(&root);
+    assert!((opts.free_space)(&root).is_some());
+}

@@ -2067,3 +2067,233 @@ fn an_unpacked_runtime_is_on_the_disk_before_it_takes_its_place() {
         }
     }
 }
+
+/// Bytes of [`body`], for the `free_space` functions, which cannot capture.
+const BODY: u64 = 300_000;
+
+/// M4: a download that would leave less than 1 GB free is refused before its first request, for good;
+/// started again with exactly enough room, it runs.
+#[test]
+fn a_download_that_would_fill_the_disk_does_not_start() {
+    let data = body();
+    assert_eq!(data.len() as u64, BODY);
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space");
+    let opts = |free_space: fn(&Path) -> Option<u64>| ManagerOptions {
+        retry: true,
+        free_space,
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - 1)), res, &root);
+    failed_permanently(&state, "not enough disk space in ");
+    failed_permanently(&state, &root.join("models").display().to_string());
+    failed_permanently(&state, "(300 kB to write, 1 GB to spare) and 1.1 GB is");
+    failed_permanently(&state, "Free at least 1 B there, then start again");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert!(!root.join("models").exists(), "nothing written");
+
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY)), res, &root);
+    assert_eq!(state, State::Installed);
+}
+
+/// M4: what a `.partial` holds is not asked for again.
+#[test]
+fn a_partial_download_needs_only_the_rest() {
+    const HAVE: u64 = 100_000;
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space-partial");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let partial = dir.join("test-model.onnx.partial");
+    std::fs::write(&partial, &data[..HAVE as usize]).unwrap();
+    let opts = |free_space: fn(&Path) -> Option<u64>| ManagerOptions {
+        free_space,
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - HAVE - 1)), res, &root);
+    failed_permanently(&state, "not enough disk space");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), HAVE, "kept");
+
+    let state = run_with(opts(|_| Some(MIN_FREE + BODY - HAVE)), res, &root);
+    assert_eq!(state, State::Installed);
+    assert_eq!(server.ranged.load(Ordering::SeqCst), 1);
+}
+
+/// M4: files that are there already need no space, however full the disk is.
+#[test]
+fn a_full_disk_does_not_stop_the_adoption_of_a_folder() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("no-space-adopt");
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/test-model.onnx"), &data).unwrap();
+    let opts = ManagerOptions {
+        free_space: |_| Some(0),
+        ..ManagerOptions::new(root.to_path_buf())
+    };
+    assert_eq!(run_with(opts, res, &root), State::Installed);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+}
+
+/// `one` with its archive twice, under two names.
+fn in_two_archives(one: &'static Resource) -> &'static Resource {
+    let second = Part {
+        file_name: "second.nupkg",
+        ..one.parts[0]
+    };
+    Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([one.parts[0], second])),
+        ..*one
+    }))
+}
+
+/// M4: the files of one download count together, plain files and archives alike: room for the
+/// first one only starts nothing.
+#[test]
+fn all_files_of_a_download_are_counted_before_the_first() {
+    static ROOM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let data = body();
+    let archive = runtime_archive(b"library");
+    let files = serve(data.clone(), false);
+    let archives = serve(archive.clone(), false);
+    let two = in_two_archives(runtime_resource(&archives.url, &archive));
+    let root = tmp("no-space-two");
+    for (res, server, first) in [
+        (pair_resource(&files.url, &data, YAML), &files, BODY),
+        (two, &archives, archive.len() as u64),
+    ] {
+        ROOM.store(MIN_FREE + first, Ordering::SeqCst);
+        let opts = ManagerOptions {
+            free_space: |_| Some(ROOM.load(Ordering::SeqCst)),
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let state = run_with(opts, res, &root);
+        failed_permanently(&state, "not enough disk space");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0, "{}", res.id);
+    }
+    assert!(!root.join(DOWNLOADS_DIR).exists());
+}
+
+/// Unpacked size of the library in the archives below; packed it is far smaller.
+const UNPACKED: u64 = 1_000_000;
+
+/// M4: room for the download but not for its unpacking: the old version stays whole, no staging
+/// folder is made, and the archive waits for the next try, which needs no request and shows that the
+/// archive is being checked.
+#[test]
+fn an_archive_is_not_unpacked_onto_a_full_disk() {
+    let old = runtime_archive(b"the old library");
+    let new = runtime_archive(&vec![7u8; UNPACKED as usize]);
+    assert!((new.len() as u64) < UNPACKED / 10);
+    let server = serve(new.clone(), false);
+    let res = runtime_resource(&server.url, &new);
+    let before: &'static Resource = Box::leak(Box::new(Resource {
+        version: "0",
+        ..*runtime_resource(&serve(old.clone(), false).url, &old)
+    }));
+    let root = tmp("no-space-unpack");
+    let dir = root.join(res.dest);
+    install_all(
+        ManagerOptions::new(root.to_path_buf()),
+        vec![Job::new(before, &root)],
+    )
+    .unwrap();
+
+    let verifying = Arc::new(AtomicUsize::new(0));
+    let install = |free_space: fn(&Path) -> Option<u64>| {
+        let seen = Arc::clone(&verifying);
+        let opts = ManagerOptions {
+            free_space,
+            on_progress: Some(Arc::new(move |s: &Status| {
+                if s.state == State::Verifying {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        install_each(opts, vec![Job::new(res, &root)]).0[0]
+            .state
+            .clone()
+    };
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            u64::MAX
+        } else {
+            MIN_FREE + UNPACKED - 1
+        })
+    });
+    failed_permanently(&state, "not enough disk space");
+    failed_permanently(&state, &format!("in {}: ", dir.display()));
+    failed_permanently(&state, "there, then run the command again");
+    assert_eq!(verifying.swap(0, Ordering::SeqCst), 1, "the download");
+    assert!(is_installed(before, &dir));
+    let library = dir.join("libonnxruntime.so");
+    assert_eq!(std::fs::read(&library).unwrap(), b"the old library");
+    assert!(!dir.with_file_name(".cpu.staging").exists());
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+    // No room is needed for the archive that is there.
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            0
+        } else {
+            MIN_FREE + UNPACKED
+        })
+    });
+    assert_eq!(state, State::Installed);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(verifying.load(Ordering::SeqCst), 1, "the archive there");
+    assert_eq!(std::fs::metadata(&library).unwrap().len(), UNPACKED);
+}
+
+/// M4: local archives (`--file`) need no room in `.downloads`, but room to be unpacked, all of them
+/// together.
+#[test]
+fn local_archives_need_room_to_be_unpacked_only() {
+    const SMALL: u64 = 1000;
+    let root = tmp("no-space-local");
+    let archives = [("a.nupkg", UNPACKED), ("b.nupkg", SMALL)].map(|(name, size)| {
+        let file = root.join(name);
+        std::fs::write(&file, runtime_archive(&vec![7u8; size as usize])).unwrap();
+        file
+    });
+    let res = in_two_archives(runtime_resource("http://127.0.0.1:9/none", b""));
+    let install = |free_space: fn(&Path) -> Option<u64>| {
+        let opts = ManagerOptions {
+            free_space,
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let job = Job {
+            local_archives: Some(archives.to_vec()),
+            ..Job::new(res, &root)
+        };
+        install_each(opts, vec![job]).0[0].state.clone()
+    };
+    let state = install(|_| Some(MIN_FREE + UNPACKED + SMALL - 1));
+    failed_permanently(&state, "there, then run the command again");
+    assert!(!root.join(res.dest).exists());
+    let state = install(|d| {
+        Some(if d.ends_with(DOWNLOADS_DIR) {
+            0
+        } else {
+            MIN_FREE + UNPACKED + SMALL
+        })
+    });
+    assert_eq!(state, State::Installed);
+}
+
+/// M4: with the free space unknown, or nothing to write, nothing is refused.
+#[test]
+fn space_is_only_refused_when_it_is_known_and_needed() {
+    let check = |needed, free| check_space(Path::new("d"), needed, free, "try again").is_ok();
+    assert!(check(u64::MAX, None));
+    assert!(check(0, Some(0)));
+    assert!(!check(1, Some(MIN_FREE)));
+    assert!(check(1, Some(MIN_FREE + 1)));
+    assert!(!check(u64::MAX, Some(u64::MAX - 1)));
+}

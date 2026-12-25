@@ -476,9 +476,12 @@ once. Then change the address where it is used:
 - the log warns `low disk space under ...`;
 - collecting frames stops, and Home says so. It starts again by itself once 1.25 GB is free;
 - annotated images (`save_image_path`) are no longer saved;
-- downloads, logs and caches may fail.
+- logs and caches may fail.
 
-A footage import stops before the disk is full, and says so.
+A download stops before it would leave less than 1 GB free: before it starts or, for an archive, before it is
+unpacked. Its row on the *Resources* card says how much to free, and in which folder. Then press *Download*
+again; what is downloaded already is kept for that. Until then an installed version stays in use. A footage
+import stops before the disk is full, and says so.
 
 **Fix.** First look at what fills the disk, with your system's own tools (Windows: *Settings* > *System* >
 *Storage*). Often it is not this service: Blue Iris's recordings can be the largest part, and Blue Iris has

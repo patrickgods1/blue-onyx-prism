@@ -103,8 +103,6 @@ fn fetch_part(
 fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
     let res = job.resource;
-    std::fs::create_dir_all(&job.target)
-        .with_context(|| format!("creating {}", job.target.display()))?;
     let mut done = 0u64;
     let mut missing = Vec::new();
     for part in res.parts {
@@ -122,6 +120,9 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     let partial = |file: &str| job.target.join(format!("{file}.partial"));
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
     warn_of_damage(res, &job.target);
+    room_to_fetch(shared, res, &missing, &job.target)?;
+    std::fs::create_dir_all(&job.target)
+        .with_context(|| format!("creating {}", job.target.display()))?;
     for part in &missing {
         let file = partial(part.file_name);
         fetch_part(run, part, &file, done, progress)?;
@@ -190,6 +191,35 @@ fn refuse_not_ours(
     }
 }
 
+/// Room for the rest of the download of `missing` into `dir` ([`check_space`]).
+fn room_to_fetch(
+    shared: &Shared,
+    res: &Resource,
+    missing: &[&crate::resources::catalog::Part],
+    dir: &Path,
+) -> Result<()> {
+    let needed = unfetched_bytes(missing.iter().copied(), dir);
+    check_room(shared, res, dir, needed, (shared.opts.free_space)(dir))
+}
+
+/// [`check_space`] with how to start again: a command that failed is run again, with its own options
+/// (`--dir`, `--file`); the service has its Download button.
+fn check_room(
+    shared: &Shared,
+    res: &Resource,
+    dir: &Path,
+    needed: u64,
+    free: Option<u64>,
+) -> Result<()> {
+    let advice = if shared.opts.retry {
+        retry_advice(res)
+    } else {
+        "run the command again".to_string()
+    };
+    check_space(dir, needed, free, &advice)?;
+    Ok(())
+}
+
 /// Archives: download (or take local ones), extract into staging, swap into place.
 fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
@@ -210,12 +240,23 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             archives.extend(local.iter().cloned());
         }
         None => {
+            let mut missing = Vec::new();
+            for part in res.parts {
+                let file = downloads.join(part.file_name);
+                if std::fs::metadata(&file).is_ok_and(|m| m.len() == part.size) {
+                    shared.set(job, State::Verifying);
+                }
+                if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
+                    missing.push(part);
+                }
+            }
+            room_to_fetch(shared, res, &missing, &downloads)?;
             std::fs::create_dir_all(&downloads)
                 .with_context(|| format!("creating {}", downloads.display()))?;
             let mut done = 0u64;
             for part in res.parts {
                 let file = downloads.join(part.file_name);
-                if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
+                if missing.contains(&part) {
                     let partial = downloads.join(format!("{}.partial", part.file_name));
                     fetch_part(run, part, &partial, done, progress)?;
                     crate::fsx::rename_waiting(&partial, &file)
@@ -236,22 +277,41 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
         os: platform.os,
         arch: platform.arch,
     };
+    let mut kinds = Vec::new();
+    for (part, archive) in res.parts.iter().zip(&archives) {
+        let kind = match &job.local_archives {
+            Some(_) => archive_kind_of(archive).or(part.archive),
+            None => part.archive,
+        }
+        .with_context(|| format!("{} is not an archive", archive.display()))?;
+        kinds.push(kind);
+    }
     let staging = sibling(&job.target, "staging")?;
     remove_any(&staging)?;
+    // The target can be on another volume than the downloads. The size is only worked out when there
+    // is something to compare it with.
+    if let Some(free) = (shared.opts.free_space)(&staging) {
+        let mut unpacked = 0u64;
+        for ((part, archive), kind) in res.parts.iter().zip(&archives).zip(&kinds) {
+            unpacked = unpacked.saturating_add(extract::unpacked_size(
+                archive,
+                *kind,
+                part.layout,
+                res.flavor(),
+                target,
+            )?);
+        }
+        check_room(shared, res, &job.target, unpacked, Some(free))?;
+    }
     let result = (|| -> Result<BTreeSet<String>> {
         let mut got = BTreeSet::new();
-        for (part, archive) in res.parts.iter().zip(&archives) {
-            let kind = match &job.local_archives {
-                Some(_) => archive_kind_of(archive).or(part.archive),
-                None => part.archive,
-            }
-            .with_context(|| format!("{} is not an archive", archive.display()))?;
+        for ((part, archive), kind) in res.parts.iter().zip(&archives).zip(&kinds) {
             if shared.abort.load(Ordering::Relaxed) {
                 bail!("cancelled before extracting {}", archive.display());
             }
             got.extend(extract::extract_part_until(
                 archive,
-                kind,
+                *kind,
                 part.layout,
                 res.flavor(),
                 target,

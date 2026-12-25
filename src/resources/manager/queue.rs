@@ -123,6 +123,8 @@ pub struct ManagerOptions {
     pub on_progress: Option<ProgressFn>,
     /// Retry schedule (tests shorten it).
     pub backoff: fn(u32) -> Duration,
+    /// Free bytes on the volume of a folder that may not exist yet, None when unknown (tests set it).
+    pub free_space: fn(&Path) -> Option<u64>,
     /// With `retry`: give up after this many attempts of one job (None = retry forever). The
     /// service uses [`SERVICE_MAX_ATTEMPTS`].
     pub max_attempts: Option<u32>,
@@ -142,6 +144,12 @@ impl ManagerOptions {
             lock_wait: None,
             on_progress: None,
             backoff,
+            // The crate's own tests must not depend on the disk they run on.
+            free_space: if cfg!(test) {
+                |_| None
+            } else {
+                crate::retention::free_bytes
+            },
             max_attempts: None,
             subscribers: Subscribers::default(),
         }
@@ -314,11 +322,11 @@ impl Shared {
         match reason {
             Some(r) => format!(
                 "the download worker stopped ({r}); this is usually a missing TLS certificate \
-                 store or an exhausted thread/file limit; restart the service (or rerun the \
-                 command) after fixing it"
+                 store or an exhausted thread/file limit; fix it, then start the \
+                 download, export or job again"
             ),
-            None => "the download manager was stopped before this download finished; start it \
-                     again (restart the service or rerun the command)"
+            None => "the download manager was stopped before this download finished; start the \
+                     download, export or job again"
                 .to_string(),
         }
     }
@@ -518,6 +526,12 @@ impl Manager {
     pub fn status(&self, key: &str) -> Option<Status> {
         let map = self.shared.statuses.lock_recover();
         map.get(key).cloned()
+    }
+
+    /// Somebody waits for `key` ([`Self::enqueue_waiting`]).
+    pub(crate) fn is_waited_for(&self, key: &str) -> bool {
+        let interest = self.shared.interest.lock_recover();
+        interest.get(key).is_some_and(|i| i.waiters > 0)
     }
 
     /// Drop the remembered status of `key` (after its files were removed), so it can be
