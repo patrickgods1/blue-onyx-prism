@@ -403,6 +403,21 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **For scripts: a request whose URL cannot be read gets a JSON answer.** Some routes answered a field given
   twice, or `/v1/train/switch-preview` without its `id`, in plain text. A detection request with a model name that
   cannot be read now gets the usual detection response.
+- **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
+  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
+  Now they say what is wrong with which file. History does the same for `benchmark-history.json` and no longer
+  shows the last results as if they were all there is. A delete in History could then also save an empty one; it
+  is refused now. The ranks on Home and Stats, the benchmark's frame pictures and `GET /v1/benchmark` also stayed
+  empty after the file could be read again, for as long as something kept asking for them; now they come back.
+- **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
+  it.
+- **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
+  variable in a script deleted the whole history, or every run of the model.
+- **A review export that a training in another process may use is not removed.** While a
+  `blue-onyx-prism train` command ran and its list of runs could not be read, *Remove* on the Storage card deleted
+  the export under it. Now it says why not, also when no such command runs and the list cannot be read.
+- ***Clear* on the Storage card names what it could not delete**, for example an old log file that is open in another
+  program. It said "nothing to clear".
 
 ### Security
 

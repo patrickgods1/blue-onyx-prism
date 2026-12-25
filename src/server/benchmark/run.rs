@@ -5,7 +5,7 @@
 //! (`/v1/benchmark/image`, only files listed in the saved results, through a cached index keyed
 //! by the results file stamp). File I/O runs in `server::blocking`.
 
-use super::{json_fail, run_context};
+use super::{is_unreadable, json_fail, run_context};
 use crate::benchmark::images;
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::service::{RunRequest, SEVERAL_GPUS_WARNING, parse_devices};
@@ -203,7 +203,7 @@ fn start_blocking(state: &AppState, form: &[(String, String)]) -> Response {
             StatusCode::ACCEPTED,
             Json(serde_json::json!({
                 "success": true,
-                "message": "benchmark started; poll GET /v1/benchmark for progress",
+                "message": "benchmark started; poll GET /v1/benchmark?only=run for progress",
             })),
         )
             .into_response(),
@@ -479,8 +479,10 @@ fn images_detail_blocking(state: &AppState, q: &HashMap<String, String>) -> Resp
     let (Some(model), Some(device)) = (q.get("model"), q.get("device")) else {
         return json_fail(StatusCode::BAD_REQUEST, "give `model` and `device`");
     };
-    let Some(results) = BenchmarkResults::load_or_warn(&results_path(&state.config_path)) else {
-        return json_fail(StatusCode::NOT_FOUND, "no benchmark results yet");
+    let results = match BenchmarkResults::load(&results_path(&state.config_path)) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_fail(StatusCode::NOT_FOUND, "no benchmark results yet"),
+        Err(e) => return super::not_loaded(super::RESULTS, &e).into_response(),
     };
     let Some(m) = results.find(model) else {
         return json_fail(StatusCode::NOT_FOUND, format!("no results for '{model}'"));
@@ -568,7 +570,10 @@ pub(in crate::server) async fn image_file(
     }
     let (set, file) = (set.clone(), file.clone());
     crate::server::blocking(move || {
-        let paths = image_paths(&results_path(&state.config_path));
+        let paths = match image_paths(&results_path(&state.config_path)) {
+            Ok(p) => p,
+            Err(why) => return json_fail(StatusCode::INTERNAL_SERVER_ERROR, why),
+        };
         let Some(path) = paths.get(&(set, file.clone())) else {
             return json_fail(StatusCode::NOT_FOUND, "not an image of the saved results");
         };
@@ -591,20 +596,26 @@ pub(in crate::server) async fn image_file(
 /// ([`crate::benchmark::report::ImageSetInfo::image_path`]).
 type ImagePaths = HashMap<(String, String), std::path::PathBuf>;
 
-/// The last [`ImagePaths`], keyed by the results file and the stamps it was built from: the
-/// drill-down asks for every image of a run, which must not parse `benchmark.json` (tens of MB)
-/// per image (SV-06). Dropped after [`crate::benchmark::search::CACHE_IDLE`] unread (RA-098).
-type ImagePathsCache = crate::benchmark::search::IdleCache<String, Arc<ImagePaths>>;
+/// The last [`ImagePaths`], or why the results are damaged, keyed by the results file and the
+/// stamps it was built from: the drill-down asks for every image of a run, which must not parse
+/// `benchmark.json` (tens of MB) per image (SV-06). Not kept while the results or the labels
+/// snapshot cannot be read now: the file's stamp stays the same once it can be read again. Dropped
+/// after [`crate::benchmark::search::CACHE_IDLE`] unread (RA-098).
+type ImagePathsCache = crate::benchmark::search::IdleCache<String, Result<Arc<ImagePaths>, String>>;
 static IMAGE_PATHS: ImagePathsCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
 
-/// The servable images of the results at `path`, cached by the file's stamp.
-fn image_paths(path: &std::path::Path) -> Arc<ImagePaths> {
+/// The servable images of the results at `path`, cached by the file's stamp, or why the results
+/// do not load.
+fn image_paths(path: &std::path::Path) -> Result<Arc<ImagePaths>, String> {
     image_paths_in(&IMAGE_PATHS, path)
 }
 
 /// [`image_paths`] with the cache given (tests).
-fn image_paths_in(cache: &'static ImagePathsCache, path: &std::path::Path) -> Arc<ImagePaths> {
+fn image_paths_in(
+    cache: &'static ImagePathsCache,
+    path: &std::path::Path,
+) -> Result<Arc<ImagePaths>, String> {
     use crate::benchmark::cameras::{self, snapshot};
     let gt = snapshot::path_beside(path);
     let key = format!(
@@ -616,13 +627,26 @@ fn image_paths_in(cache: &'static ImagePathsCache, path: &std::path::Path) -> Ar
     if let Some(v) = cache.get(&key) {
         return v;
     }
+    let results = match BenchmarkResults::load(path) {
+        Ok(r) => r,
+        Err(e) => {
+            super::log_not_loaded(&e);
+            let why = super::why_not_loaded(super::RESULTS, &e);
+            if !is_unreadable(&e) {
+                cache.put(key, Err(why.clone()));
+            }
+            return Err(why);
+        }
+    };
     let mut map = ImagePaths::new();
-    if let Some(r) = BenchmarkResults::load_or_warn(path) {
+    let mut keep = true;
+    if let Some(r) = results {
         // Your cameras: only the frames of its snapshot, the frames a run scored.
-        let snap = snapshot::GtSnapshot::load(&gt)
-            .map_err(|e| tracing::warn!("{e:#}"))
-            .ok()
-            .flatten();
+        let snap = snapshot::GtSnapshot::load(&gt).unwrap_or_else(|e| {
+            super::log_not_loaded(&e);
+            keep = !is_unreadable(&e);
+            None
+        });
         let snapped: std::collections::HashSet<&str> = snap
             .as_ref()
             .map(|s| s.frames.iter().map(|f| f.file.as_str()).collect())
@@ -640,8 +664,10 @@ fn image_paths_in(cache: &'static ImagePathsCache, path: &std::path::Path) -> Ar
         }
     }
     let map = Arc::new(map);
-    cache.put(key, map.clone());
-    map
+    if keep {
+        cache.put(key, Ok(map.clone()));
+    }
+    Ok(map)
 }
 
 #[cfg(test)]

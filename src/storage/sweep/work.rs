@@ -4,7 +4,7 @@
 
 use super::super::busy::{self, State};
 use super::super::remove_counted;
-use super::{Report, Settings};
+use super::{Report, Settings, not_deleted};
 use crate::config::Config;
 use std::path::{Path, PathBuf};
 
@@ -186,11 +186,20 @@ pub(super) fn work_until(s: &Settings, rep: &mut Report, stop: &dyn Fn() -> bool
         {
             continue;
         }
-        if remove_counted(&w.dir, &why, &mut rep.removed) {
+        if remove_or_keep(&w.dir, &why, rep) {
             claim.finish();
             remove_empty_near(&w.dir);
         }
     }
+}
+
+/// [`remove_counted`], a folder that could not be deleted named in `rep.kept`.
+fn remove_or_keep(dir: &Path, why: &str, rep: &mut Report) -> bool {
+    let gone = remove_counted(dir, why, &mut rep.removed);
+    if !gone {
+        rep.kept.extend(not_deleted(&[dir.to_path_buf()]));
+    }
+    gone
 }
 
 /// After a fold folder near the dataset (`<..>/.blue-onyx-prism-work/<sub>/<id>`) is removed, its
@@ -233,7 +242,7 @@ fn sweep_elsewhere(far: &Path, why: &str, rep: &mut Report) -> bool {
             false
         }
         State::Crashed(claim) => {
-            let gone = !far.exists() || remove_counted(far, why, &mut rep.removed);
+            let gone = !far.exists() || remove_or_keep(far, why, rep);
             if gone {
                 claim.finish();
                 remove_empty_near(far);
@@ -241,7 +250,7 @@ fn sweep_elsewhere(far: &Path, why: &str, rep: &mut Report) -> bool {
             gone
         }
         State::Ended => {
-            let gone = !far.exists() || remove_counted(far, why, &mut rep.removed);
+            let gone = !far.exists() || remove_or_keep(far, why, rep);
             if gone {
                 remove_empty_near(far);
             }

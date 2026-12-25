@@ -492,7 +492,7 @@ fn is_export_staging(name: &str) -> bool {
 /// crashed (busy marker unlocked), or that have no marker while the export lock is free, and
 /// the folders of `tools/export-work` while the export lock is free. Looked at without waiting:
 /// the export lock is looked at once, only when something needs it.
-fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
+pub(super) fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     let dirs_in = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()

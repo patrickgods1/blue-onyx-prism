@@ -83,13 +83,15 @@ service keeps on disk, with sizes, in two groups:
   - the work folders of crashed jobs;
   - old log files.
 
-  A cleared cache makes the next model load slower once. The service also removes these by itself
+  A cleared cache makes the next model load slower once. What cannot be deleted, for example a log file open in
+  another program, is named under the card. The service also removes these by itself
   once a day: caches unused for 60 days, compiled models whose model file is gone or was compiled
   again, staging and crashed jobs' folders, a day-old uv cache, and temporary files a crash left
   (after an hour).
 - **Your data**, never deleted automatically:
   - the dataset and review folders;
-  - review exports (each with a *Remove*) and unfinished review exports;
+  - review exports (each with a *Remove*, refused while a training run uses the export or may use it) and
+    unfinished review exports;
   - training runs, the checkpoints failed runs keep for a retry, and run folders no record names;
   - models;
   - the model export toolchain and the training environment (removed from the Resources card and

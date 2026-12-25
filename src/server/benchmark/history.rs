@@ -3,7 +3,8 @@
 //! first, with their comparability to the newest), `GET /v1/benchmark/history/compare?model=&a=
 //! &b=` (what changed from run `a` to run `b`), and the edits `POST /v1/benchmark/history/pin`
 //! and `POST /v1/benchmark/history/delete`. Without a history file the history is seeded from
-//! `benchmark.json` (in memory for reads, written by the first edit). Admin routes; file I/O
+//! `benchmark.json` (in memory for reads, written by the first edit). A file that is there and does
+//! not load is a 500 with the reason, never an empty or a seeded history. Admin routes; file I/O
 //! runs in `server::blocking`.
 
 use crate::benchmark::history::{
@@ -14,7 +15,7 @@ use crate::server::AppState;
 use crate::server::form::{self, field};
 // The history routes answer `error` too ([`json_error`]); `message` keeps the shape of the other
 // benchmark endpoints.
-use crate::server::answer::json_error;
+use crate::server::answer::{Refused, json_error};
 use axum::Json;
 use axum::extract::rejection::{FormRejection, QueryRejection};
 use axum::extract::{Form, Query, State};
@@ -24,13 +25,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// The saved results (for seeding) and the history beside them.
-fn load(state: &AppState) -> (Option<BenchmarkResults>, History, std::path::PathBuf) {
+/// The history, seeded from the saved results when it has no file yet: only then are the results
+/// read. 500 when the file it needs does not load.
+fn load(state: &AppState) -> Result<History, Refused> {
     let path = results_path(&state.config_path);
-    let results = BenchmarkResults::load_or_warn(&path);
-    let hist = history_path(&path);
-    let h = History::load_or_seed(&hist, results.as_ref());
-    (results, h, hist)
+    let saved =
+        History::load(&history_path(&path)).map_err(|e| super::not_loaded(super::HISTORY, &e))?;
+    if let Some(h) = saved {
+        return Ok(h);
+    }
+    let results =
+        BenchmarkResults::load(&path).map_err(|e| super::not_loaded(super::RESULTS, &e))?;
+    Ok(History::seeded(results.as_ref()))
+}
+
+/// `e` in this module's error shape ([`json_error`]).
+fn refuse(e: Refused) -> Response {
+    let (status, message) = e.into_parts();
+    json_error(status, message)
 }
 
 /// `{run_id, comparable, reasons}` of every entry (newest first) against the newest.
@@ -87,7 +99,10 @@ pub(in crate::server) async fn history_get(
         }
     };
     crate::server::blocking(move || {
-        let (_, h, _) = load(&state);
+        let h = match load(&state) {
+            Ok(h) => h,
+            Err(e) => return refuse(e),
+        };
         let only = form::field_in(&q, "model");
         let key = crate::registry::normalize_name;
         let default_model = {
@@ -145,7 +160,10 @@ pub(in crate::server) async fn history_compare(
                 "give `model`, `a` (the earlier run id) and `b` (the later run id)",
             );
         };
-        let (_, h, _) = load(&state);
+        let h = match load(&state) {
+            Ok(h) => h,
+            Err(e) => return refuse(e),
+        };
         let missing = |id: &str| {
             json_error(
                 StatusCode::NOT_FOUND,
@@ -206,7 +224,9 @@ impl std::fmt::Display for UnknownRun {
 impl std::error::Error for UnknownRun {}
 
 /// Save `edit` of the history (seeded from the saved results when there is no file yet). An
-/// [`UnknownRun`] from `edit` answers 404, any other error 500.
+/// [`UnknownRun`] from `edit` answers 404, any other error 500, also when the results it would be
+/// seeded from do not load: an empty history would be saved, and a model's saved result gets into it
+/// only when the model runs again ([`crate::benchmark::history::record`]).
 fn edit_history(
     state: &AppState,
     what: &str,
@@ -231,8 +251,19 @@ fn edit_history(
             );
         }
     };
-    let results = BenchmarkResults::load_or_warn(&path);
     let hist = history_path(&path);
+    let results = match BenchmarkResults::load(&path) {
+        Ok(r) => r,
+        // The history is there: nothing is seeded.
+        Err(_) if matches!(History::load(&hist), Ok(Some(_))) => None,
+        Err(e) => {
+            let (status, why) = super::not_loaded(super::RESULTS, &e).into_parts();
+            return json_error(
+                status,
+                format!("The benchmark history was not changed. {why}"),
+            );
+        }
+    };
     match History::update(&hist, results.as_ref(), edit) {
         Ok((message, warnings)) => {
             info!("benchmark history {what}: {message}");
@@ -298,8 +329,9 @@ pub(in crate::server) async fn history_pin(
 }
 
 /// `POST /v1/benchmark/history/delete` (form `model` + `run_id`: one run; `model` + `all=1`:
-/// every run of the model; `all=1` alone: the whole history). 400 for another combination,
-/// 404 for an unknown run.
+/// every run of the model; `all=1` alone: the whole history). 400 for another combination and for
+/// a `model` or `run_id` that is there but empty (a script's unset variable must not delete more than
+/// it names), 404 for an unknown run.
 pub(in crate::server) async fn history_delete(
     State(state): State<Arc<AppState>>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
@@ -311,6 +343,15 @@ pub(in crate::server) async fn history_delete(
             return json_error(status, message);
         }
     };
+    if let Some(k) = ["model", "run_id"]
+        .into_iter()
+        .find(|k| form::value(&form, k) == Some(""))
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            format!("`{k}` is empty, so nothing was deleted; name it, or leave the field out"),
+        );
+    }
     crate::server::blocking(move || {
         let model = field(&form, "model").map(str::to_string);
         let run_id = field(&form, "run_id").map(str::to_string);

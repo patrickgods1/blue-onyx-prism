@@ -130,6 +130,9 @@ file (it stays there: `auto` device ordering reads it). The predictions go to
 A results, history or predictions file, or the Your cameras labels snapshot `benchmark-gt.json`,
 that cannot be read is never saved over; a damaged one is moved aside as `<name>.bad-<time>`, and a
 file with entries this version cannot read is copied aside the same way before a save drops them.
+While a results or history file does not load, the pages show the reason instead of results. A damaged one
+stays until the next run moves it aside; one another program holds shows again after a reload, once it
+can be read.
 
 ## Image sets
 

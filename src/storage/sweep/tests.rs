@@ -754,3 +754,63 @@ fn a_left_uv_cache_goes_once_old_while_the_export_lock_is_free() {
     assert!(!p.uv_cache.exists());
     assert!(p.lock_file().is_file());
 }
+
+/// N144: every Clear names in `kept` what it could not delete; the daily sweep's work step too.
+#[cfg(unix)]
+#[test]
+fn a_clear_names_what_it_could_not_delete() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("clear-fails");
+    let s = settings(&root);
+    let lock = |d: &Path| {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::write(d.join("probe"), b"x").is_err()
+    };
+    let cache = root.join("cache/openvino-cpu-f16");
+    let staging = s.models_dir().join(".m.train-staging");
+    let scratch = s
+        .training_dir()
+        .join(format!("exports/.e.building-{}", hex(1)));
+    let work = s.training_dir().join("imports/20261225-1");
+    let far = s.near_dataset_bases()[0].join("refine/20261225-2");
+    for d in [&cache, &staging, &scratch, &work, &far] {
+        put(&d.join("sub/a.bin"), 10);
+        // Root deletes everything: nothing to check then.
+        if !lock(&d.join("sub")) {
+            return;
+        }
+    }
+    for d in [&scratch, &work, &far] {
+        crash(d);
+    }
+    let logs = root.join("logs");
+    for (i, day) in [3u32, 2, 1].into_iter().enumerate() {
+        let p = logs.join(format!("blue_onyx_prism.log.{i}"));
+        put(&p, 10);
+        age(&p, Duration::from_secs(60 * 60) * 25 * day);
+    }
+    assert!(lock(&logs));
+
+    let kept = |what: &Clear| {
+        let rep = clear(&s, what).unwrap();
+        assert!(rep.removed.is_empty(), "{what:?}: {rep:?}");
+        rep.kept.join("; ")
+    };
+    let names = |text: &str, p: &Path| {
+        assert!(text.contains(&p.display().to_string()), "{text}");
+        assert!(text.contains("could not be deleted"), "{text}");
+    };
+    names(
+        &kept(&Clear::Cache("openvino-cpu-f16".into())),
+        &cache.join("sub"),
+    );
+    let text = kept(&Clear::Staging);
+    names(&text, &staging);
+    assert!(text.starts_with("2 items"), "{text}");
+    let text = kept(&Clear::Work);
+    names(&text, &work);
+    names(&text, &far);
+    let text = kept(&Clear::Logs);
+    names(&text, &logs.join("blue_onyx_prism.log.0"));
+    assert!(text.starts_with("2 items"), "{text}");
+}
