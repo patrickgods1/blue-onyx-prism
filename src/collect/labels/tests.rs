@@ -1374,6 +1374,69 @@ fn retention_keeps_a_persons_work_and_nothing_else() {
 }
 
 #[test]
+fn another_spelling_of_a_box_s_class_leaves_its_decision_as_it_was() {
+    // A model's box whose name was brought to the class list's spelling, as the pre-fill does it.
+    let mut respelled = tests_support::auto_box("motorbike");
+    respelled.source = Source::Model;
+    rename_to_class(&mut respelled, "motorcycle");
+    assert_eq!(respelled.model_label.as_deref(), Some("motorbike"));
+    let with = |model_label: Option<&str>, state: BoxState, reason: Option<&str>| LabelBox {
+        model_label: model_label.map(str::to_string),
+        state,
+        reason: reason.map(str::to_string),
+        ..respelled.clone()
+    };
+    use BoxState::{Accepted, Pending, Rejected};
+    // What a rule or nobody decided.
+    let by_rule = [
+        (Pending, None),
+        (Rejected, Some(bulk::LOW_SCORE_REASON)),
+        (Rejected, Some(bulk::OTHER_CLASS_REASON)),
+        (Rejected, Some(bulk::SIZE_FLOOR_REASON)),
+        (Rejected, Some(bulk::DISMISSED_REASON)),
+        (Rejected, Some(bulk::SPOT_DISMISSED_REASON)),
+        (Accepted, Some(spots::PARKED_REASON)),
+    ];
+    for (state, reason) in by_rule {
+        for same in [
+            None,
+            Some("motorbike"),
+            Some(" Motorbike "),
+            Some("MOTORCYCLE"),
+        ] {
+            let b = with(same, state, reason);
+            assert!(!b.has_human_decision(), "{same:?} {state:?} {reason:?}");
+        }
+        // Another class, and a name that does not say which class it was.
+        for other in ["bicycle", "car", "gizmo", "", "  "] {
+            let b = with(Some(other), state, reason);
+            assert!(b.has_human_decision(), "{other:?} {state:?} {reason:?}");
+        }
+    }
+    // What a person did stays a decision, respelled or not.
+    let edit = |e: &dyn Fn(&mut LabelBox)| {
+        let mut b = respelled.clone();
+        e(&mut b);
+        b
+    };
+    for b in [
+        with(Some("motorbike"), Accepted, None),
+        with(Some("motorbike"), Rejected, None),
+        with(Some("motorbike"), Rejected, Some(REST_REASON)),
+        with(
+            Some("motorbike"),
+            Rejected,
+            Some(repeats::REPEAT_SPOT_REASON),
+        ),
+        edit(&|b| b.orig_bbox = Some([0.0, 0.0, 9.0, 9.0])),
+        edit(&|b| b.difficult = true),
+        edit(&|b| b.source = Source::Human),
+    ] {
+        assert!(b.has_human_decision(), "{b:?}");
+    }
+}
+
+#[test]
 fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
     let dir = crate::test_dirs::TempDir::new("prot");
     let p = dir.join("a.labels.json");

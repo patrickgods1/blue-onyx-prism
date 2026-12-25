@@ -410,15 +410,23 @@ impl LabelBox {
         self.state == BoxState::Rejected && bulk::is_dismissal(self.reason.as_deref())
     }
 
-    /// The box shows a person's hand on an unreviewed frame: drawn, moved, relabelled, marked
-    /// unsure, or accepted or rejected by anything but a machine rule (a labelers run's dismissal
-    /// or parked-spot accept, a bulk reject by score, class or as a stacked duplicate). A spot edit
-    /// counts: the reviewer chose that spot.
-    pub(super) fn has_human_decision(&self) -> bool {
+    /// The box shows a person's hand on an unreviewed frame: drawn, moved, a model's box relabelled to
+    /// another class, marked unsure, or accepted or rejected by anything but a machine rule (a labelers
+    /// run's dismissal or parked-spot accept, a bulk reject by score, class or as a stacked duplicate).
+    /// A spot edit counts: the reviewer chose that spot. Another spelling of the same class
+    /// ([`same_class`]: the pre-fill's or a run's `motorbike` to `motorcycle`) says nothing either way.
+    /// Retention deletes by this answer, so on a model's box any `model_label` not known to be its
+    /// class, a blank one too, counts as another class. On an auto-labeler's box `model_label` is not
+    /// asked.
+    pub(crate) fn has_human_decision(&self) -> bool {
+        let other_class = self
+            .model_label
+            .as_deref()
+            .is_some_and(|m| !same_class(m.trim(), &self.label));
         if self.source == Source::Human
             || self.orig_bbox.is_some()
             || self.difficult
-            || (self.source == Source::Model && self.model_label.is_some())
+            || (self.source == Source::Model && other_class)
         {
             return true;
         }
@@ -435,23 +443,6 @@ impl LabelBox {
                     )
             }
         }
-    }
-
-    /// Whether a person decided the box ([`Self::has_human_decision`]). A class name the pre-fill or an
-    /// auto-label run only brought to the class list's spelling (`motorbike` to `motorcycle`) is no
-    /// decision here, though retention keeps such a frame.
-    pub(crate) fn is_decided(&self) -> bool {
-        let respelled = self.source == Source::Model
-            && self
-                .model_label
-                .as_deref()
-                .is_some_and(|m| same_class(m.trim(), &self.label));
-        if respelled {
-            let mut b = self.clone();
-            b.model_label = None;
-            return b.has_human_decision();
-        }
-        self.has_human_decision()
     }
 
     /// A dismissal ([`Self::is_dismissed`]) by the size floor rule ([`bulk::resolve_small`],

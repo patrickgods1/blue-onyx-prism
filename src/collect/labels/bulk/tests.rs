@@ -390,6 +390,34 @@ fn size_floor_dismissals_the_floor_no_longer_covers_come_back_pending() {
 }
 
 #[test]
+fn the_size_floor_rule_takes_a_respelled_box_and_leaves_one_of_another_class() {
+    let dir = crate::test_dirs::TempDir::unmade("floor-respelled");
+    let floor = super::super::SizeFloor {
+        px: 10.0,
+        input: 384,
+    };
+    // 1 px wide on a 64 x 48 frame: 6 px at input 384.
+    let tiny = |was: &str| {
+        let mut b = model_box("motorcycle", Origin::Prediction);
+        b.bbox = [2.0, 2.0, 3.0, 30.0];
+        b.model_label = Some(was.into());
+        b
+    };
+    let before = vec![tiny("motorbike"), tiny("bicycle")];
+    let a = put_frame(&dir, "a", None, before.clone());
+    let filters = Filters::default();
+    let o = bulk_resolve_small(&dir, &filters, floor, false, 100);
+    assert_eq!((o.boxes, o.done_count), (1, 1));
+    let l = labels_of(&dir, &a);
+    assert!(l.boxes[0].is_size_floor_dismissal());
+    assert_eq!(l.boxes[0].model_label.as_deref(), Some("motorbike"));
+    assert_eq!(l.boxes[1], before[1], "a person changed its class");
+    let back = bulk_restore_small(&dir, &filters, None, false, 100);
+    assert_eq!((back.boxes, back.done_count), (1, 1));
+    assert_eq!(labels_of(&dir, &a).boxes, before);
+}
+
+#[test]
 fn reject_low_leaves_an_audit_sample_to_be_looked_at() {
     let mut b = auto_box("car", 0.1, Triage::Review);
     b.auto.audit = true;

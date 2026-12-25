@@ -131,6 +131,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   could not be looked at just then, or whose share was gone for a moment, lost its entry, and Collect and Review
   no longer showed it. Now every other entry stays as it is. `blue-onyx-prism repair-index` brings back frames that
   were lost this way.
+- **The clean-up no longer keeps a frame for ever because a class name was only spelled another way.** A model's
+  `motorbike` that became your list's `motorcycle` counted as your decision. The clean-up may now delete frames it
+  kept before for this reason only, and *Too small* on the Refine tab now hides such boxes too.
 - **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
   said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
   the message after it now give that number.

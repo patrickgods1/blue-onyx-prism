@@ -222,8 +222,10 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
 - **What is protected:** these frames are never deleted and do not count toward `max_gb`:
   - a reviewed or skipped frame;
   - a frame that was reviewed before a re-label sent it back;
-  - a frame with a human decision on it. A human decision is an accepted or rejected box, a drawn,
-    moved or relabelled box, an unsure mark, or a confirmed empty frame;
+  - a frame with a human decision on it. A human decision is a box you accepted, rejected, drew, moved or gave
+    another class, an unsure mark, or a confirmed empty frame. Another spelling of the same class is none
+    (`motorbike` on a box the class list calls `motorcycle`): such a box is as decided or undecided as it would
+    be without it;
   - a frame with boxes waiting for review, because an auto-label run takes hours. Such frames can take
     the folder past `max_gb`; the disk guard still protects the volume, and the Collect tab's disk
     line shows them;
