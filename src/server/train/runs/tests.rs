@@ -1893,6 +1893,65 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     );
 }
 
+/// N133: while a `train` command of another process trains, the page shows its run as busy, with the
+/// buttons. They answer whose it is, also before this process's queue has started, never that there
+/// is no such run.
+#[tokio::test]
+async fn the_buttons_of_another_processes_run_say_whose_it_is() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    use crate::training::task::{QueueLock, queue_lock_file};
+    let empty_slot =
+        || stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    /// The next test finds no queue left that is a guest of this one's folder.
+    struct AtEnd<F: Fn()>(F);
+    impl<F: Fn()> Drop for AtEnd<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let root = crate::test_dirs::TempDir::new("foreign-run");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    let _at_end = AtEnd(empty_slot);
+    empty_slot();
+    let runs = crate::training::runs_file(&state.config_read());
+    let folder = runs.parent().unwrap();
+    let _owner = QueueLock::try_take(&queue_lock_file(&runs), std::time::Duration::from_secs(10))
+        .unwrap()
+        .expect("the stopped queue let the folder go");
+    let mut rec = record("r1", SceneFilter::ALL_SCENES, None, RunState::Running, None);
+    rec.run_dir = folder.join("r1");
+    std::fs::write(&runs, serde_json::to_vec(&[rec]).unwrap()).unwrap();
+    for started in [false, true] {
+        if started {
+            assert!(service(&Shared::from(state.clone())).foreign_owner());
+        }
+        assert_eq!(
+            started_queue().is_some(),
+            started,
+            "a test uses the queue without QUEUE_TEST_LOCK"
+        );
+        for (action, not_done) in [
+            ("cancel", "Not cancelled"),
+            ("finish", "Not finished"),
+            ("pause", "Not paused"),
+            ("resume", "Not resumed"),
+        ] {
+            let url = format!("/train/jobs/{action}");
+            let (s, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
+            assert_eq!(s, StatusCode::OK);
+            let html = String::from_utf8(b).unwrap();
+            let why = format!(
+                "{not_done}: another blue-onyx-prism process (a `train` command) is using the \
+                 training folder {}, so its jobs can only be stopped where that command was started",
+                folder.display()
+            );
+            assert!(html.contains(&why), "{action}, started: {started}: {html}");
+        }
+    }
+}
+
 #[test]
 fn default_names_get_a_suffix_when_taken() {
     let taken = ["day-yolo26n-1", "day-yolo26n-1-2"];

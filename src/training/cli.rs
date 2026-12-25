@@ -13,7 +13,7 @@ use super::capability::Capability;
 use super::compare::{self, CompareRun};
 use super::dataset::{self, Excluded, IgnoreMode, SceneFilter};
 use super::estimate;
-use super::job::{BenchSummary, Hooks, TrainOutput, TrainRequest};
+use super::job::{BenchSummary, Hooks, TrainJob, TrainOutput, TrainRequest};
 use super::preflight;
 use super::recipe::{self, Augment, TrainRecipe};
 use super::service::{self, RunState, TrainingService};
@@ -1320,12 +1320,6 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
         }
     }
     super::check_jobs(&config, &jobs)?;
-    if jobs.len() > 1 {
-        eprintln!("queued {} runs:", jobs.len());
-        for j in &jobs {
-            eprintln!("  {} ({})", j.name, j.request.scene.as_str());
-        }
-    }
     let hooks: Arc<dyn Hooks> = Arc::new(CliHooks {
         config_path: path.to_path_buf(),
         register: !no_register,
@@ -1345,10 +1339,7 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
     .map_err(anyhow::Error::msg)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _ctrl_c = crate::resources::export::CtrlC::cancels_named(cancel.clone(), "the training");
-    let ids: Vec<String> = jobs
-        .into_iter()
-        .map(|j| svc.enqueue(j).map_err(anyhow::Error::msg))
-        .collect::<Result<_>>()?;
+    let ids = queue_runs(&svc, jobs)?;
     let mut ok = true;
     let mut finished: Vec<service::RunRecord> = Vec::new();
     for id in &ids {
@@ -1390,6 +1381,20 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
         println!("{}", compare_text(&finished));
     }
     Ok(ok)
+}
+
+/// Queue the runs of one `train run`, all or none ([`TrainingService::enqueue_all`]), and list them
+/// when there are several; returns their ids.
+fn queue_runs(svc: &TrainingService, jobs: Vec<TrainJob>) -> Result<Vec<String>> {
+    let listed: Vec<String> = jobs
+        .iter()
+        .map(|j| format!("  {} ({})", j.name, j.request.scene.as_str()))
+        .collect();
+    let ids = svc.enqueue_all(jobs).map_err(anyhow::Error::msg)?;
+    if listed.len() > 1 {
+        eprintln!("queued {} runs:\n{}", listed.len(), listed.join("\n"));
+    }
+    Ok(ids)
 }
 
 /// `train classes`.
@@ -3221,6 +3226,45 @@ mod tests {
         );
         assert_eq!(seed_run_name(None, &req, all, 0), None);
         assert!(seed_run_name(None, &req, all, 1).unwrap().ends_with("-s1"));
+    }
+
+    /// P2: `train run` with the same model twice gives two runs of one name: nothing is queued, not
+    /// the first one alone.
+    #[test]
+    fn a_train_run_that_cannot_queue_all_its_runs_queues_none() {
+        use crate::resources::export::fake::Fake;
+        let tmp = crate::test_dirs::TempDir::new("cli-twice");
+        let config = Config {
+            download_dir: Some(tmp.to_path_buf()),
+            ..Config::default()
+        };
+        let cap = capability::capability(
+            &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
+            Some(16.0),
+        );
+        let request: TrainRequest = serde_json::from_value(serde_json::json!({
+            "recipe": TrainRecipe::new(catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": [tmp.join("export")],
+        }))
+        .unwrap();
+        let job = |name: &str| {
+            crate::training::plan_job(&config, request.clone(), &cap, Some(name.into())).unwrap()
+        };
+        let fake = Arc::new(Fake::new());
+        let store = crate::training::runs_file(&config);
+        let svc = TrainingService::start(
+            fake.clone(),
+            fake,
+            Arc::new(crate::training::job::NoHooks),
+            Some(store.clone()),
+        );
+        let e = queue_runs(&svc, vec![job("day"), job("cam"), job("cam")])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("give each model only once"), "{e}");
+        assert!(svc.records().is_empty());
+        assert!(!store.exists());
+        svc.shutdown();
     }
 
     #[test]

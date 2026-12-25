@@ -492,11 +492,30 @@ pub fn run_in_use(r: &RunRecord) -> Option<String> {
 
 /// Why a guest queue ([`TrainingService::foreign_owner`]) takes no job and removes nothing.
 fn guest_refusal(dir: &Path) -> String {
+    format!("{}; wait for it to finish, then try again", in_use(dir))
+}
+
+/// Another process's queue owns the training folder `dir`.
+fn in_use(dir: &Path) -> String {
     format!(
-        "another blue-onyx-prism process (a `train` command) is using the training folder {}; \
-         wait for it to finish, then try again",
+        "another blue-onyx-prism process (a `train` command) is using the training folder {}",
         dir.display()
     )
+}
+
+/// Why the jobs shown of the training folder `dir`, which another process's queue owns, cannot be
+/// cancelled, finished early, paused or resumed from here.
+fn foreign_jobs(dir: &Path) -> String {
+    format!(
+        "{}, so its jobs can only be stopped where that command was started (Ctrl+C)",
+        in_use(dir)
+    )
+}
+
+/// [`TrainingService::foreign_jobs`] before this process's queue has started: whether another
+/// process's queue owns the folder of `runs`, its `runs.json`.
+pub fn foreign_jobs_in(runs: &Path) -> Option<String> {
+    task::queue_owned(&task::queue_lock_file(runs)).then(|| foreign_jobs(&folder_of(runs)))
 }
 
 /// Why a `train` command does not run beside a queue that owns its folder
@@ -647,8 +666,9 @@ struct Inner {
     /// store move never splits an update from its write).
     persist_lock: Mutex<()>,
     /// Taken by every enqueue (runs, retries, tasks) for its check and push, and by
-    /// [`TrainingService::while_idle`] for its whole action: an action that needs the queue idle
-    /// (removing the training environment, the SAM 3 weights) never has a job queued under it.
+    /// [`TrainingService::while_idle`] and [`TrainingService::remove_with_files`] for their whole
+    /// action: one that needs the queue idle (removing the training environment, the SAM 3 weights)
+    /// never has a job queued under it, and no retry of a run is queued while its files are deleted.
     /// Taken before any other lock of the queue.
     admit: Mutex<()>,
     /// No job starts any more (set by [`TrainingService::shutdown`] and
@@ -927,6 +947,33 @@ fn goes_over(found: &Key<'_>, own: &Key<'_>) -> bool {
     !own.busy && found.finished > own.finished
 }
 
+/// Why `jobs` cannot all be queued beside `runs`: one trains a model name that a queued or running
+/// run trains, or that an earlier one of `jobs` does; or its id is taken.
+fn refuse_batch(runs: &[RunRecord], jobs: &[TrainJob]) -> Result<(), String> {
+    for (i, job) in jobs.iter().enumerate() {
+        let earlier = || jobs.iter().take(i);
+        if runs
+            .iter()
+            .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
+        {
+            return Err(format!(
+                "a run training {} is already queued or running",
+                job.name
+            ));
+        }
+        if earlier().any(|e| same_model_name(&e.name, &job.name)) {
+            return Err(format!(
+                "two of these runs would train a model named {}; give each model only once",
+                job.name
+            ));
+        }
+        if runs.iter().any(|r| r.id == job.id) || earlier().any(|e| e.id == job.id) {
+            return Err(format!("run {} exists", job.id));
+        }
+    }
+    Ok(())
+}
+
 /// The training folder of its `runs.json`.
 fn folder_of(runs: &Path) -> PathBuf {
     runs.parent().unwrap_or(runs).to_path_buf()
@@ -1116,6 +1163,23 @@ impl Inner {
     fn update_persist(&self, id: &str, f: impl FnOnce(&mut RunRecord)) {
         let _order = self.persist_lock.lock_recover();
         self.update(id, f);
+        self.write_runs();
+    }
+
+    /// The queue's thread is gone: fail the runs `ids` that still wait for it, in one save.
+    fn fail_queued(&self, ids: &[String]) {
+        let _order = self.persist_lock.lock_recover();
+        let mut runs = self.runs.lock_recover();
+        for r in runs
+            .iter_mut()
+            .filter(|r| r.state == RunState::Queued && ids.contains(&r.id))
+        {
+            r.state = RunState::Failed;
+            r.error = Some(THREAD_GONE.into());
+            r.finished = Some(now());
+        }
+        drop(runs);
+        self.runs_changed.notify_all();
         self.write_runs();
     }
 
@@ -1484,6 +1548,13 @@ impl TrainingService {
         self.inner.stores.lock_recover().guest
     }
 
+    /// Why the jobs this queue shows cannot be cancelled, finished early, paused or resumed: they are
+    /// another process's ([`Self::foreign_owner`]). None: they are its own.
+    pub fn foreign_jobs(&self) -> Option<String> {
+        let dir = self.inner.stores.lock_recover().guest_dir()?;
+        Some(foreign_jobs(&dir))
+    }
+
     /// A guest ([`Self::foreign_owner`]) tries once more to own its folder: with the lock it
     /// loads the folder as at start (as the owner: busy records a crash left are interrupted, the
     /// file saved); else it reads the files again, so it shows the owner's records as they stand.
@@ -1642,47 +1713,50 @@ impl TrainingService {
         }
     }
 
-    /// Queue a run. Refused while another queued or running run trains the same model name.
+    /// Queue a run ([`Self::enqueue_all`] of one); returns its id.
     pub fn enqueue(&self, job: TrainJob) -> Result<String, String> {
         let id = job.id.clone();
+        self.enqueue_all(vec![job]).map(|_| id)
+    }
+
+    /// Queue `jobs` in their order, all or none; returns their ids. Everything that refuses one of
+    /// them ([`refuse_batch`] too) is asked before the first is recorded, and `admit` is held until
+    /// the last is with the queue's thread. Without that thread every one still waiting fails.
+    pub fn enqueue_all(&self, jobs: Vec<TrainJob>) -> Result<Vec<String>, String> {
+        let ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+        if ids.is_empty() {
+            return Ok(ids);
+        }
         let _admit = self.inner.admit.lock_recover();
         self.folder_there()?;
         {
             let mut runs = self.inner.runs.lock_recover();
-            // Under the runs lock: a stop that comes later finds this record and marks it.
+            // Under the runs lock: a stop that comes later finds these records and marks them.
             if self.stopped() {
                 return Err(STOPPED.into());
             }
             // Under the runs lock too: a store move cannot come between the check and the push.
             self.inner.refuse_unowned()?;
-            if runs
-                .iter()
-                .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
-            {
-                return Err(format!(
-                    "a run training {} is already queued or running",
-                    job.name
-                ));
-            }
-            if runs.iter().any(|r| r.id == id) {
-                return Err(format!("run {id} exists"));
-            }
+            refuse_batch(&runs, &jobs)?;
             // Never dropped: a run owns its folder and model, which only Remove deletes.
-            runs.push(RunRecord::new(&job));
+            runs.extend(jobs.iter().map(RunRecord::new));
         }
         self.inner.persist();
         self.inner.runs_changed.notify_all();
-        if self.tx.send(Msg::Job(Box::new(job))).is_err() {
-            self.inner.update_persist(&id, |r| {
-                if r.state == RunState::Queued {
-                    r.state = RunState::Failed;
-                    r.error = Some(THREAD_GONE.into());
-                    r.finished = Some(now());
-                }
+        let sent = jobs
+            .into_iter()
+            .all(|j| self.tx.send(Msg::Job(Box::new(j))).is_ok());
+        if !sent {
+            self.inner.fail_queued(&ids);
+            return Err(match ids.len() {
+                1 => THREAD_GONE.into(),
+                n => format!(
+                    "the training thread has stopped, so these {n} runs failed; restart the \
+                     service and queue them again"
+                ),
             });
-            return Err(THREAD_GONE.into());
         }
-        Ok(id)
+        Ok(ids)
     }
 
     /// Block until the start has checked what run `id` left ([`settle_open`]): for a command, whose
@@ -2270,12 +2344,14 @@ impl TrainingService {
     /// Forget the finished run `id` and delete its folder ([`super::retry::delete_run_files`]),
     /// in that order of checks: nothing is forgotten when the files cannot go. Refused while a
     /// training in another process holds the folder ([`run_in_use`]), whatever the record says.
+    /// `admit` is held throughout: a retry of the run asked for meanwhile waits, then finds no run.
     /// Returns the record.
     pub fn remove_with_files(
         &self,
         id: &str,
         delete: impl FnOnce(&RunRecord) -> anyhow::Result<()>,
     ) -> Result<RunRecord, String> {
+        let _admit = self.inner.admit.lock_recover();
         if self.stopped() {
             return Err(STOPPED.into());
         }

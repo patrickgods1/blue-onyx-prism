@@ -2616,6 +2616,8 @@ flowchart TD
 
 - A queue that finds `.queue.lock` held is a guest: its records are read-only and every job and removal
   is refused. The server's queue retries on each read through `refresh`.
+- Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
+  also before the server's queue has started. They never start it: a started queue owns the folder.
 - **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
   folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
   be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
@@ -2643,7 +2645,12 @@ flowchart TD
 - Remove with files, Retry export and the Storage card's Remove export refuse while it is Live
   (`service::run_in_use`).
 - `TrainingService::while_idle` (holds `admit`, which every enqueue takes first) runs remove-env, the
-  training-folder move and SAM 3 Remove with no job queued under them.
+  training-folder move and SAM 3 Remove with no job queued under them. Remove with files holds `admit` too, so
+  no Retry export of the run is queued while its files are deleted.
+- **Runs asked for together are all queued, or none is** (`TrainingService::enqueue_all`, for the Train tab's
+  form and `train run`): a page that says "Not queued" has started nothing. Under one hold of `admit` and of
+  the list, every run is checked against the list and the runs before it (model name, ID) before the first is
+  recorded; then one save. When the queue's thread is gone, all that still wait fail.
 
 ### Protection
 

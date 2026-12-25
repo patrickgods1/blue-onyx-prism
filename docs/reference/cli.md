@@ -82,16 +82,16 @@ a `train` command takes it for as long as it runs. So `train run`, `train retry-
 `train import`, `train autolabel`, `train overlaps` and `train refine` refuse while the service's queue
 owns the folder ("the service's training queue owns <dir>; queue it on the Train tab, or stop the
 service and run the command again"), before writing anything. While a command owns it, the Train tab
-shows that command's runs and jobs as the files hold them and refuses to queue, cancel or remove
-("another blue-onyx-prism process (a `train` command) is using the training folder <dir>; wait for it to
-finish, then try again"); it takes the folder over at the next visit after the command ends. `train
-list`, `--dry-run` and the pages only read: they never write or move the files, and they show a job
-interrupted only when no queue holds the lock (and, for a run, no process holds its busy marker
-`<training dir>/<run id>.busy`, which a run holds while it trains). Remove with files, Retry export and
-the Storage card's Remove of an export refuse a run whose busy marker another process holds. `train
-list` also names run folders (holding `train.log` or `history.jsonl`) that no record lists: an earlier
-version could lose the record of a run made beside the service; they are only listed, delete them by
-hand if not needed.
+shows that command's runs and jobs as the files hold them and refuses to queue or remove ("another
+blue-onyx-prism process (a `train` command) is using the training folder <dir>; wait for it to finish,
+then try again") and to cancel, finish, pause or resume (stop the command itself with Ctrl+C); it takes
+the folder over at the next visit after the command ends. `train list`, `--dry-run` and the pages only
+read: they never write or move the files, and they show a job interrupted only when no queue holds the
+lock (and, for a run, no process holds its busy marker `<training dir>/<run id>.busy`, which a run holds
+while it trains). Remove with files, Retry export and the Storage card's Remove of an export refuse a
+run whose busy marker another process holds. `train list` also names run folders (holding `train.log` or
+`history.jsonl`) that no record lists: an earlier version could lose the record of a run made beside the
+service; they are only listed, delete them by hand if not needed.
 
 ## Every command
 

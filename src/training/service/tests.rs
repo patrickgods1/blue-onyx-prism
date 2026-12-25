@@ -1390,6 +1390,37 @@ fn while_idle_holds_every_enqueue_and_refuses_a_busy_queue() {
     svc.shutdown();
 }
 
+/// N135: *Remove and delete files* holds every enqueue off until the run is forgotten: a Retry export
+/// of it, accepted meanwhile, would run on files that are being deleted.
+#[test]
+fn removing_a_run_with_its_files_holds_every_enqueue() {
+    let dir = crate::test_dirs::TempDir::new("remove-admit");
+    let svc = quick_service();
+    let old: RunRecord = serde_json::from_value(serde_json::json!({
+        "id": "old", "name": "old", "created": "2020-10-01T10:00:00Z",
+        "request": {
+            "recipe": super::super::TrainRecipe::new(
+                crate::resources::catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": [],
+        },
+        "device": "mps", "state": "failed", "stage": null, "step": 8, "steps": 8, "percent": 0,
+        "detail": "", "run_dir": dir.join("old"),
+    }))
+    .unwrap();
+    svc.inner.runs.lock_recover().push(old);
+    let free = || svc.inner.admit.try_lock().is_ok();
+    let mut free_meanwhile = true;
+    svc.remove_with_files("old", |_| {
+        free_meanwhile = free();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!free_meanwhile, "a retry could be queued during the delete");
+    assert!(free());
+    assert!(svc.record("old").is_none());
+    svc.shutdown();
+}
+
 /// quality extra 43: planning a dataset check reads `runs.json` as a reader: a damaged one stays
 /// where it is (the queue's owner deals with it).
 #[test]

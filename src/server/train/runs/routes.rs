@@ -3,31 +3,31 @@
 //! export, remove) and the page's JSON (`GET /v1/train`, the comparison). Forms are read with
 //! [`crate::server::form`] and [`super::fields`]; pages are [`view`]. The other actions and JSON
 //! routes are in the parts:
+//! - [`queue_form`]: what the Train tab's form asks for, as the runs [`queue`] queues;
 //! - [`use_as`]: `POST /train/models/use`, a trained model as default, night model or verifier;
 //! - [`preview`]: what the Train form asks while it is filled in (the class list, the balance
 //!   preview);
 //! - [`settings`]: metric columns, datasets, training folder, remove environment.
 
-use super::fields::{
-    allow_in, checked_datasets, checked_folder, offered_datasets, requests_from_form, unique_name,
-};
 use super::history::HistoryFilter;
-use super::view::{flash, flash_in, group_comparison, tab_view, view, view_in};
-use super::{poll, records, runs, service, shown, started_queue, tasks};
-use crate::resources::catalog::{self, Platform};
-use crate::resources::export::train::{self as env, TrainPaths};
+use super::view::{flash, flash_in, group_comparison, tab_view, view};
+use super::{foreign_jobs, poll, records, runs, service, shown, started_queue, tasks};
+use crate::resources::catalog;
 use crate::server::answer::json_fail;
 use crate::server::form::{checked, field};
 use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::retry;
+use crate::training::service::TrainingService;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use queue_form::Batch;
 use std::sync::Arc;
 
 mod preview;
+mod queue_form;
 mod settings;
 mod use_as;
 
@@ -175,7 +175,8 @@ pub(in crate::server) async fn compare_json(
     .await
 }
 
-/// `POST /train/train/queue`: queue one run per ticked model.
+/// `POST /train/train/queue`: queue one run per ticked model, scene and seed, all of them or none
+/// ([`queue_form::plan_batch`], then [`TrainingService::enqueue_all`]).
 pub(in crate::server) async fn queue(
     State(shared): State<Shared>,
     body: axum::body::Bytes,
@@ -184,100 +185,29 @@ pub(in crate::server) async fn queue(
         let state = shared.current();
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
-        let cap = crate::training::capability_with_runs(&runs(&state));
+        let all = runs(&state);
+        let cap = crate::training::capability_with_runs(&all);
         let result = (|| -> anyhow::Result<String> {
-            let (mut reqs, name) = requests_from_form(&f, &cap, &config.training)?;
-            let bench_devices = reqs
-                .first()
-                .map(|r| r.benchmark_devices.clone())
-                .unwrap_or_default();
-            // Only folders the page offers, or ones the file browser may show / picked natively.
-            let allow = allow_in(&config);
-            let datasets = checked_datasets(&f, &offered_datasets(&config), &allow)?;
-            let install_dir = checked_folder(
-                "install the model in",
-                field(&f, "install_dir"),
-                &config.data_root(),
-                &allow,
-            )?;
-            if let Some(d) = &install_dir {
-                crate::config::check_output_folder("install the model in", d, &config.data_root())?;
-            }
-            for r in &mut reqs {
-                r.datasets.clone_from(&datasets);
-                r.install_dir.clone_from(&install_dir);
-            }
-            // The chosen GPU's lane (another GPU may need the other PyTorch build).
-            if let Some(a) = &cap.resolve_gpu(field(&f, "gpu"))? {
-                let paths = TrainPaths::for_config(&config);
-                if !env::train_env_ready(&paths, Platform::current(), a.lane())
-                    && !config.allow_large_downloads
-                    && !checked(&f, "confirm_large")
-                {
-                    let (dl, _) = a.lane().estimate();
-                    anyhow::bail!(
-                        "the training environment (PyTorch {}) is a large download (about {}): \
-                         tick \"Allow downloads over 500 MB\" to confirm, or enable \
-                         allow_large_downloads",
-                        a.lane().as_str(),
-                        catalog::format_size(dl)
-                    );
-                }
-            }
-            let svc = service(&shared);
-            // Default names, made unique here: a comparison queued again within the minute
-            // (the stamp's resolution) gets `-2`, ... instead of a refusal.
-            let stamp = crate::clock::zone()
-                .wall(std::time::SystemTime::now())
-                .format("%Y%m%d-%H%M")
-                .to_string();
-            let busy: Vec<String> = svc
-                .records()
+            let busy: Vec<String> = all
                 .into_iter()
                 .filter(|r| r.state.is_busy())
                 .map(|r| r.name)
                 .collect();
-            let models_dir = TrainPaths::for_config(&config).export.models;
-            let mut names: Vec<String> = Vec::new();
-            let mut jobs = Vec::new();
-            for r in reqs {
-                // Repeats of a seed beyond the first: `-s<i>` after the typed / default name.
-                let seed_suffix = match r.train_seed {
-                    Some(i) if i > 0 => format!("-s{i}"),
-                    _ => String::new(),
-                };
-                let typed = name.as_ref().map(|n| format!("{n}{seed_suffix}"));
-                let name = typed.unwrap_or_else(|| {
-                    let base = format!(
-                        "{}{seed_suffix}",
-                        r.recipe.default_name(r.scene.label(), &stamp)
-                    );
-                    let dir = r.install_dir.as_deref().unwrap_or(&models_dir);
-                    unique_name(&base, |n| {
-                        names.iter().chain(&busy).any(|o| o.eq_ignore_ascii_case(n))
-                            || config
-                                .models
-                                .iter()
-                                .any(|m| m.effective_name().eq_ignore_ascii_case(n))
-                            || dir.join(format!("{n}.onnx")).exists()
-                    })
-                });
-                names.push(name.clone());
-                jobs.push(crate::training::plan_job(&config, r, &cap, Some(name))?);
-            }
+            let stamp = crate::clock::zone()
+                .wall(std::time::SystemTime::now())
+                .format("%Y%m%d-%H%M")
+                .to_string();
+            let Batch {
+                jobs,
+                bench_devices,
+            } = queue_form::plan_batch(&f, &config, &cap, &busy, &stamp)?;
             crate::training::check_jobs(&config, &jobs)?;
-            let mut queued = Vec::new();
-            for job in jobs {
-                let on = job
-                    .request
-                    .gpu
-                    .as_ref()
-                    .map(|_| format!(" on {}", job.accelerator.device_arg()))
-                    .unwrap_or_default();
-                let label = format!("{} ({}{on})", job.name, job.request.recipe.label());
-                svc.enqueue(job).map_err(anyhow::Error::msg)?;
-                queued.push(label);
-            }
+            let queued: Vec<String> = jobs.iter().map(queue_form::label).collect();
+            // The queue starts here, not for a form refused above: from then on it owns the folder,
+            // and `train` commands are refused.
+            service(&shared)
+                .enqueue_all(jobs)
+                .map_err(anyhow::Error::msg)?;
             // The ticked benchmark devices become the setting (the next form starts from them).
             if bench_devices != config.training.benchmark_devices
                 && let Err(e) = save_config(&state, "training page", |c| {
@@ -308,24 +238,14 @@ pub(in crate::server) async fn cancel(
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
-        let ok = started_queue().is_some_and(|s| s.cancel(&id));
-        if ok {
-            view_in(
-                &state,
-                tab,
-                filter,
-                Some(format!("Cancelling run {id}.")),
-                None,
-            )
-        } else {
-            view_in(
-                &state,
-                tab,
-                filter,
-                None,
-                Some(format!("No queued or running run {id}.")),
-            )
-        }
+        let done = match foreign_jobs(&state) {
+            Some(why) => Err(format!("Not cancelled: {why}.")),
+            None if started_queue().is_some_and(|s| s.cancel(&id)) => {
+                Ok(format!("Cancelling run {id}."))
+            }
+            None => Err(format!("No queued or running run {id}.")),
+        };
+        flash_in(&state, tab, filter, done)
     })
     .await
 }
@@ -341,9 +261,11 @@ pub(in crate::server) async fn finish(
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
-        let r = started_queue()
-            .ok_or_else(|| format!("no run {id}"))
-            .and_then(|s| s.finish(&id));
+        let r = match (foreign_jobs(&state), started_queue()) {
+            (Some(why), _) => Err(why),
+            (None, Some(s)) => s.finish(&id),
+            (None, None) => Err(format!("no run {id}")),
+        };
         flash_in(
             &state,
             tab,
@@ -377,34 +299,21 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
-        let ok = started_queue().is_some_and(|s| if pause { s.pause(&id) } else { s.resume(&id) });
-        match (ok, pause) {
-            (true, true) => view_in(
-                &state,
-                tab,
-                filter,
-                Some(format!(
+        let act = |s: Arc<TrainingService>| if pause { s.pause(&id) } else { s.resume(&id) };
+        let done = match (foreign_jobs(&state), pause) {
+            (Some(why), true) => Err(format!("Not paused: {why}.")),
+            (Some(why), false) => Err(format!("Not resumed: {why}.")),
+            (None, _) => match (started_queue().is_some_and(act), pause) {
+                (true, true) => Ok(format!(
                     "Paused {id}: its processes are suspended (models stay loaded and GPU memory \
                      stays in use); nothing else starts until you resume or cancel it."
                 )),
-                None,
-            ),
-            (true, false) => view_in(&state, tab, filter, Some(format!("Resumed {id}.")), None),
-            (false, true) => view_in(
-                &state,
-                tab,
-                filter,
-                None,
-                Some(format!("No running job {id}.")),
-            ),
-            (false, false) => view_in(
-                &state,
-                tab,
-                filter,
-                None,
-                Some(format!("No paused job {id}.")),
-            ),
-        }
+                (true, false) => Ok(format!("Resumed {id}.")),
+                (false, true) => Err(format!("No running job {id}.")),
+                (false, false) => Err(format!("No paused job {id}.")),
+            },
+        };
+        flash_in(&state, tab, filter, done)
     })
     .await
 }

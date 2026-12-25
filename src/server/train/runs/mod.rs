@@ -16,10 +16,11 @@
 //! The queue owns its training folder ([`crate::training::task::QueueLock`]). While a `train`
 //! command of another process owns it, the queue is a guest ([`TrainingService::foreign_owner`]):
 //! the page shows that process's records, read afresh at each call, every job and removal is
-//! refused with a message naming the folder, and each call tries the lock again
-//! ([`TrainingService::refresh`]). While the folder is not there (a drive that is not connected) the
-//! queue refuses the same with the folder's name, writes nothing and looks for it at each call; the
-//! pages say so instead of "nothing yet" ([`crate::training::folder_problem`]).
+//! refused with a message naming the folder, so are Cancel, Finish now, Pause and Resume
+//! ([`foreign_jobs`]), and each call tries the lock again ([`TrainingService::refresh`]). While the
+//! folder is not there (a drive that is not connected) the queue refuses the same with the folder's
+//! name, writes nothing and looks for it at each call; the pages say so instead of "nothing yet"
+//! ([`crate::training::folder_problem`]).
 //!
 //! The module is split by concern (QA-134): this file holds the process's queue slot and the
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
@@ -307,6 +308,17 @@ fn started_fresh() -> Option<Arc<TrainingService>> {
     let s = started_queue()?;
     s.refresh();
     Some(s)
+}
+
+/// Why Cancel, Finish now, Pause and Resume do nothing for the jobs the page shows: they are another
+/// process's. Asked before this process's queue has started too, when the page shows the files.
+fn foreign_jobs(state: &AppState) -> Option<String> {
+    match started_fresh() {
+        Some(s) => s.foreign_jobs(),
+        None => crate::training::service::foreign_jobs_in(&crate::training::runs_file(
+            &state.config_read(),
+        )),
+    }
 }
 
 /// The import and auto-label jobs (the queue's, else `tasks.json` read as a reader:

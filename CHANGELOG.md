@@ -360,6 +360,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   longer holds out days that a run on that drive may have trained on. A `training.dir` you write into the config
   file is now made only when the folder above it exists; otherwise create the training folder yourself ([Training
   folder](docs/training/train.md#training-folder)).
+- **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
+  run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
+  it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
+  twice also ends before anything is queued; it used to leave a cancelled run in the list.
+- **Cancel, Finish now, Pause and Resume say why they do nothing while a `train` command trains.** The Train
+  area shows the command's run with these buttons, and they answered that there is no such run. Now they say
+  that another process trains it, and that you stop it where you started the command.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label

@@ -692,7 +692,8 @@ run, and Compare scores every listed model on the frames none of them saw.
   `night-only-`, `ir-`, `day-night-`, `day-ir-`.
 - Several models can be queued at once (one per ticked size, or `--model` repeated), and several scenes queue
   one run per scene per model (see comparing day, night/IR and mixed models in
-  [Trained models](trained-models.md)); they run one at a time.
+  [Trained models](trained-models.md)); they run one at a time. All of them are queued, or none: when one is
+  refused (a queued or running run trains the same model name, for example), nothing starts.
 - Run records are kept in `<training dir>/runs.json`: state changes are saved at once, other progress at most
   every 5 minutes; runs are never dropped. `tasks.json` keeps the newest 200 finished tasks.
 - A damaged `runs.json` moves to `runs.json.corrupt-<time>` and is logged; a file that cannot be read is left
