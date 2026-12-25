@@ -635,7 +635,7 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
 /// The model file in `dir` under the name of the catalog model `res`, when its size says that it is
 /// the user's own. A manifest without sizes (written before 0.3.0) cannot tell: there, as for a file of
 /// the catalog's size, only the hash does, which `actions::remove` asks and no page.
-fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
+pub(super) fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
     let part = res
         .parts
         .first()

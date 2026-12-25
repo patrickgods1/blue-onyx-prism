@@ -29,7 +29,8 @@ fn resource(id: &'static str, provides: catalog::Provides) -> Resource {
 #[cfg(unix)]
 #[test]
 fn a_dropped_train_lock_is_free_while_a_child_shares_it() {
-    let path = tmp("unlock").join("lock");
+    let root = crate::test_dirs::TempDir::new("train-unlock");
+    let path = root.join("lock");
     let lock = TrainLock::try_acquire(&path).unwrap();
     let _child = lock.file.try_clone().unwrap();
     drop(lock);

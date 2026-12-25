@@ -104,6 +104,7 @@ names; to go on using your class file, enter its new name as `classes` of the mo
 still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded:
 
 - A model of your own under the name of a downloaded one stays, with its class file.
+- A class file that another model in the config names in `classes` stays.
 - A class file you edited stays. The next download of that model then stops until you move the file away or
   delete it.
 - D-FINE and RF-DETR models are downloaded without a class file. A `<model>.yaml` beside one stays too. The

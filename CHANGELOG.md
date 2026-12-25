@@ -52,12 +52,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   *Delete files…* of a catalog model did the same.
 - **Delete files… no longer deletes a model of your own under the name of a downloaded one.** It went by the
   file name, so a model you trained and saved as `IPcam-general.onnx` was deleted with the catalog's files. It
-  now stays, and so does a class file you edited; the page says which file is yours. A class file that stays
-  stops the next download of that model until you move it away or delete it.
-- **Exported models and runtimes are not removed while a program uses them.** An exported model could be
-  deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the CUDA
-  libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both are
-  refused now, with the reason.
+  now stays, and so does a class file you edited; the page says which file is yours. An edited class file
+  stops the next download of that model until you move it away or delete it. A class file that another model
+  in the config uses stays too.
+- **Runtimes in use, and exported models during an export or a training, are not removed.** An exported model
+  could be deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the
+  CUDA libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both
+  are refused now, with the reason.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says

@@ -10,8 +10,8 @@ use super::provision::Loaded;
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
-    model_ext, model_installed, model_paths, own_file, own_model, remove_blocked, remove_by_hand,
-    same_file, status_of, target_dir, toolchain_cost,
+    model_ext, model_installed, model_paths, own_by_size, own_file, own_model, remove_blocked,
+    remove_by_hand, same_file, status_of, target_dir, toolchain_cost,
 };
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
@@ -400,13 +400,19 @@ fn entry_files(
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     if super::status::catalog_model_files(None).contains(&file_name) {
-        return (
-            Vec::new(),
-            Some(format!(
+        let own = model.parent().and_then(|dir| {
+            let mut all = catalog::MODELS.iter();
+            all.find_map(|r| own_by_size(r, dir).filter(|f| same_file(f, &model)))
+        });
+        let why = match own {
+            // *Resources* refuses it too.
+            Some(own) => format!("its file {}", own_file(&own, ", and stays")),
+            None => format!(
                 "its file {} is a catalog model and stays (remove it under Resources)",
                 model.display()
-            )),
-        );
+            ),
+        };
+        return (Vec::new(), Some(why));
     }
     let in_use: Vec<PathBuf> = others
         .iter()
@@ -526,13 +532,14 @@ fn exclusive_use(res: &Resource, dir: &Path) -> Result<manager::ExclusiveUse, Ac
             let mut open = std::fs::OpenOptions::new();
             let opens = open.read(true).write(true).open(&lock).is_ok();
             let help = if lock.exists() && !opens {
-                ". When no other copy of Blue Onyx Prism runs, delete that file, then remove it again"
+                "When no other copy of Blue Onyx Prism runs, delete that file, then remove it again"
+                    .to_string()
             } else {
-                ""
+                format!("To remove it all the same, {}", remove_by_hand(dir))
             };
             Err(ActionError::Failed(format!(
                 "cannot remove {}: its lock file {} cannot be used ({e}), so nobody can tell whether \
-                 a program uses it{help}",
+                 a program uses it. {help}",
                 res.title,
                 lock.display()
             )))
@@ -632,23 +639,39 @@ pub fn remove(
             let Some(model) = res.parts.first().map(|p| dir.join(p.file_name)) else {
                 return Err(ActionError::Failed(format!("{} has no files", res.title)));
             };
+            // The model of an entry that stays in the config and names the class file `f`.
+            let used_by = |f: &Path| {
+                let names = |m: &&crate::config::ModelConfig| {
+                    let classes = m.classes.as_ref().map(|c| config.data_path(c));
+                    !config_entries.contains(&m.effective_name())
+                        && classes.is_some_and(|c| same_file(&c, f))
+                };
+                let user = config.models.iter().find(names)?;
+                Some(config.data_path(&user.path))
+            };
+            let class_stays = |f: &Path| match used_by(f) {
+                Some(other) => format!("{}; ", class_file_stays(f, &other)),
+                None => format!("{}; ", own_file(f, ", and stays")),
+            };
+            let mut our_class_file_stays = false;
             // All of them are looked at before the first one goes.
             let mut files = Vec::new();
             let never = std::sync::atomic::AtomicBool::new(false);
             let there = |p: &&catalog::Part| dir.join(p.file_name).exists();
             for p in res.parts.iter().filter(there) {
                 let f = dir.join(p.file_name);
-                if is_classes_file(&f)
-                    && let Some(other) = model_beside(&f, &model)
-                {
+                let classes = is_classes_file(&f);
+                if classes && let Some(other) = model_beside(&f, &model) {
                     stays = format!("{}; ", class_file_stays(&f, &other));
                     continue;
                 }
-                let ours = manager::is_ours(res, &dir, p.file_name, &never);
-                if ours.map_err(|e| ActionError::Failed(format!("{e:#}")))? {
+                let ours = manager::is_ours(res, &dir, p.file_name, &never)
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if classes && (!ours || used_by(&f).is_some()) {
+                    stays = class_stays(&f);
+                    our_class_file_stays = ours;
+                } else if ours {
                     files.push(f);
-                } else if is_classes_file(&f) {
-                    stays = format!("{}; ", own_file(&f, ", and stays"));
                 } else {
                     // The model itself: it keeps its class file, whoever that is from.
                     return Err(ActionError::Conflict(format!(
@@ -663,14 +686,14 @@ pub fn remove(
             }
             // What a trained model of the name left. Its class file stays, also where the catalog's model
             // has none (D-FINE, RF-DETR) and would use it; then the provenance file stays too and stops
-            // the next download, which names both. Without a class file it goes, to stop none.
+            // the next download, which names both. Without a class file of theirs it goes, to stop none.
             let (yaml, p) = (
                 model.with_extension("yaml"),
                 model.with_extension("provenance.json"),
             );
             if model_beside(&p, &p).is_none() {
-                if yaml.symlink_metadata().is_ok() {
-                    stays = format!("{}; ", own_file(&yaml, ", and stays"));
+                if yaml.symlink_metadata().is_ok() && !our_class_file_stays {
+                    stays = class_stays(&yaml);
                 } else if p.symlink_metadata().is_ok() {
                     std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
                 }

@@ -429,6 +429,24 @@ fn a_runtime_whose_lock_file_does_not_open_is_not_removed() {
     assert!(dir.join("lib.bin").is_file());
 }
 
+/// N115: nor when the lock file cannot be made, as on a drive that cannot lock: no file to delete
+/// helps there, so the answer says how to remove the runtime by hand.
+#[cfg(unix)]
+#[test]
+fn a_runtime_without_a_working_lock_is_removed_by_hand() {
+    let res = runtimes().next().unwrap();
+    let (root, c) = setup(Vec::new());
+    let dir = target_dir(&c, res);
+    install_runtime(&dir, res);
+    let lock = manager::lock_path(&dir).unwrap();
+    std::os::unix::fs::symlink(root.0.join("missing/lock"), &lock).unwrap();
+    let e = remove(None, &c, res.id).unwrap_err();
+    assert_eq!(e.status(), 500, "{e}");
+    assert!(e.message().contains(&remove_by_hand(&dir)), "{e}");
+    assert!(!e.message().contains("delete that file"), "{e}");
+    assert!(dir.join("lib.bin").is_file());
+}
+
 /// Benchmark images are never loaded: no lock file is made for them.
 #[test]
 fn removing_benchmark_images_leaves_nothing() {
@@ -515,6 +533,65 @@ fn an_edited_class_file_stays_when_the_model_is_deleted() {
         assert!(msg.ends_with("and its config entry 'cam'"), "{msg}");
         let stays = "IPcam-general.yaml is your own file, or a damaged download, and stays";
         assert_eq!(msg.contains(stays), edited, "{msg}");
+    }
+}
+
+/// N119: a class file that an entry which stays names in `classes` is kept, ours or edited, and the
+/// answer names the model that uses it. The provenance file stays only beside one of theirs.
+#[test]
+fn a_class_file_another_entry_names_stays() {
+    let res = catalog::model("IPcam-general").unwrap();
+    let classes = |name, path| ModelConfig {
+        classes: Some("models/IPcam-general.yaml".into()),
+        ..entry(name, path, false)
+    };
+    for edited in [false, true] {
+        let (root, c) = setup(vec![
+            classes("cam", "models/IPcam-general.onnx"),
+            classes("mine", "models/mine.onnx"),
+        ]);
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let [yaml, provenance] =
+            ["yaml", "provenance.json"].map(|e| dir.join(format!("IPcam-general.{e}")));
+        std::fs::write(&provenance, b"{}").unwrap();
+        if edited {
+            std::fs::write(&yaml, b"y").unwrap();
+        }
+        let removed = remove(None, &c, res.id).unwrap();
+        assert_eq!(removed.config_entries, ["cam"]);
+        assert!(!dir.join("IPcam-general.onnx").exists());
+        assert!(yaml.is_file());
+        assert_eq!(provenance.exists(), edited);
+        let msg = removed.message;
+        assert!(msg.contains("IPcam-general.yaml stays"), "{msg}");
+        assert!(msg.contains("mine.onnx uses it"), "{msg}");
+        assert!(!msg.contains("your own"), "{msg}");
+    }
+    // The entry that goes along does not keep it.
+    let (root, c) = setup(vec![classes("cam", "models/IPcam-general.onnx")]);
+    install(&root.0, res);
+    remove(None, &c, res.id).unwrap();
+    assert!(!root.0.join("models/IPcam-general.yaml").exists());
+}
+
+/// N119: Remove of a config entry does not send the user to *Resources* for a model of their own under
+/// a catalog name: that refuses it too.
+#[test]
+fn a_removed_entry_says_whose_the_model_under_a_catalog_name_is() {
+    let res = catalog::model("IPcam-general").unwrap();
+    for own in [false, true] {
+        let (root, mut c) = setup(vec![entry("cam", "models/IPcam-general.onnx", false)]);
+        install(&root.0, res);
+        let model = root.0.join("models/IPcam-general.onnx");
+        if own {
+            std::fs::write(&model, b"trained here").unwrap();
+        }
+        let msg = remove_config_entry(&mut c, "cam").unwrap().delete_files();
+        assert!(model.is_file());
+        let says = "is your own file, or a damaged download, and stays";
+        assert_eq!(msg.contains(says), own, "{msg}");
+        assert_eq!(msg.contains("remove it under Resources"), !own, "{msg}");
     }
 }
 
