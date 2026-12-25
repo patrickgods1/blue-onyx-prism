@@ -2584,11 +2584,14 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
 }
 
-/// N144: a queue that believes it owns the folder still asks the file which exports are in use. On Linux its
-/// lock can be of a file under the mount of a drive connected since, and another process trains there.
+/// N144: the queue owns the folder only with the lock file that is there. On Linux its own can lie under the
+/// mount of a drive connected since, and another process trains on the drive: its list then says which
+/// exports are in use, and one that does not read keeps them. In a folder of its own the queue knows its
+/// runs, whatever a crash left in the file.
 #[tokio::test]
-async fn an_export_stays_that_a_run_only_the_file_names_trains_on() {
+async fn a_queue_whose_lock_file_was_replaced_asks_the_list_of_the_one_that_is_there() {
     use crate::server::test_util::{call, post_form, test_state_with};
+    use crate::training::task::{QueueLock, queue_lock_file};
     let root = crate::test_dirs::TempDir::new("train-unknown-run");
     let r = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r));
@@ -2600,8 +2603,11 @@ async fn an_export_stays_that_a_run_only_the_file_names_trains_on() {
         )
     };
     let export = training.join("exports/e1");
-    std::fs::create_dir_all(&export).unwrap();
-    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    let make = || {
+        std::fs::create_dir_all(&export).unwrap();
+        std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    };
+    make();
     // A queue with a run of its own: one without opens a file that appears.
     let mut own = record("ours", SceneFilter::DAY, None, RunState::Done, None);
     own.run_dir = training.join("ours");
@@ -2621,10 +2627,28 @@ async fn an_export_stays_that_a_run_only_the_file_names_trains_on() {
         let (code, _, body) = call(&state, form).await;
         (code, String::from_utf8(body).unwrap())
     };
+    // The queue's own folder: nobody runs what the file says.
+    assert!(owner.owns_folder());
     write(RunState::Running);
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert!(!export.exists());
+
+    make();
+    let lock = queue_lock_file(&file);
+    std::fs::rename(&lock, training.join("lock under the mount")).unwrap();
+    assert!(!owner.owns_folder(), "no lock file there");
+    let _other = QueueLock::try_take(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .expect("another file, so nobody holds it");
+    assert!(!owner.owns_folder() && !owner.foreign_owner());
     let (code, why) = remove().await;
     assert_eq!(code, StatusCode::CONFLICT, "{why}");
     assert!(why.contains("theirs"), "{why}");
+    std::fs::write(&file, "{ not json").unwrap();
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
+    assert!(why.contains("another blue-onyx-prism process"), "{why}");
     assert!(export.is_dir());
     write(RunState::Done);
     let (code, why) = remove().await;

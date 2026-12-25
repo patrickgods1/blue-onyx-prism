@@ -130,8 +130,10 @@ impl<'a> Unseen<'a> {
         {
             return false;
         }
-        if look(".jpg").is_err() {
-            // Not the file: a name in a folder that answers is there or is not.
+        // An error, or "not found" in a dataset folder that went: that says nothing of this one file.
+        if look(".jpg")
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound || !self.dir.is_dir())
+        {
             self.days.insert(key, Some(true));
         }
         true
@@ -143,11 +145,16 @@ impl<'a> Unseen<'a> {
         let Some(root) = self.root.get_or_insert_with(|| dir.canonicalize().ok()) else {
             return Some(true);
         };
-        match day.canonicalize() {
-            Ok(real) => (!real.starts_with(root) || !real.is_dir()).then_some(false),
-            // A file in the place of the scene or camera folder.
-            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Some(false),
-            Err(_) => Some(!layout::file_gone(day, dir)),
+        let real = day.canonicalize();
+        match real.and_then(|real| Ok((std::fs::metadata(&real)?, real))) {
+            Ok((m, real)) => (!m.is_dir() || !real.starts_with(root)).then_some(false),
+            Err(e) => match e.kind() {
+                // A file in the place of the scene or camera folder.
+                std::io::ErrorKind::NotADirectory => Some(false),
+                // Gone, or the dataset folder went: each frame's look tells ([`layout::frame_gone`]).
+                std::io::ErrorKind::NotFound => None,
+                _ => Some(true),
+            },
         }
     }
 }

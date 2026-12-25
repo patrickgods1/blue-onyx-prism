@@ -628,6 +628,12 @@ impl QueueLock {
         }))
     }
 
+    /// A second handle of the open lock file, to compare it with what is at a path now
+    /// ([`crate::fsx::names_file`]).
+    pub(super) fn file(&self) -> std::io::Result<std::fs::File> {
+        self.file.try_clone()
+    }
+
     /// The lock file.
     pub fn path(&self) -> &Path {
         &self.path

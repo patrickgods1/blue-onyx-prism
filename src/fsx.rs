@@ -27,6 +27,7 @@
 //!   [`take_lock`] does it for a lock file: opens or creates it, waits, and says whether the lock is
 //!   held, busy or cannot work ([`FileLock`]). Callers keep their own lock-file names, waits,
 //!   process mutexes, error texts and policies.
+//! - `names_file`: whether a path still names an open file.
 //! - [`is_windows_reserved`] tells a Windows reserved device name (`CON`, `NUL`, `COM1`, ...),
 //!   which opens the device instead of a file when used as a file or folder name.
 
@@ -716,6 +717,45 @@ pub fn is_windows_reserved(stem: &str) -> bool {
                 && b.get(3).is_some_and(u8::is_ascii_digit)
         }
     }
+}
+
+/// Whether `path` still names the open `file` (it may be removed, replaced by a new one, or
+/// lie under the mount of a drive that came later): same device and file number on Unix, the volume
+/// serial and file index on Windows. False when the path is gone.
+#[cfg(unix)]
+pub(crate) fn names_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn names_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_READ_ATTRIBUTES`; the lock holder may have the file open for more.
+    const READ_ATTRIBUTES: u32 = 0x80;
+    let Ok(other) = std::fs::OpenOptions::new()
+        .access_mode(READ_ATTRIBUTES)
+        .open(path)
+    else {
+        return false;
+    };
+    match (
+        winapi_util::file::information(file),
+        winapi_util::file::information(&other),
+    ) {
+        (Ok(a), Ok(b)) => {
+            a.volume_serial_number() == b.volume_serial_number() && a.file_index() == b.file_index()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn names_file(_file: &std::fs::File, _path: &Path) -> bool {
+    true
 }
 
 #[cfg(test)]

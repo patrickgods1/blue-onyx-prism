@@ -206,7 +206,7 @@ impl Trail {
             if waited != crate::fsx::Waited::Held {
                 return Ok(None);
             }
-            if !names_file(&file, &self.path) {
+            if !crate::fsx::names_file(&file, &self.path) {
                 continue;
             }
             // A new name lives in its directory: flush that too. Directories cannot be opened
@@ -231,42 +231,6 @@ impl Trail {
             self.path.display()
         );
     }
-}
-
-/// Whether `path` still names the open `file` (a probe may have removed it, or removed it and
-/// a newer run made a new one): same device and file number on Unix, the volume serial and
-/// file index on Windows. False when the path is gone.
-#[cfg(unix)]
-fn names_file(file: &File, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (file.metadata(), std::fs::metadata(path)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(windows)]
-fn names_file(file: &File, path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    /// `FILE_READ_ATTRIBUTES`; the lock holder may have the file open for more.
-    const READ_ATTRIBUTES: u32 = 0x80;
-    let Ok(other) = OpenOptions::new().access_mode(READ_ATTRIBUTES).open(path) else {
-        return false;
-    };
-    match (
-        winapi_util::file::information(file),
-        winapi_util::file::information(&other),
-    ) {
-        (Ok(a), Ok(b)) => {
-            a.volume_serial_number() == b.volume_serial_number() && a.file_index() == b.file_index()
-        }
-        _ => false,
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn names_file(_file: &File, _path: &Path) -> bool {
-    true
 }
 
 fn write_crumb(file: &mut File, crumb: &Left) -> std::io::Result<()> {
@@ -538,7 +502,7 @@ mod tests {
             })
             .unwrap()
             .expect("locked");
-        // Checked through the path, not through `names_file`: what the run writes must be what
+        // Checked through the path, not through `fsx::names_file`: what the run writes must be what
         // a later start reads. Read once the handle is closed: on Windows its lock is mandatory,
         // so a read beside it fails.
         std::io::Write::write_all(&mut file, b"written by the run").unwrap();

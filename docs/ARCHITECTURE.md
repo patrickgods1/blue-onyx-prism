@@ -2903,8 +2903,8 @@ The sweeper deletes only rebuildable files:
 - Remove of a review export asks the training runs first. While another process owns the training folder
   (`task::queue_owned`), only its `runs.json` says which exports it uses. When that file cannot be read in
   full, a record of a later version included, the export stays (409, `runs_to_check` in `server/storage.rs`).
-  A queue that owns the folder adds the runs only the file names: its lock may be of a file under the mount
-  of a drive that was connected since.
+  The service's queue is the owner only while its lock file is the one at the path
+  (`TrainingService::owns_folder`): it may lie under the mount of a drive that was connected since.
   In a folder nobody owns a damaged `runs.json` blocks nothing; one that cannot be read now still does.
 
 ### What the Storage card counts

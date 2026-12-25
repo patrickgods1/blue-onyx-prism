@@ -1719,6 +1719,7 @@ fn a_walker_answers_what_resolve_answers() {
         symlink(outside.join("day"), dir.join("ir/cam/2026-10-23")).unwrap();
         symlink(outside.join("cam"), dir.join("ir/out-cam")).unwrap();
         symlink(outside.join("scene"), dir.join("night")).unwrap();
+        symlink(outside.join("nothing"), dir.join("ir/cam/2026-10-26")).unwrap();
         // Folders a symlink keeps inside: they work, with the real path.
         symlink(&day, dir.join("ir/cam/2026-10-24")).unwrap();
         symlink(dir.join("ir/cam"), dir.join("ir/in-cam")).unwrap();
@@ -1744,6 +1745,7 @@ fn a_walker_answers_what_resolve_answers() {
             at("ir/cam/2026-10-23", "plain"),
             at("ir/out-cam/2026-10-22", "plain"),
             at("night/cam/2026-10-22", "plain"),
+            at("ir/cam/2026-10-26", "plain"),
             at("ir/cam/2026-10-22", "link-jpg"),
             at("ir/cam/2026-10-22", "link-json"),
             at("ir/cam/2026-10-22", "link-out"),

@@ -1552,6 +1552,22 @@ impl TrainingService {
         self.inner.stores.lock_recover().guest
     }
 
+    /// This queue owns the folder that is at its path now. Not one that lies under the mount of a drive
+    /// connected since: its lock is of the file down there, and another process may own the drive's. A
+    /// folder whose lock cannot work is taken for its own.
+    pub fn owns_folder(&self) -> bool {
+        // The files are looked at with no lock held.
+        let (path, file) = {
+            let stores = self.inner.stores.lock_recover();
+            match (&stores.runs, &stores.lock) {
+                _ if stores.guest => return false,
+                (Some(runs), Some(lock)) => (task::queue_lock_file(runs), lock.file()),
+                _ => return true,
+            }
+        };
+        file.is_ok_and(|f| crate::fsx::names_file(&f, &path))
+    }
+
     /// Why the jobs this queue shows cannot be cancelled, finished early, paused or resumed: they are
     /// another process's ([`Self::foreign_owner`]). None: they are its own.
     pub fn foreign_jobs(&self) -> Option<String> {
