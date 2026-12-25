@@ -353,9 +353,9 @@ async fn discard_body_within(upload: Upload, limit: Duration) {
     discard_raw_within(request.into_body(), limit).await;
 }
 
-/// Discard the body of a detection request that a gate in front of the detection API refuses (the
-/// plain port's `Authorization` refusal, `detection_clients`), under one of the [`REFUSED_DRAINS`]
-/// slots ([`drain`]).
+/// Discard the body of a detection request refused before admission, by a gate in front of the
+/// detection API (the plain port's `Authorization` refusal, `detection_clients`) or because its model
+/// name cannot be read, under one of the [`REFUSED_DRAINS`] slots ([`drain`]).
 pub(crate) async fn drain_refused(metrics: &Arc<Metrics>, request: Request) {
     drain(metrics, request, REFUSED_POOL, REFUSED_DRAINS).await;
 }

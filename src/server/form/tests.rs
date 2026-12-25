@@ -186,6 +186,24 @@ async fn refuses_twice(path: &str, k: &str) {
     assert_eq!(v, json!({"success": false, "message": message}));
 }
 
+/// A required field that is absent is worded as one given twice.
+#[tokio::test]
+async fn params_without_a_required_field() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Needs {
+        #[allow(dead_code)]
+        id: String,
+    }
+    let read = async |uri: &str| {
+        let (mut parts, ()) = Request::get(uri).body(()).unwrap().into_parts();
+        Params::<Needs>::from_request_parts(&mut parts, &()).await
+    };
+    let (status, message) = read("/x?other=1").await.unwrap_err().into_parts();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    names_the_field(&json!({"message": message}), "id");
+    assert!(read("/x?id=1").await.is_ok());
+}
+
 #[tokio::test]
 async fn unread_query_of_browse() {
     refuses_twice("/v1/fs/browse", "path").await;
@@ -232,7 +250,7 @@ async fn switch_preview_without_an_id() {
 }
 
 /// A detection request whose model name cannot be read: 400 in the shape of every detection
-/// answer, with a request id. It holds no in-flight slot, so its upload is not read.
+/// answer, with a request id. Its upload is read first, or the client could get a reset instead.
 async fn refused_detection(uri: &str) -> Value {
     let read = Arc::new(AtomicBool::new(false));
     let seen = read.clone();
@@ -247,7 +265,7 @@ async fn refused_detection(uri: &str) -> Value {
     let (status, headers, v) = refusal(req).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
     assert!(headers.contains_key(crate::server::detect::REQUEST_ID_HEADER));
-    assert!(!read.load(Ordering::Relaxed), "the upload was read");
+    assert!(read.load(Ordering::Relaxed), "the upload was left unread");
     let mut want = VisionDetectionResponse::error(v["message"].as_str().unwrap());
     want.command = "custom".into();
     assert_eq!(v, serde_json::to_value(want).unwrap());

@@ -427,7 +427,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `force_cpu`, `allow_large_downloads` and the other on / off settings of that form.
 - **For scripts: a request whose URL cannot be read gets a JSON answer.** Some routes answered a field given
   twice, or `/v1/train/switch-preview` without its `id`, in plain text. A detection request with a model name that
-  cannot be read now gets the usual detection response.
+  cannot be read now gets the usual detection response, and a `/static/` name that cannot be read is a 404
+  instead of a 400.
 - **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
   was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
   Now they and the Config page say what is wrong with which file. History does the same for

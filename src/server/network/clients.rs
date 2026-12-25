@@ -28,7 +28,6 @@ use crate::api::VisionDetectionResponse;
 use crate::config::DetectionClients;
 use crate::logthrottle::Throttle;
 use crate::server::AppState;
-use crate::server::answer::Refused;
 use crate::server::detect::{
     Audience, Upload, detect_custom_for, detect_default_for, unreadable_model,
 };
@@ -374,7 +373,7 @@ pub(crate) struct TestQuery {
 /// `POST /v1/test/detect[?model=<name>]` (module doc): the detection handlers behind sign-in.
 pub(crate) async fn test_detect(
     State(state): State<Arc<AppState>>,
-    query: Result<Params<TestQuery>, Refused>,
+    query: Result<Params<TestQuery>, crate::server::answer::Refused>,
     headers: HeaderMap,
     upload: Upload,
 ) -> Response {
@@ -382,7 +381,7 @@ pub(crate) async fn test_detect(
         Ok(Params(q)) => q,
         Err(e) => {
             let (status, message) = e.into_parts();
-            return unreadable_model(status, message);
+            return unreadable_model(&state, upload, status, message).await;
         }
     };
     match q.model.filter(|m| !m.trim().is_empty()) {

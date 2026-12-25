@@ -129,19 +129,24 @@ pub(super) async fn detection_custom(
     let model = match model {
         Ok(Path(m)) => m,
         Err(e) => {
-            return unreadable_model(
-                e.status(),
-                "The model name in the URL is not valid UTF-8 text; check the model name in Blue \
-                 Iris against /v1/vision/custom/list.",
-            );
+            let why = "The model name in the URL is not valid UTF-8 text; check the model name in \
+                       Blue Iris against /v1/vision/custom/list.";
+            return unreadable_model(&state, upload, e.status(), why).await;
         }
     };
     detect_custom_for(Audience::Open, state, model, headers, upload).await
 }
 
 /// The answer to a detection request whose model name cannot be read, in the shape every detection
-/// answer has. The upload is not read, as the request takes no in-flight slot.
-pub(super) fn unreadable_model(status: StatusCode, message: impl Into<String>) -> Response {
+/// answer has. The request takes no in-flight slot; its upload is discarded first as a gate's refusal
+/// does it ([`drain_refused`]), so that the client reads the answer rather than a reset.
+pub(super) async fn unreadable_model(
+    state: &AppState,
+    upload: Upload,
+    status: StatusCode,
+    message: impl Into<String>,
+) -> Response {
+    drain_refused(&state.metrics, upload.request).await;
     let mut r = VisionDetectionResponse::error(message);
     r.command = "custom".into();
     with_request_id((status, Json(r)).into_response(), &new_request_id())
