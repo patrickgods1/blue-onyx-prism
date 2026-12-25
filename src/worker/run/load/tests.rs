@@ -6,7 +6,9 @@ use super::*;
 fn fake_backend(slots: usize, warmup_hangs: bool) -> (Backend, crate::backend::fake::FakeScript) {
     use crate::backend::LoadRequest;
     let mut script = crate::backend::fake::FakeScript::new(slots, (64, 64));
-    script.warmup_hangs = warmup_hangs;
+    if warmup_hangs {
+        script.warmup_faults = vec![(0, crate::backend::fake::WarmupFault::Hangs)];
+    }
     let req = LoadRequest {
         path: std::path::PathBuf::from("models/fake.onnx"),
         requested: "auto".into(),

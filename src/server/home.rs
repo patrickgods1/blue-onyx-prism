@@ -85,7 +85,7 @@ pub(super) struct Facts {
 
 /// What a model says that is Ready on another device because its GPU (or NPU) stopped answering and
 /// still does not (`hung`: [`crate::worker::hung_device`]); None for every other model. A GPU
-/// refused only because every reaper is busy is not known to hang.
+/// refused only because no reaper is free is not known to hang.
 pub(super) fn gpu_hung(w: &WorkerHandle, hung: impl Fn(&Device) -> Option<Hung>) -> Option<String> {
     let better = w.better().filter(|_| w.state.is_ready())?;
     let left = better.candidate.device;
@@ -404,7 +404,7 @@ mod tests {
             runtime: on.runtime().unwrap(),
             spec: on.to_string(),
         });
-        w.set_better(crate::backend::plan::Better {
+        w.set_better(Some(crate::backend::plan::Better {
             candidate: crate::backend::Candidate {
                 device: *parse(left).unwrap().device().unwrap(),
                 fell_back: false,
@@ -412,7 +412,7 @@ mod tests {
             },
             failure,
             reason: "x".into(),
-        });
+        }));
         w
     }
 
@@ -437,7 +437,7 @@ mod tests {
     fn a_model_off_a_hung_gpu_says_so_while_it_hangs() {
         let w = fell_back(CUDA, "openvino:cpu", LoadFailure::DeviceLost);
         assert_eq!(gpu_hung(&w, hangs(CUDA, 1)).as_deref(), Some(ON_THE_CPU));
-        // It answers again, or it is refused only because every reaper is busy.
+        // It answers again, or it is refused only because no reaper is free.
         assert_eq!(gpu_hung(&w, |_| None), None);
         assert_eq!(gpu_hung(&w, hangs(CUDA, 0)), None, "saturated only");
         // Another GPU serves: named. An NPU hangs: not called a GPU.
@@ -463,7 +463,7 @@ mod tests {
         w.state.set(crate::startup::ModelState::Initializing);
         assert_eq!(gpu_hung(&w, hangs(CUDA, 1)), None);
         w.state.set(crate::startup::ModelState::Ready);
-        w.clear_better();
+        w.set_better(None);
         assert_eq!(gpu_hung(&w, hangs(CUDA, 1)), None, "on its best device");
     }
 

@@ -159,15 +159,10 @@ impl WorkerHandle {
         self.better.lock_recover().clone()
     }
 
-    /// [`Self::better`] as a load records it.
-    #[cfg(test)]
-    pub(crate) fn set_better(&self, better: Better) {
-        *self.better.lock_recover() = Some(better);
-    }
-
-    /// Stop trying the better device (a later try failed for a reason that will not pass).
-    pub fn clear_better(&self) {
-        *self.better.lock_recover() = None;
+    /// What a failed try of the better device found: the device to try again, None when the failure
+    /// will not pass.
+    pub(crate) fn set_better(&self, better: Option<Better>) {
+        *self.better.lock_recover() = better;
     }
 
     /// True for a worker started by an automatic reload ([`crate::supervisor`]).

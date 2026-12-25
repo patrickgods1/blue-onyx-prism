@@ -153,8 +153,9 @@ impl Served {
     }
 
     /// A background replacement finished loading (`failed`: on no device). It takes over,
-    /// unless it was a retry of a better device that failed: the current worker is then
-    /// untouched, and tries stop when the failure will not pass.
+    /// unless it was a retry of a better device that failed: the current worker then serves on
+    /// and keeps the new reason (Home says that the device hangs by it), and tries stop when the
+    /// failure will not pass.
     fn finish_replacement(&self, key: &str, id: u64, failed: bool) {
         let mut s = self.write();
         if s.pending.get(key).is_none_or(|r| r.id != id) {
@@ -169,10 +170,8 @@ impl Served {
             // The verdict lands under the lock that removed the try: whoever sees the try over
             // (`is_replacing` false) sees its outcome too. `better` is a leaf mutex.
             let still = r.slot.handle.better();
-            if still.is_none()
-                && let Some(c) = &current
-            {
-                c.clear_better();
+            if let Some(c) = &current {
+                c.set_better(still.clone());
             }
             drop(s);
             match (still, current) {
