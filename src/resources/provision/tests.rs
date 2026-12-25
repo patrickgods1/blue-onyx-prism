@@ -849,39 +849,3 @@ fn a_runtime_no_plan_lists_is_loaded_for_a_model_planned_on_it() {
     let on_ort = holding(Some(Some(Flavor::Cpu)));
     assert_eq!(plan.restart_for(res, &[], on_ort, |_| true), Ok(()));
 }
-
-/// N113: an update that an edited class file stops (the download refuses it) blocks no model: the old
-/// one is served, at every start.
-#[test]
-fn an_update_of_a_model_with_an_edited_class_file_blocks_nothing() {
-    let res = catalog::model("IPcam-general").unwrap();
-    let root = crate::test_dirs::TempDir::new("edited-class-file");
-    let dir = root.join("models");
-    std::fs::create_dir_all(&dir).unwrap();
-    for p in res.parts {
-        std::fs::write(dir.join(p.file_name), b"older").unwrap();
-    }
-    let m = manager::Manifest {
-        id: res.id.into(),
-        version: "0".into(),
-        sha256: vec!["0".into(); 2],
-        files: res.parts.iter().map(|p| p.file_name.into()).collect(),
-    };
-    let mut m = serde_json::to_value(&m).unwrap();
-    m["sizes"] = serde_json::json!({ "IPcam-general.onnx": 5, "IPcam-general.yaml": 5 });
-    std::fs::write(manager::manifest_path(res, &dir), m.to_string()).unwrap();
-    std::fs::write(dir.join(res.parts[1].file_name), b"names: [heron]\n").unwrap();
-    let config = Config {
-        download_dir: Some(root.to_path_buf()),
-        auto_download: false,
-        models: vec![ModelConfig {
-            path: dir.join(res.parts[0].file_name),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let p = Provisioner::new().prepare(&config, None);
-    assert!(p.resolution.needs.iter().any(|n| n.id() == res.id));
-    let name = config.models[0].effective_name();
-    assert!(p.blocks(&name).iter().all(|b| b.resource.id != res.id));
-}

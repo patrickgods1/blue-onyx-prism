@@ -604,6 +604,13 @@ pub fn remove(
                     std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
                 }
             }
+            // Left alone, it would stop the next download.
+            let p = dir
+                .join(res.parts[0].file_name)
+                .with_extension("provenance.json");
+            if p.symlink_metadata().is_ok() && model_beside(&p, &p).is_none() {
+                std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
+            }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
         }

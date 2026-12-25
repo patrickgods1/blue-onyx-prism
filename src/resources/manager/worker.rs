@@ -331,24 +331,6 @@ fn run_job(
     if !local && already_done() {
         return Ok(());
     }
-    // Model files that are all there were changed by somebody, not lost: `refuse_not_ours`.
-    let changed = res.kind == ResourceKind::Model
-        && res
-            .parts
-            .iter()
-            .all(|p| in_the_way(&job.target.join(p.file_name)));
-    if !local
-        && !changed
-        && let Some(damage) = install_damage(&manifest_path(res, &job.target), &job.target)
-    {
-        tracing::warn!(
-            "{}: {damage} in {}, although its manifest lists it; antivirus or a manual delete \
-             is the usual cause. Installing it again; if it comes back, exclude that folder from \
-             the scanner",
-            res.id,
-            job.target.display()
-        );
-    }
     let total = res.size();
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut progress = |bytes: u64, force: bool| {
@@ -366,7 +348,23 @@ fn run_job(
     if res.parts.iter().all(|p| p.layout == Layout::File) {
         install_files(&run, &mut progress)
     } else {
+        if !local {
+            warn_of_damage(res, &job.target);
+        }
         install_archives(&run, &mut progress)
+    }
+}
+
+/// Say when files of an earlier install of `res` in `dir` went or changed.
+fn warn_of_damage(res: &Resource, dir: &Path) {
+    if let Some(damage) = install_damage(&manifest_path(res, dir), dir) {
+        tracing::warn!(
+            "{}: {damage} in {}, although its manifest lists it; antivirus or a manual delete \
+             is the usual cause. Installing it again; if it comes back, exclude that folder from \
+             the scanner",
+            res.id,
+            dir.display()
+        );
     }
 }
 
@@ -416,6 +414,7 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     }
     let partial = |file: &str| job.target.join(format!("{file}.partial"));
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
+    warn_of_damage(res, &job.target);
     for part in &missing {
         fetch_part(run, part, &partial(part.file_name), done, progress)?;
         done += part.size;

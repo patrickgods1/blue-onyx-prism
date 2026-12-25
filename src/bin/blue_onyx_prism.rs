@@ -639,11 +639,12 @@ fn cmd_download_models(
     }
     let dir = models_dir(cli, dir)?;
     let root = resources::download_root(&read_config(cli)?);
-    let files = download::download_with_root(name, all, &dir, &root)?;
+    // A model that failed does not keep the others from being listed and added.
+    let (files, end) = download::download_with_root(name, all, &dir, &root)?;
     for f in &files {
         println!("{}", f.display());
     }
-    if add_to_config {
+    if add_to_config && !files.is_empty() {
         let path = config_path(cli);
         // Under the config lock: a page save of a running service is never undone.
         // Paths relative to that config's data root, which resolves them (QA-036).
@@ -655,7 +656,7 @@ fn cmd_download_models(
             println!("{}", o.describe(&path));
         }
     }
-    Ok(())
+    end
 }
 
 /// `add-model`: a custom model file or folder added to the config file.

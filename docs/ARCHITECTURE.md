@@ -1368,7 +1368,8 @@ file is in the way and what to do (`manager::worker::refuse_not_ours`, checked a
 not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
 counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
 a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
-the other downloads go on. A stopped update blocks no model: the old one is served.
+the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is
+served.
 
 The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
 nor one that our manifest records needs no update, and with only its class file missing no download either. It

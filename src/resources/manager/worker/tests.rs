@@ -1834,7 +1834,7 @@ fn a_file_that_is_not_ours_stops_a_model_download() {
             single,
             &["provenance.json"],
             "provenance.json",
-            "test-model.provenance.json.",
+            " Rename or delete test-model.provenance.json, then download again.",
         ),
         (
             single,
@@ -1843,7 +1843,12 @@ fn a_file_that_is_not_ours_stops_a_model_download() {
             "test-model.onnx. Copy test-model.yaml to that name",
         ),
         (pair, &["onnx"], "onnx", "pair.onnx."),
-        (pair, &["yaml"], "yaml", "pair.yaml."),
+        (
+            pair,
+            &["yaml"],
+            "yaml",
+            " Rename or delete pair.yaml, then download again. To go on using your class file, enter",
+        ),
         (
             pair,
             &["onnx", "yaml", "provenance.json"],
@@ -1977,7 +1982,11 @@ fn a_refused_model_does_not_stop_the_others() {
     std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
     let jobs = [refused, other].map(|r| Job::into_dir(r, dir.clone()));
     let opts = ManagerOptions::new(root.to_path_buf());
-    let e = install_all(opts, jobs.to_vec()).unwrap_err().to_string();
+    let (statuses, end) = install_each(opts, jobs.to_vec());
+    let of = |id: &str| &statuses.iter().find(|s| s.id == id).unwrap().state;
+    assert_eq!(of(other.id), &State::Installed);
+    failed_permanently(of(refused.id), "pair.onnx is not the catalog's file");
+    let e = end.unwrap_err().to_string();
     assert!(e.starts_with("model:pair: "), "{e}");
     assert!(e.contains("pair.onnx is not the catalog's file"), "{e}");
     assert!(!e.contains(other.id), "{e}");

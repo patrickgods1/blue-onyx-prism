@@ -5,7 +5,7 @@
 
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{self, Provides, Resource};
-use crate::resources::manager::{self, Job, ManagerOptions};
+use crate::resources::manager::{self, Job, ManagerOptions, State, Status};
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 
@@ -28,16 +28,18 @@ fn name_of(r: &Resource) -> &'static str {
 /// download root `root` for the lock (default: the exe dir). Files already present with the
 /// pinned hash are kept. Returns the paths of every model file.
 pub fn download(names: &[String], all: bool, dest_dir: &Path) -> Result<Vec<PathBuf>> {
-    download_with_root(names, all, dest_dir, &crate::exe_dir())
+    let (files, end) = download_with_root(names, all, dest_dir, &crate::exe_dir())?;
+    end.map(|()| files)
 }
 
-/// [`download`] with an explicit download root.
+/// [`download`] with an explicit download root. Returns the files of the models that are installed,
+/// and the error to end with when one is not.
 pub fn download_with_root(
     names: &[String],
     all: bool,
     dest_dir: &Path,
     root: &Path,
-) -> Result<Vec<PathBuf>> {
+) -> Result<(Vec<PathBuf>, Result<()>)> {
     let mut entries: Vec<&'static Resource> = Vec::new();
     if all {
         entries.extend(catalog::MODELS.iter());
@@ -60,11 +62,20 @@ pub fn download_with_root(
         .collect();
     let mut opts = ManagerOptions::new(root);
     opts.on_progress = Some(manager::cli_progress());
-    manager::install_all(opts, jobs)?;
-    Ok(entries
+    let (statuses, end) = manager::install_each(opts, jobs);
+    Ok((installed_files(&entries, &statuses, dest_dir), end))
+}
+
+/// The files in `dir` of those of `entries` that `statuses` shows installed.
+fn installed_files(entries: &[&Resource], statuses: &[Status], dir: &Path) -> Vec<PathBuf> {
+    entries
         .iter()
-        .flat_map(|r| r.parts.iter().map(|p| dest_dir.join(p.file_name)))
-        .collect())
+        .filter(|r| {
+            let mut all = statuses.iter();
+            all.any(|s| s.id == r.id && s.state == State::Installed)
+        })
+        .flat_map(|r| r.parts.iter().map(|p| dir.join(p.file_name)))
+        .collect()
 }
 
 /// Build config entries for the downloaded `.onnx` files (name = catalog name, family from the
@@ -428,5 +439,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bo_dl_{}", uuid::Uuid::new_v4()));
         assert!(download(&["nope".to_string()], false, &dir).is_err());
         assert!(download(&[], false, &dir).is_err());
+    }
+
+    /// `download-models --all --add-to-config` where one model was refused: the others are listed and
+    /// added.
+    #[test]
+    fn only_what_is_installed_is_added_to_the_config() {
+        let (refused, came) = (find("IPcam-general").unwrap(), find("IPcam-dark").unwrap());
+        let status = |r: &Resource, state| Status {
+            key: r.id.to_string(),
+            id: r.id,
+            title: r.title,
+            size: r.size(),
+            target: PathBuf::from("/data/models"),
+            state,
+        };
+        let failed = State::Failed {
+            error: "in the way".into(),
+            retry_at: None,
+            attempts: 1,
+        };
+        let statuses = [status(refused, failed), status(came, State::Installed)];
+        let files = installed_files(&[refused, came], &statuses, Path::new("/data/models"));
+        let want = came
+            .parts
+            .iter()
+            .map(|p| Path::new("/data/models").join(p.file_name));
+        assert_eq!(files, want.collect::<Vec<_>>());
+        let config = Config::default();
+        let names: Vec<_> = model_configs(&files, &config)
+            .iter()
+            .map(|m| m.effective_name())
+            .collect();
+        assert_eq!(names, ["IPcam-dark"]);
     }
 }

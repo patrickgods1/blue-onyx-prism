@@ -642,7 +642,7 @@ impl Resolver<'_> {
                     return;
                 }
             }
-        } else if entry.is_some_and(|r| has_class_file(r))
+        } else if entry.is_some_and(has_class_file)
             && m.classes.is_none()
             && !self.installed.has_file(&classes_path(m))
         {

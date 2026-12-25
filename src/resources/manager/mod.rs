@@ -352,6 +352,14 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
             .symlink_metadata()
             .is_ok()
     };
+    if !there(&"onnx") && !there(&"xml") {
+        let class_file = if name.ends_with(".yaml") {
+            " To go on using your class file, enter its new name as the classes file of the model."
+        } else {
+            ""
+        };
+        return format!("Rename or delete {name}, then download again.{class_file}");
+    }
     // An OpenVINO model of the name uses the class file too.
     let (exts, copy): (&[&str], bool) = match (there(&"xml"), class_file) {
         (false, _) => (&["onnx", "yaml", "provenance.json"], false),
@@ -1405,9 +1413,16 @@ pub fn apply_ort_activation(
     Ok(None)
 }
 
-/// Install `jobs` now (CLI): one manager, no retries, wait for all. Errors list every job that
-/// is not installed (`not_installed`).
+/// [`install_each`], an error when any job is not installed.
 pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> {
+    let (statuses, end) = install_each(opts, jobs);
+    end.map(|()| statuses)
+}
+
+/// Install `jobs` now (CLI): one manager, no retries, wait for all. What became of each, and an
+/// error that lists every job that is not installed (`not_installed`), for the caller to return when
+/// it is done with the others.
+pub fn install_each(opts: ManagerOptions, jobs: Vec<Job>) -> (Vec<Status>, Result<()>) {
     let manager = Manager::start(ManagerOptions {
         retry: false,
         ..opts
@@ -1416,14 +1431,16 @@ pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> 
     let statuses = manager.wait(&keys, None);
     manager.shutdown();
     let failed = not_installed(&keys, &statuses);
-    if !failed.is_empty() {
-        bail!(
+    let end = if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(
             "{} (after a network error, check the connection and the proxy; then run the command \
              again: interrupted downloads resume)",
             failed.join("; ")
-        );
-    }
-    Ok(statuses)
+        ))
+    };
+    (statuses, end)
 }
 
 /// One line per key of `keys` that `statuses` (a [`Manager::wait`]) does not show installed:
