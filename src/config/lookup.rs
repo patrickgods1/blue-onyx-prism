@@ -1,5 +1,5 @@
-//! What a config answers about its models: the default and enabled ones, an entry by name, and the
-//! device, folders, enhancement and concurrency each one gets.
+//! What a config answers: the default and enabled models, an entry by name, the device,
+//! enhancement and concurrency each one gets, and the folders and timeouts in use.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};

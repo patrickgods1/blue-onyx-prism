@@ -8,7 +8,7 @@
 //! Its parts:
 //! - `file`: the config file: its name, reading and writing it;
 //! - `format`: the file's layout version, and what a load moves in an older file;
-//! - `lookup`: what a config answers about its models: default, device, folders, concurrency;
+//! - `lookup`: what a config answers: a model's default, device and concurrency, the folders in use;
 //! - `thresholds`: confidence thresholds, their rounding, and the profiles per device;
 //! - `validate`: the accepted ranges and the checks of a whole config;
 //! - `paths`: the folder settings, and the folders of the data root nothing else may use;
@@ -633,7 +633,7 @@ impl Config {
     /// listener existed have no `https_port`, and 32169 was a common choice of `port` (the old
     /// MSI docs suggested it), so without this such an install would refuse to start after an
     /// upgrade. Any other clash is the user's own two values and stays refused
-    /// ([`validate_https`]).
+    /// ([`Config::validate`]).
     pub fn move_default_https_port(&mut self) {
         if self.port == crate::DEFAULT_HTTPS_PORT && self.https_port == crate::DEFAULT_HTTPS_PORT {
             let moved = crate::DEFAULT_HTTPS_PORT + 1;
