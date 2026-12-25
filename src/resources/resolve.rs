@@ -6,11 +6,12 @@
 //!
 //! Rules:
 //! - **Models**: an enabled model whose file (or default `<stem>.yaml`) is missing and whose file
-//!   name matches a catalog model needs that model resource. A missing file that is not in the
-//!   catalog is reported in [`ModelPlan::error`]. A missing (or outdated) exported model file
-//!   (Ultralytics YOLO, RF-DETR L, DEIMv2) is "needs export" ([`ModelPlan::needs_export`]): it is
-//!   never downloaded or exported automatically (exporting runs downloaded code and needs a
-//!   click, see `super::export`).
+//!   name matches a catalog model needs that model resource; but a model file of the user's own
+//!   ([`Installed::own_models`]) without its class file is used as it is, and [`ModelPlan::note`]
+//!   says so. A missing file that is not in the catalog is reported in [`ModelPlan::error`]. A
+//!   missing (or outdated) exported model file (Ultralytics YOLO, RF-DETR L, DEIMv2) is "needs
+//!   export" ([`ModelPlan::needs_export`]): it is never downloaded or exported automatically
+//!   (exporting runs downloaded code and needs a click, see `super::export`).
 //! - **Runtimes**: each enabled model's device plan is computed with the real `select` /
 //!   `plan` code on a *hypothetical* probe in which every runtime that is installed **or
 //!   downloadable** for this platform is present. The candidates are walked in order and the
@@ -76,8 +77,12 @@ pub struct Installed {
     /// the next start (`manager::pending_dir`).
     pub staged: BTreeMap<String, String>,
     /// Catalog model downloads by configured model path (as written in the config): the version
-    /// the manifest in that model's folder records. A file without one is absent here.
+    /// the manifest in that model's folder records. A file without one is absent here, and so is
+    /// one the manifest does not describe (`manager::downloaded_version`): the user's own.
     pub model_versions: BTreeMap<PathBuf, String>,
+    /// Configured paths with a catalog model's name whose file is the user's own
+    /// (`manager::is_own_model`).
+    pub own_models: BTreeSet<PathBuf>,
     /// ONNX Runtime flavor this process loads (or would load at startup); None = no ORT library.
     pub active_ort: Option<Flavor>,
     /// The library was found through `onnxruntime_dir` / `ORT_DYLIB_PATH`: the active flavor is
@@ -108,6 +113,7 @@ impl Default for Installed {
             versions: BTreeMap::new(),
             staged: BTreeMap::new(),
             model_versions: BTreeMap::new(),
+            own_models: BTreeSet::new(),
             active_ort: None,
             ort_pinned: false,
             files: BTreeSet::new(),
@@ -157,6 +163,12 @@ impl Installed {
     pub fn with_model_version<P: AsRef<Path>>(mut self, path: P, version: &str) -> Self {
         self.model_versions
             .insert(path.as_ref().to_path_buf(), version.to_string());
+        self
+    }
+
+    /// Record that the model file at config path `path` is the user's own (builder).
+    pub fn with_own_model<P: AsRef<Path>>(mut self, path: P) -> Self {
+        self.own_models.insert(path.as_ref().to_path_buf());
         self
     }
 
@@ -297,6 +309,9 @@ pub struct ModelPlan {
     /// The missing model file is produced by exporting this resource (`model:yolo26s`); only a
     /// user action starts it.
     pub needs_export: Option<&'static str>,
+    /// What to know about the model although it runs: its file is the user's own and has no class
+    /// file ([`own_model_note`]).
+    pub note: Option<String>,
 }
 
 /// Result of [`needed`].
@@ -607,6 +622,7 @@ impl Resolver<'_> {
             skipped: Vec::new(),
             error: None,
             needs_export: None,
+            note: None,
         };
 
         // Model files.
@@ -630,14 +646,18 @@ impl Resolver<'_> {
             && m.classes.is_none()
             && !self.installed.has_file(&classes_path(m))
         {
-            model_need = Some(format!(
-                "class file {} is missing",
-                classes_path(m).display()
-            ));
+            if self.installed.own_models.contains(&m.path) {
+                plan.note = Some(own_model_note(&self.config.data_path(&m.path)));
+            } else {
+                model_need = Some(format!(
+                    "class file {} is missing",
+                    classes_path(m).display()
+                ));
+            }
         }
         // Present, but downloaded from an older pin (the manifest in its folder says so):
-        // replaced, and used the next time the model loads. A file without a manifest is never
-        // replaced on a guess.
+        // replaced, and used the next time the model loads. A file without a manifest, or another
+        // one than it describes, is never replaced on a guess.
         let model_update = entry
             .filter(|_| model_need.is_none())
             .and_then(|r| {
@@ -1274,6 +1294,19 @@ fn push_need(list: &mut Vec<Need>, need: Need) {
     }
 }
 
+/// What is said of a model file `path` that has the name of a catalog model, is not the catalog's and
+/// has no class file beside it.
+pub(super) fn own_model_note(path: &Path) -> String {
+    let yaml = path.with_extension("yaml");
+    format!(
+        "{} is not the catalog's file, so nothing is downloaded over it. Without {} beside it, or a \
+         classes file in its config entry, it is used with the 80 COCO class names. {}",
+        path.display(),
+        yaml.file_name().unwrap_or_default().to_string_lossy(),
+        super::manager::not_ours_advice(path, false)
+    )
+}
+
 /// `path` is the model file an export of `res` writes (`yolo26s.onnx`; the on-demand export
 /// makes no OpenVINO IR).
 fn export_produces(res: &Resource, path: &Path) -> bool {
@@ -1476,26 +1509,28 @@ fn record_versions(out: &mut Installed, dir: &Path, id: &str) {
 /// Versions of catalog models from their manifests (`.<model>.installed.json`): per enabled
 /// model, the one in its own folder ([`Installed::model_versions`], what the resolver updates),
 /// and per resource the one in `models_dir` ([`Installed::versions`], for the Resources card and
-/// `list-resources`). A model file without a manifest (placed by hand, or by an older release)
-/// records nothing, so it is never replaced on a guess.
+/// `list-resources`). A model file without a manifest (placed by hand, or by an older release), or
+/// saved over the one it describes (`manager::downloaded_version`), records nothing, so it is never
+/// replaced on a guess.
 fn record_model_versions(out: &mut Installed, config: &Config) {
-    let version_in = |res: &Resource, dir: &Path| {
-        super::manager::read_manifest(&super::manager::manifest_path(res, dir))
-            .filter(|m| m.id == res.id)
-            .map(|m| m.version)
-    };
+    use super::manager::{downloaded_version, is_own_model};
     for m in config.enabled_models() {
         let Some(res) = catalog_model_for(m) else {
             continue;
         };
         let dir = config.data_path(m.path.parent().unwrap_or(Path::new("")));
-        if let Some(v) = version_in(res, &dir) {
+        let file = config.data_path(&m.path);
+        if let Some(v) = downloaded_version(res, &dir, &file) {
             out.model_versions.insert(m.path.clone(), v);
+        } else if is_own_model(res, &dir, &file) {
+            out.own_models.insert(m.path.clone());
         }
     }
     let models_dir = config.data_path(&config.models_dir);
     for res in catalog::MODELS {
-        if let Some(v) = version_in(res, &models_dir) {
+        if let Some(part) = res.parts.first()
+            && let Some(v) = downloaded_version(res, &models_dir, &models_dir.join(part.file_name))
+        {
             out.versions.insert(res.id.to_string(), v);
         }
     }

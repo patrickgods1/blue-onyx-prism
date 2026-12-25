@@ -331,15 +331,6 @@ fn run_job(
     if !local && already_done() {
         return Ok(());
     }
-    if !local && let Some(damage) = install_damage(&manifest_path(res, &job.target), &job.target) {
-        tracing::warn!(
-            "{}: {damage} in {}, although its manifest lists it; antivirus or a manual delete \
-             is the usual cause. Installing it again; if it comes back, exclude that folder from \
-             the scanner",
-            res.id,
-            job.target.display()
-        );
-    }
     let total = res.size();
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut progress = |bytes: u64, force: bool| {
@@ -357,17 +348,32 @@ fn run_job(
     if res.parts.iter().all(|p| p.layout == Layout::File) {
         install_files(&run, &mut progress)
     } else {
+        if !local {
+            warn_of_damage(res, &job.target);
+        }
         install_archives(&run, &mut progress)
     }
 }
 
-/// Download `part` to `partial` (resuming what is there), verify it, rename it to `dest`.
-/// `progress` hears `base` plus the bytes of this part so far.
+/// Say when files of an earlier install of `res` in `dir` went or changed.
+fn warn_of_damage(res: &Resource, dir: &Path) {
+    if let Some(damage) = install_damage(&manifest_path(res, dir), dir) {
+        tracing::warn!(
+            "{}: {damage} in {}, although its manifest lists it; antivirus or a manual delete \
+             is the usual cause. Installing it again; if it comes back, exclude that folder from \
+             the scanner",
+            res.id,
+            dir.display()
+        );
+    }
+}
+
+/// Download `part` to `partial` (resuming what is there) and verify it. `progress` hears `base` plus
+/// the bytes of this part so far.
 fn fetch_part(
     run: &JobRun<'_>,
     part: &crate::resources::catalog::Part,
     partial: &Path,
-    dest: &Path,
     base: u64,
     progress: &mut dyn FnMut(u64, bool),
 ) -> Result<()> {
@@ -381,18 +387,19 @@ fn fetch_part(
         |b| progress(base + b, false),
     ))?;
     run.shared.set(run.job, State::Verifying);
-    verify(partial, part, &run.shared.abort)?;
-    std::fs::rename(partial, dest).with_context(|| format!("renaming to {}", dest.display()))
+    verify(partial, part, &run.shared.abort)
 }
 
-/// Model files: verified, then renamed into place next to the target; then the manifest.
+/// Plain files (models, benchmark images): those that are missing are downloaded beside their places
+/// and verified, then all renamed into place; then the manifest. A model stops before that when a file
+/// that is not ours is in the way ([`refuse_not_ours`]).
 fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
     let res = job.resource;
     std::fs::create_dir_all(&job.target)
         .with_context(|| format!("creating {}", job.target.display()))?;
     let mut done = 0u64;
-    let mut files = Vec::new();
+    let mut missing = Vec::new();
     for part in res.parts {
         let dest = job.target.join(part.file_name);
         // A file of the right size is about to be hashed: gigabytes, so it shows.
@@ -402,12 +409,23 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         if file_matches(&dest, part.size, part.sha256, &shared.abort)? {
             done += part.size;
         } else {
-            let partial = job.target.join(format!("{}.partial", part.file_name));
-            fetch_part(run, part, &partial, &dest, done, progress)?;
-            done += part.size;
-            progress(done, true);
+            missing.push(part);
         }
-        files.push(part.file_name.to_string());
+    }
+    let partial = |file: &str| job.target.join(format!("{file}.partial"));
+    refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
+    warn_of_damage(res, &job.target);
+    for part in &missing {
+        fetch_part(run, part, &partial(part.file_name), done, progress)?;
+        done += part.size;
+        progress(done, true);
+    }
+    // Again: somebody can have put a file there during a long download.
+    refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
+    for part in &missing {
+        let dest = job.target.join(part.file_name);
+        std::fs::rename(partial(part.file_name), &dest)
+            .with_context(|| format!("renaming to {}", dest.display()))?;
     }
     write_manifest(
         &manifest_path(res, &job.target),
@@ -415,10 +433,58 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
             id: res.id.to_string(),
             version: job.version().to_string(),
             sha256: res.parts.iter().map(|p| p.sha256.to_string()).collect(),
-            files,
+            files: res.parts.iter().map(|p| p.file_name.to_string()).collect(),
         },
         &job.target,
     )
+}
+
+/// Something other than an empty file is at `path`: also a folder, or a link to nothing.
+fn in_the_way(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| !m.is_file() || m.len() > 0)
+}
+
+/// [`NotOurs`] when one of `parts` of the model `res` would replace a file that we did not put there.
+/// A provenance file counts with the `.onnx`: it tells of a model trained here.
+fn refuse_not_ours(
+    res: &Resource,
+    dir: &Path,
+    parts: &[&crate::resources::catalog::Part],
+    stop: &AtomicBool,
+) -> Result<()> {
+    if res.kind != ResourceKind::Model {
+        return Ok(());
+    }
+    let class_file = parts.iter().any(|p| p.file_name.ends_with(".yaml"));
+    for part in parts {
+        let file = dir.join(part.file_name);
+        if in_the_way(&file) && !is_ours(res, dir, part.file_name, stop)? {
+            return Err(anyhow!(NotOurs(not_ours_text(&file, class_file))));
+        }
+        let provenance = file.with_extension("provenance.json");
+        if part.file_name.ends_with(".onnx") && in_the_way(&provenance) {
+            return Err(anyhow!(NotOurs(not_ours_text(&provenance, class_file))));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `file` in `dir` is what an earlier install of `res` put there: our manifest lists it with
+/// the hash it has. By hash, because a model trained again or an edited class file can have the same
+/// size.
+fn is_ours(res: &Resource, dir: &Path, file: &str, stop: &AtomicBool) -> Result<bool> {
+    let recorded = read_manifest(&manifest_path(res, dir))
+        .filter(|m| m.id == res.id)
+        .and_then(|m| {
+            let at = m.files.iter().position(|f| f == file)?;
+            m.sha256.into_iter().nth(at)
+        });
+    let path = dir.join(file);
+    match recorded {
+        Some(sha256) if path.is_file() => Ok(sha256_file_until(&path, stop)? == sha256),
+        _ => Ok(false),
+    }
 }
 
 /// Archives: download (or take local ones), extract into staging, swap into place.
@@ -448,7 +514,9 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
                 let file = downloads.join(part.file_name);
                 if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
                     let partial = downloads.join(format!("{}.partial", part.file_name));
-                    fetch_part(run, part, &partial, &file, done, progress)?;
+                    fetch_part(run, part, &partial, done, progress)?;
+                    std::fs::rename(&partial, &file)
+                        .with_context(|| format!("renaming to {}", file.display()))?;
                 }
                 done += part.size;
                 progress(done, true);

@@ -83,6 +83,27 @@ primary model.
 `list-models` lists the downloadable models; both commands are in the
 [command line reference](../reference/cli.md).
 
+**Your own model under a catalog name.** Give a model you trained a name of its own: a file called
+`IPcam-general.onnx` is taken for the catalog's. If yours has such a name, no download replaces it:
+
+- With its class file beside it (`IPcam-general.yaml`), it is used as it is.
+- Without the class file, it is used with the 80 COCO class names, and its row on the *Resources* tab says so.
+  Put the class file there if your model has other classes. A file of exactly the catalog's size is taken for
+  a damaged download instead: the model does not load, and the message says what to do.
+- A download of that model stops before it starts and names the file in the way. The same happens when you
+  changed the class file of a downloaded model: it gets no update, and the model you have goes on working.
+  `fetch` and `download-models` still get the other models and end with an error.
+
+To get the catalog's model, rename the files the message lists (`IPcam-general.onnx`, its `.yaml` and its
+`.provenance.json`) to one new name, change `path` in the config entry (and `classes`, if it names the renamed
+file), and download again. If the message is about a damaged download, delete that file instead. If the
+message names only a class file or a `.provenance.json` left without its model, rename or delete that one; to
+go on using your class file, enter its new name as `classes` of the model.
+
+*Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* otherwise deletes the files of the
+model's names, also a model of your own.
+
 ## Adding a model by path
 
 A model anywhere on the machine (e.g. a fine-tuned RF-DETR `inference_model.onnx`) can be added by path,

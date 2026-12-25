@@ -1353,7 +1353,7 @@ flowchart TD
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
-  sha -->|"model file"| model["Each file renamed into place, then the model's manifest"]
+  sha -->|"model file"| model["Once all are there and no file that is not ours is in the way: each renamed into place, then the model's manifest"]
   sha -->|"archive"| staging["Extract the whitelist into staging, write .installed.json"]
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
@@ -1379,6 +1379,27 @@ An OpenVINO folder without its library is not marked in use, because nothing is 
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
 comes later is not loaded by this generation.
+
+### The user's own model files
+
+**A model download never touches a file that is not ours**: it fails before it fetches anything and says which
+file is in the way and what to do (`manager::worker::refuse_not_ours`, checked again before the first rename;
+not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
+counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
+a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
+the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is
+served.
+
+The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
+nor one that our manifest records needs no update, and with only its class file missing no download either. It
+runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `list-resources` say so. A
+manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
+deleted and downloaded again.
+
+*Remove* of a config entry and *Delete files…* of a catalog model leave the class file (and *Remove* the
+provenance file) while the `.onnx` or `.xml` of their stem stays in the folder (`actions::model_beside`):
+`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`. Otherwise *Delete files…* goes by the file names
+alone: a person asks for it, and it takes a file of their own under those names too.
 
 ### Loading an installed runtime
 

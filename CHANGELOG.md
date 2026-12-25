@@ -39,6 +39,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 
 ### Fixed
 
+- **A download no longer replaces a model of your own.** A model you trained and saved under the name of a
+  catalog model (`IPcam-general.onnx`) was overwritten without a copy when its class file (`.yaml`) was
+  missing: at the next start of the service, after a device change, or by a download you started. A model
+  saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
+  edited. Now such a download stops before it starts and says which file is in the way and what to do; your
+  model is used as it is ([Models](docs/guides/models.md#catalog-models)).
+- **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
+  models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
+  *Delete files…* of a catalog model did the same.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says

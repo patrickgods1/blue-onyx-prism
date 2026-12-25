@@ -274,6 +274,9 @@ impl Provisioner {
             if let Some(e) = &m.error {
                 warn!(model = %m.model, "{e}");
             }
+            if let Some(n) = &m.note {
+                warn!(model = %m.model, "{n}");
+            }
         }
         for n in &resolution.optional {
             match (&n.update_from, &n.unusable) {

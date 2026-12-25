@@ -16,7 +16,8 @@
 //!    next to the target, write the manifest there, then rename it into place (an earlier install
 //!    is replaced as a whole only when the folder is that install alone, [`exclusively_ours`];
 //!    otherwise, as in a user's `--dir`, the files are merged in and the user's stay). Model files
-//!    are renamed into place one by one. An update of a runtime that a process has loaded is kept
+//!    are renamed into place once all are there, and never over a file that is not ours: then the
+//!    job fails before it fetches anything. An update of a runtime that a process has loaded is kept
 //!    beside it instead and swapped in by the next process that loads it (`in_use`).
 //! 6. Optionally mark an ONNX Runtime flavor active (`onnxruntime/active.txt`).
 //!
@@ -306,6 +307,82 @@ pub fn install_damage(manifest: &Path, dir: &Path) -> Option<String> {
     })
 }
 
+/// The version of the model `res` that `file`, its model file in `dir`, was downloaded as: our
+/// manifest names it and `file` has the size it records, or the pinned one (an update a crash cut
+/// off before it wrote the manifest). None for any other file: it is the user's own, such as a
+/// model they trained and saved under that name. So is one whose manifest has no sizes (written
+/// before 0.3.0): nothing tells the two apart without hashing. Two `stat`s and a small read.
+pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Option<String> {
+    let part = res.parts.first()?;
+    let len = std::fs::metadata(file).ok()?.len();
+    let bytes = std::fs::read(manifest_path(res, dir)).ok()?;
+    let m: Manifest = serde_json::from_slice(&bytes).ok()?;
+    let sizes = serde_json::from_slice::<RecordedSizes>(&bytes).ok()?.sizes;
+    (m.id == res.id && (len == part.size || sizes.get(part.file_name) == Some(&len)))
+        .then_some(m.version)
+}
+
+/// Whether `file` in `dir`, under the name of the model `res`, is the user's own: not empty, not of
+/// the pinned size and not downloaded by us ([`downloaded_version`]). A cut download looks the same.
+pub(crate) fn is_own_model(res: &Resource, dir: &Path, file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|m| {
+        m.is_file() && m.len() > 0 && res.parts.first().is_some_and(|p| m.len() != p.size)
+    }) && downloaded_version(res, dir, file).is_none()
+}
+
+/// What is said when `file` keeps a model from being downloaded. `class_file`: the download brings a
+/// class file too.
+pub(crate) fn not_ours_text(file: &Path, class_file: bool) -> String {
+    format!(
+        "{} is not the catalog's file, so the download stopped. {}",
+        file.display(),
+        not_ours_advice(file, class_file)
+    )
+}
+
+/// What to do about `file` ([`not_ours_text`]): it and the files of its name that belong to it.
+pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name
+        .strip_suffix(".provenance.json")
+        .or_else(|| name.rsplit_once('.').map(|(s, _)| s))
+        .unwrap_or(&name);
+    let there = |ext: &&str| {
+        file.with_file_name(format!("{stem}.{ext}"))
+            .symlink_metadata()
+            .is_ok()
+    };
+    if !there(&"onnx") && !there(&"xml") {
+        let class_file = if name.ends_with(".yaml") {
+            " To go on using your class file, enter its new name as the classes file of the model."
+        } else {
+            ""
+        };
+        return format!("Rename or delete {name}, then download again.{class_file}");
+    }
+    // An OpenVINO model of the name uses the class file too.
+    let (exts, copy): (&[&str], bool) = match (there(&"xml"), class_file) {
+        (false, _) => (&["onnx", "yaml", "provenance.json"], false),
+        (true, true) => (&["onnx", "xml", "bin", "yaml", "provenance.json"], false),
+        (true, false) => (&["onnx", "provenance.json"], there(&"yaml")),
+    };
+    let files: Vec<String> = exts
+        .iter()
+        .filter(|e| there(e))
+        .map(|e| format!("{stem}.{e}"))
+        .collect();
+    let copy = if copy {
+        format!(" Copy {stem}.yaml to that name: {stem}.xml uses it too.")
+    } else {
+        String::new()
+    };
+    format!(
+        "If you made or changed it, rename these files to one new name and change the config entry \
+         that uses them: {}.{copy} If it is a damaged download, delete it and download again.",
+        files.join(", ")
+    )
+}
+
 /// `resource` (this version) is installed in `dir` according to its manifest and every file the
 /// manifest lists is intact ([`install_damage`]); for models every file of the catalog must also
 /// still exist.
@@ -436,13 +513,20 @@ pub(crate) struct GatedRefused {
     pub token: Option<TokenSource>,
 }
 
-/// Retry this error later? Hash and size mismatches, refused URLs and a gated repo's refusal are
-/// permanent.
+/// A file that is not ours is where a model would go (not retried automatically). Holds
+/// [`not_ours_text`].
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotOurs(String);
+
+/// Retry this error later? Hash and size mismatches, refused URLs, a gated repo's refusal and a file
+/// in the way ([`NotOurs`]) are permanent.
 fn retryable(e: &anyhow::Error) -> bool {
     !(e.downcast_ref::<HashMismatch>().is_some()
         || e.downcast_ref::<SizeMismatch>().is_some()
         || e.downcast_ref::<UrlRefused>().is_some()
         || e.downcast_ref::<GatedRefused>().is_some()
+        || e.downcast_ref::<NotOurs>().is_some()
         || e.chain().any(|c| {
             c.downcast_ref::<reqwest::Error>()
                 .is_some_and(|r| r.is_redirect())
@@ -1329,9 +1413,16 @@ pub fn apply_ort_activation(
     Ok(None)
 }
 
-/// Install `jobs` now (CLI): one manager, no retries, wait for all. Errors list every job that
-/// is not installed (`not_installed`).
+/// [`install_each`], an error when any job is not installed.
 pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> {
+    let (statuses, end) = install_each(opts, jobs);
+    end.map(|()| statuses)
+}
+
+/// Install `jobs` now (CLI): one manager, no retries, wait for all. What became of each, and an
+/// error that lists every job that is not installed (`not_installed`), for the caller to return when
+/// it is done with the others.
+pub fn install_each(opts: ManagerOptions, jobs: Vec<Job>) -> (Vec<Status>, Result<()>) {
     let manager = Manager::start(ManagerOptions {
         retry: false,
         ..opts
@@ -1340,14 +1431,16 @@ pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> 
     let statuses = manager.wait(&keys, None);
     manager.shutdown();
     let failed = not_installed(&keys, &statuses);
-    if !failed.is_empty() {
-        bail!(
-            "{} (check the network connection and proxy, then run the command again; \
-             interrupted downloads resume)",
+    let end = if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "{} (after a network error, check the connection and the proxy; then run the command \
+             again: interrupted downloads resume)",
             failed.join("; ")
-        );
-    }
-    Ok(statuses)
+        ))
+    };
+    (statuses, end)
 }
 
 /// One line per key of `keys` that `statuses` (a [`Manager::wait`]) does not show installed:

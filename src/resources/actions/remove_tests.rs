@@ -208,3 +208,135 @@ fn remove_config_entry_rules() {
     assert!(!root.0.join("models/kept.onnx").exists());
     assert_eq!(names(&c), ["a"]);
 }
+
+/// N114: a class file stays while another model file of its stem does, in the config or not; it is
+/// what gives that model its class names.
+#[test]
+fn a_removed_entry_leaves_the_class_file_another_model_needs() {
+    for (gone, stays) in [("cam.xml", "cam.onnx"), ("cam.onnx", "cam.xml")] {
+        for named in [false, true] {
+            let mut m = entry("cam", &format!("models/{gone}"), false);
+            m.classes = named.then(|| "models/cam.yaml".into());
+            let (root, mut c) = setup(vec![m]);
+            let dir = root.0.join("models");
+            let files = ["cam.bin", "cam.yaml", "cam.provenance.json", gone, stays];
+            for f in files {
+                std::fs::write(dir.join(f), b"x").unwrap();
+            }
+            let msg = remove_config_entry(&mut c, "cam").unwrap().delete_files();
+            assert!(!dir.join(gone).exists(), "{msg}");
+            for f in ["cam.yaml", "cam.provenance.json", stays] {
+                assert!(dir.join(f).is_file(), "{f} went: {msg}");
+            }
+            assert!(
+                msg.contains("cam.yaml stays") && msg.contains(stays),
+                "{msg}"
+            );
+        }
+    }
+    // The last model file of the stem takes them with it.
+    let (root, mut c) = setup(vec![entry("cam", "models/cam.onnx", false)]);
+    let dir = root.0.join("models");
+    for f in [
+        "cam.onnx",
+        "cam.yaml",
+        "cam.provenance.json",
+        "cam2.onnx",
+        "cam2.yaml",
+    ] {
+        std::fs::write(dir.join(f), b"x").unwrap();
+    }
+    remove_config_entry(&mut c, "cam").unwrap().delete_files();
+    for (f, there) in [
+        ("cam.onnx", false),
+        ("cam.yaml", false),
+        ("cam.provenance.json", false),
+        ("cam2.onnx", true),
+        ("cam2.yaml", true),
+    ] {
+        assert_eq!(dir.join(f).exists(), there, "{f}");
+    }
+}
+
+/// N114: so does the class file of a catalog model whose files are deleted.
+#[test]
+fn a_removed_catalog_model_leaves_the_class_file_of_its_openvino_form() {
+    let res = catalog::model("IPcam-general").unwrap();
+    for xml in [true, false] {
+        let (root, c) = setup(Vec::new());
+        install(&root.0, res);
+        let dir = root.0.join("models");
+        if xml {
+            std::fs::write(dir.join("IPcam-general.xml"), b"x").unwrap();
+        }
+        let msg = remove(None, &c, res.id).unwrap().message;
+        assert!(!dir.join("IPcam-general.onnx").exists(), "{msg}");
+        assert_eq!(dir.join("IPcam-general.yaml").exists(), xml, "{msg}");
+        assert_eq!(msg.contains("IPcam-general.yaml stays"), xml, "{msg}");
+    }
+}
+
+/// N113: *Delete files…* of trained files under a catalog name takes their provenance file along (not
+/// from another model of the name): it would stop the next download, which works now.
+#[test]
+fn a_model_can_be_downloaded_after_its_files_were_deleted() {
+    use crate::resources::catalog::{Layout, Part, Provides};
+    use crate::resources::provision::{ProvisionOptions, Provisioner};
+    let part = |file_name, data: &[u8]| Part {
+        url: "http://127.0.0.1:9/none",
+        sha256: Box::leak(manager::sha256_hex(data).into_boxed_str()),
+        size: data.len() as u64,
+        file_name,
+        archive: None,
+        layout: Layout::File,
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        id: "model:own-test",
+        kind: ResourceKind::Model,
+        version: "1",
+        platform: None,
+        parts: Box::leak(Box::new([
+            part("own-test.onnx", b"the catalog's"),
+            part("own-test.yaml", b"names: [person]"),
+        ])),
+        dest: "models",
+        provides: Provides::Model {
+            name: "own-test",
+            family: ModelFamilyKind::Yolo5,
+        },
+        title: "Model own-test",
+        description: "",
+        license: "MIT",
+    }));
+    for xml in [true, false] {
+        let (root, mut c) = setup(Vec::new());
+        c.auto_download = false;
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let provenance = dir.join("own-test.provenance.json");
+        std::fs::write(&provenance, b"{}").unwrap();
+        if xml {
+            std::fs::write(dir.join("own-test.xml"), b"x").unwrap();
+        }
+        let provisioner = std::sync::Arc::new(Provisioner::with_options(ProvisionOptions {
+            extra_models: vec![res],
+            ..Default::default()
+        }));
+        let provision = std::sync::Arc::new(provisioner.prepare(&c, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        remove(Some(&ctx), &c, res.id).unwrap();
+        assert_eq!(provenance.exists(), xml);
+        if !xml {
+            // Complete already, so that nothing is requested.
+            std::fs::write(dir.join("own-test.onnx.partial"), b"the catalog's").unwrap();
+            std::fs::write(dir.join("own-test.yaml.partial"), b"names: [person]").unwrap();
+            let opts = manager::ManagerOptions::new(&root.0);
+            manager::install_all(opts, vec![Job::into_dir(res, dir)]).unwrap();
+        }
+    }
+}

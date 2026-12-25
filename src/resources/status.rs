@@ -620,6 +620,17 @@ pub(super) fn model_installed(res: &Resource, dir: &Path) -> bool {
     manager::is_installed(res, dir) || res.parts.iter().all(|p| dir.join(p.file_name).is_file())
 }
 
+/// The user's own model in `dir` that has the name of the catalog model `res` and lacks its class
+/// file, so `res` is not installed ([`model_installed`]) and a download would take its place.
+pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
+    let part = res
+        .parts
+        .first()
+        .filter(|_| res.kind == ResourceKind::Model)?;
+    let file = dir.join(part.file_name);
+    (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
+}
+
 pub(super) fn is_installed(res: &Resource, installed: &Installed, config: &Config) -> bool {
     match res.kind {
         ResourceKind::Model => model_installed(res, &target_dir(config, res)),
@@ -896,6 +907,10 @@ fn download_row(
         need.is_some(),
         optional,
     );
+    let dir = target_dir(config, r);
+    // Under the catalog model's name, so there is nothing to download: `actions::download` refuses.
+    let own = own_model(r, &dir).filter(|_| state == RowState::Available);
+    let state = own.as_ref().map_or(state, |_| RowState::Installed);
     let flavor = r.flavor();
     let loaded = match r.kind {
         ResourceKind::OpenVinoRuntime => on_disk && ctx.is_some_and(|c| c.openvino_loaded),
@@ -935,6 +950,7 @@ fn download_row(
         ),
         (_, s) => s.as_str().to_string(),
     };
+    let state_text = own.map_or(state_text, |own| resolve::own_model_note(&own));
     let waits =
         !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
     // Not in an elevated server: it never puts one in place, so there it can still be deleted.
