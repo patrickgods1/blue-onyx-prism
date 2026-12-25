@@ -258,8 +258,9 @@ while serving.
 
 Key files: `src/registry.rs` with its parts in `src/registry/` (`plan.rs` what a model runs on, `start.rs` a
 generation's start, `slots.rs` the served models, `reload.rs` replacing one, `retire.rs` stopping workers),
-`src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its parts in `run/`:
-`load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+`src/worker/` (`mod.rs` what goes over a worker's channel, `handle.rs` starting a worker and its
+`WorkerHandle`, `live.rs` `LiveSettings`, `gate.rs` the `LoadGate`, `run.rs` the run loop with its parts in
+`run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
 `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models

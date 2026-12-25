@@ -8,8 +8,10 @@ use super::*;
 use crate::backend::Candidate;
 use crate::backend::fake::{Call, FakeScript, Step, yolo26_output};
 use crate::image::RgbImage;
-use crate::metrics::RouteFallback;
+use crate::metrics::{ModelMetrics, RouteFallback};
 use crate::model::ModelFamilyKind;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
 mod lazy;
