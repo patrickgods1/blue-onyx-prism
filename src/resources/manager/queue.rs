@@ -496,7 +496,7 @@ impl Manager {
         self.shared.cancel(key)
     }
 
-    /// `key` was cancelled since it was last asked for: one that still runs is stopping.
+    /// The running job of `key` was cancelled (it may have been asked for again).
     pub(crate) fn is_cancelled(&self, key: &str) -> bool {
         self.shared.is_cancelled(key)
     }

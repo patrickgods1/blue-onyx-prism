@@ -999,11 +999,6 @@ fn patient() -> Provisioner {
     })
 }
 
-fn openvino() -> &'static Resource {
-    let here = catalog::Platform::current();
-    catalog::openvino_runtime(here.os, here.arch).unwrap()
-}
-
 /// Wait until the job `key` of `m` is in a state that `is` accepts.
 fn until(m: &Manager, key: &str, is: impl Fn(&State) -> bool) {
     let t = std::time::Instant::now();

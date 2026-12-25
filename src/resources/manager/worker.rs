@@ -127,23 +127,27 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
         cancels.running = None;
         let again = cancels.again.take();
         if cancels.keys.contains(&key) && result.is_err() && !shared.stop.load(Ordering::Relaxed) {
-            tracing::info!("download of {} stopped: cancelled", job.resource.id);
+            let asked_again = again.is_some();
             if let Some(again) = again {
                 // Never shown as failed: whoever asked again waits for this one.
                 cancels.keys.remove(&key);
                 shared.set(&again, State::Queued);
                 queue.push_back((again, 0));
+            } else {
+                shared.set(
+                    &job,
+                    State::Failed {
+                        error: CANCELLED.to_string(),
+                        retry_at: None,
+                        attempts,
+                    },
+                );
+            }
+            drop(cancels);
+            tracing::info!("download of {} stopped: cancelled", job.resource.id);
+            if asked_again {
                 continue;
             }
-            shared.set(
-                &job,
-                State::Failed {
-                    error: CANCELLED.to_string(),
-                    retry_at: None,
-                    attempts,
-                },
-            );
-            drop(cancels);
             shared.emit(Event::Failed {
                 key,
                 id: job.resource.id,
@@ -152,10 +156,10 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
             });
             continue;
         }
-        drop(cancels);
         match result {
             Ok(()) => {
                 shared.set(&job, State::Installed);
+                drop(cancels);
                 shared.emit(Event::Installed {
                     key: job.key(),
                     id: job.resource.id,
@@ -183,15 +187,6 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                 }
                 let delay = (shared.opts.backoff)(attempts);
                 let retry_at = retry.then(|| SystemTime::now() + delay);
-                tracing::warn!(
-                    "download of {} failed (attempt {attempts}): {error}{}",
-                    job.resource.id,
-                    if retry {
-                        format!("; retrying in {} s", delay.as_secs())
-                    } else {
-                        String::new()
-                    }
-                );
                 shared.set(
                     &job,
                     State::Failed {
@@ -202,6 +197,16 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                         }),
                         attempts,
                     },
+                );
+                drop(cancels);
+                tracing::warn!(
+                    "download of {} failed (attempt {attempts}): {error}{}",
+                    job.resource.id,
+                    if retry {
+                        format!("; retrying in {} s", delay.as_secs())
+                    } else {
+                        String::new()
+                    }
                 );
                 shared.emit(Event::Failed {
                     key: job.key(),

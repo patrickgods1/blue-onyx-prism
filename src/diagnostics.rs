@@ -24,6 +24,7 @@ use crate::config::Config;
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// How much of the log files goes in: the newest bytes, across the daily files.
 pub const LOG_TAIL_BYTES: u64 = 5 * 1024 * 1024;
@@ -44,9 +45,9 @@ pub struct Live {
     pub resources: Option<serde_json::Value>,
     /// Prometheus text.
     pub metrics: Option<String>,
-    /// Where the service's log files go, as it opened them at its start: `log_path` in the config can
-    /// name another folder by now. None: the config's.
-    pub log_path: Option<PathBuf>,
+    /// What the service runs with; a save can have changed the config since. Its `log_path` is where the
+    /// log files go (None: the config's), and its secrets can stand in them.
+    pub running: Option<Arc<Config>>,
     /// The in-memory log, one line per event.
     pub recent_logs: Option<String>,
     /// Why a part is missing (e.g. "the service is not running").
@@ -105,10 +106,14 @@ pub fn known_secrets(config: &Config) -> Vec<String> {
         out.extend(body.iter().map(|l| (*l).to_string()));
     }
     out.retain(|s| s.len() >= MIN_SECRET_LEN);
-    // Longest first, so a secret that holds another is replaced whole.
-    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    out.dedup();
+    longest_first(&mut out);
     out
+}
+
+/// Each secret once and the longest first, so that one that holds another is replaced whole.
+fn longest_first(secrets: &mut Vec<String>) {
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
 }
 
 /// Strings of at least this length without whitespace count as token-like in the auth files:
@@ -273,7 +278,11 @@ pub fn benchmark_summary(config_path: &Path) -> Result<Option<serde_json::Value>
 
 /// The bundle as zip bytes for `config` (the running or file config) read from `config_path`.
 pub fn build(config: &Config, config_path: &Path, live: Live) -> Result<Vec<u8>> {
-    let secrets = known_secrets(config);
+    let mut secrets = known_secrets(config);
+    if let Some(running) = &live.running {
+        secrets.extend(known_secrets(running));
+        longest_first(&mut secrets);
+    }
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut problems: Vec<String> = live.notes.clone();
     let json = |v: &serde_json::Value| serde_json::to_string_pretty(v).unwrap_or_default();
@@ -312,7 +321,8 @@ pub fn build(config: &Config, config_path: &Path, live: Live) -> Result<Vec<u8>>
             config_path.display()
         )),
     }
-    let log_path = live.log_path.as_deref().or(config.log_path.as_deref());
+    let opened = live.running.as_ref().and_then(|r| r.log_path.as_deref());
+    let log_path = opened.or(config.log_path.as_deref());
     match log_path.map(crate::resolve_path) {
         Some(dir) => {
             let logs = log_tail(&dir, LOG_TAIL_BYTES);

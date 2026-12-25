@@ -128,7 +128,7 @@ pub fn join_within(
         std::thread::sleep(Duration::from_millis(10));
     }
     if handle.join().is_err() {
-        tracing::warn!("the {what} thread panicked while stopping");
+        tracing::warn!("the {what} thread had panicked");
     }
     Ok(())
 }
