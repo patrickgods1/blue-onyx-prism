@@ -515,6 +515,37 @@ async fn config_save_and_validation() {
     assert_eq!(*state.config_read(), saved);
 }
 
+/// N140: the models JSON editor saves an entry with a misspelled setting without it, and says so, also
+/// when nothing else in the list is new. The name only, never the value.
+#[tokio::test]
+async fn the_models_json_names_what_it_left_out() {
+    let state = test_state();
+    let models = |more: &str| {
+        let models = format!(
+            r#"[{{"name":"ipcam-general","path":"models/ipcam-general.onnx","family":"yolo5"{more}}}]"#
+        );
+        format!("models_json={}", urlencode(&models))
+    };
+    let save = async |body: &str| {
+        let mut req = post_form("/config", body, false);
+        let json = "application/json".parse().unwrap();
+        req.headers_mut().insert("accept", json);
+        let (s, _, b) = call(&state, req).await;
+        assert_eq!(s, StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        j["message"].as_str().unwrap().to_string()
+    };
+    let odd = models(r#","treshold":"hunter2","_note":1"#);
+    let left_out = "\"models[0].treshold\" is not a setting this version knows and was left out.";
+    for start in ["Saved to ", "No changes: "] {
+        let m = save(&odd).await;
+        assert!(m.starts_with(start) && m.ends_with(left_out), "{m}");
+        assert!(!m.contains("hunter2") && !m.contains("_note"), "{m}");
+    }
+    let m = save(&models(r#","lazy":true"#)).await;
+    assert!(m.starts_with("Saved to ") && !m.contains("left out"), "{m}");
+}
+
 /// `POST /v1/models/remove`: a disabled entry goes, an enabled one and an
 /// unknown name are refused, and only loopback peers (same-site) may call it.
 #[tokio::test]

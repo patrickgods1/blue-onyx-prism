@@ -129,6 +129,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   saved with a UTF-8 byte order mark, as some Windows editors do, now works.
   [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after an
   edit.
+- **A misspelled setting in the config file is no longer dropped without a word.** `confidence_treshold` did
+  nothing, and the next save removed it from the file; only for the `collect` section was the log meant to say
+  so, and at a start it did not. Now the log and a grey box on every page name each setting this version does
+  not know, with the one you probably meant. The file is still used. The models JSON on the Config page says
+  which settings it left out of a save
+  ([Troubleshooting](docs/guides/troubleshooting.md#a-page-says-the-config-file-has-a-setting-it-does-not-know)).
+- **The warning about an overlap rule that names the same label twice is in the log of a start too.** It was
+  written before the log was open.
 - **Restart server no longer ends the service when the config file lists no models.** Such a file now means
   the default model wherever the service reads it, as it did at a start: the model runs as soon as you save
   the file. The file itself changes only at the next save on a page, or at the next start. `fetch` and

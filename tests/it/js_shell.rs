@@ -183,15 +183,16 @@ const ctx = vm.createContext({
 });
 vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);   // dom.js
 vm.runInContext(src, ctx);
+const bad = '<img src=x onerror=alert(1)>';
 const refused = why => ({revision: 7, fileNotice: {kind: 'error', line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveQuestion: 'Save anyway?'}});
 const kept = {revision: 8, fileError: null, fileNotice: {kind: 'replaced', line: 'Kept as /x.bad-1.', more: ['Copy them.'], saveQuestion: null}};
+const odd = {fileError: null, fileNotice: {kind: 'unknown', line: bad + ' is ignored.', more: [bad], saveQuestion: null}};
 const later = {fileNotice: {kind: 'error', line: 'From a later version.', more: ['Install it.'], saveQuestion: null}};
 const fine = {revision: 7, fileError: null, fileNotice: null};
 
 const said = f => { writes = 0; f(); return writes; };
 for (const none of [null, undefined, {}, fine]) assert.strictEqual(said(() => onConfig(none)), 0, 'nothing to show, nothing touched');
 assert.ok(box.hidden);
-const bad = '<img src=x onerror=alert(1)>';
 assert.ok(said(() => onConfig(refused(bad))) > 0);
 assert.ok(!box.hidden);
 const d = box.children[0];
@@ -212,6 +213,9 @@ assert.strictEqual(box.className, 'file-notice');
 onConfig(kept);
 assert.strictEqual(box.className, 'file-notice replaced', 'no error, another colour');
 assert.strictEqual(summary.textContent, 'Kept as /x.bad-1. More');
+onConfig(odd);
+assert.strictEqual(box.className, 'file-notice replaced', 'a name that is no setting: no error either');
+assert.strictEqual(summary.textContent, bad + ' is ignored. More');
 onConfig(later);
 assert.strictEqual(box.className, 'file-notice');
 onConfig(fine);

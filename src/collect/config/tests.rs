@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// What is said of the names in this `collect` section that are no setting; None without any.
+fn unknown(section: &serde_json::Value) -> Option<String> {
+    let text = serde_json::json!({ "collect": section }).to_string();
+    crate::config::unknown_keys(&text).map(|names| names.line())
+}
+
+/// A section with every optional key set (each bucket with a margin and a night interval:
+/// [`RawBucket`] reads them on every bucket, validation refuses them there).
+fn known_shape() -> serde_json::Value {
+    let mut c = CollectConfig {
+        dir: Some("d".into()),
+        review_dir: Some("r".into()),
+        hidden_classes: vec![DEFAULT_CLASSES[0].to_string()],
+        size_floor: Some(super::super::labels::SizeFloor {
+            px: 10.0,
+            input: 384,
+        }),
+        ..CollectConfig::default()
+    };
+    for b in Bucket::ALL {
+        let bc = c.buckets.get_mut(b);
+        bc.margin = Some(DEFAULT_NEAR_MARGIN);
+        bc.night_interval_s = Some(DEFAULT_EMPTY_NIGHT_INTERVAL_S);
+    }
+    serde_json::to_value(&c).unwrap()
+}
+
 /// P1: one rule for a folder that is not there: the default may be made, a chosen one in a
 /// parent that is there, a chosen review folder never.
 #[test]
@@ -271,8 +298,9 @@ fn the_night_interval_parses_round_trips_and_is_checked() {
     let null: CollectConfig =
         serde_json::from_str(r#"{"buckets": {"empty": {"night_interval": null}}}"#).unwrap();
     assert_eq!(null.buckets.empty.night_interval_s, None);
-    assert!(
-        unknown_keys(&serde_json::json!({"buckets": {"empty": {"night_interval": 5}}})).is_empty()
+    assert_eq!(
+        unknown(&serde_json::json!({"buckets": {"empty": {"night_interval": 5}}})),
+        None
     );
     let mut bad = CollectConfig::default();
     bad.buckets.empty.night_interval_s = Some(MAX_INTERVAL_S + 1);
@@ -453,19 +481,18 @@ fn unknown_keys_are_ignored_and_named() {
     assert_eq!(c.buckets.empty.per_camera_min_interval_s, 600);
     assert_eq!(c.buckets.near_margin(), 0.2);
     let v: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(
-        unknown_keys(&v),
-        [
-            "collect.buckets.empty.interval",
-            "collect.buckets.positives",
-            "collect.enable"
-        ]
-    );
+    let said = unknown(&v).unwrap();
+    let names = "3 settings that this version does not know: \"collect.buckets.empty.interval\", \
+                 \"collect.buckets.positives\" and \"collect.enable\"";
+    assert!(said.contains(names), "{said}");
     // Every key a full section writes is known, a margin on any bucket included.
     let full = known_shape();
-    assert!(unknown_keys(&full).is_empty());
+    assert_eq!(unknown(&full), None);
     assert!(full["dir"].is_string() && full["hidden_classes"].is_array());
-    assert!(unknown_keys(&serde_json::json!({"buckets": {"empty": {"margin": 0.1}}})).is_empty());
+    assert_eq!(
+        unknown(&serde_json::json!({"buckets": {"empty": {"margin": 0.1}}})),
+        None
+    );
     // A wrong type is still an error, naming the section.
     let e = serde_json::from_str::<CollectConfig>(r#"{"max_gb": "big"}"#)
         .unwrap_err()
@@ -506,13 +533,14 @@ fn the_size_floor_is_off_by_default_round_trips_and_is_bounded() {
             input: 384
         })
     );
-    assert!(unknown_keys(&serde_json::from_str(text).unwrap()).is_empty());
+    assert_eq!(unknown(&serde_json::from_str(text).unwrap()), None);
     let back: CollectConfig = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
     assert_eq!(back, on);
     on.validate(Path::new("/data")).unwrap();
     // A key inside it this version does not know is named, not refused.
     let later = serde_json::json!({"size_floor": {"px": 10, "input": 384, "later": 1}});
-    assert_eq!(unknown_keys(&later), ["collect.size_floor.later"]);
+    let said = unknown(&later).unwrap();
+    assert!(said.contains("\"collect.size_floor.later\""), "{said}");
     assert!(serde_json::from_value::<CollectConfig>(later).is_ok());
     let bad = |px: f32, input: u32| {
         CollectConfig {
@@ -535,15 +563,6 @@ fn the_size_floor_is_off_by_default_round_trips_and_is_bounded() {
         let e = bad(px, input).unwrap_err();
         assert!(e.contains(key), "{px} {input}: {e}");
     }
-}
-
-#[test]
-fn each_unknown_key_is_warned_once() {
-    let k = |s: &str| vec![format!("collect.first-seen-test.{s}")];
-    assert_eq!(first_seen(k("a")), k("a"));
-    assert!(first_seen(k("a")).is_empty());
-    assert_eq!(first_seen([k("a"), k("b")].concat()), k("b"));
-    assert!(first_seen(Vec::new()).is_empty());
 }
 
 #[test]

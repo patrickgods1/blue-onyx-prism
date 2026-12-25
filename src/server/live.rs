@@ -652,20 +652,30 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         "generation": ConfigRef::generation(&inputs.view),
         "path": state.config_path.display().to_string(),
         "fileError": file_error.map(FileError::message),
-        "fileNotice": match (file_error, ConfigRef::replaced(&inputs.view)) {
-            (Some(e), _) => json!({
+        "fileNotice": match (
+            file_error,
+            ConfigRef::replaced(&inputs.view),
+            ConfigRef::unknown(&inputs.view),
+        ) {
+            (Some(e), _, _) => json!({
                 "kind": "error",
                 "line": e.line(),
                 "more": e.details(),
                 "saveQuestion": e.save_question(),
             }),
-            (None, Some(r)) => json!({
+            (None, Some(r), _) => json!({
                 "kind": "replaced",
                 "line": r.line(),
                 "more": r.details(),
                 "saveQuestion": null,
             }),
-            (None, None) => Value::Null,
+            (None, None, Some(names)) => json!({
+                "kind": "unknown",
+                "line": names.line(),
+                "more": names.details(&state.config_path),
+                "saveQuestion": null,
+            }),
+            (None, None, None) => Value::Null,
         },
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),

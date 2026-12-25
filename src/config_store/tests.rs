@@ -1053,6 +1053,79 @@ fn a_file_that_comes_back_unchanged_is_not_adopted() {
     assert_eq!((s.revision(), s.file_error()), (1, None));
 }
 
+/// Names in the file that are no setting are shown exactly while the file on disk has them, though
+/// the config is the same with and without them: at the start, after an edit, a restart, and when the
+/// file comes back. Each change has a new serial, so a poll sees it.
+#[test]
+fn unknown_names_are_shown_while_the_file_has_them() {
+    let path = tmp();
+    cfg().save(&path).unwrap();
+    let good = std::fs::read_to_string(&path).unwrap();
+    let odd = good.replacen("\"port\"", "\"prot\": 1,\n  \"port\"", 1);
+    assert_ne!(odd, good);
+    let write = |text: &str| std::fs::write(&path, text).unwrap();
+    write(&odd);
+    let s = ConfigStore::new(cfg(), path.clone());
+    let shown = || {
+        let r = s.read();
+        let line = ConfigRef::unknown(&r).map(UnknownKeys::line);
+        line.inspect(|l| assert!(l.contains("\"prot\""), "{l}"))
+            .is_some()
+    };
+    assert!(shown(), "at the start");
+    let mut serial = ConfigRef::serial(&s.read());
+    let mut changed = |what: &str, now: bool| {
+        s.check_disk();
+        assert_eq!(shown(), now, "{what}");
+        let next = ConfigRef::serial(&s.read());
+        assert!(next > serial, "{what}: a new state");
+        s.check_disk();
+        assert_eq!(ConfigRef::serial(&s.read()), next, "{what}: published once");
+        serial = next;
+    };
+    write(&good);
+    changed("corrected", false);
+    write(&odd);
+    changed("typed again", true);
+    let away = path.with_file_name("away.json");
+    std::fs::rename(&path, &away).unwrap();
+    changed("deleted", false);
+    std::fs::rename(&away, &path).unwrap();
+    changed("the same file is back", true);
+    assert_eq!(
+        (s.revision(), s.file_error()),
+        (1, None),
+        "no change of the config"
+    );
+
+    // A file that cannot be used, then the one in use again.
+    write("{ not json");
+    s.check_disk();
+    assert!(s.file_error().is_some());
+    write(&odd);
+    s.check_disk();
+    assert!(s.file_error().is_none() && shown());
+
+    // A restart reads the file before the next check does.
+    for (text, now) in [(&good, false), (&odd, true)] {
+        write(text);
+        let reloaded = Config::load(&path).unwrap();
+        s.adopt(Some((reloaded, Restarted::Reloaded)), s.revision());
+        assert_eq!(shown(), now, "after a restart");
+    }
+
+    // A save that changes nothing leaves the file alone, one that writes it takes the name out. The
+    // file is the store's own: no copy.
+    s.update("config page", |_| Ok(())).unwrap();
+    assert!(shown());
+    s.update("config page", set_port(4002)).unwrap();
+    assert!(!shown());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("prot\""));
+    assert!(copies(&path).is_empty());
+    s.check_disk();
+    assert!(!shown());
+}
+
 /// Each problem has its own true words on the pages, with the reason and the file.
 #[test]
 fn the_banner_says_what_is_wrong_and_what_a_save_does() {

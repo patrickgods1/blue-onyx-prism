@@ -445,9 +445,33 @@ flowchart TD
   process does not.
 - **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
 - The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`: the file
-  error or, without one, the replaced file (`fileNotice.kind`). The Config page asks before a save that would
-  replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together with the button's
-  `data-confirm`); without JavaScript a form saves as always.
+  error or, without one, the replaced file, or else the names that are no setting (`fileNotice.kind`). The
+  Config page asks before a save that would replace the file (`fileNotice.saveQuestion`, in config.js's one
+  submit handler, together with the button's `data-confirm`); without JavaScript a form saves as always.
+
+### Names in the file that are no setting
+
+- **A misspelled or unknown setting never keeps a file from being used, but it is said.** The parse ignores
+  the name and the next write of the file leaves it out. `config::unknown_keys` (`src/config/unknown.rs`)
+  looks through every section for such names.
+- What is known comes from serde's own field lists (`serde_fields`), so a new key is known by itself. A new
+  *section* needs a line in the table of `unknown.rs`, and a map whose names are the user's own
+  (`label_thresholds`) is not looked at. The test `every_section_of_the_config_is_looked_through` fails until
+  a new key is in its full config, and a new section in one of the two lists.
+- **Only names are shown or logged, never a value**: a password can stand under a misspelled name. For the
+  same reason an entry of a list is named by its number (`models[0].treshold`), not by its `name`. A name is
+  cut, escaped and quoted; ten are named and the rest counted. Only signed-in answers have them.
+- Names that start with `_`, `/`, `#` or `$` are notes (`_comment`) and are not mentioned. A write drops them
+  too.
+- The log line comes from `config::log_unknown_keys`, in `Config::load` and the store, through
+  `logbuf::early`, because a start reads the config before logging is set up. It is said once, and again only
+  after a read found other names or none.
+- The pages show the names exactly while the usable file on disk has them (`Writer::unknown`, set by every
+  read in `look`). The config is mostly the same with and without them, so `ConfigStore::show_unknown`
+  publishes them on its own, right after `look`. A start that writes the file itself (a command-line option,
+  an older format, no models) removes the names before there is a store: then only the log line says them.
+- The models JSON of the Config page is saved without such names, and the answer names them
+  (`config_form::left_out`).
 
 ### A save applies live
 
@@ -525,7 +549,6 @@ flowchart TD
   `config::log_format_moves`, from `Config::load` and the disk check. A service start locks the file only when
   something moves.
 - `task::RECORD_FORMAT` versions each runs/tasks record.
-- `collect.*` warns on unknown keys.
 
 ### Confidence thresholds
 
@@ -3071,9 +3094,10 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
-- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used, and for a while
-  after a save replaced such a file. It is in the page's flow, never sticky, and shell.js touches it only when
-  its words change, so a poll does not announce it again;
+- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used or has names that
+  are no setting, and for a while after a save replaced a file with edits not in use. It is in the page's
+  flow, never sticky, and shell.js touches it only when its words change, so a poll does not announce it
+  again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 
