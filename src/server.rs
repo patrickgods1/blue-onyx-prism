@@ -59,6 +59,7 @@ mod pick;
 mod refine;
 mod resources;
 mod review;
+mod save;
 pub(crate) mod side_jobs;
 mod status;
 mod storage;
@@ -72,13 +73,13 @@ pub(crate) use auth::{FailureLimit, Logins};
 // Step 1 of the runner's stop timeline (`runner::stop`).
 use config_page::{
     ConfigView, MessageTemplate, config_loglevel, config_models, config_models_remove, config_page,
-    config_restart, config_submit, encode_uri_component, global_device_label, save_config,
-    schedule_restart,
+    config_restart, config_submit, global_device_label,
 };
 pub(crate) use detect::{BODY_LIMIT, dispatch};
 use detect::{custom_list, detection_custom, detection_default};
 use devices::model_selection;
 use devices::{DevicesSnapshot, devices_json, devices_snapshot};
+use form::encode_uri_component;
 #[cfg(test)]
 use listen::HEADER_READ_TIMEOUT;
 pub use listen::{HttpsPlan, HttpsPort, Listeners, SERVER_STOP_BOUND, bind, serve_on};
@@ -90,6 +91,7 @@ use resources::{
     models_add, resources_add_to_config, resources_download, resources_export,
     resources_export_cancel, resources_json, resources_remove,
 };
+use save::{save_config, schedule_restart};
 pub(crate) use train::runs::{begin as begin_training, stop_for_exit as stop_training_for_exit};
 
 pub struct AppState {

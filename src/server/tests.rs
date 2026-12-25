@@ -1666,7 +1666,7 @@ async fn admin_routes_need_a_sign_in_from_every_address() {
         if uri == "/config/restart" {
             // A refused restart schedules nothing: past the delay a scheduled one waits, the
             // token is still whole. (Checked before the signed-in call, which does restart.)
-            tokio::time::sleep(config_page::RESTART_DELAY * 2).await;
+            tokio::time::sleep(save::RESTART_DELAY * 2).await;
             assert!(!state.restart.is_cancelled(), "a refused restart restarted");
         }
         // Signed in: the route, from another machine too.
