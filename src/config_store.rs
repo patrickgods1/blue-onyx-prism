@@ -48,9 +48,14 @@
 //! [`SETTLE`] before it counts.
 //!
 //! Bytes are this store's own only when memory holds them: it took them over, or wrote them
-//! (`Writer::taken`). Those are not adopted again, since memory may hold a one-off flag the file
-//! lacks ([`Config::one_off_flags`]). Nor is a file a restart failed with (`Writer::failed`), but
-//! that one is not the store's own.
+//! (`Writer::taken`). Those are not adopted again. Nor is a file a restart failed with
+//! (`Writer::failed`), but that one is not the store's own.
+//!
+//! The one-off flags of the command line ([`Config::one_off_flags`]) stay on in memory until the
+//! process ends or an edit through [`ConfigStore::update`] switches them off (`Published::typed`):
+//! every config read from the file gets them, in [`look`] and in the runner's reload
+//! ([`ConfigStore::typed_flags`]). `Writer::take` gets the file's own flags only, or the next save
+//! would write a typed one.
 //!
 //! Everything else that a save replaces is copied first, beside the file ([`crate::json_aside`],
 //! `<name>.bad-<time>`): decided from the bytes on disk right before the write, and told on the
@@ -206,10 +211,12 @@ enum Look {
         why: String,
         lasting: bool,
     },
+    /// `config`: with the flags of the command line; `flags`: the file's own, for [`Writer::take`].
     /// `taken`: the bytes of [`Writer::taken`] or the config of [`Writer::failed`], which are not
     /// adopted. `seeded`: the file has no model, so the config got the default one.
     Usable {
         config: Box<Config>,
+        flags: [bool; 2],
         text: String,
         taken: bool,
         seeded: bool,
@@ -233,8 +240,9 @@ fn being_written(stat: Option<&FileStat>, bytes: &[u8]) -> bool {
 }
 
 /// Read, judge ([`Writer::judge`]) and stamp the file at `path`. Without any model it means the
-/// default one: in memory only, since the file is the user's.
-fn look(path: &Path, w: &mut Writer) -> Look {
+/// default one, and the flags of the command line (`typed`, [`Published::typed`]) are on: both in
+/// memory only, since the file is the user's.
+fn look(path: &Path, w: &mut Writer, typed: [bool; 2]) -> Look {
     // Before the read: a write in between leaves a stamp the next check does not match.
     let now = stat(path);
     let bytes = match crate::json_aside::read_retrying(path) {
@@ -272,6 +280,8 @@ fn look(path: &Path, w: &mut Writer) -> Look {
     match judged {
         Ok(mut config) => {
             let seeded = config.seed_default_model();
+            let flags = config.one_off_flags();
+            config.add_one_off_flags(typed);
             let taken = taken || w.failed.as_deref() == Some(&config);
             if let Some(name) = seeded.as_ref().filter(|_| !taken) {
                 let path = path.display();
@@ -279,6 +289,7 @@ fn look(path: &Path, w: &mut Writer) -> Look {
             }
             Look::Usable {
                 config: Box::new(config),
+                flags,
                 text: String::from_utf8_lossy(without_bom(&bytes)).into_owned(),
                 taken,
                 seeded: seeded.is_some(),
@@ -296,6 +307,9 @@ struct Published {
     config: Config,
     /// See [`ConfigRef::seeded`].
     seeded: bool,
+    /// The one-off flags of the command line that no edit has switched off since. Each is on in
+    /// `config` too. Not in [`Writer`]: a restart reads them without waiting for a save.
+    typed: [bool; 2],
     revision: u64,
     generation: u64,
     changes: VecDeque<ChangeRecord>,
@@ -322,8 +336,9 @@ struct Writer {
     /// The config, not the file's hash: the file may be half written or unreadable when the restart
     /// ends.
     failed: Option<Box<Config>>,
-    /// The one-off flags ([`Config::one_off_flags`]) in the bytes last taken; None: there were none.
-    file_flags: Option<[bool; 2]>,
+    /// The one-off flags ([`Config::one_off_flags`]) in the bytes last taken. Until there are any:
+    /// those of the start that nobody typed.
+    file_flags: [bool; 2],
     /// Read the file at the next check although its `stat` is the stamp's: it was missing,
     /// unreadable, half written or refused.
     look_again: bool,
@@ -336,7 +351,7 @@ impl Writer {
     fn take(&mut self, flags: [bool; 2]) {
         self.taken = self.disk.as_ref().map(|d| d.hash);
         self.failed = None;
-        self.file_flags = Some(flags);
+        self.file_flags = flags;
     }
 
     /// [`judge`] on `bytes` with this hash. The same bytes are parsed once, however often they are
@@ -488,14 +503,24 @@ fn apply_max_pixels(before: &Config, after: &Config) {
 
 impl ConfigStore {
     /// A store holding `config` (normalized, see [`Config::normalize`]) for the file at `path`.
-    pub fn new(mut config: Config, path: PathBuf) -> Self {
+    pub fn new(config: Config, path: PathBuf) -> Self {
+        Self::with_typed(config, path, [false; 2])
+    }
+
+    /// [`Self::new`] for a run with these one-off flags on its command line ([`Config::one_off_flags`]),
+    /// on in `config` too.
+    pub fn with_typed(mut config: Config, path: PathBuf, typed: [bool; 2]) -> Self {
         config.normalize();
+        let [cpu, image] = config.one_off_flags();
+        let mut writer = Writer {
+            file_flags: [cpu && !typed[0], image && !typed[1]],
+            ..Writer::default()
+        };
         // Stamped, so the file the config came from is not adopted over it (it lacks the command
         // line's options); judged, because it may have changed since it was loaded.
-        let mut writer = Writer::default();
-        let file_error = match look(&path, &mut writer) {
-            Look::Usable { config: file, .. } => {
-                writer.take(file.one_off_flags());
+        let file_error = match look(&path, &mut writer, typed) {
+            Look::Usable { flags, .. } => {
+                writer.take(flags);
                 None
             }
             Look::Unusable { problem, .. } => Some(FileError::new(&path, problem)),
@@ -517,6 +542,7 @@ impl ConfigStore {
                 config,
                 // The start applies nothing, and what comes after it sets this.
                 seeded: false,
+                typed,
                 revision: 1,
                 generation: 1,
                 changes: VecDeque::new(),
@@ -553,17 +579,15 @@ impl ConfigStore {
     /// ([`Config::one_off_flags`]) stays in memory, or any save from a page would make it
     /// permanent. An edit that changes such a flag is a real change and is written, and one that is
     /// off in memory is off in the file. The file's own flags are those of the bytes last taken: a
-    /// file that is refused, or gone, says nothing true about them. With none taken so far there is
-    /// nothing to keep.
+    /// file that is refused, or gone, says nothing true about them.
     fn for_the_file(w: &Writer, before: &Config, new: &Config) -> Config {
         let mut out = new.clone();
-        if let Some(mut flags) = w.file_flags {
-            let edits = before.one_off_flags().into_iter().zip(new.one_off_flags());
-            for (flag, (was, now)) in flags.iter_mut().zip(edits) {
-                *flag = now && (*flag || was != now);
-            }
-            out.set_one_off_flags(flags);
+        let mut flags = w.file_flags;
+        let edits = before.one_off_flags().into_iter().zip(new.one_off_flags());
+        for (flag, (was, now)) in flags.iter_mut().zip(edits) {
+            *flag = now && (*flag || was != now);
         }
+        out.set_one_off_flags(flags);
         out
     }
 
@@ -599,6 +623,12 @@ impl ConfigStore {
 
     pub fn revision(&self) -> u64 {
         self.current.load().revision
+    }
+
+    /// The one-off flags of the command line that are still on: a config read from the file runs with
+    /// them ([`Config::add_one_off_flags`]).
+    pub fn typed_flags(&self) -> [bool; 2] {
+        self.current.load().typed
     }
 
     /// Registry generation (1 for the first, +1 per restart).
@@ -660,7 +690,8 @@ impl ConfigStore {
     /// After it, the file error is there exactly when the file cannot be used. `Err`: a save must not
     /// go over the file, also after a read that failed only now, which the pages do not show yet.
     fn sync_disk(&self, w: &mut Writer) -> std::result::Result<Option<ChangeRecord>, NotSaved> {
-        let (config, text, seeded) = match look(&self.path, w) {
+        let cur = self.current.load_full();
+        let (config, flags, text, seeded) = match look(&self.path, w, cur.typed) {
             Look::Unclear => {
                 tracing::debug!(
                     "config file {} changed but does not read yet; reading it again shortly",
@@ -688,16 +719,16 @@ impl ConfigStore {
             }
             Look::Usable {
                 config,
+                flags,
                 text,
                 seeded,
                 ..
-            } => (config, text, seeded),
+            } => (config, flags, text, seeded),
         };
-        w.take(config.one_off_flags());
+        w.take(flags);
         // An older format put on disk meanwhile (a restored backup): its moves are logged as at a
         // start; the next save writes them.
         crate::config::log_format_moves(&self.path, &text);
-        let cur = self.current.load_full();
         if *config == cur.config {
             self.show_file_error(w, None, true);
             if seeded != cur.seeded {
@@ -841,6 +872,10 @@ impl ConfigStore {
                     p.replaced.clone_from(&kept);
                 }
                 p.seeded &= new.models == before.models;
+                // Switched off on a page: from now on the file says what it is.
+                for (typed, on) in p.typed.iter_mut().zip(new.one_off_flags()) {
+                    *typed &= on;
+                }
                 p.config = new;
                 let rec = Self::record(p, source, &before);
                 (p.revision, rec)
@@ -881,7 +916,10 @@ impl ConfigStore {
         based_on: u64,
     ) -> Option<ChangeRecord> {
         let mut w = self.writer.lock_recover();
-        let revision = self.current.load().revision;
+        let (revision, typed) = {
+            let cur = self.current.load();
+            (cur.revision, cur.typed)
+        };
         let Some((mut config, how)) = restarted else {
             self.publish(&w, |p| p.generation += 1);
             return None;
@@ -910,20 +948,21 @@ impl ConfigStore {
         }
         // Whether the file has no model, when `config` is what it holds.
         let mut from_the_file = None;
-        match look(&self.path, &mut w) {
+        match look(&self.path, &mut w, typed) {
             // An editor or a failing read: the next check says more.
             Look::Unclear | Look::Unreadable { lasting: false, .. } => {}
             Look::Missing | Look::TakenBefore => self.show_file_error(&w, None, true),
             Look::Usable {
                 config: file,
+                flags,
                 seeded,
                 ..
             } => {
                 self.show_file_error(&w, None, true);
                 // Else the next check looks: a file edited while the restart ran is an edit like any
                 // other.
-                if runs_the_file(&config, &file, w.file_flags) {
-                    w.take(file.one_off_flags());
+                if config == *file {
+                    w.take(flags);
                     from_the_file = Some(seeded);
                 } else {
                     w.look_again = true;
@@ -944,17 +983,6 @@ impl ConfigStore {
             Self::record(p, source, &before)
         })
     }
-}
-
-/// `config`, which runs, is what `file` holds. A one-off flag that only this run has is no
-/// difference when the file still says what the bytes last taken said (`flags_before`): a restart
-/// that could not use the file goes on with the running config, its flags included.
-fn runs_the_file(config: &Config, file: &Config, flags_before: Option<[bool; 2]>) -> bool {
-    let mut config = config.clone();
-    if flags_before == Some(file.one_off_flags()) {
-        config.set_one_off_flags(file.one_off_flags());
-    }
-    config == *file
 }
 
 #[cfg(test)]
@@ -2307,27 +2335,6 @@ mod tests {
         assert_eq!((s.read().nms_iou, s.file_error()), (0.5, None));
     }
 
-    /// A restart that goes on with the running config, its one-off flags included (the file was
-    /// refused then, and is repaired by now), does not make the file's lack of them an edit.
-    #[test]
-    fn a_restart_keeps_the_one_off_flags_of_the_running_config() {
-        let path = tmp();
-        cfg().save(&path).unwrap();
-        let run = Config {
-            force_cpu: true,
-            ..cfg()
-        };
-        let s = ConfigStore::new(run.clone(), path.clone());
-        std::fs::write(&path, "{ not json").unwrap();
-        s.check_disk();
-        // The same settings in another text.
-        std::fs::write(&path, serde_json::to_string(&cfg()).unwrap()).unwrap();
-        s.adopt(Some((run, Restarted::Reloaded)), s.revision());
-        assert!(s.check_disk().is_none());
-        assert!(s.read().force_cpu);
-        assert_eq!(s.file_error(), None);
-    }
-
     /// A file without models means the default one, for a check and a restart alike, and is not
     /// written: it is no edit after that restart, nor after one that failed with it, and an edit of
     /// another key leaves the model.
@@ -2485,7 +2492,7 @@ mod tests {
                 c
             };
             let w = Writer {
-                file_flags: Some([file, false]),
+                file_flags: [file, false],
                 ..Writer::default()
             };
             let out = ConfigStore::for_the_file(&w, &config(was), &config(now));
@@ -2642,6 +2649,139 @@ mod tests {
         })
         .unwrap();
         assert_eq!(flags(&Config::load(&path).unwrap()), (true, false));
+    }
+
+    /// A store as a start with `typed` on the command line makes it, for the file `file`.
+    fn typed_store(path: &Path, file: &Config, typed: [bool; 2]) -> ConfigStore {
+        file.save(path).unwrap();
+        let mut run = file.clone();
+        run.add_one_off_flags(typed);
+        ConfigStore::with_typed(run, path.to_path_buf(), typed)
+    }
+
+    /// Edit the file by hand.
+    fn edit_file(path: &Path, edit: impl FnOnce(&mut Config)) {
+        let mut file = Config::load(path).unwrap();
+        edit(&mut file);
+        file.save(path).unwrap();
+    }
+
+    /// S4: an edit of the file by hand leaves the flags of the command line on, says nothing of
+    /// them, and no later save writes them. Also when the flag was in the file too and is taken out
+    /// of it.
+    #[test]
+    fn typed_flags_stay_on_through_an_edit_by_hand() {
+        for in_the_file in [[false, false], [true, true]] {
+            let path = tmp();
+            let mut file = cfg();
+            file.set_one_off_flags(in_the_file);
+            let s = typed_store(&path, &file, [true, true]);
+            edit_file(&path, |c| {
+                c.nms_iou = 0.33;
+                c.set_one_off_flags([false, false]);
+            });
+            let rec = s.check_disk().expect("adopted");
+            let changed: Vec<&str> = rec.fields.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(changed, ["nms_iou"], "in the file: {in_the_file:?}");
+            assert_eq!(s.read().nms_iou, 0.33);
+            assert_eq!(s.read().one_off_flags(), [true, true]);
+            assert!(s.check_disk().is_none(), "once");
+            s.update("config page", set_port(4002)).unwrap();
+            let now = Config::load(&path).unwrap();
+            assert_eq!((now.port, now.one_off_flags()), (4002, [false, false]));
+        }
+    }
+
+    /// S4: switched off on a page, a flag of the command line is off for good, also after an edit by
+    /// hand; the other one stays. Switched on again, it is in the file.
+    #[test]
+    fn a_typed_flag_ends_when_a_page_switches_it_off() {
+        let path = tmp();
+        let s = typed_store(&path, &cfg(), [true, true]);
+        let force_cpu = |on: bool| {
+            s.update("config page", |c| {
+                c.force_cpu = on;
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert!(force_cpu(false).changed);
+        edit_file(&path, |c| c.nms_iou = 0.33);
+        assert!(s.check_disk().is_some());
+        assert_eq!(s.read().one_off_flags(), [false, true]);
+        assert_eq!(s.typed_flags(), [false, true]);
+        force_cpu(true);
+        let file = Config::load(&path).unwrap();
+        assert_eq!(file.one_off_flags(), [true, false]);
+        edit_file(&path, |c| c.nms_iou = 0.34);
+        s.check_disk();
+        assert_eq!(s.read().one_off_flags(), [true, true]);
+    }
+
+    /// S4: a restart with flags of the command line runs what the file holds: the file is the store's
+    /// own then, so nobody chose the default model of a file without one, no check adopts the file
+    /// and a save keeps no copy of it, nor writes the flags.
+    #[test]
+    fn a_restart_with_typed_flags_runs_the_file() {
+        let path = tmp();
+        let s = typed_store(&path, &cfg(), [true, true]);
+        // No check reads the edit before the restart does.
+        edit_file(&path, |c| {
+            c.nms_iou = 0.33;
+            c.models.clear();
+        });
+        let mut config = Config::load(&path).unwrap();
+        config.seed_default_model();
+        config.add_one_off_flags(s.typed_flags());
+        s.adopt(Some((config, Restarted::Reloaded)), s.revision());
+        assert!(ConfigRef::seeded(&s.read()));
+        assert!(s.check_disk().is_none());
+        assert_eq!(s.read().one_off_flags(), [true, true]);
+        let saved = s.update("config page", set_port(4002)).unwrap();
+        assert_eq!(saved.kept, None);
+        let now = Config::load(&path).unwrap();
+        assert_eq!((now.port, now.nms_iou), (4002, 0.33));
+        assert_eq!(now.one_off_flags(), [false, false]);
+    }
+
+    /// S4: the file a restart failed with stays out, though it lacks the flags of the command line
+    /// that the failed config had.
+    #[test]
+    fn a_file_a_restart_failed_with_stays_out_with_typed_flags() {
+        let path = tmp();
+        let s = typed_store(&path, &cfg(), [true, true]);
+        let running = s.read().clone();
+        edit_file(&path, |c| c.nms_iou = 0.33);
+        let mut failed = Config::load(&path).unwrap();
+        failed.add_one_off_flags(s.typed_flags());
+        s.adopt(
+            Some((running, Restarted::Restored(Box::new(failed)))),
+            s.revision(),
+        );
+        assert!(s.check_disk().is_none() && s.check_disk().is_none());
+        assert_eq!(s.read().nms_iou, 0.5);
+        assert_eq!(s.read().one_off_flags(), [true, true]);
+    }
+
+    /// S4: a start whose file is missing (it could not be written) or refused: the first save writes
+    /// no flag of the command line, but one that is on for another reason.
+    #[test]
+    fn the_first_save_without_a_usable_file_leaves_typed_flags_out() {
+        for text in [None, Some("{ not json")] {
+            let path = tmp();
+            if let Some(text) = text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let run = Config {
+                force_cpu: true,
+                save_ref_image: true,
+                ..cfg()
+            };
+            let s = ConfigStore::with_typed(run, path.to_path_buf(), [true, false]);
+            s.update("config page", set_port(4002)).unwrap();
+            let now = Config::load(&path).unwrap();
+            assert_eq!((now.port, now.one_off_flags()), (4002, [false, true]));
+        }
     }
 
     /// Flags the file itself holds are no one-off: a save keeps them. The retired

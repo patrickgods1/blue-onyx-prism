@@ -17,8 +17,10 @@ without one.
 `blue_onyx_prism_config.json` next to the executable (`--config <file>` to use another). A CLI
 flag overrides the file and the merged result is written back when it differs from the file (an
 invalid value is an error and the file is left untouched). Two switches are one-off flags:
-`--force-cpu` and `--save-ref-image` apply to that run only and are never written to the file
-(set `force_cpu` or `save_ref_image` there, or on the Config page, to keep them). The retired
+`--force-cpu` and `--save-ref-image` apply to that run only and are never written to the file.
+They stay on until the program ends, also after *Restart server* and an edit of the file, or until you
+switch them off on the Config page. To keep one, set `force_cpu` or `save_ref_image` in the file, or switch
+it off and on again on the Config page, with a save each time. The retired
 `--allow-remote-admin` is accepted and ignored with a warning. Relative paths in the file resolve
 against the executable directory. The Windows service reads `blue_onyx_prism_config_service.json`
 (created with debug logging on first start).

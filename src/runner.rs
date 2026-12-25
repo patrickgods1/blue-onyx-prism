@@ -1,11 +1,11 @@
 //! The server run loop shared by the CLI binary and the Windows service.
 //!
 //! One *generation* is one [`ModelRegistry`](crate::registry::ModelRegistry) plus its [`AppState`].
-//! `POST /config/restart` cancels the generation token: the loop reloads the config file, applies a
-//! changed log level, and starts the next generation. If the new config fails to start, the previous
-//! one is restored. That one starts also when no runtime loads, and the first generation of a process
-//! when there is none at all: the pages stay up and say why no model runs. Cancelling the `shutdown`
-//! token (Ctrl-C/SIGTERM in the CLI, Stop in the service) ends the loop.
+//! `POST /config/restart` cancels the generation token: the loop reloads the config file and starts
+//! the next generation. If the new config fails to start, the previous one is restored. That one
+//! starts also when no runtime loads, and the first generation of a process when there is none at
+//! all: the pages stay up and say why no model runs. Cancelling the `shutdown` token
+//! (Ctrl-C/SIGTERM in the CLI, Stop in the service) ends the loop.
 //!
 //! On-demand resources (phase 7.3): before each generation the [`Provisioner`] (which owns the
 //! download manager for the whole run) works out what the config is missing and queues it.
@@ -162,6 +162,26 @@ const _: () = {
     assert!(crate::registry::RETIRE_JOIN.as_secs() <= REGISTRY_STOP.as_secs());
 };
 
+/// The config a run starts with.
+#[derive(Debug, Clone)]
+pub struct StartConfig {
+    pub config: Config,
+    /// The one-off flags of the command line ([`crate::cli::Cli::one_off_flags`]), on in `config` too:
+    /// they stay on through every restart of the server and every edit of the file, until the process
+    /// ends or a page switches them off.
+    pub typed: [bool; 2],
+}
+
+/// Nothing was typed: the service, and library callers.
+impl From<Config> for StartConfig {
+    fn from(config: Config) -> Self {
+        Self {
+            config,
+            typed: [false; 2],
+        }
+    }
+}
+
 /// Build the tokio runtime the server runs on: two worker threads (handlers are short; the point
 /// is that one slow handler cannot stall the detection routes) plus the blocking pool that
 /// `server::blocking` work runs on.
@@ -173,26 +193,12 @@ pub fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .context("building tokio runtime")
 }
 
-/// Run the server until `shutdown` is cancelled, on a runtime built for this call.
-/// See [`run_server_on`].
-pub fn run_server(
-    config: Config,
-    config_path: PathBuf,
-    log: LogReloadHandle,
-    shutdown: CancellationToken,
-) -> Result<()> {
-    let rt = build_runtime()?;
-    let result = run_server_on(&rt, config, config_path, log, shutdown);
-    rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
-    result
-}
-
 /// Run registry + HTTP server generations on `rt` until `shutdown` is cancelled (returns the
 /// last server result, normally `Ok`). Returns an error when the first generation cannot start
 /// (no models, OpenVINO init failure, port in use) and there is no previous config to restore.
 pub fn run_server_on(
     rt: &tokio::runtime::Runtime,
-    config: Config,
+    config: impl Into<StartConfig>,
     config_path: PathBuf,
     log: LogReloadHandle,
     shutdown: CancellationToken,
@@ -330,13 +336,14 @@ impl Run<'_> {
 /// [`run_server_on`] with a given [`Provisioner`] (tests inject catalog entries through it).
 pub fn run_server_with(
     rt: &tokio::runtime::Runtime,
-    config: Config,
+    config: impl Into<StartConfig>,
     config_path: PathBuf,
     log: LogReloadHandle,
     shutdown: CancellationToken,
     provisioner: Provisioner,
 ) -> Result<()> {
-    run_server_inner(rt, config, config_path, log, shutdown, provisioner, None)
+    let start = config.into();
+    run_server_inner(rt, start, config_path, log, shutdown, provisioner, None)
 }
 
 /// [`run_server_on`] that calls `on_bound` with the port once the HTTP listener is bound (the
@@ -352,7 +359,7 @@ pub fn run_server_notifying(
     let provisioner = provisioner_for(&config_path);
     run_server_inner(
         rt,
-        config,
+        config.into(),
         config_path,
         log,
         shutdown,
@@ -368,7 +375,7 @@ fn provisioner_for(config: &Path) -> Provisioner {
 
 fn run_server_inner(
     rt: &tokio::runtime::Runtime,
-    mut config: Config,
+    start: StartConfig,
     config_path: PathBuf,
     log: LogReloadHandle,
     shutdown: CancellationToken,
@@ -378,6 +385,7 @@ fn run_server_inner(
     // The first read of the network adapters can take seconds (netdev's SendARP on Windows):
     // started now, waited for only when the router's state is made.
     server::start_network();
+    let StartConfig { mut config, typed } = start;
     let provisioner = Arc::new(provisioner);
     ensure_models(&config, &config_path)?;
     let started = Instant::now();
@@ -389,6 +397,7 @@ fn run_server_inner(
     let listeners = start_listener(rt, &config, &config_path, on_bound, &shutdown)?;
     let process = Process::new(
         &config,
+        typed,
         config_path,
         log,
         provisioner,
@@ -531,7 +540,8 @@ fn run_server_inner(
                 .config
                 .adopt(adopt.map(|how| (config.clone(), how)), based_on);
             // A config saved while this generation was built went to the previous one: apply it
-            // here too before serving, so a model switched off meanwhile never answers again.
+            // here too before serving, so a model switched off meanwhile never answers again. The
+            // log level and the time zone of the adopted config apply here as well.
             server::apply_config(&current.state);
         }
         first = false;
@@ -579,12 +589,12 @@ fn run_server_inner(
             based_on = revision;
             config = if for_runtime {
                 info!("restarting the registry to load an installed runtime");
-                live
+                live.clone()
             } else {
                 adopt = Some(Restarted::Reloaded);
                 process.reload_config(&live)
             };
-            let mut fallback = crate::config_merge::restart_fallback(&running, &config);
+            let mut fallback = crate::config_merge::restart_fallback(&running, &live, &config);
             // It has to start: without any model it would not, and the process would end.
             fallback.seed_default_model();
             previous = Some(fallback);
@@ -599,8 +609,9 @@ fn run_server_inner(
 ///
 /// Read between two saves, so what a save applied is in both. Not so for the two writers that save
 /// without applying (the log level, an exported model added to the config): until the disk watch
-/// applies it (about 2 s), the first config has a change that the second lacks. An edit of the file
-/// is normally in neither: whatever reads it applies it right after.
+/// applies it (about 2 s), the first config has a change that the second lacks
+/// ([`crate::config_merge::restart_fallback`] takes the log level from the first). An edit of the
+/// file is normally in neither: whatever reads it applies it right after.
 fn saved_and_running(state: &AppState) -> (u64, Config, Arc<Config>) {
     let _one = state.apply_lock.lock_recover();
     let (revision, live) = state.config.snapshot();

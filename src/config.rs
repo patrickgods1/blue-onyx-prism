@@ -2,7 +2,8 @@
 //! Merge rule: a flag given on the command line overrides the file value (`cli::merge_cli`; an
 //! absent flag leaves the file value alone), the result is validated and written back to the
 //! file, except the one-off flags (`--force-cpu`, `--save-ref-image`), which apply to that run
-//! only and are never written back ([`Config::one_off_flags`]).
+//! only, to its end or until a page switches them off, and are never written back
+//! ([`Config::one_off_flags`]).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -1335,6 +1336,16 @@ impl Config {
     pub fn set_one_off_flags(&mut self, [cpu, image]: [bool; 2]) {
         self.force_cpu = cpu;
         self.save_ref_image = image;
+    }
+
+    /// Switch on those of [`Self::one_off_flags`] that the command line has (`typed`); the others
+    /// stay as they are.
+    pub fn add_one_off_flags(&mut self, typed: [bool; 2]) {
+        let mut flags = self.one_off_flags();
+        for (flag, typed) in flags.iter_mut().zip(typed) {
+            *flag |= typed;
+        }
+        self.set_one_off_flags(flags);
     }
 
     /// The config in the file at `path`, parsed only (nothing is logged or checked), for what a

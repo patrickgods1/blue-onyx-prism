@@ -2457,7 +2457,12 @@ console.log('ok');
     }
 
     #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the test lock serializes the tests that set the process-wide zone"
+    )]
     async fn logs_page_and_endpoint() {
+        let _zone = crate::clock::TEST_LOCK.lock_recover();
         let state = logs_state();
         let buf = state.log_buffer().unwrap().clone();
         buf.push(

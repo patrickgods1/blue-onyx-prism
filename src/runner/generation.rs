@@ -164,7 +164,6 @@ pub(super) struct Built {
 
 /// What lives for the whole run (every generation shares it).
 pub(super) struct Process {
-    log: LogReloadHandle,
     pub(super) provisioner: Arc<Provisioner>,
     /// The address bound at process start (a changed port or address shows as pending until
     /// the process restarts).
@@ -191,20 +190,23 @@ pub(super) struct Process {
 }
 
 impl Process {
-    /// What the run shares, for `config` and the listener bound at `bound_port`: the config
-    /// store, the benchmark runner, the sign-in state (accounts loaded from `config`'s data root,
-    /// read here) and the metrics. `started` is the run's start.
+    /// What the run shares, for `config` with the one-off flags `typed` on the command line
+    /// ([`super::StartConfig`]) and the listener bound at `bound_port`: the config store, the
+    /// benchmark runner, the sign-in state (accounts loaded from `config`'s data root, read here) and
+    /// the metrics. `started` is the run's start.
     pub(super) fn new(
         config: &Config,
+        typed: [bool; 2],
         config_path: PathBuf,
         log: LogReloadHandle,
         provisioner: Arc<Provisioner>,
         started: Instant,
         bound_port: u16,
     ) -> Self {
-        let config_store = Arc::new(crate::config_store::ConfigStore::new(
+        let config_store = Arc::new(crate::config_store::ConfigStore::with_typed(
             config.clone(),
             config_path.clone(),
+            typed,
         ));
         let benchmark = crate::benchmark::service::BenchmarkService::new();
         let auth = Arc::new(crate::accounts::Auth::load(
@@ -227,7 +229,7 @@ impl Process {
                 config: config_store,
                 config_path,
                 started,
-                log_reload: Some(log.clone()),
+                log_reload: Some(log),
                 benchmark,
                 side_jobs: Arc::default(),
                 admin_failures: Arc::new(std::sync::Mutex::new(
@@ -237,7 +239,6 @@ impl Process {
                 auth,
                 network: server::network_state(),
             },
-            log,
             provisioner,
         }
     }
@@ -436,10 +437,11 @@ impl Process {
         }
     }
 
-    /// The config of the next generation after `POST /config/restart`: the config file again, or
-    /// `current` when it cannot be used. Without any model it gets the default one, in memory only, as
-    /// wherever the store reads the file. Applies a changed log level and warns about the settings that
-    /// wait for a process restart.
+    /// The config of the next generation after `POST /config/restart`: the config file again with the
+    /// flags of the command line ([`crate::config_store::ConfigStore::typed_flags`]), or `current` when
+    /// it cannot be used. Without any model it gets the default one, in memory only, as wherever the
+    /// store reads the file. Warns about the settings that wait for a process restart. Nothing is
+    /// applied here, the log level and the time zone included: the generation may not start.
     pub(super) fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
         let mut next = match Config::load(&self.parts.config_path) {
@@ -450,16 +452,7 @@ impl Process {
             }
         };
         next.seed_default_model();
-        // Not the running config's: the disk watch may have read the file already, and it leaves the
-        // level to this. So does a restart that failed.
-        if next.log_level != self.log.level()
-            && let Err(e) = self.log.set_level(next.log_level)
-        {
-            warn!("{e:#}");
-        }
-        if next.timezone != current.timezone {
-            crate::clock::change(next.timezone);
-        }
+        next.add_one_off_flags(self.parts.config.typed_flags());
         // A runtime folder counts once this process is tied to one: `false` records none here.
         let running = self.in_force(&next, false, false);
         let waiting = crate::config_merge::pending(&running, &next).process;

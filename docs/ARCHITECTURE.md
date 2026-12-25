@@ -387,12 +387,11 @@ flowchart TD
   save, so the start and the banner name the same reason. The running config stays, and `FileError` holds the
   words for the log, `fileError` and the pages (`fileNotice`).
 - **Bytes are the store's own only when memory holds them: it took them over, or wrote them** (`Writer::taken`).
-  They are not adopted again (memory may hold one-off flags such as `--force-cpu`), and a save needs no copy of
-  them, even when they would be refused by now. Refused bytes are checked again every time, because
-  `validate` looks at the folders they name, but parsed once, so the parse logs its warnings once. Two short
-  gaps, where a save replaces an edit without a copy: the start takes a usable file as the one it loaded just
-  before, so an edit between the two is not adopted either; and an edit between a save's last look at the file
-  and its rename.
+  They are not adopted again, and a save needs no copy of them, even when they would be refused by now. Refused
+  bytes are checked again every time, because `validate` looks at the folders they name, but parsed once, so the
+  parse logs its warnings once. Two short gaps, where a save replaces an edit without a copy: the start takes a
+  usable file as the one it loaded just before, so an edit between the two is not adopted either; and an edit
+  between a save's last look at the file and its rename.
 - After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
   adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
   `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.
@@ -436,7 +435,11 @@ flowchart TD
   entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
   `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
   [reference/config.md](reference/config.md).
-- The time zone applies live too (`clock::change` in `apply_config`), only when it differs from what runs.
+- **The log level and the time zone follow the store.** `LogReloadHandle::follow` sets both, and holds the
+  level's lock from the read of the store to the set, so of two callers the one with the older config never has
+  the last word. Every `apply_config` calls it (a save, an edit on disk, the runner after
+  `ConfigStore::adopt`), and so does the Logs page's route after its save. The reload of the file for a restart
+  (`Process::reload_config`) sets neither, so zone and level are always those of the settings in use.
 - **Generations.** *Restart server* (`POST /config/restart`) cancels the generation token: the runner reloads
   the config file and builds the next generation while the old one serves, swaps it into `Shared` once none of
   the models the old one serves is still loading there (at most `TAKEOVER_WAIT`; a model that failed there
@@ -456,8 +459,8 @@ flowchart TD
 - **What does not heal by itself:** a runtime that turns up later without a download, for example on a drive that
   is mounted after the start, is loaded only by *Restart server* or a restart of the service.
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
-  (`AppState::running`), never what it started with, plus the saved settings only the next process applies
-  (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
+  (`AppState::running`), never what it started with, plus the saved settings only the next process applies and
+  those that need no restart (one just saved may not be applied yet; `config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
   runtime loads for it either: then the new config was not to blame, and stays, shown as pending. A config
   file that cannot be read leaves the live config.
 - An installed runtime starts a new generation the same way, from the live in-memory config, when its download
@@ -467,7 +470,12 @@ flowchart TD
 ### Config-file-only keys
 
 - One-off flags (`Config::one_off_flags`) are kept out of every write (`cli::without_one_off_flags`,
-  `ConfigStore::update`).
+  `ConfigStore::update`). A flag typed on the command line (`Cli::one_off_flags`, passed on in
+  `runner::StartConfig`) stays on in memory until the process ends or a page switches it off: the store keeps
+  which were typed (`ConfigStore::typed_flags`) and puts them on every config read from the file, for the disk
+  check, *Restart server* and a restart that fails. A save counts a flag as changed against what the page
+  showed: unticked and saved it ends, ticked again and saved it is in the file. The bytes' own flags go into
+  `Writer::take`, never the typed ones, or the next save would write those.
 - `download_dir`, `onnxruntime_dir`, `openvino_dir`, `allowed_networks`, `detection_clients` and the TLS paths
   are config-file / CLI only, never web-editable (a loaded library runs with the service's rights). User
   view: [Library

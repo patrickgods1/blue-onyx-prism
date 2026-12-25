@@ -749,7 +749,11 @@ fn serve(cli: &Cli) -> Result<()> {
             std::process::exit(130);
         });
     }
-    let result = runner::run_server_on(&rt, config, config_path, log, shutdown);
+    let start = runner::StartConfig {
+        config,
+        typed: cli.one_off_flags(),
+    };
+    let result = runner::run_server_on(&rt, start, config_path, log, shutdown);
     // Blocking tasks (file browsing, a cancelled benchmark or export step) get a bounded
     // grace period instead of holding the process.
     rt.shutdown_timeout(runner::RUNTIME_SHUTDOWN_GRACE);

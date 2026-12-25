@@ -1019,7 +1019,16 @@ fn merge_runtime_dirs(config: &mut Config, cli: &Cli) {
     }
 }
 
+impl Cli {
+    /// The one-off flags given, in the order of [`Config::one_off_flags`]: [`merge_cli`] switches
+    /// them on, and the run keeps them on ([`crate::runner::StartConfig`]).
+    pub fn one_off_flags(&self) -> [bool; 2] {
+        [self.force_cpu, self.save_ref_image]
+    }
+}
+
 fn merge_cli(config: &mut Config, cli: &Cli) {
+    config.add_one_off_flags(cli.one_off_flags());
     if let Some(v) = cli.port {
         config.port = v;
     }
@@ -1035,9 +1044,6 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
     if let Some(v) = cli.gpu_index {
         config.gpu_index = v;
     }
-    if cli.force_cpu {
-        config.force_cpu = true;
-    }
     if let Some(v) = cli.confidence_threshold {
         config.confidence_threshold = v;
     }
@@ -1052,9 +1058,6 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
     }
     if let Some(v) = &cli.save_image_path {
         config.save_image_path = Some(v.clone());
-    }
-    if cli.save_ref_image {
-        config.save_ref_image = true;
     }
     if let Some(v) = cli.request_timeout_secs {
         config.request_timeout_secs = v;
@@ -1318,8 +1321,28 @@ impl LogReloadHandle {
     /// shows info (before the switch when the new level hides it).
     pub fn set_level(&self, level: LogLevel) -> Result<()> {
         use crate::sync::LockExt;
+        self.set_held(&mut self.level.lock_recover(), level)
+    }
+
+    /// Make the log level and the process-wide time zone those of the config in `store`, whoever
+    /// changed it: the one way both follow it in a running server. The level's lock is held from the read to the set, so
+    /// of two callers the one with the older config never has the last word. A caller may hold
+    /// `apply_lock`; nothing under this lock takes another one of the config.
+    pub(crate) fn follow(&self, store: &crate::config_store::ConfigStore) -> Result<()> {
+        use crate::sync::LockExt;
         let mut current = self.level.lock_recover();
+        let config = store.read();
+        crate::clock::change(config.timezone);
+        self.set_held(&mut current, config.log_level)
+    }
+
+    /// [`Self::set_level`] for a caller that holds the lock of [`Self::level`] (`current`), which is
+    /// not reentrant.
+    fn set_held(&self, current: &mut LogLevel, level: LogLevel) -> Result<()> {
         let from = *current;
+        if from == level {
+            return Ok(());
+        }
         let announce = || {
             tracing::info!(
                 from = from.as_str(),
@@ -1329,7 +1352,7 @@ impl LogReloadHandle {
                 level.as_str()
             );
         };
-        if from != level && !shows_info(level) {
+        if !shows_info(level) {
             announce();
         }
         self.handle.reload(filter_for(level)).map_err(|e| {
@@ -1340,8 +1363,7 @@ impl LogReloadHandle {
             )
         })?;
         *current = level;
-        drop(current);
-        if from != level && shows_info(level) {
+        if shows_info(level) {
             announce();
         }
         Ok(())
@@ -2491,6 +2513,7 @@ mod tests {
             ..Default::default()
         };
         let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(cli.one_off_flags(), c.one_off_flags());
         // In memory: applied (the retired flag is not).
         assert!(c.force_cpu && c.save_ref_image);
         assert!(!c.allow_remote_admin);
@@ -2517,6 +2540,7 @@ mod tests {
             ..Default::default()
         };
         let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(cli.one_off_flags(), [false, true], "only what was typed");
         assert!(c.save_ref_image && c.force_cpu);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_file(&path);
@@ -3217,6 +3241,36 @@ mod tests {
         h.set_level(LogLevel::Debug).unwrap();
         h.set_level(LogLevel::Debug).unwrap();
         assert_eq!(h.clone().level(), LogLevel::Debug);
+    }
+
+    /// The config is read once the level's lock is held: a caller that had to wait for it sets what
+    /// the store holds by then, not what it held before.
+    #[test]
+    fn the_log_follows_the_newest_config() {
+        use crate::config_store::ConfigStore;
+        use crate::sync::LockExt;
+        let _zone = crate::clock::TEST_LOCK.lock_recover();
+        let zone_before = crate::clock::zone();
+        let path = temp_cfg();
+        let store = ConfigStore::new(Config::default(), path.clone());
+        let log = LogReloadHandle::detached(LogLevel::Info);
+        std::thread::scope(|s| {
+            let other = log.level.lock_recover();
+            let waits = s.spawn(|| log.follow(&store).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let edit = |c: &mut Config| {
+                c.log_level = LogLevel::Debug;
+                c.timezone = "Asia/Tokyo".parse()?;
+                Ok(())
+            };
+            store.update("test", edit).unwrap();
+            drop(other);
+            waits.join().unwrap();
+        });
+        let zone = crate::clock::set(zone_before);
+        assert_eq!(log.level(), LogLevel::Debug);
+        assert_eq!(zone, store.read().timezone);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// CO-11: an unusable log directory is an error of the appender only; the caller falls

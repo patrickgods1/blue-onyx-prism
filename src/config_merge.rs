@@ -554,12 +554,16 @@ pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
 }
 
 /// What a restart that fails goes back to: `running`, what the leaving generation runs (every
-/// change it applied is in it), with the settings of `saved` that wait for the next process
-/// ([`PROCESS_GLOBALS`]). No restart of the server applies those, so none of them made it fail, and
-/// taking them back would lose them. Not so the runtime folders: one whose library does not load
-/// makes it fail.
-pub fn restart_fallback(running: &Config, saved: &Config) -> Config {
-    overlay(running, saved, |k| {
+/// change it applied is in it), with two kinds of settings that did not make the restart fail, and
+/// that taking back would lose:
+/// - those of `live`, the config in memory when the restart began, that need no restart
+///   ([`live_global`]): one just saved may not be in `running` yet (the Logs page's level);
+/// - those of `next`, the config it failed with, that wait for the next process
+///   ([`PROCESS_GLOBALS`]). Not so the runtime folders: one whose library does not load makes it
+///   fail.
+pub fn restart_fallback(running: &Config, live: &Config, next: &Config) -> Config {
+    let running = overlay(running, live, live_global);
+    overlay(&running, next, |k| {
         PROCESS_GLOBALS.contains(&k) && !RUNTIME_FOLDERS.contains(&k)
     })
 }
@@ -902,7 +906,23 @@ mod tests {
             https_port: 4322,
             ..running.clone()
         };
-        assert_eq!(restart_fallback(&running, &saved), want);
+        assert_eq!(restart_fallback(&running, &running, &saved), want);
+    }
+
+    /// A setting that needs no restart and was saved right before one that fails, not applied yet,
+    /// stays. The rest of that config may be why the restart fails.
+    #[test]
+    fn a_failed_restart_keeps_a_live_setting_just_saved() {
+        let running = cfg();
+        let mut live = running.clone();
+        live.log_level = crate::config::LogLevel::Debug;
+        live.device = "openvino:cpu".into();
+        live.models[0].enabled = !live.models[0].enabled;
+        let want = Config {
+            log_level: live.log_level,
+            ..running.clone()
+        };
+        assert_eq!(restart_fallback(&running, &live, &live), want);
     }
 
     #[test]

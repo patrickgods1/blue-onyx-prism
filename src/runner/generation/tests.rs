@@ -27,6 +27,7 @@ fn a_server_restart_keeps_what_only_a_process_restart_applies() {
     let process = || {
         Process::new(
             &start,
+            [false; 2],
             dir.join("config.json"),
             LogReloadHandle::detached(crate::config::LogLevel::Info),
             Arc::new(Provisioner::new()),
@@ -105,6 +106,7 @@ fn a_library_without_a_core_keeps_its_folder() {
     };
     let process = Process::new(
         &start,
+        [false; 2],
         dir.join("config.json"),
         LogReloadHandle::detached(crate::config::LogLevel::Info),
         Arc::new(Provisioner::new()),

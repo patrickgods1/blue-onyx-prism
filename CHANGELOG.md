@@ -172,6 +172,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `openvino_dir` or `onnxruntime_dir` was said to need only **Restart server**, which cannot replace a library that
   is already loaded. The message after a save and the note at the top of the pages now say which restart is needed,
   and the restart buttons show only when they would apply something.
+- **`--force-cpu` and `--save-ref-image` stay on until the program ends.** *Restart server* or an edit of the
+  config file switched them off. Now only the end of the program does, or you on the Config page.
+  They are still never written to the file by themselves.
+- **A `log_level` edited in the config file applies within 2 s.** The pages showed the new level at once, but the
+  log kept the old one until *Restart server*.
+- **A restart that fails no longer leaves the new time zone or log level behind.** When the previous settings came
+  back, times and file names could go on in the time zone of the file that was not used.
+- **A log level set on the Logs page right before or during a restart of the server stays.** The restart could put
+  the old one back.
 - **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
   mistyped or removed from the config, and no other install was found, the `ort:` devices were gone. The
   library in use now stays in use until the service or the program is restarted.
