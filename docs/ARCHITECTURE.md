@@ -2760,8 +2760,10 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
   are, and so does a start while the run's `.busy` marker is Live.
-- A start while the training folder is not there finds no checkpoint, so the entry becomes failed without one,
-  for good.
+- A start without the training folder's drive settles nothing, or a checkpoint that is there would count as
+  none for good. The entries stay open while the folder is away, and in a folder without any record (an empty
+  mount point) for each run whose own folder is missing. `refresh` settles them when it opens the folder as its
+  owner (`Stores::settle_owed`), not as a guest and not after a switch of the folder.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
@@ -2772,7 +2774,9 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - Every change holds `<data root>/.training-runs.lock` (fs4), since the service and a `train` command may both
   write. A file that cannot be read, or a newer version's, is never written over; a damaged one goes through
   `json_aside`, and its runs are then unknown.
-- Known limit: a file changed between a crash or stop and the next start is trusted.
+- Known limit: a file changed between a crash or stop and the next start is trusted; when that start is
+  without the drive, one changed until the service opens the folder again too. Accepted by the owner
+  (2026-12-25), so that an interrupted run keeps its Retry export.
 
 ### Training worker count
 

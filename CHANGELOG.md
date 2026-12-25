@@ -373,7 +373,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   or job then wrote that over the real one: the scores, settings and comparisons of every run and the job history
   were gone (models and run folders stayed). Now the service waits for the drive, starts no job meanwhile and says
   which folder it misses, on the Train tabs too, which said "No trained model yet". With the drive back the runs
-  show without a restart. A review export into the missing folder is refused too. One to another folder no longer
+  show without a restart, and a run that was interrupted before keeps its **Retry export**. A review export into the missing folder is refused too. One to another folder no longer
   adds held-out days to a camera that has too few, because a run on that drive may have trained on them. A
   `training.dir` you write into the config file is now made only when the folder above it exists; otherwise create
   the training folder yourself ([Training folder](docs/training/train.md#training-folder)).

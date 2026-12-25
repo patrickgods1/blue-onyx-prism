@@ -508,8 +508,9 @@ can be retried afterwards.
 - **`run`**, **`folder`**: the run's ID and its training folder as configured. The run's files are in
   `<folder>/<run>`; after the folder is moved or renamed, its runs are unknown.
 - **`family`**: `yolo26`, `yolo11`, `yolov8`, `rfdetr`, `rtdetrv2` or `dfine`.
-- **`state`**: `open` while it trains (and after a crash or a stop, until the next start), then once `failed`
-  or `closed` (finished or cancelled).
+- **`state`**: `open` while it trains (and after a crash or a stop, until the next start with the training
+  folder's drive connected, or until that drive is back), then once `failed` or `closed` (finished or
+  cancelled).
 - **`checkpoint`** (`failed` only): the file or folder the export loads and every file it reads, by path
   relative to the run's `work` folder, each with its size in bytes and SHA-256. `null`: the run left none.
 - **Writes** hold `.training-runs.lock` beside it (zero bytes, never deleted) and go through a temporary file and
