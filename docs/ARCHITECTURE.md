@@ -1184,9 +1184,9 @@ root](guides/network-and-accounts.md#commands-run-as-administrator-or-root).
 - Elevated runs are Windows TokenElevation or SYSTEM, Unix euid 0, Docker user 0.
 - They preflight their folders (`cli::preflight_config` + `guard_preflight`, the server's `--openvino-dir` /
   `--onnxruntime-dir` too), and every choke point admits again.
-- Admitted = changeable only by Administrators, SYSTEM, TrustedInstaller and this account
-  (`acl::admin_only_writers`). On Unix: root or the user, no group/other write; sticky and `SUDO_UID`
-  ancestors are allowed.
+- Admitted (`load_guard/folder_rule.rs`) = changeable only by Administrators, SYSTEM, TrustedInstaller and
+  this account (`acl::admin_only_writers`). On Unix: root or the user, no group/other write; sticky and
+  `SUDO_UID` ancestors are allowed.
 - A link above is judged by its own DACL (inherit-only entries skipped).
 - A drive root above is judged without DELETE (`acl::ROOT_REPLACE_BITS`, `is_drive_root`), because Windows
   never deletes or renames one.
