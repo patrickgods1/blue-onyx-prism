@@ -23,9 +23,9 @@
 //!   user-confirmed export on the [`super::export`] exporter (the toolchain download needs
 //!   `confirm_large` unless `allow_large_downloads`); **Cancel** stops it. Remove deletes
 //!   everything of that one export (`export::export_leftovers`: files, weights, work files, CoreML
-//!   rewrites) but not a model or class file that is the user's own, also when only leftovers are on
-//!   disk; removing `tool:uv` removes the whole export toolchain (including the DEIMv2 source, which has
-//!   no row of its own). Both removals are refused while an export runs, and
+//!   rewrites) but not a model or class file that is the user's own, nor a class file that another model
+//!   needs, also when only leftovers are on disk; removing `tool:uv` removes the whole export toolchain
+//!   (including the DEIMv2 source, which has no row of its own). Both removals are refused while an export runs, and
 //!   while a training, import, auto-label or environment setup (this service's queue or a
 //!   command in another process) holds `tools/.train.lock` or `tools/.model-export.lock`
 //!   (`export::tools_in_use`, a look at the locks; the removal takes both,
@@ -633,13 +633,12 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
     (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
-/// The model file under the name of the catalog model or export `res`, when its size says
-/// that it is the user's own, or no manifest tells of an export. A manifest without sizes (of a download
-/// before 0.3.0, of an export before 0.3.1) cannot tell: there, as for a file of the catalog's size, only
-/// the hash does, which `actions::remove` asks and no page.
-fn own_by_size(res: &Resource, config: &Config) -> Option<PathBuf> {
-    let dir = &target_dir(config, res);
-    let file = model_paths(res, config).into_iter().next()?;
+/// The model file in `dir` under the name of the catalog model or export `res`, when its size says that it
+/// is the user's own, or no manifest tells of an export. A manifest without sizes (of a download before
+/// 0.3.0, of an export before 0.3.1) cannot tell: there, as for a file of the catalog's size, only the hash
+/// does, which `actions::remove` asks and no page.
+pub(super) fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
+    let file = dir.join(manager::model_file(res)?.0);
     let manifest = manager::manifest_path(res, dir);
     let cannot_tell = manager::read_manifest(&manifest).is_some()
         && manager::install_damage(&manifest, dir).is_none();
@@ -786,7 +785,7 @@ pub(super) fn remove_blocked(
             return Some("being exported; cancel it first".into());
         }
         ResourceKind::Model | ResourceKind::ExportModel => {
-            if let Some(own) = own_by_size(res, config) {
+            if let Some(own) = own_by_size(res, &target_dir(config, res)) {
                 return Some(own_file(res, &own, ""));
             }
             let users = models_using(res, config);

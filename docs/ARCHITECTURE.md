@@ -1367,8 +1367,9 @@ On Windows a rename that fails because the runtime is loaded stages the update t
 catches a process that takes no in-use lock.
 
 Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and
-is refused (409) while any process has the runtime loaded, this one included, also when it loaded but did not
-start. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
+is refused (409) while any process that could mark it has the runtime loaded, this one included, also when it
+loaded but did not start. Without a working lock file nobody can tell, so it is refused too (500), with what
+to do. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
 holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
 
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
@@ -1398,27 +1399,29 @@ runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `lis
 manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
 deleted and downloaded again.
 
-*Remove* of a config entry and *Delete files…* of a catalog model leave the class file and the provenance file
-while the same model stays in the folder in the other format (`actions::model_beside`): `cam.yaml` names the
-classes of `cam.onnx` and of `cam.xml`.
+*Remove* of a config entry and *Delete files…* of a catalog model or an export leave the class file and the
+provenance file while the same model stays in the folder in the other format (`actions::model_beside`):
+`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`.
 
 *Delete files…* of a catalog model or an export asks the same question (`manager::is_ours`) and deletes only
 files that are ours or empty, then the manifest, and for an export its weights and work files. An OpenVINO
 model of an export's name always stays: no export writes one. When the `.onnx` is the user's own, everything
 stays, also a class file of ours and the config entry. When only the class file is theirs, it stays, the
-answer names it, and it stops the next download as above.
+answer names it, and it stops the next download or export as above. A class file that an entry which stays in
+the config names in `classes` is kept as well. One of ours stops the next download only when the pin has
+changed since, but it always stops the next export: without the manifest nothing tells whose it is.
 
 D-FINE and RF-DETR models come without a class file but use one of their name
 (`classes::resolve_class_names`), so a `.yaml` there would give the next download the names of a trained
-model. *Delete files…* therefore deletes the provenance file only when no class file stays: beside one it
-stops that download, and the message names both files. A `.yaml` without a provenance file stops nothing; the
-download then logs a warning (`install::warn_of_class_file`).
+model. *Delete files…* therefore deletes the provenance file only when no class file of theirs stays: beside
+one it stops that download, and the message names both files. A `.yaml` without a provenance file stops
+nothing; the download then logs a warning (`install::warn_of_class_file`).
 
 The *Resources* row goes by the size (`status::own_by_size`), so it can still offer *Delete files…* for a
-model of the user's own that has the size of the download, or that lies over an export made before 0.3.1,
-whose manifest has no sizes; pressing it is refused. The sizes in an export's manifest serve that row only:
-`is_exported` and `pending_export` do not ask them, because a size cannot tell a damaged file from one a
-person put there.
+model of the user's own that has the size of the download, or beside a manifest without sizes (of a download
+before 0.3.0, of an export before 0.3.1); pressing it is refused. The sizes in an export's manifest serve that
+row and the Models card only: `is_exported` and `pending_export` do not ask them, because a size cannot tell a
+damaged file from one a person put there.
 
 ### Loading an installed runtime
 

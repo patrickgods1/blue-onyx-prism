@@ -104,6 +104,7 @@ names; to go on using your class file, enter its new name as `classes` of the mo
 still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded:
 
 - A model of your own under the name of a downloaded one stays, with its class file.
+- A class file that another model in the config names in `classes` stays.
 - A class file you edited stays. The next download of that model then stops until you move the file away or
   delete it.
 - D-FINE and RF-DETR models are downloaded without a class file. A `<model>.yaml` beside one stays too. The
@@ -216,8 +217,10 @@ frees it; exported models stay.
 
 **Removing an exported model.** *Delete files…* in its row deletes what the export made and the weights it
 downloaded. A model of your own under that name stays, and so do one you exported by hand, an OpenVINO model
-(`.xml`, `.bin`) and a class file you edited. It is refused while an export (also of another model), a
-training or another job of the Train area runs.
+(`.xml`, `.bin`), a class file you edited and one that another model in the config names in `classes`. It is
+refused while an export (also of another model), a training or another job of the Train area runs. A class
+file that stays [stops the next export](#what-an-export-does) of that model until you move it away or delete
+it.
 
 ### What an export does
 

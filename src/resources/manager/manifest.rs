@@ -196,7 +196,7 @@ pub fn install_damage(manifest: &Path, dir: &Path) -> Option<String> {
 
 /// The name of the model file of `res` and its pinned size. An export has none: its parts are the
 /// weights it is made from.
-fn model_file(res: &Resource) -> Option<(String, Option<u64>)> {
+pub(crate) fn model_file(res: &Resource) -> Option<(String, Option<u64>)> {
     if res.kind == ResourceKind::ExportModel {
         return super::super::catalog::export_files(res).map(|(onnx, _)| (onnx, None));
     }
