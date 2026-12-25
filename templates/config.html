@@ -354,7 +354,7 @@
   <form method="post" action="/v1/accounts/add#accounts" class="acct-form" id="acct-add">
     <fieldset class="group">
       <legend>Add an account</legend>
-      <label>Username <input type="text" name="name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required> <span class="muted">(1 to 32 of a-z, 0-9, '.', '_' and '-')</span></label>
+      <label>Username <input type="text" name="name" value="{{ accounts.typed_name }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required> <span class="muted">(1 to 32 of a-z, 0-9, '.', '_' and '-')</span></label>
       <label>Its password <input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="512" required></label>
       <label>Its password again <input type="password" name="password2" autocomplete="new-password" minlength="15" maxlength="512" required></label>
       <label>Your current password <input type="password" name="current" autocomplete="current-password" maxlength="512" required></label>

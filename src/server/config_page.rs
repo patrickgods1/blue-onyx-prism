@@ -14,11 +14,13 @@ use crate::config_form::FORM_FIELDS;
 use crate::server::page::Page;
 use askama::Template;
 use axum::Json;
-use axum::extract::rejection::{ExtensionRejection, FormRejection, QueryRejection};
-use axum::extract::{ConnectInfo, Extension, Form, Query, State};
+use axum::extract::rejection::{FormRejection, QueryRejection};
+use axum::extract::{ConnectInfo, Form, FromRequestParts, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +31,32 @@ pub(super) use super::form::encode_uri_component;
 
 // ---------------------------------------------------------------------------------------------
 // Config page
+
+/// Who asks for the Config page, and from where: its Accounts tab depends on it. Every answer with
+/// the page needs one ([`config_template`]), so none can leave out the API token card, the "you"
+/// mark, or that the API token has no account forms. As an extractor it never refuses.
+#[cfg_attr(test, derive(Default))]
+pub(super) struct PageCtx {
+    /// Set by `admin_only`, which every route with this page is behind.
+    pub(super) signed: Option<super::auth::SignedIn>,
+    pub(super) peer: Option<SocketAddr>,
+    pub(super) headers: HeaderMap,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for PageCtx {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(Self {
+            signed: parts.extensions.get::<super::auth::SignedIn>().cloned(),
+            peer: parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|c| c.0),
+            headers: parts.headers.clone(),
+        })
+    }
+}
 
 /// Form values as strings, so a rejected submission can be shown again as typed (also the
 /// `forms.server.view` of `GET /v1/config`, which the page compares its inputs with).
@@ -143,21 +171,22 @@ impl ConfigView {
             match key {
                 "force_cpu" if !form.contains_key("inference_settings") => {}
                 "save_ref_image" if !form.contains_key("image_settings") => {}
-                "force_cpu" => self.force_cpu = v.is_some(),
-                "save_ref_image" => self.save_ref_image = v.is_some(),
+                "force_cpu" => self.force_cpu = form::checked_in(form, key),
+                "save_ref_image" => self.save_ref_image = form::checked_in(form, key),
                 "auto_download" | "allow_large_downloads"
                     if !form.contains_key("download_settings") => {}
-                "auto_download" => self.auto_download = v.is_some(),
+                "auto_download" => self.auto_download = form::checked_in(form, key),
                 "drop_person_on_plant" | "static_suppression"
                     if !form.contains_key("night_settings") => {}
-                "drop_person_on_plant" => self.drop_person_on_plant = v.is_some(),
-                "static_suppression" => self.static_suppression = v.is_some(),
-                "allow_large_downloads" => self.allow_large_downloads = v.is_some(),
+                "drop_person_on_plant" => self.drop_person_on_plant = form::checked_in(form, key),
+                "static_suppression" => self.static_suppression = form::checked_in(form, key),
+                "allow_large_downloads" => self.allow_large_downloads = form::checked_in(form, key),
                 _ => {
                     let Some(v) = v else { continue };
                     let slot = match key {
                         "port" => &mut self.port,
                         "bind_address" => &mut self.bind_address,
+                        "https_port" => &mut self.https_port,
                         "allowed_hosts" => &mut self.allowed_hosts,
                         "request_timeout_secs" => &mut self.request_timeout_secs,
                         "worker_queue_size" => &mut self.worker_queue_size,
@@ -277,10 +306,6 @@ pub(super) fn global_device_label(c: &Config, snap: &DevicesSnapshot) -> String 
     }
 }
 
-/// Options of the Night model select of `models[me]`: "none", then every other model that has
-/// no night model of its own (night models do not chain; a disabled one is marked: the switch
-/// falls back to the model itself while it is off). A model this one already names is always
-/// listed (as "missing" when it is not configured).
 /// The Night model select's value for "the same model with its own night threshold"
 /// (`night_threshold`, no `night_model`); a model of that name cannot be chosen as a night
 /// model on the card (the JSON editor still can).
@@ -299,6 +324,10 @@ fn object_filter_cell(filter: Option<&[String]>) -> (String, String) {
     }
 }
 
+/// Options of the Night model select of `models[me]`: "none", then every other model that has
+/// no night model of its own (night models do not chain; a disabled one is marked: the switch
+/// falls back to the model itself while it is off). A model this one already names is always
+/// listed (as "missing" when it is not configured).
 fn night_model_choices(models: &[crate::config::ModelConfig], me: usize) -> Vec<DeviceChoice> {
     use crate::registry::normalize_name;
     let Some(m) = models.get(me) else {
@@ -661,29 +690,29 @@ impl TokenPanel {
     }
 }
 
-/// The card for this request.
-fn token_panel(
-    state: &AppState,
-    peer: Option<SocketAddr>,
-    headers: &HeaderMap,
-) -> Option<TokenPanel> {
-    Some(TokenPanel::of(state, super::direct_local(peer, headers)))
+/// The page as an answer with `status`: a refused form gets the status its JSON answer has. A page
+/// that does not render stays a 500.
+pub(super) fn page_answer(status: StatusCode, t: &ConfigTemplate) -> Response {
+    let mut resp = render(t);
+    if resp.status() == StatusCode::OK {
+        *resp.status_mut() = status;
+    }
+    resp
 }
 
-/// The Config page after an account change, at the Accounts card
-/// ([`super::accounts`]): `signed` is marked "you" there.
+/// The Config page after an account change, at the Accounts card ([`super::accounts`]), with
+/// `typed_name` in the *Add an account* form.
 pub(super) fn accounts_result(
     state: &AppState,
-    signed: &super::auth::SignedIn,
-    peer: Option<SocketAddr>,
-    headers: &HeaderMap,
+    page: &PageCtx,
+    status: StatusCode,
     message: Option<String>,
     error: Option<String>,
+    typed_name: String,
 ) -> Response {
-    let mut t = config_template_at(state, message, error, None, "accounts");
-    t.token_panel = token_panel(state, peer, headers);
-    t.accounts.signed_in(Some(signed));
-    render(&t)
+    let mut t = config_template_at(state, page, message, error, None, "accounts");
+    t.accounts.typed_name = typed_name;
+    page_answer(status, &t)
 }
 
 /// The Config page as `GET /config` renders it, with `edit` applied to its Accounts card first
@@ -693,7 +722,7 @@ pub(super) fn page_with_accounts(
     state: &AppState,
     edit: impl FnOnce(&mut super::accounts::AccountsPanel),
 ) -> String {
-    let mut t = config_template(state, None, None, None);
+    let mut t = config_template(state, &PageCtx::default(), None, None, None);
     edit(&mut t.accounts);
     t.render().expect("the Config page renders")
 }
@@ -701,12 +730,15 @@ pub(super) fn page_with_accounts(
 /// The Config page after a rotation, at the API token card. Only this machine gets here.
 pub(super) fn token_result(
     state: &AppState,
+    page: &PageCtx,
+    status: StatusCode,
     message: Option<String>,
     error: Option<String>,
 ) -> Response {
-    let mut t = config_template_at(state, message, error, None, "admin-token");
-    t.token_panel = Some(TokenPanel::of(state, true));
-    render(&t)
+    page_answer(
+        status,
+        &config_template_at(state, page, message, error, None, "admin-token"),
+    )
 }
 
 #[derive(Template)]
@@ -725,9 +757,9 @@ pub(super) struct ConfigTemplate {
     device_choices: Vec<DeviceChoice>,
     message: Option<String>,
     error: Option<String>,
-    /// The API token card (Accounts tab): set where the peer is known ([`token_panel`]).
+    /// The API token card (Accounts tab); always set ([`config_template`]).
     token_panel: Option<TokenPanel>,
-    /// The Accounts card (Accounts tab); "you" is marked where the handler knows who is signed in.
+    /// The Accounts card (Accounts tab), with "you" marked.
     accounts: super::accounts::AccountsPanel,
     /// Resources card, grouped (Runtimes, GPU libraries, Models by family).
     pub(super) resource_groups: Vec<crate::resources::status::ResourceGroup>,
@@ -951,8 +983,11 @@ pub(super) fn export_notice() -> String {
     parts.join(" ")
 }
 
+/// The Config page for the one who asks (`page`), with `message` / `error` at its top. `submitted`:
+/// the Server form as typed, after a refused save.
 pub(super) fn config_template(
     state: &AppState,
+    page: &PageCtx,
     message: Option<String>,
     error: Option<String>,
     submitted: Option<&HashMap<String, String>>,
@@ -1036,6 +1071,8 @@ pub(super) fn config_template(
         all.extend(p.process.iter().cloned());
         (all, p.server_restart_helps())
     };
+    let mut accounts = super::accounts::AccountsPanel::of(state);
+    accounts.signed_in(page.signed.as_ref());
     // Hidden only beside an enabled model: with none, every row shows.
     let models_off = if models.iter().any(|m| m.enabled) {
         models.iter().filter(|m| !m.enabled).count()
@@ -1065,8 +1102,11 @@ pub(super) fn config_template(
         device_choices,
         message,
         error,
-        token_panel: None,
-        accounts: super::accounts::AccountsPanel::of(state),
+        token_panel: Some(TokenPanel::of(
+            state,
+            super::direct_local(page.peer, &page.headers),
+        )),
+        accounts,
         revision,
         global_threshold: format!(
             "{:.2}",
@@ -1082,30 +1122,19 @@ pub(super) fn config_template(
 /// [`config_template`] with the message shown in section `at` (see [`ConfigTemplate::at`]).
 fn config_template_at(
     state: &AppState,
+    page: &PageCtx,
     message: Option<String>,
     error: Option<String>,
     submitted: Option<&HashMap<String, String>>,
     at: &'static str,
 ) -> ConfigTemplate {
-    let mut t = config_template(state, message, error, submitted);
+    let mut t = config_template(state, page, message, error, submitted);
     t.at = at;
     t
 }
 
-pub(super) async fn config_page(
-    State(state): State<Arc<AppState>>,
-    signed: Option<Extension<super::auth::SignedIn>>,
-    peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    headers: HeaderMap,
-) -> Response {
-    let peer = peer.ok().map(|c| c.0);
-    blocking(move || {
-        let mut t = config_template(&state, None, None, None);
-        t.token_panel = token_panel(&state, peer, &headers);
-        t.accounts.signed_in(signed.as_ref().map(|e| &e.0));
-        render(&t)
-    })
-    .await
+pub(super) async fn config_page(State(state): State<Arc<AppState>>, page: PageCtx) -> Response {
+    blocking(move || render(&config_template(&state, &page, None, None, None))).await
 }
 
 /// Validate and save the form, as submitted (last write wins; the change log records what
@@ -1116,14 +1145,11 @@ pub(super) async fn config_page(
 /// `Accept: application/json` get JSON.
 pub(super) async fn config_submit(
     State(state): State<Arc<AppState>>,
-    signed: Option<Extension<super::auth::SignedIn>>,
-    peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
-    let peer = peer.ok().map(|c| c.0);
     blocking(move || {
-        let json = wants_json(&headers);
+        let json = wants_json(&page.headers);
         let pairs = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
@@ -1132,7 +1158,8 @@ pub(super) async fn config_submit(
                 if json {
                     return json_error(status, msg);
                 }
-                return render(&config_template(&state, None, Some(msg), None));
+                let t = config_template(&state, &page, None, Some(msg), None);
+                return page_answer(status, &t);
             }
         };
         let form: HashMap<String, String> = pairs.into_iter().collect();
@@ -1149,10 +1176,14 @@ pub(super) async fn config_submit(
                 if json {
                     return live::saved_json(&state, msg, false);
                 }
-                let mut t = config_template_at(&state, Some(msg), None, None, "server");
-                t.token_panel = token_panel(&state, peer, &headers);
-                t.accounts.signed_in(signed.as_ref().map(|e| &e.0));
-                render(&t)
+                render(&config_template_at(
+                    &state,
+                    &page,
+                    Some(msg),
+                    None,
+                    None,
+                    "server",
+                ))
             }
             Err(e) => {
                 warn!("rejected config form: {e:#}");
@@ -1160,10 +1191,8 @@ pub(super) async fn config_submit(
                 if json {
                     return json_error(StatusCode::BAD_REQUEST, msg);
                 }
-                let mut t = config_template_at(&state, None, Some(msg), Some(&form), "server");
-                t.token_panel = token_panel(&state, peer, &headers);
-                t.accounts.signed_in(signed.as_ref().map(|e| &e.0));
-                render(&t)
+                let t = config_template_at(&state, &page, None, Some(msg), Some(&form), "server");
+                page_answer(StatusCode::BAD_REQUEST, &t)
             }
         }
     })
@@ -1201,16 +1230,16 @@ fn check_new_model_paths<E>(
     crate::config_form::check_new_classes(before, after)
 }
 
-/// The Models card: `enabled` (repeated, one per checked model), `default_model` (radio),
-/// `device.<name>` / `threshold.<name>` ("" = global) and `action` (`save` or `restart`). Saves like `config_submit` (a changed model reloads on its
-/// own: "reloading <model> on <device>"); `restart` then restarts like `POST /config/restart`.
+/// The Models card: `action` (`save` or `restart`) and the fields of [`live::models_card_edit`].
+/// Saves like `config_submit` (a changed model reloads on its own: "reloading <model> on
+/// <device>"); `restart` then restarts like `POST /config/restart`.
 pub(super) async fn config_models(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let json = wants_json(&headers);
+        let json = wants_json(&page.headers);
         let fields = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
@@ -1219,7 +1248,8 @@ pub(super) async fn config_models(
                 if json {
                     return json_error(status, msg);
                 }
-                return render(&config_template(&state, None, Some(msg), None));
+                let t = config_template(&state, &page, None, Some(msg), None);
+                return page_answer(status, &t);
             }
         };
         let restart = form::all(&fields, "action").contains(&"restart");
@@ -1235,14 +1265,18 @@ pub(super) async fn config_models(
                 restart_response(&state, "models")
             }
             Ok(msg) if json => live::saved_json(&state, msg, false),
-            Ok(msg) => render(&config_template_at(&state, Some(msg), None, None, "models")),
+            Ok(msg) => {
+                let t = config_template_at(&state, &page, Some(msg), None, None, "models");
+                render(&t)
+            }
             Err(e) => {
                 warn!("rejected models selection: {e:#}");
                 let msg = format!("Models not saved: {e:#}{}", what_to_correct(&e, "entry"));
                 if json {
                     return json_error(StatusCode::BAD_REQUEST, msg);
                 }
-                render(&config_template_at(&state, None, Some(msg), None, "models"))
+                let t = config_template_at(&state, &page, None, Some(msg), None, "models");
+                page_answer(StatusCode::BAD_REQUEST, &t)
             }
         }
     })
@@ -1256,12 +1290,12 @@ pub(super) async fn config_models(
 /// (then the config page at the Models card).
 pub(super) async fn config_models_remove(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         use crate::resources::actions::{ActionError, remove_config_entry};
-        let html = wants_html(&headers);
+        let html = wants_html(&page.headers);
         let name = match posted {
             Ok(Form(f)) => form::field(&f, "name")
                 .map(str::to_string)
@@ -1307,18 +1341,21 @@ pub(super) async fn config_models_remove(
             }
         };
         match result {
-            Ok(msg) if html => render(&config_template_at(&state, Some(msg), None, None, "models")),
+            Ok(msg) if html => {
+                let t = config_template_at(&state, &page, Some(msg), None, None, "models");
+                render(&t)
+            }
             Ok(msg) => live::saved_json(&state, msg, false),
             Err(e) => {
                 warn!("model entry not removed: {e}");
                 let msg = format!("Not removed: {e}.");
+                let status =
+                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 if html {
-                    return render(&config_template_at(&state, None, Some(msg), None, "models"));
+                    let t = config_template_at(&state, &page, None, Some(msg), None, "models");
+                    return page_answer(status, &t);
                 }
-                json_error(
-                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    msg,
-                )
+                json_error(status, msg)
             }
         }
     })
@@ -1398,7 +1435,7 @@ fn restart_response_to(state: &AppState, message: String, url: String) -> Respon
 /// text/html) get the config page back, other clients JSON.
 pub(super) async fn config_loglevel(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
@@ -1436,13 +1473,13 @@ pub(super) async fn config_loglevel(
             }),
             (r, _) => r.map_err(|e| format!("Log level not changed: {e:#}")),
         };
-        let html = wants_html(&headers);
+        let html = wants_html(&page.headers);
         match result {
             Ok(level) => {
                 info!(level = level.as_str(), "log level changed from the web UI");
                 let msg = format!("Log level set to {} and saved.", level.as_str());
                 if html {
-                    render(&config_template(&state, Some(msg), None, None))
+                    render(&config_template(&state, &page, Some(msg), None, None))
                 } else {
                     Json(
                     serde_json::json!({ "success": true, "message": msg, "level": level.as_str() }),
@@ -1452,7 +1489,8 @@ pub(super) async fn config_loglevel(
             }
             Err(msg) => {
                 if html {
-                    render(&config_template(&state, None, Some(msg), None))
+                    let t = config_template(&state, &page, None, Some(msg), None);
+                    page_answer(StatusCode::BAD_REQUEST, &t)
                 } else {
                     json_fail(StatusCode::BAD_REQUEST, msg)
                 }

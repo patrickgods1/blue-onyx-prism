@@ -468,7 +468,7 @@ async fn config_save_and_validation() {
     let bad = format!("port=4000&models_json={}", urlencode("[{not json"));
     let (s, _, b) = call(&state, post_form("/config", &bad, true)).await;
     let page = String::from_utf8(b).unwrap();
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(
         page.contains("class=\"error\">Not saved: models:"),
         "{page}"
@@ -506,7 +506,7 @@ async fn config_save_and_validation() {
     let body = format!("port=4002&models_json={}", urlencode(off));
     let (s, _, b) = call(&state, post_form("/config", &body, true)).await;
     let page = String::from_utf8(b).unwrap();
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(
         page.contains("Not saved: models: at least one model must be enabled"),
         "{page}"
@@ -620,7 +620,7 @@ async fn config_models_remove_entry() {
 
     // Browsers get the page at the Models card.
     let (s, _, b) = call(&state, post_form("/v1/models/remove", "name=dfine-m", true)).await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::NOT_FOUND);
     let page = String::from_utf8(b).unwrap();
     assert!(
         page.contains("class=\"error\">Not removed: no model named &#39;dfine-m&#39;"),
@@ -636,7 +636,7 @@ async fn config_models_remove_entry() {
 fn resources_rows_say_in_use_or_next_start_and_delete_from_a_menu() {
     use crate::resources::status::RowState;
     let state = test_state();
-    let mut t = config_template(&state, None, None, None);
+    let mut t = config_template(&state, &PageCtx::default(), None, None, None);
     t.resources_enabled = true;
     let (mut ort, mut bench) = (None, None);
     for row in t.resource_groups.iter_mut().flat_map(|g| g.rows.iter_mut()) {
@@ -847,7 +847,7 @@ async fn config_models_selection() {
     // Zero enabled models are rejected and nothing changes.
     let (s, _, b) = call(&state, post_form("/config/models", "action=save", true)).await;
     let page = String::from_utf8(b).unwrap();
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(
         page.contains("class=\"error\">Models not saved: select at least one model"),
         "{page}"
@@ -908,7 +908,7 @@ async fn loglevel_and_restart() {
     let (s, _, _) = call(&state, post_form("/v1/logs/level", "level=loud", false)).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, _, b) = call(&state, post_form("/v1/logs/level", "", true)).await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     let page = String::from_utf8(b).unwrap();
     assert!(
         page.contains("the request has no") && page.contains("level") && page.contains("reload it"),
@@ -1253,7 +1253,7 @@ async fn config_post_refuses_library_folders() {
         let body = format!("port=4000&{key}={}", urlencode("/tmp/evil-libs"));
         let (s, _, b) = call(&state, post_form("/config", &body, true)).await;
         let page = String::from_utf8(b).unwrap();
-        assert_eq!(s, StatusCode::OK);
+        assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(page.contains("class=\"error\">Not saved: "), "{page}");
         assert!(page.contains("config file"), "{page}");
         assert!(!page.contains("value=\"/tmp/evil-libs\""), "{key}");
@@ -1396,7 +1396,7 @@ async fn config_page_renders_the_resources_card() {
         post_form("/v1/resources/download", "id=model%3Abig-model", true),
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::CONFLICT);
     let b = String::from_utf8(b).unwrap();
     assert!(b.contains("confirm the large download"), "{b}");
     // ... shown in the resource's row (the form posts to that row's #fragment), not at the
@@ -1570,6 +1570,244 @@ fn apply_words_come_from_one_place_and_sit_beside_their_name() {
             assert!(
                 inside,
                 "{path}: a badge outside a legend, h2 or field label: {before}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Every answer with the page
+// ---------------------------------------------------------------------------------------------
+
+/// A post of `body` (None: one that is no form, so it cannot be read) that asks for `accept`.
+fn post_as(uri: &str, body: Option<&str>, accept: &str) -> Request<Body> {
+    let mut r = post_form(uri, body.unwrap_or("port=4000"), false);
+    r.headers_mut().insert("accept", accept.parse().unwrap());
+    if body.is_none() {
+        r.headers_mut().remove("content-type");
+    }
+    r
+}
+
+/// The page shows who is signed in and the API token card with its button: what each answer to a
+/// browser on this machine holds.
+fn assert_whole_page(html: &str, what: &str) {
+    for part in [
+        "id=\"admin-token\"",
+        "action=\"/v1/admin-token/rotate#admin-token\"",
+        &format!("{TEST_USER}</span> <span class=\"tag now\">you</span>"),
+        &format!("name=\"username\" value=\"{TEST_USER}\""),
+    ] {
+        assert!(html.contains(part), "{what}: no {part}");
+    }
+}
+
+/// S6: a refused form of the Config page gets the whole page and the status its JSON answer has,
+/// on every route that answers with it.
+#[tokio::test]
+async fn a_refused_form_gets_the_whole_page_with_the_status_of_its_json_answer() {
+    let plain = test_state();
+    let (res, _root) = resources_state();
+    // The new token cannot replace a folder.
+    let token = crate::admin_token::path_in(plain.auth.data_root());
+    std::fs::create_dir_all(token.join("in the way")).unwrap();
+    for (state, uri, body) in [
+        (&plain, "/config", None),
+        (&plain, "/config", Some("port=0")),
+        (&plain, "/config/models", None),
+        (&plain, "/config/models", Some("action=save")),
+        (&plain, "/v1/models/remove", None),
+        (&plain, "/v1/models/remove", Some("name=nope")),
+        (&plain, "/v1/models/remove", Some("name=ipcam-general")),
+        (&plain, "/v1/logs/level", Some("level=loud")),
+        (&plain, "/v1/admin-token/rotate", Some("")),
+        (&plain, "/v1/resources/download", Some("id=nope")),
+        (&res, "/v1/resources/download", None),
+        (&res, "/v1/resources/download", Some("id=nope")),
+        (&res, "/v1/resources/download", Some("id=model%3Abig-model")),
+        (&res, "/v1/resources/remove", Some("id=nope")),
+        (&res, "/v1/resources/add-to-config", Some("id=nope")),
+        (&res, "/v1/resources/export", Some("id=nope")),
+        (&res, "/v1/resources/export/cancel", Some("id=nope")),
+        (&res, "/v1/models/add", None),
+        (&res, "/v1/models/add", Some("path=missing.onnx")),
+    ] {
+        let what = format!("{uri} {body:?}");
+        let (json, _, b) = call(state, post_as(uri, body, "application/json")).await;
+        let j: serde_json::Value = serde_json::from_slice(&b).expect(&what);
+        assert_eq!(j["success"], false, "{what}: {j}");
+        assert!(!json.is_success(), "{what}: {json}");
+        let (s, _, b) = call(state, post_as(uri, body, "text/html")).await;
+        assert_eq!(s, json, "{what}");
+        let html = String::from_utf8(b).unwrap();
+        assert!(html.contains("class=\"error\">"), "{what}");
+        assert_whole_page(&html, &what);
+    }
+}
+
+/// S6: so does one that is done.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the test lock serializes the tests that set the process-wide zone"
+)]
+async fn a_form_that_is_done_gets_the_whole_page() {
+    let mut st = test_state_with(|c| {
+        c.models.push(crate::config::ModelConfig {
+            name: Some("off".into()),
+            path: "models/off.onnx".into(),
+            enabled: false,
+            ..Default::default()
+        });
+    });
+    // `/v1/logs/level` also sets the process-wide zone.
+    let _g = crate::clock::TEST_LOCK.lock_recover();
+    let zone = crate::clock::zone();
+    Arc::get_mut(&mut st).unwrap().log_reload =
+        Some(crate::cli::LogReloadHandle::detached(LogLevel::Info));
+    let (res, root) = resources_state();
+    std::fs::create_dir_all(root.join("own")).unwrap();
+    std::fs::write(root.join("own/m.onnx"), b"x").unwrap();
+    std::fs::write(root.join("own/m.yaml"), b"names: [a]\n").unwrap();
+    let mut answers = Vec::new();
+    for (state, uri, body) in [
+        (&st, "/config", "port=4000"),
+        (&st, "/config/models", "enabled=ipcam-general&action=save"),
+        (&st, "/v1/models/remove", "name=off"),
+        (&st, "/v1/logs/level", "level=debug"),
+        (&st, "/v1/admin-token/rotate", ""),
+        (
+            &res,
+            "/v1/models/add",
+            "path=own%2Fm.onnx&name=mine&family=yolo5&classes=own%2Fm.yaml",
+        ),
+    ] {
+        let (s, _, b) = call(state, post_as(uri, Some(body), "text/html")).await;
+        answers.push((uri, s, String::from_utf8(b).unwrap()));
+    }
+    crate::clock::set(zone);
+    for (uri, s, html) in answers {
+        assert_eq!(s, StatusCode::OK, "{uri}: {html}");
+        assert!(html.contains("class=\"notice\">"), "{uri}");
+        assert_whole_page(&html, uri);
+    }
+}
+
+/// The answers to a form follow the one who asks, as `GET /config` does: no *Rotate token* for
+/// another machine or through a proxy, and no account forms with the API token.
+#[tokio::test]
+async fn the_answers_show_the_one_who_asks_no_more_than_the_page_does() {
+    let state = test_state();
+    let token = "ab".repeat(32);
+    std::fs::write(crate::admin_token::path_in(state.auth.data_root()), &token).unwrap();
+    let post = || post_as("/config/models", Some("action=save"), "text/html");
+    let mut proxied = post();
+    proxied
+        .headers_mut()
+        .insert("x-forwarded-for", "192.168.1.9".parse().unwrap());
+    for (who, req) in [
+        ("another machine", as_peer(post(), REMOTE)),
+        ("a proxy", proxied),
+        ("the API token", as_peer(bearer(post(), &token), REMOTE)),
+    ] {
+        let (s, _, b) = call(&state, req).await;
+        let html = String::from_utf8(b).unwrap();
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{who}: {html}");
+        assert!(html.contains("id=\"admin-token\""), "{who}");
+        assert!(!html.contains("action=\"/v1/admin-token/rotate"), "{who}");
+        assert!(!html.contains(&token), "{who}");
+        let account = !who.contains("token");
+        for (part, there) in [
+            ("action=\"/v1/accounts/add#accounts\"", account),
+            ("<span class=\"tag now\">you</span>", account),
+            ("You are using the API token", !account),
+        ] {
+            assert_eq!(html.contains(part), there, "{who}: {part}");
+        }
+    }
+}
+
+/// N141: a refused Server form comes back as typed, every field of it.
+#[tokio::test]
+async fn a_refused_server_form_shows_every_field_as_typed() {
+    let config = Config::default();
+    let view = |v: &ConfigView| serde_json::to_value(v).unwrap();
+    let saved = view(&ConfigView::from_config(&config));
+    let mut typed: HashMap<String, String> = [
+        "inference_settings",
+        "image_settings",
+        "download_settings",
+        "night_settings",
+    ]
+    .iter()
+    .map(|marker| (marker.to_string(), "1".to_string()))
+    .collect();
+    for &key in FORM_FIELDS {
+        let v = match saved[key].as_bool() {
+            Some(true) => "0".to_string(),
+            Some(false) => "on".to_string(),
+            None => format!("typed {key}"),
+        };
+        typed.insert(key.to_string(), v);
+    }
+    let mut shown = ConfigView::from_config(&config);
+    shown.overlay(&typed);
+    let shown = view(&shown);
+    for &key in FORM_FIELDS {
+        match saved[key].as_bool() {
+            Some(on) => assert_eq!(shown[key], !on, "{key}"),
+            None => assert_eq!(shown[key], typed[key], "{key}"),
+        }
+    }
+
+    let state = test_state();
+    let (s, _, b) = call(&state, post_form("/config", "port=0&https_port=8443", true)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let html = String::from_utf8(b).unwrap();
+    assert!(
+        html.contains("name=\"https_port\" min=\"1\" max=\"65535\" value=\"8443\""),
+        "{html}"
+    );
+}
+
+/// C5: the Server form's checkboxes read a value as every route does (`form::truthy`), saved or
+/// shown again after a refusal.
+#[test]
+fn the_server_forms_checkboxes_read_a_value_as_every_route_does() {
+    let base = test_state().config_read().clone();
+    let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    for (marker, key) in [
+        ("inference_settings", "force_cpu"),
+        ("image_settings", "save_ref_image"),
+        ("download_settings", "auto_download"),
+        ("download_settings", "allow_large_downloads"),
+        ("night_settings", "drop_person_on_plant"),
+        ("night_settings", "static_suppression"),
+    ] {
+        let off = crate::server::form::FALSE_LIKE.map(|v| (v, false));
+        let on = ["on", "1", "yes", "true"].map(|v| (v, true));
+        for (v, want) in off.into_iter().chain(on) {
+            // From the other state.
+            let mut c = base.clone();
+            let start = if want { "0" } else { "on" };
+            crate::config_form::apply_config_form(&mut c, &form(&[(marker, "1"), (key, start)]))
+                .unwrap();
+            let is_on = |view: &ConfigView| serde_json::to_value(view).unwrap()[key] == true;
+            let mut refused = ConfigView::from_config(&c);
+            assert_eq!(is_on(&refused), !want, "{key}={start}");
+            let posted = form(&[(marker, "1"), (key, v)]);
+            refused.overlay(&posted);
+            assert_eq!(is_on(&refused), want, "{key}={v:?}, refused");
+            crate::config_form::apply_config_form(&mut c, &posted).unwrap();
+            assert_eq!(
+                is_on(&ConfigView::from_config(&c)),
+                want,
+                "{key}={v:?}, saved"
             );
         }
     }

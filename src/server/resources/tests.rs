@@ -61,7 +61,7 @@ async fn an_action_without_an_id_is_a_400() {
     );
     // A browser: the page, with the message.
     let (s, _, b) = call(&state, post_form("/v1/resources/download", "id=", true)).await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(String::from_utf8_lossy(&b).contains("the request has no"));
     // The id is trimmed.
     let (s, b) = post_action(&state, "/v1/resources/download", "id=+nope+").await;

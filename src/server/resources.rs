@@ -2,13 +2,13 @@
 
 use super::answer::json_fail;
 use super::apply::apply_config;
-use super::config_page::config_template;
+use super::config_page::{PageCtx, config_template, page_answer};
 use super::save::save_config;
-use super::{AppState, blocking, form, render, wants_html};
+use super::{AppState, blocking, form, wants_html};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ struct Action {
 /// not be read or names no `id`: 400.
 fn action_form(
     state: &AppState,
-    headers: &HeaderMap,
+    page: &PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Result<Action, Box<Response>> {
     let read = posted.map_err(form::rejected).and_then(|Form(fields)| {
@@ -71,20 +71,20 @@ fn action_form(
             fields,
         })
     });
-    read.map_err(|e| Box::new(action_outcome(state, headers, "", Err(e.into_parts()))))
+    read.map_err(|e| Box::new(action_outcome(state, page, "", Err(e.into_parts()))))
 }
 
-/// Answer a resource action: the config page (browsers) or `{success, message}` JSON with
+/// Answer a resource action: the config page (browsers) or `{success, message}` JSON, both with
 /// 200 / 404 / 409 / 500 / 503.
 fn action_response(
     state: &AppState,
-    headers: &HeaderMap,
+    page: &PageCtx,
     id: &str,
     result: Result<String, crate::resources::actions::ActionError>,
 ) -> Response {
     action_outcome(
         state,
-        headers,
+        page,
         id,
         result.map_err(|e| {
             (
@@ -98,21 +98,21 @@ fn action_response(
 /// [`action_response`] with the refusal as a status and message.
 fn action_outcome(
     state: &AppState,
-    headers: &HeaderMap,
+    page: &PageCtx,
     id: &str,
     result: Result<String, (StatusCode, String)>,
 ) -> Response {
     if let Err((status, e)) = &result {
         warn!(%status, "resource action refused: {e}");
     }
-    if wants_html(headers) {
-        let (msg, err) = match result {
-            Ok(m) => (Some(m), None),
-            Err((_, e)) => (None, Some(e)),
+    if wants_html(&page.headers) {
+        let (status, msg, err) = match result {
+            Ok(m) => (StatusCode::OK, Some(m), None),
+            Err((status, e)) => (status, None, Some(e)),
         };
         // Shown in the resource's row (the form posts to `#resource-<id>`), else at the top of
         // the Resources section (with that anchor) when the row is gone (added, removed).
-        let mut t = config_template(state, msg, err, None);
+        let mut t = config_template(state, page, msg, err, None);
         let has_row = t
             .resource_groups
             .iter()
@@ -132,7 +132,7 @@ fn action_outcome(
                 g.open = true;
             }
         }
-        return render(&t);
+        return page_answer(status, &t);
     }
     match result {
         Ok(m) => Json(serde_json::json!({"success": true, "message": m})).into_response(),
@@ -150,13 +150,13 @@ fn no_manager() -> crate::resources::actions::ActionError {
 /// `POST /v1/resources/download` (`id`, `confirm_large` for large resources).
 pub(super) async fn resources_download(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         let Action {
             id, confirm_large, ..
-        } = match action_form(&state, &headers, posted) {
+        } = match action_form(&state, &page, posted) {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -165,7 +165,7 @@ pub(super) async fn resources_download(
             Some(ctx) => crate::resources::actions::download(ctx, &cfg, &id, confirm_large),
             None => Err(no_manager()),
         };
-        action_response(&state, &headers, &id, result)
+        action_response(&state, &page, &id, result)
     })
     .await
 }
@@ -174,12 +174,12 @@ pub(super) async fn resources_download(
 /// (saved like the other config writers); an enabled one refuses the removal.
 pub(super) async fn resources_remove(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         use crate::resources::actions;
-        let id = match action_form(&state, &headers, posted) {
+        let id = match action_form(&state, &page, posted) {
             Ok(a) => a.id,
             Err(r) => return *r,
         };
@@ -217,7 +217,7 @@ pub(super) async fn resources_remove(
                 }
             }
         });
-        action_response(&state, &headers, &id, result)
+        action_response(&state, &page, &id, result)
     })
     .await
 }
@@ -226,11 +226,11 @@ pub(super) async fn resources_remove(
 /// saves the config file and starts its worker (no restart).
 pub(super) async fn resources_add_to_config(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let id = match action_form(&state, &headers, posted) {
+        let id = match action_form(&state, &page, posted) {
             Ok(a) => a.id,
             Err(r) => return *r,
         };
@@ -249,7 +249,7 @@ pub(super) async fn resources_add_to_config(
                 ))),
             },
         };
-        action_response(&state, &headers, &id, result)
+        action_response(&state, &page, &id, result)
     })
     .await
 }
@@ -259,7 +259,7 @@ pub(super) async fn resources_add_to_config(
 /// worker (no restart).
 pub(super) async fn models_add(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
@@ -269,7 +269,7 @@ pub(super) async fn models_add(
             Ok(Form(f)) => f,
             Err(e) => {
                 let e = form::rejected(e).into_parts();
-                return action_outcome(&state, &headers, CUSTOM_MODEL_ROW, Err(e));
+                return action_outcome(&state, &page, CUSTOM_MODEL_ROW, Err(e));
             }
         };
         let field = |k| form::field_in(&fields, k).unwrap_or_default().to_string();
@@ -338,7 +338,7 @@ pub(super) async fn models_add(
                 }
             }
         };
-        action_outcome(&state, &headers, CUSTOM_MODEL_ROW, result)
+        action_outcome(&state, &page, CUSTOM_MODEL_ROW, result)
     })
     .await
 }
@@ -383,7 +383,7 @@ pub(super) struct FamilyChoice {
 /// export (one at a time). It runs the model's exporter locally; see `resources::export`.
 pub(super) async fn resources_export(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
@@ -391,7 +391,7 @@ pub(super) async fn resources_export(
             id,
             confirm_large,
             fields,
-        } = match action_form(&state, &headers, posted) {
+        } = match action_form(&state, &page, posted) {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -422,7 +422,7 @@ pub(super) async fn resources_export(
                 }),
             None => Err(no_manager()),
         };
-        action_response(&state, &headers, &id, result)
+        action_response(&state, &page, &id, result)
     })
     .await
 }
@@ -445,11 +445,11 @@ fn add_export_to_config(config: &crate::config_store::ConfigStore, id: &str) {
 /// process is stopped).
 pub(super) async fn resources_export_cancel(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    page: PageCtx,
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let id = match action_form(&state, &headers, posted) {
+        let id = match action_form(&state, &page, posted) {
             Ok(a) => a.id,
             Err(r) => return *r,
         };
@@ -457,7 +457,7 @@ pub(super) async fn resources_export_cancel(
             Some(ctx) => crate::resources::actions::cancel_export(ctx, &id),
             None => Err(no_manager()),
         };
-        action_response(&state, &headers, &id, result)
+        action_response(&state, &page, &id, result)
     })
     .await
 }

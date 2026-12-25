@@ -3069,6 +3069,12 @@ Home is `server/home.rs`, with pure `view` / `why_failed`.
 **Tabs.** Config has four tabs: Models / Resources / Server / Accounts. Accounts holds the accounts and the
 API token; `#accounts` and `#admin-token` open it.
 
+**Answers.** Every answer with the page is made for the one who asks: `config_page::config_template` takes a
+`PageCtx` (who is signed in, the client's address, the headers), so none can leave out the API token card or
+the "you" mark. A refused form gets the page with the status its JSON answer has (`page_answer`), the Server
+form as typed (`ConfigView::overlay`) and the username of *Add an account* as typed
+(`AccountsPanel::typed_name`). A password is never written back into a page.
+
 **Models tab.**
 
 - Enabled entries are listed first; disabled ones are hidden behind "Show N disabled". They stay in the form,

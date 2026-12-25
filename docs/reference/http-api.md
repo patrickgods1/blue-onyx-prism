@@ -23,7 +23,7 @@ route without one, and on a row naming a route that does not exist.
 | GET, POST | `/test`, `/config` | test page, config editor |
 | GET | `/train`, `/train/collect`, `/train/import`, `/train/autolabel`, `/train/review`, `/train/refine`, `/train/dataset`, `/train/train`, `/train/models`, `/train/jobs`, `/benchmark`, `/benchmark/run`, `/benchmark/compare`, `/benchmark/tune`, `/benchmark/history`, `/benchmark/images` | the Train area's tabs and the Benchmark pages (see [Web UI](../guides/web-ui.md)) |
 | GET | `/v1/config` | signed in: the config in use, its `revision` and last `changes`, per model what is configured and what runs, what waits for a restart (`pending`). `fileError` (null when all is well) says why the config file on disk cannot be used; `fileNotice` is what the pages say of the file: `kind` (`error`; or `replaced`, for 10 minutes after a save replaced a file with edits that were not in use), `line`, `more` (paragraphs: for an error the reason, the file, what to do) and `saveQuestion` (what to ask before a save, which replaces the file and keeps a copy; null: nothing to ask, and with `error` every save is refused). Both come and go without a new `revision`, with a new `ETag`. Anyone else gets only the counters: `revision`, `epoch`, `generation`, `restartNeeded`, `pendingCount` |
-| POST | `/config/models` | the Config page's Models card: `enabled` (repeated), `default_model`, `device.<name>` / `threshold.<name>` (`""` = global), `action` (`save`, or `restart` to save and then restart like `/config/restart`) |
+| POST | `/config/models` | the Config page's Models card: `enabled` (repeated: these models are on, the others off), `default_model` (switched on too; absent or `""` = no default model), `action` (`save`, or `restart` to save and then restart like `/config/restart`), and per model, where an absent field keeps its setting: `device.<name>` (`""` = the global device); `threshold.<name>` with `threshold_key.<name>` (a device): the model's threshold on that device (`""` removes it); `threshold.<name>` without `threshold_key.<name>` or with an empty one, or `threshold_default.<name>`: the model's own threshold (`""` = the global one); `profile_remove.<name>` (repeated, a device): removes the threshold on that device; `object_filter.<name>`: class names separated by commas (`""` = every class, `__global__` = the global filter); `night.<name>`: the night model (`""` = none, `@self` = the same model with `night_threshold.<name>` on night / IR images) |
 | POST | `/v1/models/remove` | `name`: the Models card's Remove: drops the config entry of a disabled model, then deletes its files when they are ours (inside `models_dir`, not a catalog model, not used by another entry; a class file stays while another model file uses it); 404 for an unknown name, 409 for an enabled model |
 | POST | `/config/restart`, `/v1/logs/level` | reload config; `level` (form or query, for example `level=debug`): the log level, applied at once and saved as `log_level` |
 | POST | `/v1/admin-token/rotate` | replace the API token (a browser on the server itself only; never answers with the token) |
@@ -101,6 +101,17 @@ route without one, and on a row naming a route that does not exist.
 The detection response is byte-compatible with CodeProject.AI: `success, message, error, predictions
 [{x_min, y_min, x_max, y_max, confidence, label}], count, command, moduleId, executionProvider,
 canUseGPU, inferenceMs, processMs, analysisRoundTripMs`.
+
+The forms of the Config page (`/config`, `/config/models`, `/v1/models/add`, `/v1/models/remove`,
+`/v1/logs/level`, `/v1/resources/*`, `/v1/accounts/*`, `/v1/admin-token/rotate`) answer a browser with the
+page and other clients with JSON, a refusal with the same status. `/config` and `/config/models` answer with
+the page unless the request says `Accept: application/json`; the others answer with JSON unless it says
+`Accept: text/html`. Some answers are not that page: a restart shows *Restarting*, an account that signs itself
+out goes to `/login`, and a 403 for the API token or for another machine is a page of its own. An on / off field
+is off when it is empty, `0`, `false`, `off` or `no`. `/config` reads its on / off fields only when the form also
+posts the field that marks their group, and an absent one is then off: `inference_settings` (`force_cpu`),
+`image_settings` (`save_ref_image`), `download_settings` (`auto_download`, `allow_large_downloads`),
+`night_settings` (`drop_person_on_plant`, `static_suppression`).
 
 When a detection fails, `message` and `error` hold the same text. The open `/v1/vision/*` routes name the
 model and point to the log, without the reason a model did not load or the runtime's own error;

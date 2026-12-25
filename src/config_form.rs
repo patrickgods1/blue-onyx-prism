@@ -15,11 +15,11 @@ use tracing::warn;
 /// JSON). `default_model` and the per-model `enabled` flags are owned by the Models card
 /// (`POST /config/models`, see [`apply_models_selection`]); `apply_config_form` still accepts a
 /// `default_model` field for API clients.
-/// Checkboxes (`force_cpu`, `save_ref_image`, `auto_download`, `allow_large_downloads`) are true
-/// when present with any value but `false`/`off`/`0`, and false when absent (browsers omit
-/// unchecked boxes); each is read only when its form's marker field (`inference_settings`,
-/// `image_settings`, `download_settings`) is
-/// posted too, so a form that does not show the box never clears it. [`LIBRARY_PATH_SETTINGS`]
+/// Checkboxes (`force_cpu`, `save_ref_image`, `auto_download`, `allow_large_downloads`,
+/// `drop_person_on_plant`, `static_suppression`) are on when present and [`truthy`], and off when
+/// absent (browsers omit unchecked boxes); each is read only when its form's marker field
+/// (`inference_settings`, `image_settings`, `download_settings`, `night_settings`) is posted too, so
+/// a form that does not show the box never clears it. [`LIBRARY_PATH_SETTINGS`]
 /// and [`FILE_ONLY_SETTINGS`] are not here: the page shows them read-only.
 pub const FORM_FIELDS: &[&str] = &[
     "port",
@@ -53,6 +53,15 @@ pub const FORM_FIELDS: &[&str] = &[
     "drop_person_on_plant",
     "static_suppression",
 ];
+
+/// Whether a form value means on: anything but empty, `0`, `false`, `off` or `no` (any case,
+/// surrounding blanks ignored). `server::form` reads the on / off fields of the routes with it.
+pub(crate) fn truthy(v: &str) -> bool {
+    !matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "off" | "no"
+    )
+}
 
 /// The settings that decide which shared libraries the service loads. Whoever could change
 /// them could run code as the service, so even a signed-in web user may not: only the config
@@ -205,9 +214,7 @@ pub fn parse_config_form(
         v.parse::<T>()
             .map_err(|_| anyhow::anyhow!("{field}: '{v}' is not a valid number"))
     }
-    let checkbox = |k: &str| {
-        get(k).is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "off" | "0"))
-    };
+    let checkbox = |k: &str| get(k).is_some_and(truthy);
     // Directory settings: syntax-checked, relative ones resolved under the data root, system
     // directories refused (SV-03).
     check_library_paths(c, form)?;
@@ -554,10 +561,7 @@ fn parse_night_fields(
         };
     }
     if form.contains_key("night_settings") {
-        let checkbox = |k: &str| {
-            get(k)
-                .is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "off" | "0"))
-        };
+        let checkbox = |k: &str| get(k).is_some_and(truthy);
         let want = checkbox("drop_person_on_plant");
         if want && !has_plant_rule(c) {
             c.suppress_overlaps
