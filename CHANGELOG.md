@@ -379,10 +379,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A refused new account keeps the username you typed.** After every error of *Add an account* on the Config page
   the field was empty. The passwords still have to be typed again.
 - **Without JavaScript, the Config page's answers are complete.** After a form was saved or refused, the API token
-  card, the *you* beside your account or both could be missing (after *Rotate token* also with JavaScript). After a refused save of the server settings the HTTPS
-  port was the old one again, and the next save kept that. A refused form now has the status of the error (such as 400
-  or 409) instead of 200. This also goes for a script that posts to `/config` or `/config/models` without
-  `Accept: application/json`.
+  card, the *you* beside your account or both could be missing (after *Rotate token* also with JavaScript). After a
+  refused save of the server settings the HTTPS port was the old one again, and the next save kept that. A refused
+  form now has the status of the error (such as 400 or 409) instead of 200. This also goes for a script that posts to
+  `/config` or `/config/models` without `Accept: application/json`.
 - **`no` and an empty value switch a setting off in `POST /config`**, as on the other routes. They switched on
   `force_cpu`, `allow_large_downloads` and the other on / off settings of that form.
 
