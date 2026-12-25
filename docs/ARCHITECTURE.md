@@ -613,8 +613,9 @@ answered), then counted against the connection caps; on the plain HTTP port it m
 (Blue Iris's detection API, status, static files), and everything else is served over HTTPS to a signed-in
 account or the API token. The network rule is `server/network.rs` with its live table in
 `server/network/lan.rs`, the listeners are `server/listen.rs`, the request guards `server/guard.rs`, sign-in
-at the HTTP layer `server/auth.rs`, the accounts store `src/accounts/` and the certificate `tls.rs`. The
-user's view of all of this is in [HTTPS](guides/network-and-accounts.md#https),
+at the HTTP layer `server/auth.rs` (its pages `server/auth/pages.rs`, its limits `server/auth/limits.rs`), the
+accounts store `src/accounts/` and the certificate `tls.rs`. The user's view of all of this is in
+[HTTPS](guides/network-and-accounts.md#https),
 [Local network only](guides/network-and-accounts.md#local-network-only),
 [Accounts](guides/network-and-accounts.md#accounts) and
 [Signing in](guides/network-and-accounts.md#signing-in); the keys named here are rows of
@@ -622,8 +623,8 @@ user's view of all of this is in [HTTPS](guides/network-and-accounts.md#https),
 
 Key files: `src/server/network.rs`, `src/server/network/lan.rs`, `src/server/network/clients.rs`,
 `src/server/listen.rs`, `src/server/guard.rs`, `src/server.rs` (`router`, `plain_gate`, `admin_only`),
-`src/server/auth.rs`, `src/server/accounts.rs`, `src/accounts/`, `src/admin_token.rs`, `src/tls.rs`,
-`src/private_dir.rs`, `src/server/test_util.rs`.
+`src/server/auth.rs`, `src/server/auth/limits.rs`, `src/server/auth/pages.rs`, `src/server/accounts.rs`,
+`src/accounts/`, `src/admin_token.rs`, `src/tls.rs`, `src/private_dir.rs`, `src/server/test_util.rs`.
 
 A request passes the accept loop's checks, then the router's layers from the outside in; the plain port stops
 at the open routes, HTTPS goes on to the host check and the sign-in.
@@ -857,7 +858,7 @@ User view:
 - a per-address `FailureLimit::reserve` before hashing;
 - lockout decided with in-flight attempts counted as failures (`accounts::process::Attempts`);
 - a `Logins` permit;
-- the result written after the answer (`auth::record_later`);
+- the result written after the answer (`auth::pages::record_later`);
 - a new session id each time.
 
 **Reading the body.** Anyone on the network reaches these routes before signing in, so the whole body has
