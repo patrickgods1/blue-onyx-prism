@@ -309,11 +309,13 @@ fn a_file_with_an_empty_list_is_nothing_saved() {
     assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
     assert_eq!(tasks_in(&folder), ["old-task"]);
 
-    empty();
+    // Without a job: the end of one saves the empty list once more, over a file that already has none.
+    p.fill(&folder);
+    std::fs::write(folder.join(task::TASKS_FILE), "[]").unwrap();
     let svc = p.start(&folder, TrainFake::new());
-    let id = svc.enqueue(p.job(&folder)).unwrap();
-    svc.wait(&id, WAIT).unwrap();
-    svc.remove(&id).unwrap();
+    for id in ["old-1", "old-2"] {
+        svc.remove(id).unwrap();
+    }
     assert!(runs_in(&folder).is_empty());
     p.fill(&folder);
     svc.refresh();
