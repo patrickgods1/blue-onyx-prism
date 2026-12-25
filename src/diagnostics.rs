@@ -400,7 +400,7 @@ pub fn file_name() -> String {
     )
 }
 
-/// The client that asks the service of `config` for the live parts: its HTTPS port on loopback,
+/// The client that asks the service of `config` for the live parts: its HTTPS port ([`live_base`]),
 /// pinned to the certificate in its file ([`crate::tls::pinned_client`]), with the API token as
 /// `Authorization: Bearer`. `Err` says what is missing (no token, no certificate yet).
 fn live_client(config: &Config) -> Result<reqwest::Client> {
@@ -414,9 +414,19 @@ fn live_client(config: &Config) -> Result<reqwest::Client> {
         .context("setting up the HTTPS client")
 }
 
+/// Where the service of `config` answers HTTPS on this machine, without a `/` at the end. An address, not
+/// `localhost`: the pinned certificate is accepted under any name.
+fn live_base(config: &Config) -> String {
+    let ip = crate::local_url::local_ip(config.bind_address);
+    format!(
+        "https://{}",
+        std::net::SocketAddr::new(ip, config.https_port)
+    )
+}
+
 /// What a running service on this machine answers for the live parts (`/v1/devices`,
-/// `/prometheus`), asked over HTTPS on loopback at `config`'s `https_port` with the API token and
-/// the service's own certificate pinned ([`live_client`]); None for each part it does not answer,
+/// `/prometheus`), asked over HTTPS at [`live_base`] with the API token and the service's own
+/// certificate pinned ([`live_client`]); None for each part it does not answer,
 /// with a note why.
 async fn fetch_live(config: &Config) -> Live {
     let mut live = Live::default();
@@ -430,7 +440,7 @@ async fn fetch_live(config: &Config) -> Live {
             return live;
         }
     };
-    let base = format!("https://127.0.0.1:{}", config.https_port);
+    let base = live_base(config);
     match client.get(format!("{base}/v1/devices")).send().await {
         Ok(r) if r.status().is_success() => live.devices = r.json().await.ok(),
         Ok(r) => live

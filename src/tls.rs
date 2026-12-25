@@ -1105,6 +1105,7 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
     Ok(report_text(
         &loaded,
         &source,
+        config.bind_address,
         config.https_port,
         &local_ips(),
         crate::system_info::in_container(),
@@ -1112,11 +1113,13 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
     ))
 }
 
-/// The text of [`fingerprint_report`]. A `container` has an address of its own that nobody outside it
-/// reaches: the port is opened on the machine that runs Docker.
+/// The text of [`fingerprint_report`]. Only URLs that a service bound to `bind` answers on: of this
+/// machine's `ips`, those `bind` covers (`0.0.0.0` is IPv4 only). A `container` has an address of its
+/// own that nobody outside it reaches: the port is opened on the machine that runs Docker.
 fn report_text(
     loaded: &Loaded,
     source: &Source,
+    bind: IpAddr,
     port: u16,
     ips: &[IpAddr],
     container: bool,
@@ -1131,18 +1134,19 @@ fn report_text(
         out.push_str(&format!("Valid for {days} more days\n"));
     }
     out.push_str("Open the web UI at:\n");
-    out.push_str(&format!("  https://localhost:{port}/\n"));
-    if container {
+    out.push_str(&format!("  {}\n", crate::local_url::web_url(bind, port)));
+    if container && !bind.is_loopback() {
         out.push_str(
             "  or, if you opened the port to your network, at the address of the machine that runs \
              Docker\n",
         );
     }
-    for ip in ips.iter().filter(|ip| !container && !ip.is_loopback()) {
-        out.push_str(&format!(
-            "  https://{}/\n",
-            std::net::SocketAddr::new(*ip, port)
-        ));
+    let covered = |ip: &IpAddr| bind.is_unspecified() && (bind.is_ipv6() || ip.is_ipv4());
+    for ip in ips
+        .iter()
+        .filter(|ip| !container && !ip.is_loopback() && covered(ip))
+    {
+        out.push_str(&format!("  {}\n", crate::local_url::web_url(*ip, port)));
     }
     out.push_str(
         "The browser warns about a self-signed certificate once: compare the fingerprint it \

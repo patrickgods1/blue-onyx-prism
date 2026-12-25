@@ -174,7 +174,7 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
 - **URL rule.** A route that is not a page (JSON, an image, a zip) is under `/v1/`. A page's form posts are
   under the page (`<page>/<action>`). There are no aliases: moved URLs answer 404, checked by the `MOVED` /
   `DROPPED` lists in `server.rs` tests.
-- **The listener** is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable current
+- **The listener** is bound once per run (`bind` + `serve_on`) and serves `Shared`, the swappable current
   `AppState`, so it survives generation restarts. Each request reads the generation that is current when it
   arrives and keeps it alive until it finishes (`Shared::current`, one `Arc` clone per request).
 - Middleware order, outermost first (`router` in `server.rs`): `guard::security_headers`, `auth::fill_zone`,
@@ -722,6 +722,10 @@ plain).
   it, so HTTP never depends on HTTPS.
 - HTTPS on `https_port`: retried every 30 s while its port or certificate fails; the bound port is in
   `Shared::https_port`.
+- The address this machine reaches the service at comes from `bind_address` through `src/local_url.rs` alone
+  (`local_ip`, `web_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code` and
+  `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
+  (`0.0.0.0` is IPv4 only).
 - At accept, in this order: `guard::admit`, then the connection caps, then the TLS handshake (10 s), which
   runs in the connection task so a client that never handshakes holds only its own slot.
 

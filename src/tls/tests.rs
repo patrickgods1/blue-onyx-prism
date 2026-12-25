@@ -586,6 +586,12 @@ fn own_files_are_used_as_given_and_never_written() {
     assert!(!root.0.join("auth").exists(), "nothing generated");
 }
 
+/// The URLs a report lists, one a line.
+fn urls_of(report: &str) -> Vec<&str> {
+    let lines = report.lines().map(str::trim);
+    lines.filter(|l| l.starts_with("https://")).collect()
+}
+
 #[test]
 fn the_cli_reports_and_refuses_to_regenerate_own_files() {
     let root = scratch();
@@ -599,22 +605,50 @@ fn the_cli_reports_and_refuses_to_regenerate_own_files() {
     let loaded = load(&source, &identity, SystemTime::now(), Mode::Report).unwrap();
     assert!(text.contains(&loaded.fingerprint), "{text}");
     assert!(text.contains("https://localhost:8443/"), "{text}");
-    let report = |container| {
+    let report = |bind: &str, container| {
         let ips = ["192.168.1.50".parse().unwrap(), "fd00::50".parse().unwrap()];
-        report_text(&loaded, &source, 8443, &ips, container, SystemTime::now())
+        let bind = bind.parse().unwrap();
+        let now = SystemTime::now();
+        report_text(&loaded, &source, bind, 8443, &ips, container, now)
     };
-    // A container's own address is reached by nobody outside it.
-    let docker = report(true);
-    assert!(docker.contains("https://localhost:8443/"), "{docker}");
-    assert!(docker.contains("machine that runs Docker"), "{docker}");
-    assert!(
-        !docker.contains("192.168.1.50") && !docker.contains("fd00"),
-        "{docker}"
+    let (localhost, v4, v6) = (
+        "https://localhost:8443/",
+        "https://192.168.1.50:8443/",
+        "https://[fd00::50]:8443/",
     );
-    let report = report(false);
-    assert!(report.contains("https://192.168.1.50:8443/"), "{report}");
-    assert!(report.contains("https://[fd00::50]:8443/"), "{report}");
+    // The addresses a bind answers on, and whether a container's text names the Docker machine. A
+    // container's own address is reached by nobody outside it.
+    for (bind, urls, in_container, docker) in [
+        ("0.0.0.0", vec![localhost, v4], localhost, true),
+        ("::", vec![localhost, v4, v6], localhost, true),
+        ("127.0.0.1", vec![localhost], localhost, false),
+        ("::1", vec![localhost], localhost, false),
+        ("192.168.1.50", vec![v4], v4, true),
+        ("fd00::50", vec![v6], v6, true),
+        // An address of another adapter than the two found.
+        (
+            "10.0.0.5",
+            vec!["https://10.0.0.5:8443/"],
+            "https://10.0.0.5:8443/",
+            true,
+        ),
+    ] {
+        let text = report(bind, false);
+        assert_eq!(urls_of(&text), urls, "{bind}: {text}");
+        assert!(!text.contains("Docker"), "{bind}: {text}");
+        let text = report(bind, true);
+        assert_eq!(urls_of(&text), [in_container], "{bind}: {text}");
+        assert_eq!(
+            text.contains("machine that runs Docker"),
+            docker,
+            "{bind}: {text}"
+        );
+    }
+    let report = report("0.0.0.0", false);
     assert!(report.contains("Valid for 72"), "{report}");
+    config.bind_address = "192.168.1.20".parse().unwrap();
+    let text = fingerprint_report(&config).unwrap();
+    assert_eq!(urls_of(&text), ["https://192.168.1.20:8443/"], "{text}");
 
     let made = regenerate_report(&config).unwrap();
     let after = load(&source, &identity, SystemTime::now(), Mode::Report).unwrap();

@@ -398,7 +398,8 @@ fn an_invalid_config_still_gives_its_logs_and_scrubs_its_secrets() {
 }
 
 /// Without the API token or the certificate the live parts are not asked for, and the
-/// bundle says why (its other parts are still built); nothing is sent over plain HTTP.
+/// bundle says why (its other parts are still built); nothing is sent over plain HTTP. With both,
+/// a service that does not answer is named with its address.
 #[tokio::test]
 async fn the_live_parts_say_what_is_missing() {
     let d = std::env::temp_dir().join(format!("bo_diag_live_{}", uuid::Uuid::new_v4()));
@@ -423,5 +424,31 @@ async fn the_live_parts_say_what_is_missing() {
     let all = entries(&bytes);
     let problems = &all.iter().find(|(n, _)| n == "problems.txt").unwrap().1;
     assert!(problems.contains("HTTPS certificate"), "{problems}");
+    // With both, the service is asked at the address it binds (nothing listens on port 1).
+    crate::tls::fingerprint_report(&config).unwrap();
+    let bound = Config {
+        bind_address: "::1".parse().unwrap(),
+        https_port: 1,
+        ..config.clone()
+    };
+    let note = fetch_live(&bound).await.notes.join("\n");
+    assert!(note.contains("answered on https://[::1]:1 "), "{note}");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_live_parts_are_asked_where_the_service_answers() {
+    for (bind, base) in [
+        ("0.0.0.0", "https://127.0.0.1:8443"),
+        ("::", "https://[::1]:8443"),
+        ("192.168.1.20", "https://192.168.1.20:8443"),
+        ("fd00::5", "https://[fd00::5]:8443"),
+    ] {
+        let config = Config {
+            bind_address: bind.parse().unwrap(),
+            https_port: 8443,
+            ..Default::default()
+        };
+        assert_eq!(live_base(&config), base, "{bind}");
+    }
 }

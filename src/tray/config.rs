@@ -5,7 +5,7 @@
 //! thin; the parsing and address math are pure and unit-tested.
 
 use serde_json::Value;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 /// Port of the service when nothing says otherwise (CodeProject.AI's), and the HTTPS port of the
@@ -77,30 +77,19 @@ pub fn parse_service_listen(text: &str) -> ServiceListen {
     }
 }
 
-/// The address to probe and open in the browser: loopback when the service listens on every
-/// interface (or loopback), else the address it binds.
+/// The address to probe: [`crate::local_url::local_ip`] of the address the service binds (loopback when
+/// the config does not say).
 pub fn service_addr(arg_port: Option<u16>, listen: ServiceListen) -> SocketAddr {
     let port = arg_port.or(listen.port).unwrap_or(DEFAULT_PORT);
-    let ip = match listen.bind_address {
-        None => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        Some(IpAddr::V4(a)) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        Some(IpAddr::V6(a)) if a.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        Some(a) => a,
-    };
-    SocketAddr::new(ip, port)
+    let bind = listen.bind_address.unwrap_or(Ipv4Addr::LOCALHOST.into());
+    SocketAddr::new(crate::local_url::local_ip(bind), port)
 }
 
-/// The web UI: `https://localhost:<https port>/` (`localhost` is a name the generated
-/// certificate always holds) when the service listens on loopback or every interface, else
-/// `https://<its address>:<https port>/`. The HTTPS port: `arg`, else the config's, else
-/// [`DEFAULT_HTTPS_PORT`].
+/// The web UI ([`crate::local_url::web_url`]) of the service at `addr`. The HTTPS port: `arg`, else the
+/// config's, else [`DEFAULT_HTTPS_PORT`].
 pub fn web_ui_url(addr: SocketAddr, arg: Option<u16>, listen: ServiceListen) -> String {
     let port = arg.or(listen.https_port).unwrap_or(DEFAULT_HTTPS_PORT);
-    if addr.ip().is_loopback() {
-        format!("https://localhost:{port}/")
-    } else {
-        format!("https://{}/", SocketAddr::new(addr.ip(), port))
-    }
+    crate::local_url::web_url(addr.ip(), port)
 }
 
 /// File name of the CLI binary.

@@ -358,8 +358,15 @@ mod tests {
         assert!(text.contains(&code.grouped()), "{text}");
         assert!(text.contains("SHA-256 fingerprint"), "{text}");
         assert!(text.contains(&format!("https://localhost:{}/", config.https_port)));
-        // Asked again: the same code.
-        assert!(setup_code(&config).unwrap().contains(&code.grouped()));
+        // Asked again: the same code. The address is one the service answers on.
+        let on_one_address = Config {
+            bind_address: "192.168.1.20".parse().unwrap(),
+            ..config.clone()
+        };
+        let text = setup_code(&on_one_address).unwrap();
+        assert!(text.contains(&code.grouped()), "{text}");
+        assert!(text.contains("https://192.168.1.20:"), "{text}");
+        assert!(!text.contains("https://localhost"), "{text}");
         run(
             &config,
             UserCommand::Add {

@@ -1048,3 +1048,23 @@ async fn an_ipv6_wildcard_bind_also_serves_ipv4() {
     let (_, peer) = accepted.expect("accepted");
     assert_eq!(peer.port(), connected.local_addr().unwrap().port());
 }
+
+#[test]
+fn the_https_line_names_an_address_that_answers() {
+    for (bind, line) in [
+        (
+            "0.0.0.0",
+            "HTTPS on https://localhost:8443/ (certificate SHA-256 AB:CD)",
+        ),
+        (
+            "192.168.1.20",
+            "HTTPS on https://192.168.1.20:8443/ (certificate SHA-256 AB:CD)",
+        ),
+        (
+            "fd00::5",
+            "HTTPS on https://[fd00::5]:8443/ (certificate SHA-256 AB:CD)",
+        ),
+    ] {
+        assert_eq!(https_up(bind.parse().unwrap(), 8443, "AB:CD"), line);
+    }
+}
