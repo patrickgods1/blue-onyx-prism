@@ -146,10 +146,7 @@ pub fn download(
         return Ok(format!("{} is already installed", res.title));
     }
     if let Some(own) = own_model(res, &target_dir(config, res)) {
-        return Err(ActionError::Conflict(format!(
-            "not downloaded: {} is your own file. Rename it first if you want the catalog's model",
-            own.display()
-        )));
+        return Err(ActionError::Conflict(manager::not_ours_text(&own, false)));
     }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
@@ -1098,7 +1095,7 @@ mod download_tests {
         assert!(listed().contains("your own file"), "{}", listed());
         let e = download(&ctx, &config, res.id, true).unwrap_err();
         assert_eq!(e.status(), 409);
-        assert!(e.message().contains("Rename it first"), "{e}");
+        assert!(e.message().contains("is not the catalog's file"), "{e}");
         assert!(ctx.provisioner.manager().is_none(), "nothing is queued");
         remove(Some(&ctx), &config, res.id).unwrap_err();
         assert_eq!(std::fs::read(&own).unwrap(), b"trained here");

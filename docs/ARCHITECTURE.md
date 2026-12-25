@@ -1334,7 +1334,7 @@ flowchart TD
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
-  sha -->|"model file"| model["Once all are there: a model of the user's own kept under a new name, each file renamed into place, then the model's manifest"]
+  sha -->|"model file"| model["Once all are there and no file that is not ours is in the way: each renamed into place, then the model's manifest"]
   sha -->|"archive"| staging["Extract the whitelist into staging, write .installed.json"]
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
@@ -1363,32 +1363,18 @@ comes later is not loaded by this generation.
 
 ### The user's own model files
 
-A model somebody trained can have the name of a catalog model, in `models_dir` or in a folder of their own. No
-download overwrites or deletes it; one that takes its place keeps it under a new name. The size decides
-whether something is needed, the hash whether a file may be replaced:
+**A model download never touches a file that is not ours**: it fails before it fetches anything and says which
+file is in the way and what to do (`manager::worker::refuse_not_ours`, checked again before the first rename;
+not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
+counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
+a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
+the other downloads go on. A stopped update blocks no model: the old one is served.
 
-- **No need for a file of their own.** An `.onnx` with neither the pinned size nor one that our manifest
-  vouches for is the user's (`manager::is_own_model`). When its class file is missing, it runs as it is, with
-  the COCO-80 names, instead of asking for the download; `ModelPlan::note` says so in the log, in
-  `list-resources` and in `fetch`. In `models_dir` the model's *Resources* row says the same and has no
-  *Download* button, and `actions::download` refuses.
-- **No update for it either.** A model saved over a downloaded one no longer has the size in the manifest, so
-  a changed pin does not count for it. A manifest without sizes (written before 0.3.0) cannot tell: such a
-  model gets no update until its files are deleted and downloaded again.
-- **Every install of a model keeps it.** `manager::worker::place_files` is where all of them end (start with
-  `auto_download`, a device change, *Download*, `fetch`, `download-models`). A file that does not match the
-  pin and does not have the hash our manifest records is renamed to `<stem>-own-<n>.<ext>` beside it, the
-  `.onnx`, its class file and its provenance file under one number. Their class file goes also when the
-  catalog's model has none (D-FINE, RF-DETR), and when it is there without an `.onnx` (a crash can leave it):
-  the catalog's model would otherwise run with the user's names. A class file that was ours is copied. The log
-  names both paths, and *Local models* lists the model. No clean-up knows the name.
-- **As late as possible.** Files move only once every part is downloaded and verified, so a failed or
-  cancelled download moves nothing. The order is: copy the class and provenance files to the new names, rename
-  the `.onnx`, take the user's class and provenance files out of the old place, put the downloads there.
-  Wherever a crash comes, the user's model has its class names, and the next run finishes from the complete
-  `.partial` files without a request; a class or provenance file still in the old place gets the next number.
-  When a file cannot be copied or moved (open on Windows), all go back and the install fails; once a
-  downloaded file is in place none goes back, so that the catalog's model never gets the user's class file.
+The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
+nor one that our manifest records needs no update, and with only its class file missing no download either. It
+runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `list-resources` say so. A
+manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
+deleted and downloaded again.
 
 *Remove* of a config entry and *Delete files…* of a catalog model leave the class file (and *Remove* the
 provenance file) while the `.onnx` or `.xml` of their stem stays in the folder (`actions::model_beside`):

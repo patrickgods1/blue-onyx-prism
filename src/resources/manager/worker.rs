@@ -331,14 +331,14 @@ fn run_job(
     if !local && already_done() {
         return Ok(());
     }
-    // Model files that are all there were changed by the user, not lost: `place_files` keeps them.
-    let own = res.kind == ResourceKind::Model
+    // Model files that are all there were changed by somebody, not lost: `refuse_not_ours`.
+    let changed = res.kind == ResourceKind::Model
         && res
             .parts
             .iter()
-            .all(|p| job.target.join(p.file_name).is_file());
+            .all(|p| in_the_way(&job.target.join(p.file_name)));
     if !local
-        && !own
+        && !changed
         && let Some(damage) = install_damage(&manifest_path(res, &job.target), &job.target)
     {
         tracing::warn!(
@@ -370,8 +370,8 @@ fn run_job(
     }
 }
 
-/// Download `part` to `partial` (resuming what is there) and verify it; the caller puts it in
-/// place. `progress` hears `base` plus the bytes of this part so far.
+/// Download `part` to `partial` (resuming what is there) and verify it. `progress` hears `base` plus
+/// the bytes of this part so far.
 fn fetch_part(
     run: &JobRun<'_>,
     part: &crate::resources::catalog::Part,
@@ -392,21 +392,16 @@ fn fetch_part(
     verify(partial, part, &run.shared.abort)
 }
 
-/// `<file>.partial` beside where `part` goes in `dir`.
-fn partial_of(dir: &Path, part: &crate::resources::catalog::Part) -> PathBuf {
-    dir.join(format!("{}.partial", part.file_name))
-}
-
-/// Model files: all of them downloaded beside their places and verified, then put in place
-/// ([`place_files`]); then the manifest.
+/// Plain files (models, benchmark images): those that are missing are downloaded beside their places
+/// and verified, then all renamed into place; then the manifest. A model stops before that when a file
+/// that is not ours is in the way ([`refuse_not_ours`]).
 fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
     let res = job.resource;
     std::fs::create_dir_all(&job.target)
         .with_context(|| format!("creating {}", job.target.display()))?;
     let mut done = 0u64;
-    let mut files = Vec::new();
-    let mut fetched = Vec::new();
+    let mut missing = Vec::new();
     for part in res.parts {
         let dest = job.target.join(part.file_name);
         // A file of the right size is about to be hashed: gigabytes, so it shows.
@@ -416,155 +411,61 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         if file_matches(&dest, part.size, part.sha256, &shared.abort)? {
             done += part.size;
         } else {
-            fetch_part(run, part, &partial_of(&job.target, part), done, progress)?;
-            done += part.size;
-            progress(done, true);
-            fetched.push(part);
+            missing.push(part);
         }
-        files.push(part.file_name.to_string());
     }
-    place_files(res, &job.target, &fetched, &shared.abort, &rename_waiting)?;
+    let partial = |file: &str| job.target.join(format!("{file}.partial"));
+    refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
+    for part in &missing {
+        fetch_part(run, part, &partial(part.file_name), done, progress)?;
+        done += part.size;
+        progress(done, true);
+    }
+    // Again: somebody can have put a file there during a long download.
+    refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
+    for part in &missing {
+        let dest = job.target.join(part.file_name);
+        std::fs::rename(partial(part.file_name), &dest)
+            .with_context(|| format!("renaming to {}", dest.display()))?;
+    }
     write_manifest(
         &manifest_path(res, &job.target),
         &Manifest {
             id: res.id.to_string(),
             version: job.version().to_string(),
             sha256: res.parts.iter().map(|p| p.sha256.to_string()).collect(),
-            files,
+            files: res.parts.iter().map(|p| p.file_name.to_string()).collect(),
         },
         &job.target,
     )
 }
 
-/// Rename the verified `.partial` of each of `parts` into place in `dir`, after a model of the user's
-/// own there got out of the way ([`keep_own_files`]). On an error before the first one is in place,
-/// the user's files go back.
-fn place_files(
+/// Something other than an empty file is at `path`: also a folder, or a link to nothing.
+fn in_the_way(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| !m.is_file() || m.len() > 0)
+}
+
+/// [`NotOurs`] when one of `parts` of the model `res` would replace a file that we did not put there.
+/// A provenance file counts with the `.onnx`: it tells of a model trained here.
+fn refuse_not_ours(
     res: &Resource,
     dir: &Path,
     parts: &[&crate::resources::catalog::Part],
     stop: &AtomicBool,
-    rename: Rename<'_>,
 ) -> Result<()> {
-    let mut kept = Kept::default();
-    let mut placed = false;
-    let result = (|| -> Result<()> {
-        if res.kind == ResourceKind::Model {
-            keep_own_files(res, dir, parts, stop, rename, &mut kept)?;
-        }
-        for part in parts {
-            let dest = dir.join(part.file_name);
-            rename(&partial_of(dir, part), &dest)
-                .with_context(|| format!("renaming to {}", dest.display()))?;
-            placed = true;
-        }
-        Ok(())
-    })();
-    if result.is_err() && !placed {
-        kept.put_back(rename);
-    }
-    result
-}
-
-/// How [`place_files`] renames (tests cut it off).
-type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
-
-/// A rename that waits a moment for a program that has just looked at the file (Windows).
-fn rename_waiting(from: &Path, to: &Path) -> std::io::Result<()> {
-    use crate::fsx::{RENAME_ATTEMPTS, RENAME_PAUSE, rename_retrying};
-    rename_retrying(from, to, RENAME_ATTEMPTS, RENAME_PAUSE)
-}
-
-/// What [`keep_own_files`] did so far.
-#[derive(Default)]
-struct Kept {
-    /// Old and new place.
-    moved: Vec<(PathBuf, PathBuf)>,
-    copies: Vec<PathBuf>,
-}
-
-impl Kept {
-    /// Undo it, the model first. When a file cannot go back, the rest stays with it, copies too.
-    fn put_back(&self, rename: Rename<'_>) {
-        for (from, to) in &self.moved {
-            if from.symlink_metadata().is_ok() {
-                return;
-            }
-            if let Err(e) = rename(to, from) {
-                tracing::warn!("renaming {} back failed: {e}", to.display());
-                return;
-            }
-            tracing::warn!("{} is back in its place", from.display());
-        }
-        for copy in &self.copies {
-            let _ = std::fs::remove_file(copy);
-        }
-    }
-}
-
-/// Rename the user's own files among those a download of the model `res` replaces to
-/// [`own_name`]s. With the `.onnx` go its [`SIDECARS`]: they are copied first and taken out of the
-/// old place last, so that wherever a crash comes, the model has its class names, and the downloaded
-/// one never gets the user's. What such a crash left in the old place gets the next number.
-fn keep_own_files(
-    res: &Resource,
-    dir: &Path,
-    parts: &[&crate::resources::catalog::Part],
-    stop: &AtomicBool,
-    rename: Rename<'_>,
-    kept: &mut Kept,
-) -> Result<()> {
-    let Some(stem) = res.model_name() else {
+    if res.kind != ResourceKind::Model {
         return Ok(());
-    };
-    let home = |ext: &str| dir.join(format!("{stem}.{ext}"));
-    let there = |ext: &str| home(ext).symlink_metadata().is_ok();
-    let is_part = |ext: &str| {
-        let name = format!("{stem}.{ext}");
-        res.parts.iter().any(|p| p.file_name == name)
-    };
-    // A part that is not downloaded now has the pinned hash.
-    let own = |ext: &str| -> Result<bool> {
-        let name = format!("{stem}.{ext}");
-        let replaced = parts.iter().any(|p| p.file_name == name);
-        Ok(there(ext) && (!is_part(ext) || replaced && !is_ours(res, dir, &name, stop)?))
-    };
-    let (model_there, own_model) = (there("onnx"), own("onnx")?);
-    if stop.load(Ordering::Relaxed) {
-        bail!("cancelled");
     }
-    let n = free_own_number(dir, stem);
-    let keep = |ext: &str, n: u32| -> Result<(PathBuf, PathBuf)> {
-        let (from, to) = (home(ext), own_name(dir, stem, ext, n));
-        rename(&from, &to).with_context(|| {
-            format!(
-                "{} is your own file, and it could not be renamed to {} to make room for the \
-                 download (is a program using it?)",
-                from.display(),
-                to.display()
-            )
-        })?;
-        tracing::warn!(
-            "{}: {} was your own file; it is kept as {}",
-            res.id,
-            from.display(),
-            to.display()
-        );
-        Ok((from, to))
-    };
-    if own_model {
-        for ext in SIDECARS.into_iter().filter(|ext| home(ext).is_file()) {
-            let (from, to) = (home(ext), own_name(dir, stem, ext, n));
-            crate::fsx::copy_new(&from, &to)
-                .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
-            kept.copies.push(to);
+    let class_file = parts.iter().any(|p| p.file_name.ends_with(".yaml"));
+    for part in parts {
+        let file = dir.join(part.file_name);
+        if in_the_way(&file) && !is_ours(res, dir, part.file_name, stop)? {
+            return Err(anyhow!(NotOurs(not_ours_text(&file, class_file))));
         }
-        kept.moved.push(keep("onnx", n)?);
-    }
-    for ext in SIDECARS {
-        // Without a model there, a crash may have left it.
-        if own(ext)? && (is_part(ext) || own_model || !model_there) {
-            kept.moved.push(keep(ext, n)?);
+        let provenance = file.with_extension("provenance.json");
+        if part.file_name.ends_with(".onnx") && in_the_way(&provenance) {
+            return Err(anyhow!(NotOurs(not_ours_text(&provenance, class_file))));
         }
     }
     Ok(())

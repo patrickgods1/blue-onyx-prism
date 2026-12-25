@@ -647,7 +647,7 @@ impl Resolver<'_> {
             && !self.installed.has_file(&classes_path(m))
         {
             if self.installed.own_models.contains(&m.path) {
-                plan.note = Some(own_model_note(&m.path));
+                plan.note = Some(own_model_note(&self.config.data_path(&m.path)));
             } else {
                 model_need = Some(format!(
                     "class file {} is missing",
@@ -1294,15 +1294,16 @@ fn push_need(list: &mut Vec<Need>, need: Need) {
     }
 }
 
-/// What is said of the user's own model file `path` that has the name of a catalog model and no class
-/// file beside it.
+/// What is said of a model file `path` that has the name of a catalog model, is not the catalog's and
+/// has no class file beside it.
 pub(super) fn own_model_note(path: &Path) -> String {
     let yaml = path.with_extension("yaml");
     format!(
-        "{} is your own file, not the one from the catalog; rename it to download that one. Without \
-         {} beside it, or a classes file in its config entry, it is used with the 80 COCO class names",
+        "{} is not the catalog's file, so nothing is downloaded over it. Without {} beside it, or a \
+         classes file in its config entry, it is used with the 80 COCO class names. {}",
         path.display(),
-        yaml.file_name().unwrap_or_default().to_string_lossy()
+        yaml.file_name().unwrap_or_default().to_string_lossy(),
+        super::manager::not_ours_advice(path, false)
     )
 }
 
