@@ -305,6 +305,70 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
     assert!(cookie_set(&h, "__Host-bop_session").is_some());
 }
 
+/// N18: a refused *Add an account* comes back with the username as typed (escaped, no longer than
+/// the field takes) and with no password; a new account or a refusal of another form leaves the
+/// field empty.
+#[tokio::test]
+async fn a_refused_new_account_keeps_the_typed_name_and_no_password() {
+    let state = test_state();
+    // `value="..."` of the username field in the *Add an account* form.
+    let field = |html: &str| -> String {
+        let form = &html[html.find("id=\"acct-add\"").expect("the form")..];
+        let form = &form[..form.find("</form>").unwrap()];
+        let tag = &form[form.find("name=\"name\"").unwrap()..];
+        let tag = &tag[..tag.find('>').unwrap()];
+        let value = tag.split_once("value=\"").expect("a value").1;
+        value[..value.find('"').unwrap()].to_string()
+    };
+    let short = "2 short pw";
+    let long = "a".repeat(40);
+    let send = async |uri: &str, pairs: &[(&str, &str)]| {
+        let (s, _, b) = call(&state, post(uri, pairs, true)).await;
+        let html = text(&b);
+        for pw in [NEW_PASSWORD, BOB_PASSWORD, WRONG, TEST_PASSWORD, short] {
+            assert!(!html.contains(pw), "{uri}: a password in the page");
+        }
+        (s, field(&html))
+    };
+    let add = async |name: &str, pw: &str, pw2: &str, current: &str| {
+        let pairs = [
+            ("name", name),
+            ("password", pw),
+            ("password2", pw2),
+            ("current", current),
+        ];
+        send("/v1/accounts/add", &pairs).await
+    };
+    let (new, ok) = (NEW_PASSWORD, TEST_PASSWORD);
+    let bad = StatusCode::BAD_REQUEST;
+    for (name, pw, pw2, current, status, shown) in [
+        ("Bad Name!", new, new, ok, bad, "Bad Name!"),
+        (TEST_USER, new, new, ok, StatusCode::CONFLICT, TEST_USER),
+        ("Bob", new, BOB_PASSWORD, ok, bad, "Bob"),
+        ("Bob", short, short, ok, bad, "Bob"),
+        ("Bob", new, new, "", bad, "Bob"),
+        ("Bob", new, new, WRONG, StatusCode::FORBIDDEN, "Bob"),
+        ("\"><b>x", new, new, ok, bad, "&#34;&#62;&#60;b&#62;x"),
+        (long.as_str(), new, new, ok, bad, &long[..32]),
+    ] {
+        let got = add(name, pw, pw2, current).await;
+        assert_eq!(got, (status, shown.to_string()), "{name} {current}");
+    }
+    // The account waits: a refusal of the current password's check.
+    set_lockout(&state, 20, Some(crate::accounts::now()));
+    let got = add("Bob", new, new, ok).await;
+    assert_eq!(got, (StatusCode::TOO_MANY_REQUESTS, "Bob".to_string()));
+    set_lockout(&state, 0, None);
+
+    let got = add("Bob", new, new, ok).await;
+    assert_eq!(got, (StatusCode::OK, String::new()), "added");
+    // The other forms' name is not this one's.
+    let pairs = [("name", "nobody"), ("current", TEST_PASSWORD)];
+    for uri in ["/v1/accounts/unlock", "/v1/accounts/remove"] {
+        assert_eq!(send(uri, &pairs).await, (bad, String::new()), "{uri}");
+    }
+}
+
 /// The per-address limit applies to the current password as to a sign-in: the sixth wrong one
 /// in a minute is refused without a hash, with Retry-After.
 #[tokio::test]
@@ -922,10 +986,9 @@ async fn cross_site_anonymous_and_token_callers_change_nothing() {
 #[tokio::test]
 async fn changes_go_to_the_start_data_root() {
     let state = test_state();
-    let elsewhere = std::env::temp_dir().join(format!("bo_acct_other_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = crate::test_dirs::TempDir::new("acct-other");
     let mut moved = (*state.running()).clone();
-    moved.download_dir = Some(elsewhere.clone());
+    moved.download_dir = Some(elsewhere.to_path_buf());
     state.running.store(Arc::new(moved));
     assert_ne!(state.running().data_root(), state.auth.data_root());
     let (s, _, b) = call(
@@ -964,7 +1027,6 @@ async fn changes_go_to_the_start_data_root() {
         !Store::open(&elsewhere).path().exists(),
         "nothing elsewhere"
     );
-    let _ = std::fs::remove_dir_all(&elsewhere);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1073,7 +1135,8 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
     }
     let buf = crate::logbuf::LogBuffer::new(1000);
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
-    tracing::callsite::rebuild_interest_cache();
+    // With a second subscriber no other test's thread decides that the line is unwanted.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     for _ in 0..20 {
         let (s, _, _) = call(&state, post("/v1/accounts/unlock", &wrong, false)).await;
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);

@@ -403,14 +403,14 @@ from the boxes per class its matching saw):
 A run in its train stage can be stopped after the current epoch, keeping the best checkpoint (it then exports,
 installs and benchmarks as usual):
 
-- the **Finish now** button beside Cancel on the Train tab (loopback / admin, like Cancel; a paused run is
+- the **Finish now** button beside Cancel on the Jobs tab (loopback / admin, like Cancel; a paused run is
   resumed first), or
 - create the file `<run dir>/work/stop-request` (the run dir is `<training dir>/<run id>`, see `train list`).
 
 The trainer checks the file after each epoch; a stale one is removed before training starts. A request made
 during an attempt that then runs out of memory and restarts holds for the restart, which stops after its first
-epoch (the log says "finish requested: the retry stops after its first epoch"). Ctrl-C in the CLI still
-cancels.
+epoch (the log says "finish requested: the retry stops after its first epoch"). Ctrl-C in the CLI
+cancels all runs of the command instead, and the one in training makes no model.
 
 **The `stop` event.** When the rule (or the stop file) ends training the script prints
 `@train {"event":"stop","reason":"converged"|"finish","epoch":N,"best_epoch":B,"best":v,"rising":f,"extensions":n,"anneal_until":U|null}`.
@@ -692,7 +692,8 @@ run, and Compare scores every listed model on the frames none of them saw.
   `night-only-`, `ir-`, `day-night-`, `day-ir-`.
 - Several models can be queued at once (one per ticked size, or `--model` repeated), and several scenes queue
   one run per scene per model (see comparing day, night/IR and mixed models in
-  [Trained models](trained-models.md)); they run one at a time.
+  [Trained models](trained-models.md)); they run one at a time. All of them are queued, or none: when one is
+  refused (a queued or running run trains the same model name, for example), nothing starts.
 - Run records are kept in `<training dir>/runs.json`: state changes are saved at once, other progress at most
   every 5 minutes; runs are never dropped. `tasks.json` keeps the newest 200 finished tasks.
 - A damaged `runs.json` moves to `runs.json.corrupt-<time>` and is logged; a file that cannot be read is left
@@ -729,6 +730,23 @@ prepared datasets, held-out sets, logs, import work and the Dataset tab's export
   auto-label job is queued or running, and the page refuses the change (409) while one is.
 - Runs, imports and exports in the old folder stay there and are not moved (set the old folder again to see
   them).
+- **On a drive that is not connected**, the folder counts as missing, not as empty: the tabs say which folder
+  it is, no job starts (one that was waiting fails when its turn comes), and `runs.json` and `tasks.json` are
+  not written. With the drive back the runs show again, without a restart. A run that a power cut or a stop
+  interrupted keeps no **Retry export** when the service starts without the drive. Neither does a run that was
+  training when the drive went away.
+- **When a missing folder is made:** the default folder always. A folder you wrote into the config file is
+  made at its first use when the folder above it exists. Otherwise the tabs say that it is not available and
+  ask you to connect the drive or, if the folder is new, to create it: create the training folder itself (all
+  of `/mnt/usb/cctv/training`, not only `cctv`). A folder the service saw or missed once is not made by it
+  until the service restarts.
+- An export without a folder of your choice, and `train prepare` with an `--out` in the training folder, are
+  refused while the training folder is missing.
+- Linux: a mount point (`/mnt/usb`) that stays as an empty folder while the drive is away looks like a new
+  place. A job started then puts its files on the system disk, below the mount. The runs on the drive are
+  kept, and those of that time are added to their list. An export made in that time does not know which
+  camera days the runs on the drive trained on, and may hold one of them out. A folder below one on the drive
+  (`/mnt/usb/cctv/training`) avoids this.
 
 The dataset folders a run uses are checked too: a ticked folder is used as is only when the page offered it
 (`training.datasets` or an export under `<training dir>/exports`); any other value, the typed *Another folder*
@@ -754,7 +772,8 @@ One process trains and exports. So that a failure late in a run does not take th
 1. When `work` holds the best checkpoint the run left, the run's row (or `train retry-export <run>`) offers
    **Retry export**: a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install,
    config and benchmark as usual, under the run's own name.
-2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size.
+2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size once it is
+   measured.
 3. Cancelling a retry returns the run to its failure. You can retry a run as often as you need.
 
 | Family | Checkpoint | From a run that died while training |

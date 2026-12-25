@@ -1607,6 +1607,58 @@ fn agree(dir: &Path, walker: &mut layout::Walker<'_>, rel: &str) -> bool {
     one_off.is_some()
 }
 
+/// A walk asks a day folder that does not answer once, also when only its files cannot be looked at: every
+/// look at a share that went away may take its time-out.
+#[cfg(unix)]
+#[test]
+fn a_day_folder_that_does_not_answer_is_asked_once_per_walk() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = crate::test_dirs::TempDir::new("unseen-once");
+    let dir = tmp.join("data");
+    let day = dir.join("ir/cam/2026-10-22");
+    frame_files(&day, "plain");
+    let (rel, gone) = ("ir/cam/2026-10-22/plain.jpg", "ir/cam/2026-10-22/gone.jpg");
+    for locked in [day.parent().unwrap(), &day] {
+        let mode = |mode: u32| {
+            std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        if std::fs::metadata(day.join("plain.jpg")).is_ok() {
+            // Running as root: permissions do not stop a look.
+            return;
+        }
+        let mut walk = scan::Unseen::new(&dir);
+        assert!(walk.frame(rel), "{}", locked.display());
+        mode(0o755);
+        assert!(walk.frame(gone), "asked again: {}", locked.display());
+        assert!(!scan::Unseen::new(&dir).frame(gone));
+    }
+}
+
+/// N134: with the dataset folder away "not found" does not say that a frame is gone.
+#[test]
+fn a_frame_of_a_folder_that_is_away_is_unseen_and_not_gone() {
+    let tmp = crate::test_dirs::TempDir::new("unseen");
+    let (dir, away) = (tmp.join("data"), tmp.join("away"));
+    let rel = "ir/cam/2026-10-22/plain.jpg";
+    frame_files(&dir.join("ir/cam/2026-10-22"), "plain");
+    std::fs::rename(&dir, &away).unwrap();
+    assert!(Frame::resolve(&dir, rel).is_none());
+    let mut walk = scan::Unseen::new(&dir);
+    assert!(walk.frame(rel));
+    assert!(!walk.frame("ir/cam/2026-10-22/plain.json"));
+    std::fs::rename(&away, &dir).unwrap();
+    assert!(Frame::resolve(&dir, rel).is_some());
+    // One walk asks a folder that did not answer once: another frame of the day, which is not there now,
+    // gets the same answer.
+    let none = "ir/cam/2026-10-22/none.jpg";
+    assert!(walk.frame(none), "asked again");
+    let mut walk = scan::Unseen::new(&dir);
+    assert!(!walk.frame(none));
+    std::fs::remove_file(dir.join("ir/cam/2026-10-22/plain.json")).unwrap();
+    assert!(!walk.frame(rel), "its sidecar is gone");
+}
+
 #[test]
 fn a_walker_answers_what_resolve_answers() {
     let tmp = crate::test_dirs::TempDir::unmade("walker");
@@ -1626,8 +1678,9 @@ fn a_walker_answers_what_resolve_answers() {
     std::fs::create_dir(day.join("folder-json.json")).unwrap();
     frame_files(&day, "folder-labels");
     std::fs::create_dir(day.join("folder-labels.labels.json")).unwrap();
-    // A day "folder" that is a file.
+    // A day and a camera "folder" that is a file.
     std::fs::write(dir.join("ir/cam/2026-10-25"), b"x").unwrap();
+    std::fs::write(dir.join("ir/file"), b"x").unwrap();
 
     let mut walker = layout::Walker::new(&dir);
     let at = |d: &str, stem: &str| format!("{d}/{stem}.jpg");
@@ -1642,12 +1695,17 @@ fn a_walker_answers_what_resolve_answers() {
         at("ir/cam/2026-01-01", "plain"),
         at("ir/nobody/2026-10-22", "plain"),
         at("ir/cam/2026-10-25", "plain"),
+        at("ir/file/2026-10-25", "plain"),
         "ir/cam/2026-10-22/plain.json".to_string(),
         "ir/cam/2026-10-22/plain.labels.json".to_string(),
         "../data/ir/cam/2026-10-22/plain.jpg".to_string(),
         "ir/../ir/cam/plain.jpg".to_string(),
     ] {
         assert!(!agree(&dir, &mut walker, &refused), "{refused}");
+        assert!(
+            !scan::Unseen::new(&dir).frame(&refused),
+            "{refused}: gone or no frame"
+        );
     }
 
     #[cfg(unix)]
@@ -1661,6 +1719,7 @@ fn a_walker_answers_what_resolve_answers() {
         symlink(outside.join("day"), dir.join("ir/cam/2026-10-23")).unwrap();
         symlink(outside.join("cam"), dir.join("ir/out-cam")).unwrap();
         symlink(outside.join("scene"), dir.join("night")).unwrap();
+        symlink(outside.join("nothing"), dir.join("ir/cam/2026-10-26")).unwrap();
         // Folders a symlink keeps inside: they work, with the real path.
         symlink(&day, dir.join("ir/cam/2026-10-24")).unwrap();
         symlink(dir.join("ir/cam"), dir.join("ir/in-cam")).unwrap();
@@ -1686,6 +1745,7 @@ fn a_walker_answers_what_resolve_answers() {
             at("ir/cam/2026-10-23", "plain"),
             at("ir/out-cam/2026-10-22", "plain"),
             at("night/cam/2026-10-22", "plain"),
+            at("ir/cam/2026-10-26", "plain"),
             at("ir/cam/2026-10-22", "link-jpg"),
             at("ir/cam/2026-10-22", "link-json"),
             at("ir/cam/2026-10-22", "link-out"),
@@ -1693,6 +1753,10 @@ fn a_walker_answers_what_resolve_answers() {
             at("ir/cam/2026-10-22", "link-labels"),
         ] {
             assert!(!agree(&dir, &mut walker, &refused), "{refused}");
+            assert!(
+                !scan::Unseen::new(&dir).frame(&refused),
+                "{refused}: a link"
+            );
         }
         let real = dir
             .canonicalize()

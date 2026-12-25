@@ -103,6 +103,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
   and the service's config file, and that the service has to be restarted afterwards. The short one looked at
   another config file.
+- **A deleted HTTPS certificate is reported in the log.** When `cert.pem`, `key.pem` or a file of your own
+  certificate was deleted while the service ran, nothing said so until the next start, which made a new
+  certificate or, with your own files, left the web UI down. The log now names the missing file, and the service
+  keeps using the certificate it has until it is restarted. Files it was not allowed to read are used soon after
+  you give it the right, without a restart.
+- **Sign-in comes back by itself when the accounts file could not be read for a moment**, because an antivirus
+  held it or its rights were wrong. It stayed closed until the file changed or the service was restarted.
+- **The page for the first account no longer waits when another process holds the accounts lock.** It could take
+  30 seconds to open.
 - **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
   outside it reaches.
 - **With `bind_address` set to one network address of the server, the addresses shown are the ones that answer.**
@@ -120,6 +129,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   saved with a UTF-8 byte order mark, as some Windows editors do, now works.
   [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after an
   edit.
+- **A misspelled setting in the config file is no longer dropped without a word.** `confidence_treshold` did
+  nothing, and the next save removed it from the file; only for the `collect` section was the log meant to say
+  so, and at a start it did not. Now the log and a grey box on every page name each setting this version does
+  not know, with the one you probably meant. The file is still used. The models JSON on the Config page says
+  which settings it left out of a save
+  ([Troubleshooting](docs/guides/troubleshooting.md#a-page-says-the-config-file-has-a-setting-it-does-not-know)).
+- **The warning about an overlap rule that names the same label twice is in the log of a start too.** It was
+  written before the log was open.
 - **Restart server no longer ends the service when the config file lists no models.** Such a file now means
   the default model wherever the service reads it, as it did at a start: the model runs as soon as you save
   the file. The file itself changes only at the next save on a page, or at the next start. `fetch` and
@@ -351,6 +368,27 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
   the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
   the dataset folder is no longer counted twice.
+- **The list of training runs is no longer lost when the training folder's drive was not connected.** When the
+  service had started, or a job was started, before the drive was there, it took the list for empty. The next stop
+  or job then wrote that over the real one: the scores, settings and comparisons of every run and the job history
+  were gone (models and run folders stayed). Now the service waits for the drive, starts no job meanwhile and says
+  which folder it misses, on the Train tabs too, which said "No trained model yet". With the drive back the runs
+  show without a restart. A review export into the missing folder is refused too. One to another folder no longer
+  adds held-out days to a camera that has too few, because a run on that drive may have trained on them. A
+  `training.dir` you write into the config file is now made only when the folder above it exists; otherwise create
+  the training folder yourself ([Training folder](docs/training/train.md#training-folder)).
+- **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
+  run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
+  it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
+  twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
+  shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
+  another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
+  Ctrl+C in the command cancels all its jobs, and a cancelled training makes no model.
+- **The Trained models tab opens quickly with many runs.** Every view read all files of every finished run to show
+  how much space deleting them frees: about a second for 50 runs on a fast SSD, longer on other disks. Sizes are
+  now kept for up to 10 minutes, and a view stops measuring after a moment. Some rows may then have no size yet,
+  and *Remove and delete files* works without it. The Jobs tab does the same for failed and cancelled runs.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label
@@ -376,6 +414,49 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.
+- **A device that may not use the detection API can no longer cost Blue Iris its connection while the server is
+  overloaded.** With many refused uploads that never finished, such a device could make the server close Blue Iris's
+  connection after a 503 answer, and Blue Iris's next request on it could fail.
+- **An upload refused because uploads hold too much memory is always answered 503.** When the rest of such an upload
+  did not arrive, the answer was 200 with "Request body not received", and it counted as `body_timeout` instead of
+  `upload_budget` in the metrics.
+- **A refused new account keeps the username you typed.** After every error of *Add an account* on the Config page
+  the field was empty. The passwords still have to be typed again.
+- **Without JavaScript, the Config page's answers are complete.** After a form was saved or refused, the API token
+  card, the *you* beside your account or both could be missing (after *Rotate token* also with JavaScript). After a
+  refused save of the server settings the HTTPS port was the old one again, and the next save kept that. A refused
+  form now has the status of the error (such as 400 or 409) instead of 200. This also goes for a script that posts to
+  `/config` or `/config/models` without `Accept: application/json`.
+- **`no` and an empty value switch a setting off in `POST /config`**, as on the other routes. They switched on
+  `force_cpu`, `allow_large_downloads` and the other on / off settings of that form.
+- **For scripts: a request whose URL cannot be read gets a JSON answer.** Some routes answered a field given
+  twice, or `/v1/train/switch-preview` without its `id`, in plain text. A detection request with a model name that
+  cannot be read now gets the usual detection response, and a `/static/` name that cannot be read is a 404
+  instead of a 400.
+- **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
+  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
+  Now they and the Config page say what is wrong with which file. History does the same for
+  `benchmark-history.json` and no longer shows the last results as if they were all there is. A delete in History
+  could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame
+  pictures and `GET /v1/benchmark` also stayed empty after the file could be read again, for as long as something
+  kept asking for them; now they come back.
+- **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
+  it.
+- **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
+  variable in a script deleted the whole history, or every run of the model.
+- **A review export that a training in another process may use is not removed.** While a
+  `blue-onyx-prism train` command ran and its list of runs could not be read, *Remove* on the Storage card deleted
+  the export under it. Now it says why not, also when no such command runs and the list cannot be read.
+- ***Clear* on the Storage card names what it could not delete**, for example an old log file that is open in another
+  program. It said "nothing to clear".
+- **The Train area says when files or folders could not be read.** They were left out without a word, so the
+  status strip, the Dataset tab and the Findings, Static objects and Coverage cards of Refine showed counts
+  that were too low. Now each says how many it could not read. An export whose `export.json` cannot be read is
+  marked on the Dataset and Train tabs, and the strip no longer calls every reviewed frame new since that
+  export. Review's Recommended order uses your held-out days and training results again as soon as their files
+  can be read; before, that took a change of the file or a restart.
+- **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
+  stopped on such an error, the next frame and the counts could come from the part read so far.
 
 ### Security
 

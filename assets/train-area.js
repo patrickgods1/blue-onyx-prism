@@ -588,7 +588,9 @@
   // frames_* keys). "To review" is the Review list (frames_queued; Review's own count leaves out
   // the frames whose details file is missing or unreadable, which it lists as unreadable); the
   // unreviewed frames never sent to it show as "not sent to review" (on Collect too) so the
-  // number never reads as lost work. `counted` false: the review counts show "…".
+  // number never reads as lost work. `counted` false: the review counts show "…". Files and folders
+  // the count could not read stand behind the review counts, which leave their frames out, and before
+  // the exports: Review's strip is one line, cut off at its end.
   function stripItems(s) {
     var unknown = s.counted ? null : "…";
     var plural = function (n, one, many) { return n === 1 ? one : many; };
@@ -600,8 +602,12 @@
     if (!unknown && s.frames_not_sent > 0) {
       out.push({ tab: "collect", href: "/train/review?source=all", n: s.frames_not_sent, word: "not sent to review", term: "frames_not_sent" });
     }
+    out.push({ tab: "dataset", n: unknown || s.frames_reviewed, word: "reviewed", term: "frames_reviewed" });
+    if (!unknown && s.unreadable > 0) {
+      out.push({ tab: "dataset", href: "/train/dataset#coverage", n: s.unreadable,
+        word: plural(s.unreadable, "file or folder", "files or folders") + " not read" });
+    }
     out.push(
-      { tab: "dataset", n: unknown || s.frames_reviewed, word: "reviewed", term: "frames_reviewed" },
       { tab: "dataset", n: s.exports, word: plural(s.exports, "export", "exports"), term: "exports" },
       { tab: "train", n: s.runs, word: plural(s.runs, "run", "runs") },
       { tab: "models", n: s.models, word: plural(s.models, "model", "models") }

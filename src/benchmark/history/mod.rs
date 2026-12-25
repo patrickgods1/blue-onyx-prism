@@ -733,7 +733,8 @@ impl History {
     }
 
     /// The history at `path`, else (no file, or one that does not load: logged) one seeded
-    /// in memory from `results`. Nothing is written.
+    /// in memory from `results`. Nothing is written. For the Run page's time estimates only: what
+    /// shows the history says why it does not load ([`Self::load`]).
     pub fn load_or_seed(path: &Path, results: Option<&BenchmarkResults>) -> Self {
         match Self::load(path) {
             Ok(Some(h)) => h,

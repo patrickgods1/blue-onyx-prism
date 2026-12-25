@@ -18,8 +18,8 @@
 //! the retry is queued ([`super::service::TrainingService::enqueue_retry`]) and again just before the
 //! checkpoint is loaded.
 //!
-//! The rest is what a run leaves on disk: [`disk_use`] for the row's sizes (hard links counted
-//! once, on Windows too), [`delete_run_files`] for Remove.
+//! The rest is what a run leaves on disk: [`disk_use`] (hard links counted once, on Windows too),
+//! [`sizes`] for the rows of the Models and Jobs tabs, [`delete_run_files`] for Remove.
 
 use super::job::{ExportRetry, TrainJob};
 use super::service::{RunRecord, RunState};
@@ -29,6 +29,8 @@ use crate::resources::catalog::{Platform, Trainer};
 use crate::resources::export::train::TrainPaths;
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
+
+pub(crate) mod sizes;
 
 /// The checkpoint folder of a run.
 pub fn work_dir(run_dir: &Path) -> PathBuf {
@@ -221,19 +223,33 @@ pub fn disk_use(dir: &Path) -> u64 {
 }
 
 /// Every file under `dir` (links are not followed), as `each(identity, length)`; what `skip` says
-/// yes to, a file or a folder with all it holds, is left out.
+/// yes to, a file or a folder with all it holds, is left out, and so is what cannot be read.
 pub(crate) fn files_in(
     dir: &Path,
     skip: &dyn Fn(&Path) -> bool,
     each: &mut dyn FnMut(Option<LinkId>, u64),
 ) {
+    read_files(dir, skip, each);
+}
+
+/// [`files_in`]; false when something under `dir`, or `dir` itself, could not be read.
+fn read_files(
+    dir: &Path,
+    skip: &dyn Fn(&Path) -> bool,
+    each: &mut dyn FnMut(Option<LinkId>, u64),
+) -> bool {
+    let mut whole = true;
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
+            whole = false;
             continue;
         };
-        for e in rd.flatten() {
-            let Ok(md) = e.metadata() else { continue };
+        for e in rd {
+            let Ok((e, md)) = e.and_then(|e| e.metadata().map(|md| (e, md))) else {
+                whole = false;
+                continue;
+            };
             let path = e.path();
             if skip(&path) {
                 continue;
@@ -245,6 +261,7 @@ pub(crate) fn files_in(
             }
         }
     }
+    whole
 }
 
 /// Where a file's bytes live and how many names they have: (device or volume, file number, links).
@@ -334,7 +351,10 @@ pub fn delete_run_files(run_dir: &Path, id: &str, root: &Path) -> Result<()> {
             root.display()
         );
     }
-    crate::resources::manager::remove_any(run_dir)
+    let done = crate::resources::manager::remove_any(run_dir);
+    // Also after a failure, which may have deleted some. Other runs may share the files.
+    sizes::forget();
+    done
 }
 
 /// [`delete_run_files`] under the training folder of `config`.

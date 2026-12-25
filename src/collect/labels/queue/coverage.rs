@@ -3,6 +3,7 @@
 //! reads the label files, never the sidecars.
 
 use super::super::super::layout::Walker;
+use super::super::scan::Unseen;
 use super::super::{BoxState, Frame, LabelFile, Status};
 use super::filters::{AutoFilter, QueueSource};
 use super::walk::{Candidate, by_day, candidates_checked};
@@ -50,8 +51,8 @@ pub struct Tally {
     /// added boxes, unsure ones left out, [`super::super::LabelBox::is_ignore`]); a page maps the labels through
     /// the wanted classes before it shows them (aliases merged, unwanted classes out).
     pub coverage: BTreeMap<String, ClassCoverage>,
-    /// Frames left out: unreadable label file; and 1 for each file or folder that could not be read
-    /// and may list more ([`candidates_checked`]).
+    /// Frames left out: unreadable label file, or the frame could not be looked at (`Unseen`); and 1
+    /// for each file or folder that could not be read and may list more ([`candidates_checked`]).
     pub unreadable: u64,
     /// The (camera, date) of every reviewed frame, from its path (`<scene>/<camera>/<date>/...`,
     /// as the exports and the dataset check group frames): one camera's day in two scene folders
@@ -187,8 +188,10 @@ pub(super) fn tally_on(dir: &Path, threads: Option<usize>) -> Tally {
     let parts = parallel::map_all_at(days.len(), threads, parallel::Spawned::Background, &|i| {
         let mut walker = walker.clone();
         let mut t = Tally::default();
+        let mut unseen = Unseen::new(dir);
         for c in days.get(i).map_or(&[][..], Vec::as_slice) {
             let Some(frame) = Frame::resolve_in(&mut walker, &c.rel) else {
+                t.unreadable += u64::from(unseen.frame(&c.rel));
                 continue;
             };
             match frame.labels() {

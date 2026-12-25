@@ -117,8 +117,7 @@ fn a_trusted_device_skips_the_wait_only_within_its_own_budget_in_flight_included
 
 #[test]
 fn the_flusher_writes_what_waits_and_flushes_at_stop() {
-    let d = std::env::temp_dir().join(format!("bo_authproc_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = crate::test_dirs::TempDir::new("authproc");
     let now = super::super::now();
     let auth = Arc::new(Auth::load(&d, now));
     let id = auth.sessions.create("alice", 1, now);
@@ -142,7 +141,6 @@ fn the_flusher_writes_what_waits_and_flushes_at_stop() {
     h.join().unwrap();
     // The forced flush at stop wrote the removal.
     assert!(Sessions::load(&d, now).is_empty());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The flusher's wait ticks once per interval (no short steps in between) and a cancel ends

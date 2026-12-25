@@ -47,6 +47,8 @@ const WRONG: &str = "Wrong username or password.";
 /// locked-out client could log thousands a second. The warnings after a password was checked
 /// stay one per attempt: hashing and the per-address limit already pace them.
 static REFUSED_WARNS: Throttle = Throttle::new(WARN_EVERY);
+/// The setup code could not be made: anyone can ask for `/setup` again and again.
+static NO_CODE_WARNS: Throttle = Throttle::new(WARN_EVERY);
 
 // ---------------------------------------------------------------------------------------------
 // /login
@@ -518,13 +520,22 @@ pub(in crate::server) async fn setup_page(
         Snapshot::Broken(why) => return closed(why, &headers),
         Snapshot::Missing => {}
     }
-    blocking(move || {
-        if let Err(e) = accounts::setup::ensure_code(state.auth.data_root()) {
-            warn!("could not make the setup code: {e:#}");
+    blocking(move || open_setup(&state)).await
+}
+
+/// The form of `GET /setup`, with a setup code made if there is none; to `/login` when an account
+/// was made since the caller looked.
+fn open_setup(state: &AppState) -> Response {
+    match accounts::setup::ensure_code(state.auth.data_root()) {
+        Ok(accounts::setup::Ensured::AccountsExist) => return see_other("/login"),
+        Ok(_) => {}
+        Err(e) => {
+            if let Some(dropped) = NO_CODE_WARNS.allow_now() {
+                warn!(dropped, "could not make the setup code: {e:#}");
+            }
         }
-        setup_form(&state, StatusCode::OK, "", None)
-    })
-    .await
+    }
+    setup_form(state, StatusCode::OK, "", None)
 }
 
 /// The body of `POST /setup`. No `Debug`: it holds the code and the password.
@@ -703,21 +714,20 @@ fn setup_refusal(
 /// nor the JSON shows the new token.
 pub(in crate::server) async fn rotate(
     State(state): State<Arc<AppState>>,
-    peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    headers: HeaderMap,
+    page: super::super::config_page::PageCtx,
 ) -> Response {
-    if !super::super::direct_local(peer.ok().map(|c| c.0), &headers) {
+    if !super::super::direct_local(page.peer, &page.headers) {
         // Bound to one address of this machine, the service never sees a loopback client.
         let bind = state.running().bind_address;
-        let page = if crate::local_url::local_ip(bind).is_loopback() {
+        let open_page = if crate::local_url::local_ip(bind).is_loopback() {
             "open the Config page there (https://localhost:<https port>/config), or "
         } else {
             ""
         };
         return guard::forbidden(
-            &headers,
+            &page.headers,
             format!(
-                "The API token can only be rotated from the server itself: {page}run \
+                "The API token can only be rotated from the server itself: {open_page}run \
                  `blue-onyx-prism admin-token --rotate`."
             ),
         );
@@ -725,7 +735,7 @@ pub(in crate::server) async fn rotate(
     blocking(move || {
         let path = admin_token::path_in(state.auth.data_root());
         let command = admin_token::read_command(&state.config_path).command;
-        let html = wants_html(&headers);
+        let html = wants_html(&page.headers);
         let rotated = crate::private_dir::ensure(state.auth.data_root())
             .and_then(|_| admin_token::rotate(&path));
         match rotated {
@@ -736,19 +746,32 @@ pub(in crate::server) async fn rotate(
                      Prometheus need the new one. Read it on this machine with: {command}"
                 );
                 if html {
-                    return super::super::config_page::token_result(&state, Some(msg), None);
+                    return super::super::config_page::token_result(
+                        &state,
+                        &page,
+                        StatusCode::OK,
+                        Some(msg),
+                        None,
+                    );
                 }
                 Json(serde_json::json!({ "success": true, "message": msg })).into_response()
             }
             Err(e) => {
                 warn!("the API token was not rotated: {e:#}");
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
                 let msg = format!(
                     "Not rotated, the old token still works: {e:#}. Fix that and try again."
                 );
                 if html {
-                    return super::super::config_page::token_result(&state, None, Some(msg));
+                    return super::super::config_page::token_result(
+                        &state,
+                        &page,
+                        status,
+                        None,
+                        Some(msg),
+                    );
                 }
-                json_refusal(StatusCode::INTERNAL_SERVER_ERROR, &msg)
+                json_refusal(status, &msg)
             }
         }
     })

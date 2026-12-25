@@ -38,6 +38,13 @@ its files are missing they are downloaded first. With `auto_download` off they a
 and the log say how to get them; a save on a page that changes the models counts as your choice of all that
 are switched on, this one included.
 
+A name in the file that is no setting (a typo, or a setting of a later version) does nothing. The rest of the
+file is used. The log and every page name it
+([A page says the config file has a setting it does not
+know](../guides/troubleshooting.md#a-page-says-the-config-file-has-a-setting-it-does-not-know)), and the next
+save that changes a setting removes it from the file. JSON has no comments; a name that starts with `_`, `/`,
+`#` or `$`, such as `_comment`, is taken for a note and not mentioned, but a save removes it as well.
+
 "Applies" says when a change takes effect: *at once* (on save, from the Config page or an edit of
 the file), *model reload* (on save, only that model is reloaded), *restart* (the Config page's
 **Restart server**, which reloads the config in the same process, or a process restart) or *process
@@ -96,7 +103,7 @@ it; every key can also be set in the file.
 | `collect.hidden_classes` | (none) | Classes of `collect.classes` left out of the Review tab's class pickers, new-box list and 1-0 keys; they keep their class ids and stay in exports and auto-label runs. Applies: at once. UI: Dataset tab, Classes |
 | `collect.size_floor` | unset (off) | `{"px": 10, "input": 384}`: a training box whose short side at a model input of `input` pixels (`min(w / W, h / H) * input`) is under `px` is exported as an ignore region (YOLO and benchmark ground truth leave it out, `ignore.json` marks it `size_floor`); the dataset check judges by it (its fold models train without it), and a training run at a larger input gives back the regions not under it there. Accepted labels are never rewritten; the Refine tab can only hide pending proposals under it on unreviewed frames (`reason: size_floor`, a dismissal) and restore them later. Scores before and after a change do not compare. `px` 1-64, `input` 64-4096. Applies: at the next export. UI: Refine tab, Too small |
 | `training` | defaults | Model training ([Training runs](../training/train.md)): where runs go, the review exports offered, dataset defaults. Read when a run is queued. Applies: at once. UI: Train tab |
-| `training.dir` | `null` | Folder of the training runs (prepared dataset, `train.log`, held-out benchmark set, `runs.json`); `null` = `training` under the data folder; relative paths resolve there. Applies: at once (refused on the page while a training job is queued or running, or while a `train` command uses the new folder; old runs stay in the old folder). UI: Train tab, Advanced (Folders and training environment) |
+| `training.dir` | `null` | Folder of the training runs (prepared dataset, `train.log`, held-out benchmark set, `runs.json`); `null` = `training` under the data folder; relative paths resolve there. A chosen folder is made only when the folder above it exists; while it is not there (a drive that is not connected) no training job starts. Applies: at once (refused on the page while a training job is queued or running, or while a `train` command uses the new folder; old runs stay in the old folder). UI: Train tab, Advanced (Folders and training environment) |
 | `training.datasets` | `[]` | Review export folders (YOLO layout) offered on the Train tab and used by `train run` without `--dataset`. Applies: at once. UI: Train tab |
 | `training.epochs` | unset | Epochs of every run (1-1000; a cap while early stopping is on); unset = the model family's recommendation (YOLO / RF-DETR 100, RT-DETRv2 / D-FINE 80). A stored `50` (the old default) reads as unset. Applies: at once. UI: Train tab |
 | `training.patience` | unset | Epochs without a gain (> 0.001) of the selected metric (`training.select_metric`, mAP by default) before a run stops and keeps its best epoch (0 = off, at most `training.epochs`); unset = the family's recommendation (YOLO 15, others 10). Applies: at once. UI: Train tab |

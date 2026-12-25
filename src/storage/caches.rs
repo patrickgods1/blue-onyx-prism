@@ -698,17 +698,28 @@ pub fn sweep_compiled(root: &Path, sources: &[PathBuf], now: SystemTime, out: &m
 }
 
 /// Empty the cache folder `dir` (it stays, with its marker): every entry is rebuilt by the next
-/// load. Loaded models keep running.
-pub fn clear(dir: &Path, out: &mut Vec<Removed>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+/// load. Loaded models keep running. Returns what could not be removed, each logged (`dir` when it
+/// cannot be listed).
+pub fn clear(dir: &Path, out: &mut Vec<Removed>) -> Vec<PathBuf> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!("storage: could not list {} to clear it: {e}", dir.display());
+            return vec![dir.to_path_buf()];
+        }
     };
+    let mut stayed = Vec::new();
     for e in rd.flatten() {
         if e.file_name() == LAST_USED_FILE {
             continue;
         }
-        super::remove_counted(&e.path(), "cleared from the Storage card", out);
+        let path = e.path();
+        if !super::remove_counted(&path, "cleared from the Storage card", out) {
+            stayed.push(path);
+        }
     }
+    stayed
 }
 
 #[cfg(test)]

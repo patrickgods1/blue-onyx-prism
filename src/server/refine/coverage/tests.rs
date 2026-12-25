@@ -4,6 +4,7 @@
 use super::*;
 use crate::collect::labels::bulk::test_support::put_frame_at;
 use crate::collect::labels::{BoxState, Frame, LabelBox, Source};
+use crate::server::refine::tests::{scratch, state_of};
 use crate::server::test_util::{call, test_state_with};
 use crate::training::refine::judge::BoxFact;
 use crate::training::refine::report::{Mode, ModelInfo};
@@ -11,26 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use std::path::PathBuf;
 
-fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_cover_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn state_in(dir: &Path) -> Arc<AppState> {
-    let dir = dir.to_path_buf();
-    test_state_with(move |c| {
-        c.download_dir = Some(dir.clone());
-        c.collect.dir = Some(dir.join("dataset"));
-        c.training.dir = Some(dir.join("training"));
-        c.collect.classes = vec![
-            "person".into(),
-            "car".into(),
-            "truck".into(),
-            "dog".into(),
-            "bicycle".into(),
-        ];
-    })
+    state_of(dir, &["person", "car", "truck", "dog", "bicycle"])
 }
 
 async fn json(state: &Arc<AppState>, req: Request<Body>) -> (StatusCode, serde_json::Value) {
@@ -498,23 +481,23 @@ fn the_walk_is_kept_until_the_queue_changes_or_a_write_drops_it() {
     let none: Vec<String> = Vec::new();
     // A cache of its own: other tests clear the process's at any time.
     let cache = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
-    let first = rows(&cache, &review, &classes(), &none, "");
-    assert_eq!(first.len(), 3);
-    let again = rows(&cache, &review, &classes(), &none, "");
+    let first = computed(&cache, &review, &classes(), &none, "");
+    assert_eq!(first.rows.len(), 3);
+    let again = computed(&cache, &review, &classes(), &none, "");
     assert!(Arc::ptr_eq(&first, &again), "kept");
     CACHE.forget();
-    let kept = rows(&cache, &review, &classes(), &none, "");
+    let kept = computed(&cache, &review, &classes(), &none, "");
     assert!(Arc::ptr_eq(&first, &kept), "another cache's forget");
-    let other_classes = rows(&cache, &review, &classes()[..2], &none, "");
+    let other_classes = computed(&cache, &review, &classes()[..2], &none, "");
     assert!(!Arc::ptr_eq(&first, &other_classes), "another class list");
-    let other = rows(&cache, &review, &classes(), &none, "t1:running");
+    let other = computed(&cache, &review, &classes(), &none, "t1:running");
     assert!(!Arc::ptr_eq(&first, &other), "a check changed state");
     cache.forget();
-    let third = rows(&cache, &review, &classes(), &none, "t1:running");
+    let third = computed(&cache, &review, &classes(), &none, "t1:running");
     assert!(!Arc::ptr_eq(&other, &third), "dropped");
     // Bounded: more folders than KEEP leave at most KEEP.
     for i in 0..(KEEP + 3) {
-        rows(&cache, &review.join(format!("x{i}")), &classes(), &none, "");
+        computed(&cache, &review.join(format!("x{i}")), &classes(), &none, "");
     }
     assert!(cache.kept.lock_recover().len() <= KEEP);
 }
@@ -600,4 +583,30 @@ fn the_review_link_opens_exactly_the_counted_frames() {
             "{r}"
         );
     }
+}
+
+/// N134: label files, details files and folders that do not read are counted, each once although both
+/// walks meet them, and the rows still hold what was read.
+#[tokio::test]
+async fn what_could_not_be_read_is_counted_once() {
+    let dir = crate::test_dirs::TempDir::new("cover-unread");
+    let review = folder(&dir);
+    assert_eq!(compute(&review, &classes(), &[]).unreadable, 0);
+    // A reviewed frame's label file and a camera folder: both walks meet them.
+    let n1 = review.join("night/yard/2026-10-21/n1.labels.json");
+    assert!(n1.is_file());
+    std::fs::write(&n1, b"{ not json").unwrap();
+    let _broken = layout::break_off(&review.join("day").join("yard"), 0);
+    assert_eq!(compute(&review, &classes(), &[]).unreadable, 2);
+    // The sidecar of a frame nobody opened: only the queue reads it.
+    unopened(&review, "night", "yard", "o3", &["person"], true);
+    let state = state_in(&dir);
+    let (s, v) = json(&state, get("/v1/refine/coverage")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["unreadable"], 3, "{v}");
+    assert_eq!(row(&v, "yard", "night")["reviewed"], 4, "n1 is not in it");
+    assert_eq!(v["totals"]["rows"], 2, "{v}");
+    // Without the person count the queue is not asked.
+    let hidden = compute(&review, &classes(), &["person".to_string()]);
+    assert_eq!(hidden.unreadable, 2);
 }

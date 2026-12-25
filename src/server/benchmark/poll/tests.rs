@@ -41,8 +41,6 @@ fn snapshot_keys_tell_registries_and_revisions_apart() {
     use super::SnapshotKey;
     let a = state();
     let b = state();
-    let _ca = Cleanup(a.config_path.parent().unwrap().to_path_buf());
-    let _cb = Cleanup(b.config_path.parent().unwrap().to_path_buf());
     let key = |s: &std::sync::Arc<AppState>| SnapshotKey {
         registry: std::sync::Arc::downgrade(&s.registry),
         config: std::sync::Arc::downgrade(&s.config),
@@ -54,23 +52,6 @@ fn snapshot_keys_tell_registries_and_revisions_apart() {
     let mut changed = key(&a);
     changed.revision += 1;
     assert!(key(&a) != changed);
-}
-
-/// Removes a test state's folder.
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        if std::env::var_os("BOP_KEEP_TEST_DIRS").is_none() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-}
-
-/// [`state`] and the guard that removes its folder.
-fn guarded() -> (Arc<AppState>, Cleanup) {
-    let st = state();
-    let dir = st.config_path.parent().unwrap().to_path_buf();
-    (st, Cleanup(dir))
 }
 
 async fn fetch(st: &Arc<AppState>, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -248,7 +229,7 @@ fn the_run_keeps_its_bytes() {
 /// `serde_json::Value` serializes (sorted keys, compact), so its bytes are unchanged.
 #[tokio::test]
 async fn the_full_answer_keeps_its_shape_and_bytes() {
-    let (st, _g) = guarded();
+    let st = state();
     profile_results(Default::default())
         .save(&results_path(&st.config_path))
         .unwrap();
@@ -291,7 +272,7 @@ async fn the_full_answer_keeps_its_shape_and_bytes() {
         assert_eq!(v["warning"], LIVE_WARNING);
     }
     // No results: the empty answer as before.
-    let (st, _g) = guarded();
+    let st = state();
     let (_, _, body) = fetch(&st, get("/v1/benchmark")).await;
     let v = json(&body);
     assert_eq!(v.to_string(), String::from_utf8(body).unwrap());
@@ -303,7 +284,7 @@ async fn the_full_answer_keeps_its_shape_and_bytes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_run_poll_is_small_and_tags_the_rest() {
-    let (st, _g) = guarded();
+    let st = state();
     let results = profile_results(Default::default());
     results.save(&results_path(&st.config_path)).unwrap();
     let run = Run::start(&st, vec![results.models[0].summary()]);
@@ -434,7 +415,7 @@ async fn the_run_poll_is_small_and_tags_the_rest() {
 /// changed, the same tag.
 #[tokio::test]
 async fn the_view_tag_follows_the_saved_results_alone() {
-    let (st, _g) = guarded();
+    let st = state();
     let path = results_path(&st.config_path);
     let mut results = profile_results(Default::default());
     results.timestamp = "2026-11-01T10:00:00Z".into();
@@ -522,7 +503,7 @@ fn the_run_models_follow_the_service() {
 #[tokio::test]
 async fn the_run_poll_reuses_the_saved_view() {
     use std::sync::atomic::Ordering;
-    let (st, _g) = guarded();
+    let st = state();
     profile_results(Default::default())
         .save(&results_path(&st.config_path))
         .unwrap();
@@ -705,7 +686,7 @@ async fn measure_poll_cost() {
     let src = std::env::var_os("BOP_BENCH_FIXTURE")
         .expect("BOP_BENCH_FIXTURE names a folder with saved results");
     let src = std::path::PathBuf::from(src);
-    let (st, _g) = guarded();
+    let st = state();
     let dir = st.config_path.parent().unwrap().to_path_buf();
     for f in [
         "benchmark.json",

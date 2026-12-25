@@ -172,9 +172,7 @@ async fn settings_add_folder_only_inside_the_browsable_folders() {
     // saved.
     #[cfg(unix)]
     {
-        let outside =
-            std::env::temp_dir().join(format!("bo_bench_out_{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&outside).unwrap();
+        let outside = crate::test_dirs::TempDir::new("bench-out");
         let before = dirs(&st);
         let (s, v) = call(
             &st,
@@ -201,7 +199,6 @@ async fn settings_add_folder_only_inside_the_browsable_folders() {
         let m = v["message"].as_str().unwrap();
         assert!(m.contains("outside the browsable folders"), "{m}");
         assert!(!st.benchmark.is_running());
-        let _ = std::fs::remove_dir_all(&outside);
     }
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -450,6 +447,9 @@ async fn start_status_busy_and_cancel() {
     )
     .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    // The poll that answers whatever the saved files are like.
+    let told = v["message"].as_str().unwrap();
+    assert!(told.contains("GET /v1/benchmark?only=run "), "{told}");
     assert!(st.benchmark.wait_idle(Duration::from_secs(60)));
     let (_, v) = call(&st, get("/v1/benchmark")).await;
     match v["state"].as_str().unwrap() {
@@ -679,17 +679,17 @@ async fn image_file_serves_only_listed_images_from_a_cached_index() {
     let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
     ));
-    let a = image_paths_in(cache, &path);
+    let a = image_paths_in(cache, &path).unwrap();
     assert_eq!(
         a.get(&("night-set".to_string(), "a.jpg".to_string())),
         Some(&dir.join("a.jpg"))
     );
     // No directory (pseudo-set): nothing servable.
     assert!(!a.keys().any(|(set, _)| set == "pseudo-set"));
-    assert!(Arc::ptr_eq(&a, &image_paths_in(cache, &path)));
+    assert!(Arc::ptr_eq(&a, &image_paths_in(cache, &path).unwrap()));
     results.image_sets[0].images.truncate(1);
     results.save(&path).unwrap();
-    let b = image_paths_in(cache, &path);
+    let b = image_paths_in(cache, &path).unwrap();
     assert!(!Arc::ptr_eq(&a, &b));
     assert_eq!(b.len(), 1);
     assert_eq!(Arc::strong_count(&a), 1, "the old index was replaced");
@@ -697,4 +697,87 @@ async fn image_file_serves_only_listed_images_from_a_cached_index() {
     assert!(!cache.sweep_at(std::time::Instant::now() + crate::benchmark::search::CACHE_IDLE));
     assert!(cache.is_empty());
     assert_eq!(Arc::strong_count(&b), 1);
+}
+
+/// N142: why the results do not load is the answer for their images too: kept for a damaged file
+/// (every image of a run asks), not for one that cannot be read now, whose stamp stays the same.
+#[test]
+fn the_image_index_says_why_the_results_do_not_load() {
+    let dir = crate::test_dirs::TempDir::new("image-index");
+    let path = dir.join("benchmark.json");
+    let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
+        crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
+    ));
+    std::fs::write(&path, "{ broken").unwrap();
+    let why = image_paths_in(cache, &path).unwrap_err();
+    assert!(why.contains("did not load"), "{why}");
+    assert!(!cache.is_empty(), "read once");
+    cache.clear();
+    // A folder in the file's place cannot be read as a file, on every system.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let why = image_paths_in(cache, &path).unwrap_err();
+    assert!(why.contains("cannot be read now"), "{why}");
+    assert!(cache.is_empty(), "tried again next time");
+}
+
+/// N142: while the labels snapshot cannot be read, the index lacks the frames of "Your cameras", and
+/// it is not kept; without them for a damaged snapshot it is.
+#[test]
+fn the_image_index_is_not_kept_while_the_labels_snapshot_cannot_be_read() {
+    use crate::benchmark::cameras::{ID, snapshot};
+    let dir = crate::test_dirs::TempDir::new("image-index-gt");
+    let path = dir.join("benchmark.json");
+    let gt = snapshot::path_beside(&path);
+    let day = dir.join("day/front/2026-11-01");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("a.jpg"), b"jpeg bytes").unwrap();
+    let frame = "day.front.2026-11-01.a.jpg";
+    let (mut results, _) = crate::benchmark::search::tests::fixture();
+    results.image_sets.truncate(1);
+    results.image_sets[0].dir = Some(dir.to_path_buf());
+    let mut cams = results.image_sets[0].clone();
+    cams.id = ID.into();
+    cams.images.truncate(1);
+    cams.images[0].file = frame.into();
+    results.image_sets.push(cams);
+    results.save(&path).unwrap();
+    let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
+        crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
+    ));
+    let has = |set: &str, file: &str| {
+        let paths = image_paths_in(cache, &path).unwrap();
+        paths.contains_key(&(set.to_string(), file.to_string()))
+    };
+
+    // A folder in the file's place cannot be read as a file, on every system.
+    std::fs::create_dir(&gt).unwrap();
+    assert!(has("night-set", "a.jpg"), "the other sets are served");
+    assert!(!has(ID, frame));
+    assert!(cache.is_empty(), "tried again next time");
+
+    std::fs::remove_dir(&gt).unwrap();
+    std::fs::write(&gt, "{ broken").unwrap();
+    assert!(!has(ID, frame));
+    assert!(!cache.is_empty(), "read once");
+
+    let snap = snapshot::GtSnapshot {
+        version: snapshot::VERSION,
+        set: ID.into(),
+        dir: dir.to_path_buf(),
+        created: "2026-11-02T00:00:00Z".into(),
+        classes: Vec::new(),
+        size_floor: None,
+        frames: vec![snapshot::GtFrame {
+            file: frame.into(),
+            frame: "day/front/2026-11-01/a.jpg".into(),
+            width: 640,
+            height: 480,
+            revision: String::new(),
+            boxes: Vec::new(),
+        }],
+        reviewed: Default::default(),
+    };
+    snap.save(&gt).unwrap();
+    assert!(has(ID, frame));
 }

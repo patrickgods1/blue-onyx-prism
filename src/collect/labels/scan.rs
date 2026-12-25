@@ -7,7 +7,7 @@ use super::super::layout::{self, Rel};
 use super::super::record::Record;
 use super::{LABELS_SUFFIX, LabelFile, MAX_SIDECAR_BYTES, read, read_capped};
 use anyhow::{Context, Result, bail};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A frame of the dataset, resolved: every path is inside the dataset folder.
@@ -75,6 +75,87 @@ impl Frame {
     /// The saved label file, if any.
     pub fn labels(&self) -> Result<Option<LabelFile>> {
         read(&self.labels)
+    }
+}
+
+/// Which frames of a walk that did not resolve could not be looked at: a share that went away, a folder
+/// without rights. Not one that is certainly gone ([`layout::frame_gone`]), and not one that never
+/// resolves: no path of a frame, something else than a regular file (a symlink, a folder) as its image,
+/// sidecar or label file, a day folder that is none or that a symlink takes outside the dataset.
+///
+/// A day folder that could not be looked at is asked once for all its frames: on a share that went away
+/// every look may take its time-out. Scope it to a walk, like [`layout::Walker`].
+#[derive(Debug)]
+pub(super) struct Unseen<'a> {
+    dir: &'a Path,
+    /// The canonical root once it was asked for; `Some(None)` when it could not be looked at.
+    root: Option<Option<PathBuf>>,
+    /// `<scene>/<camera>/<date>` -> the answer for each of its frames, None when each has its own.
+    days: HashMap<String, Option<bool>>,
+}
+
+impl<'a> Unseen<'a> {
+    pub(super) fn new(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            root: None,
+            days: HashMap::new(),
+        }
+    }
+
+    /// Whether the frame `rel`, which did not resolve, could not be looked at.
+    pub(super) fn frame(&mut self, rel: &str) -> bool {
+        let Some(r) = layout::parse_rel(rel).filter(|_| rel.ends_with(".jpg")) else {
+            return false;
+        };
+        let key = r.day_dir();
+        let day = self.dir.join(&key);
+        let known = match self.days.get(&key) {
+            Some(known) => *known,
+            None => {
+                let known = self.day(&day);
+                self.days.insert(key.clone(), known);
+                known
+            }
+        };
+        if let Some(unseen) = known {
+            return unseen;
+        }
+        let look = |ext: &str| std::fs::symlink_metadata(day.join(format!("{}{ext}", r.stem)));
+        let no_file = |ext: &str| look(ext).is_ok_and(|m| !m.file_type().is_file());
+        if layout::frame_gone(self.dir, rel)
+            || no_file(".jpg")
+            || no_file(".json")
+            || no_file(LABELS_SUFFIX)
+        {
+            return false;
+        }
+        // An error, or "not found" in a dataset folder that went: that says nothing of this one file.
+        if look(".jpg")
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound || !self.dir.is_dir())
+        {
+            self.days.insert(key, Some(true));
+        }
+        true
+    }
+
+    /// The answer for every frame of the day folder `day`, None when it can be looked into.
+    fn day(&mut self, day: &Path) -> Option<bool> {
+        let dir = self.dir;
+        let Some(root) = self.root.get_or_insert_with(|| dir.canonicalize().ok()) else {
+            return Some(true);
+        };
+        let real = day.canonicalize();
+        match real.and_then(|real| Ok((std::fs::metadata(&real)?, real))) {
+            Ok((m, real)) => (!m.is_dir() || !real.starts_with(root)).then_some(false),
+            Err(e) => match e.kind() {
+                // A file in the place of the scene or camera folder.
+                std::io::ErrorKind::NotADirectory => Some(false),
+                // Gone, or the dataset folder went: each frame's look tells ([`layout::frame_gone`]).
+                std::io::ErrorKind::NotFound => None,
+                _ => Some(true),
+            },
+        }
     }
 }
 

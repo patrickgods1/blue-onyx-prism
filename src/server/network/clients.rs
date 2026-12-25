@@ -7,9 +7,9 @@
 //!
 //! - [`gate`]: the routes' middleware. A refusal takes no in-flight slot and never reaches the
 //!   handler; its upload is discarded through `detect::drain_refused` (only when the declared
-//!   length is within `DISCARD_LIMIT` and an `OVERLOAD_DRAINS` slot is free, else not read), so
-//!   the client reads the answer rather than a reset. The answer is 403 with the CodeProject.AI
-//!   error shape
+//!   length is within `DISCARD_LIMIT` and a `REFUSED_DRAINS` slot is free, else not read; never
+//!   under the slots of the overload 503), so the client reads the answer rather than a reset. The
+//!   answer is 403 with the CodeProject.AI error shape
 //!   ([`crate::api::VisionDetectionResponse::error`], `command` set), naming the exact entry to
 //!   add. It is never silent, since a refused Blue Iris misses alerts: an ERROR line for each
 //!   newly remembered peer's first refusal ([`NEW_PEER_LOGS`]) and throttled ones for repeats
@@ -28,10 +28,13 @@ use crate::api::VisionDetectionResponse;
 use crate::config::DetectionClients;
 use crate::logthrottle::Throttle;
 use crate::server::AppState;
-use crate::server::detect::{Audience, Upload, detect_custom_for, detect_default_for};
+use crate::server::detect::{
+    Audience, Upload, detect_custom_for, detect_default_for, unreadable_model,
+};
+use crate::server::form::Params;
 use crate::sync::LockExt;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -213,8 +216,9 @@ pub(crate) async fn gate(
     body.command = command_of(req.uri().path()).to_string();
     let answer = (StatusCode::FORBIDDEN, Json(body)).into_response();
     // The upload is discarded first when S2b's rule allows it (declared length within
-    // `DISCARD_LIMIT`, a free drain slot), so a refused Blue Iris reads the 403 on a connection
-    // that stays usable instead of a reset mid-upload; otherwise the answer goes out at once.
+    // `DISCARD_LIMIT`, a free `REFUSED_DRAINS` slot), so a refused Blue Iris reads the 403 on a
+    // connection that stays usable instead of a reset mid-upload; otherwise the answer goes out
+    // at once.
     crate::server::detect::drain_refused(&state.metrics, req).await;
     answer
 }
@@ -369,10 +373,17 @@ pub(crate) struct TestQuery {
 /// `POST /v1/test/detect[?model=<name>]` (module doc): the detection handlers behind sign-in.
 pub(crate) async fn test_detect(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<TestQuery>,
+    query: Result<Params<TestQuery>, crate::server::answer::Refused>,
     headers: HeaderMap,
     upload: Upload,
 ) -> Response {
+    let q = match query {
+        Ok(Params(q)) => q,
+        Err(e) => {
+            let (status, message) = e.into_parts();
+            return unreadable_model(&state, upload, status, message).await;
+        }
+    };
     match q.model.filter(|m| !m.trim().is_empty()) {
         Some(model) => detect_custom_for(Audience::SignedIn, state, model, headers, upload).await,
         None => detect_default_for(Audience::SignedIn, state, headers, upload).await,

@@ -268,10 +268,9 @@ pub(in crate::server) fn summary_of(
     let tasks = crate::server::train::runs::tasks(state);
     // The exports folder is listed once, for the newest export's frames and the offered count.
     let exports = crate::training::discover_exports(&config);
-    let exported_frames = exports
-        .first()
-        .and_then(|d| export_row(d).frames)
-        .unwrap_or(0);
+    let newest = exports.first().map(|d| export_row(d));
+    let exported_frames = newest.as_ref().and_then(|r| r.frames).unwrap_or(0);
+    let export_unread = newest.is_some_and(|r| r.report_unread);
     let offered = crate::training::offered_exports_of(&config, exports).len();
     let cap = crate::training::capability_now();
     let t = tally.as_deref();
@@ -306,6 +305,7 @@ pub(in crate::server) fn summary_of(
             check_covered: covered,
             quick_model: refine::quick_model_ready(&config, state.config.revision()),
             folder_problem,
+            training_missing: crate::training::folder_problem(&config),
             collecting: config.collect.enabled,
             frames_collected: brief.summary.frames,
             counted: t.is_some(),
@@ -317,7 +317,9 @@ pub(in crate::server) fn summary_of(
             unfiled_queued: t.map_or(0, |t| t.queued_unfiled),
             never_auto_labelled: t.map_or(0, |t| t.never_auto_labelled),
             frames_reviewed: t.map_or(0, |t| t.reviewed),
+            unreadable: t.map_or(0, |t| t.unreadable),
             exported_frames,
+            export_unread,
             exports: offered as u64,
             runs: runs.len() as u64,
             models: runs

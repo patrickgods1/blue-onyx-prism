@@ -10,7 +10,8 @@
 //!   submitted (last write wins; the change log keeps what changed).
 
 use super::form::{all, field, value};
-use super::{AppState, ConfigView};
+use super::{AppState, ConfigView, benchmark};
+use crate::benchmark::report::is_unreadable;
 use crate::benchmark::search::{FileStamp, file_stamp};
 use crate::config::{Config, validate_config};
 use crate::config_merge::{self, Pending};
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Changes listed by `GET /v1/config`.
 pub(super) const CHANGES_SHOWN: usize = 20;
@@ -171,61 +173,97 @@ pub(super) struct BenchSummary {
     pub models: HashMap<String, BenchFacts>,
     pub count: usize,
     pub timestamp: String,
+    /// Why the file that is there did not load; there are no facts then.
+    pub error: Option<String>,
 }
 
-type BenchCache = Option<(PathBuf, FileStamp, Arc<Option<BenchSummary>>)>;
+/// The last [`bench_summary`]: its file, the file's stamp, and until when it is kept (None: until
+/// the file changes).
+type BenchCache = Option<(
+    PathBuf,
+    FileStamp,
+    Option<Instant>,
+    Arc<Option<BenchSummary>>,
+)>;
 static BENCH_CACHE: Mutex<BenchCache> = Mutex::new(None);
 
-/// The saved benchmark results' per-model facts (None when there are none), re-read only when
-/// the file changes.
+/// How long the answer of results that cannot be read now is kept: their stamp stays the same once
+/// they can be read again. Not zero, because a read that fails is tried again with waits
+/// ([`crate::json_aside::read_retrying`]) and one poll asks once per model.
+const UNREADABLE_KEPT: Duration = Duration::from_secs(10);
+
+/// The saved benchmark results' per-model facts (None when there is no file), re-read only when
+/// the file changes, or after [`UNREADABLE_KEPT`] when it could not be read.
 pub(super) fn bench_summary(path: &Path) -> Arc<Option<BenchSummary>> {
+    bench_summary_at(&BENCH_CACHE, path, Instant::now())
+}
+
+/// [`bench_summary`] with the cache and the time given (tests).
+fn bench_summary_at(
+    cache: &Mutex<BenchCache>,
+    path: &Path,
+    now: Instant,
+) -> Arc<Option<BenchSummary>> {
     let stamp = file_stamp(path);
     if stamp.is_none() {
         return Arc::new(None);
     }
-    let mut cache = BENCH_CACHE.lock_recover();
-    if let Some(c) = cache.as_ref()
-        && c.0 == path
-        && c.1 == stamp
+    let mut cache = cache.lock_recover();
+    if let Some((of, at, until, summary)) = cache.as_ref()
+        && of == path
+        && *at == stamp
+        && until.is_none_or(|t| now < t)
     {
-        return c.2.clone();
+        return summary.clone();
     }
     let hw = crate::backend::detect::hardware();
-    let summary = crate::benchmark::BenchmarkResults::load_or_warn(path).map(|r| BenchSummary {
-        count: r.models.len(),
-        timestamp: r.timestamp.clone(),
-        models: r
-            .models
-            .iter()
-            .map(|m| {
-                (
-                    normalize_name(&m.model),
-                    BenchFacts {
-                        model: m.model.clone(),
-                        recommended: m.recommended.clone(),
-                        recommendation: m.recommendation.clone(),
-                        best_threshold: m.threshold.as_ref().and_then(|t| t.apply_value()),
-                        objective: m
-                            .threshold
-                            .as_ref()
-                            .map(|t| t.objective.clone())
-                            .unwrap_or_else(|| m.threshold_objective.to_string()),
-                        auto_order: r.auto_order(&m.model, hw),
-                        devices: device_facts(m),
-                        advice: m.threshold.clone().map(|mut a| {
-                            // Only what the recommendation text and the per-device picks
-                            // need.
-                            a.exact.clear();
-                            a.roc = None;
-                            a
-                        }),
-                    },
-                )
+    let mut until = None;
+    let summary = match crate::benchmark::BenchmarkResults::load(path) {
+        Ok(r) => r.map(|r| BenchSummary {
+            error: None,
+            count: r.models.len(),
+            timestamp: r.timestamp.clone(),
+            models: r
+                .models
+                .iter()
+                .map(|m| {
+                    (
+                        normalize_name(&m.model),
+                        BenchFacts {
+                            model: m.model.clone(),
+                            recommended: m.recommended.clone(),
+                            recommendation: m.recommendation.clone(),
+                            best_threshold: m.threshold.as_ref().and_then(|t| t.apply_value()),
+                            objective: m
+                                .threshold
+                                .as_ref()
+                                .map(|t| t.objective.clone())
+                                .unwrap_or_else(|| m.threshold_objective.to_string()),
+                            auto_order: r.auto_order(&m.model, hw),
+                            devices: device_facts(m),
+                            advice: m.threshold.clone().map(|mut a| {
+                                // Only what the recommendation text and the per-device picks
+                                // need.
+                                a.exact.clear();
+                                a.roc = None;
+                                a
+                            }),
+                        },
+                    )
+                })
+                .collect(),
+        }),
+        Err(e) => {
+            benchmark::log_not_loaded(&e);
+            until = is_unreadable(&e).then(|| now + UNREADABLE_KEPT);
+            Some(BenchSummary {
+                error: Some(benchmark::why_not_loaded(benchmark::RESULTS, &e)),
+                ..BenchSummary::default()
             })
-            .collect(),
-    });
+        }
+    };
     let summary = Arc::new(summary);
-    *cache = Some((path.to_path_buf(), stamp, summary.clone()));
+    *cache = Some((path.to_path_buf(), stamp, until, summary.clone()));
     summary
 }
 
@@ -427,6 +465,9 @@ fn configured_resolved(
 /// configured model whether an `.onnx` sits beside it (the `auto` selection checks it), the
 /// worker's view (state, detail, provider, device, threshold) and its planned device, and the
 /// names of this generation's workers. The epoch and the config path never change for a state.
+/// Not compared: whether the process is tied to its runtime folders ([`config_merge::pending`]
+/// asks). Only the start of a generation can change that: it serves with a new state, or its
+/// failure ends in `ConfigStore::adopt`, a new serial.
 pub(super) struct Inputs {
     view: ConfigRef,
     running: Arc<Config>,
@@ -611,20 +652,30 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         "generation": ConfigRef::generation(&inputs.view),
         "path": state.config_path.display().to_string(),
         "fileError": file_error.map(FileError::message),
-        "fileNotice": match (file_error, ConfigRef::replaced(&inputs.view)) {
-            (Some(e), _) => json!({
+        "fileNotice": match (
+            file_error,
+            ConfigRef::replaced(&inputs.view),
+            ConfigRef::unknown(&inputs.view),
+        ) {
+            (Some(e), _, _) => json!({
                 "kind": "error",
                 "line": e.line(),
                 "more": e.details(),
                 "saveQuestion": e.save_question(),
             }),
-            (None, Some(r)) => json!({
+            (None, Some(r), _) => json!({
                 "kind": "replaced",
                 "line": r.line(),
                 "more": r.details(),
                 "saveQuestion": null,
             }),
-            (None, None) => Value::Null,
+            (None, None, Some(names)) => json!({
+                "kind": "unknown",
+                "line": names.line(),
+                "more": names.details(&state.config_path),
+                "saveQuestion": null,
+            }),
+            (None, None, None) => Value::Null,
         },
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),

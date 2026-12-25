@@ -244,7 +244,8 @@ fn unknown_model_requests_log_once_per_interval() {
     let sub = tracing_subscriber::registry().with(buf.clone());
     let long = "x".repeat(10_000);
     let logged: Vec<bool> = tracing::subscriber::with_default(sub, || {
-        tracing::callsite::rebuild_interest_cache();
+        // With a second subscriber no other test's thread decides that the line is unwanted.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
         let mut logged = Vec::new();
         for i in 0..50u64 {
             logged.push(note_unknown_model(&metrics, 1_000 + i, "old-cam", "r1"));

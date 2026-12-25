@@ -404,7 +404,7 @@ async fn the_forms_answer_with_the_page() {
     let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     use axum::http::StatusCode;
-    let root = std::env::temp_dir().join(format!("bop-train-tasks-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-tasks");
     std::fs::create_dir_all(root.join("snaps")).unwrap();
     let mut rgb = Vec::new();
     for i in 0..(32 * 24) {
@@ -421,7 +421,7 @@ async fn the_forms_answer_with_the_page() {
         crate::image::encode_jpeg(&img, 90).unwrap(),
     )
     .unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let (s, page) = get_text(&state, "/train/import").await;
     assert_eq!(s, StatusCode::OK);
@@ -549,16 +549,15 @@ async fn the_forms_answer_with_the_page() {
     assert!(done, "the import finished");
     let s = crate::collect::Summary::scan(&root.join("dataset"));
     assert_eq!(s.frames, 1);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_models_route_lists_config_local_and_catalog_models() {
     use crate::server::test_util::{get_text, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-al-models-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("al-models");
     std::fs::create_dir_all(root.join("models")).unwrap();
     std::fs::write(root.join("models/mine.onnx"), b"x").unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let (s, json) = get_text(&state, "/v1/autolabel/models").await;
     assert_eq!(s, StatusCode::OK, "{json}");
@@ -600,16 +599,15 @@ async fn the_models_route_lists_config_local_and_catalog_models() {
         devices[0]["label"].as_str().unwrap().starts_with("auto ("),
         "{v}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_server_writer_adds_disabled_entries_through_save_config() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-al-writer-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("al-writer");
     std::fs::create_dir_all(root.join("models")).unwrap();
     std::fs::write(root.join("models/mine.onnx"), b"x").unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let st = state.clone();
     let (cfg, msg) = blocking(move || {
@@ -647,7 +645,6 @@ async fn the_server_writer_adds_disabled_entries_through_save_config() {
             .iter()
             .any(|m| m.effective_name() == "mine" && !m.enabled)
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -675,9 +672,8 @@ async fn the_autolabel_form_answers_json_when_asked() {
     use crate::server::test_util::{call, test_state_with};
     use axum::body::Body;
     use axum::http::Request;
-    let root = std::env::temp_dir().join(format!("bop-train-al-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-al");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let post = |body: &str, accept: &str| {
         Request::post("/train/autolabel/start")
@@ -730,7 +726,11 @@ async fn the_autolabel_form_answers_json_when_asked() {
     let (s, _, b) = call(&state, post("frames=colour%3Dred", "text/html")).await;
     assert_eq!(s, StatusCode::OK);
     assert!(String::from_utf8(b).unwrap().contains("Not queued"));
-    let _ = std::fs::remove_dir_all(&root);
+    // The queue is the process's: the job must not run on in a folder that is gone.
+    let svc = crate::server::train::runs::started_queue().unwrap();
+    svc.cancel(&id);
+    let ended = svc.wait_task(&id, std::time::Duration::from_secs(60));
+    assert!(!ended.unwrap().state.is_busy());
 }
 #[test]
 fn the_form_takes_sam3_in_the_gdino_seat() {
@@ -1006,7 +1006,7 @@ async fn import_into_a_protected_folder_is_refused() {
 async fn an_import_can_queue_an_auto_label_of_its_frames() {
     let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-chain-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-chain");
     std::fs::create_dir_all(root.join("chainsnaps")).unwrap();
     let img = crate::image::RgbImage {
         width: 32,
@@ -1018,7 +1018,7 @@ async fn an_import_can_queue_an_auto_label_of_its_frames() {
         crate::image::encode_jpeg(&img, 90).unwrap(),
     )
     .unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let (_, page) = get_text(&state, "/train/import").await;
     assert!(page.contains("import-autolabel"), "the import card's box");
@@ -1123,5 +1123,4 @@ async fn an_import_can_queue_an_auto_label_of_its_frames() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(settled, "the chain ended");
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -171,6 +171,13 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
   threads](#the-http-runtime-has-two-threads-and-file-or-cpu-work-runs-on-the-blocking-pool)).
 - fs-heavy handlers (file reads and walks, library probes, page rendering) run in `server::blocking`, tokio's
   blocking pool; a panic there becomes a 500 through the router's `catch_panic`.
+- One file check stays on the two threads on purpose: `accounts::Cached::get` stats `auth/users.json` at every
+  sign-in check, so that a removed account or a new password counts from the next request on. The file is read
+  there too, but only after a change, or again while it cannot be read. On a local disk the stat takes about
+  20 µs. Through the blocking pool it took about 55 µs, and on a busy machine 6 ms or more for one request in
+  twenty (a small program that hands the same stat to a waiting thread; Apple M1, all 8 cores busy, 2026-12-25),
+  and every signed-in request would pay it. In return, a data root that does not answer (a network share that is
+  gone) can hold up both threads, and detection with them: keep it on a local disk.
 - Routes are listed per area: `routes()` in `server/train/`, `review.rs`, `refine/`, `benchmark/`; the core
   lists (`open_routes`, `admin_routes`, `login_routes`) in `server.rs`.
 - **URL rule.** A route that is not a page (JSON, an image, a zip) is under `/v1/`. A page's form posts are
@@ -198,6 +205,8 @@ One way each, never a local copy in a handler:
 - `server/form.rs`:
   - `parse`, `value`, `field`, `all`, `num`, `truthy`, `checked` read a form or query;
   - `field_in` / `checked_in` do the same for maps;
+  - `Params` replaces axum's `Query` on a JSON route that reads its query into a struct: a field given twice or
+    a required one absent is answered with `rejected`, not with axum's plain text;
   - `encode_uri_component` writes a value into a URL's query, as JavaScript's `encodeURIComponent` does;
   - `rejected` / `missing` are the one 400 wording for an unreadable form or query and for a missing field;
   - values are trimmed.
@@ -223,11 +232,14 @@ One way each, never a local copy in a handler:
 
 - A process-wide in-flight cap answers 503 (`metrics/admission.rs`; counted in `requests_rejected_total`).
   Overload 503s drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
+  Uploads of clients that the gates refuse have slots of their own (`REFUSED_DRAINS`): a host that may not use the
+  detection API cannot take the overload's.
 - Uploads still arriving have:
   - a 10 s deadline for the whole body (`MULTIPART_READ_TIMEOUT`);
   - a per-address read limit (`BODY_READS_PER_PEER`), never a cap on one Blue Iris's total requests: a frame
     queued or being inferred holds no read slot;
-  - a shared byte budget (`server/body_budget.rs`).
+  - a shared byte budget (`server/body_budget.rs`). An upload it refuses is answered 503 `upload_budget`, also
+    when its rest stalls until the deadline.
 - **Fair share.** While two or more clients contend, in-flight and body-read slots are fair-shared
   (`metrics::fair_share_allows`):
   - a client is `metrics::peer_group`: every loopback address is one client, IPv6 is grouped by /64;
@@ -433,9 +445,34 @@ flowchart TD
   process does not.
 - **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
 - The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`: the file
-  error or, without one, the replaced file (`fileNotice.kind`). The Config page asks before a save that would
-  replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together with the button's
-  `data-confirm`); without JavaScript a form saves as always.
+  error or, without one, the replaced file, or else the names that are no setting (`fileNotice.kind`). The
+  Config page asks before a save that would replace the file (`fileNotice.saveQuestion`, in config.js's one
+  submit handler, together with the button's `data-confirm`); without JavaScript a form saves as always.
+
+### Names in the file that are no setting
+
+- **A misspelled or unknown setting never keeps a file from being used, but it is said.** The parse ignores
+  the name and the next write of the file leaves it out. `config::unknown_keys` (`src/config/unknown.rs`)
+  looks through every section for such names.
+- What is known comes from serde's own field lists (`serde_fields`), so a new key is known by itself. A new
+  *section* needs a line in the table of `unknown.rs`, and a map whose names are the user's own
+  (`label_thresholds`) is not looked at. The test `every_section_of_the_config_is_looked_through` fails until
+  a new key is in its full config, and a new section in one of the two lists.
+- **Only names are shown or logged, never a value**: a password can stand under a misspelled name. For the
+  same reason an entry of a list is named by its number (`models[0].treshold`), not by its `name`. A name is
+  cut, escaped and quoted; ten are named and the rest counted. Only signed-in answers have them.
+- Names that start with `_`, `/`, `#` or `$` are notes (`_comment`) and are not mentioned. A write drops them
+  too.
+- The log line comes from `config::log_unknown_keys`, in `Config::load` and the store, through
+  `logbuf::early`, because a start reads the config before logging is set up. It is said once, and again only
+  after a read found other names or none.
+- The pages show the names exactly while the usable file on disk has them (`Writer::unknown`, set by every
+  read in `look`). The config is mostly the same with and without them, so `ConfigStore::show_unknown`
+  publishes them on its own, right after `look`. A start that writes the file itself (a command-line option,
+  an older format, no models) or a command that saves (`add-model`) removes the names right after its read:
+  then only the log line says them, and its words hold for that too.
+- The models JSON of the Config page is saved without such names, and the answer names them
+  (`config_form::left_out`).
 
 ### A save applies live
 
@@ -513,7 +550,6 @@ flowchart TD
   `config::log_format_moves`, from `Config::load` and the disk check. A service start locks the file only when
   something moves.
 - `task::RECORD_FORMAT` versions each runs/tasks record.
-- `collect.*` warns on unknown keys.
 
 ### Confidence thresholds
 
@@ -732,8 +768,8 @@ values:
 
 The gate uses no sessions (a damaged `users.json` never affects detection) and takes no in-flight slot.
 
-- A refused upload is drained by `detect::drain_refused`, then answered with a CodeProject.AI-shaped 403, so
-  the client reads the answer rather than a reset connection.
+- A refused upload is drained by `detect::drain_refused` (at most `REFUSED_DRAINS` at once), then answered with
+  a CodeProject.AI-shaped 403, so the client reads the answer rather than a reset connection.
 - Logging: an ERROR once per new peer (5 s throttle), repeats at most once a minute per kind, since a refused
   Blue Iris misses alerts.
 - Home lists the refused peers with their config line; when the list is full the least-refused peer is evicted
@@ -781,7 +817,7 @@ Plain serves `open_routes` only (`server::plain_gate`). On the plain port:
   "AI is offline" in Blue Iris);
 - anything else gets 403 JSON;
 - a request with `Authorization` there is refused uncounted (the API token is for HTTPS only), and an
-  open-path upload is drained by `detect::drain_refused`;
+  open-path upload is drained by `detect::drain_refused`, under the same slots;
 - `guard::legacy_cookie` clears the `bop_admin` cookie of earlier versions;
 - no HSTS (with a self-signed certificate it would make the browser's warning impossible to click through).
 
@@ -805,6 +841,9 @@ Further rules of the signed-in routes:
 - `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll, which leaves the session's idle clock
   alone.
 - `users.json` missing -> browsers get 303 `/setup`; broken -> 503, never setup.
+- `GET /setup` takes `auth/.lock` only to make a code. One that is there is found without it
+  (`accounts::setup::ensure_code`), so that a process stuck with the lock does not hold up every request. The
+  code is read before `users.json`, because the first account is written before its code is deleted.
 - Unauthenticated answers are `no-store`.
 - HTML pages get the user name at `<!--bop:user-->` and the zone at `<html data-tz="<!--bop:tz-->">`
   (`auth::personalize`; the outer `auth::fill_zone`, inside only `guard::security_headers`, fills the zone on
@@ -920,7 +959,9 @@ TLS (`tls.rs`):
 - names the `bind_address` of the time it is made, when that is one address (`Identity::of_this_machine`); a later
   change of address does not replace it;
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
-  change;
+  change; files that do not load or are gone are one warning per change, and the one in memory keeps serving. They
+  are tried again at each check (at most every `tls::CHECK_EVERY`, 10 s), because a repair of their rights does
+  not change their time or size;
 - one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
   `auth/.lock`, and all but `tls-regenerate` read it again under the lock and use what another process made
   meanwhile (`tls::make_pair`), so a printed fingerprint is that of the certificate in use (until the service
@@ -1929,6 +1970,16 @@ flowchart LR
 - Only the owner uses `task::load_or_move_aside`: a damaged file goes to `.corrupt-<time>`; an unreadable one
   is left alone and not written.
 - Only the owner marks busy records interrupted.
+- **A save replaces only what the queue read or wrote last** (`Inner::save` in `service.rs`, by the file's
+  SHA-256, `task::mark`). Another file at the path came with a drive that was connected after the queue opened
+  the folder (`Inner::merge_found`): its records are loaded as at an open and added to the list. Of a record in
+  both, the one that finished later stays (`goes_over`), and always the queue's own while that job waits or
+  runs. First the queue lets its lock go and takes the lock of the folder that is there now. When another
+  process has it, nothing is written: the queue goes on taking jobs, keeps them in memory, and saves once that
+  process is done. A file that cannot be read is left for the next save.
+- An empty list makes no file, and a file with an empty list (a stop of 0.3.0 left them) counts as none
+  (`task::mark`): a queue that has saved nothing goes on looking for the drive's records.
+- Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
 - Runs are never dropped.
@@ -1940,7 +1991,13 @@ flowchart LR
   `layout::index_lines`, `layout::queue_lines` and `layout::list`, which say when they failed (a listing that broke
   off part way too, with the entries read so far) and log each such file or folder once until it reads again.
   What a caller does with it:
-  - lists and counts add 1 to what they call unreadable (`queue::candidates_checked`, `Summary::damaged_lines`);
+  - lists and counts add 1 to what they call unreadable (`queue::candidates_checked`,
+    `Summary::damaged_lines`, `queue::labelled_map_checked`), and the page says it beside the numbers it makes
+    too low: the Train area's strip, the Dataset tab's coverage, and the Findings, Static objects and Coverage
+    cards of Refine;
+  - those of the Train area count each frame that could not be looked at as well (`labels::scan::Unseen`, which asks a day folder that does not answer once per walk): one that
+    did not resolve and is not certainly gone. Symlinks and folders in the place of a frame's files stay out
+    without a word. The review queue's walk and its index leave such a frame out alike, not counted;
   - an export warns and names it (`labels::scan_labels`, `ExportReport::unreadable_folders`);
   - `labels::strays` and the index repair judge no frame whose line may be in the unread file, and the repair
     names each file and folder that kept it from doing so (`Found::unread`);
@@ -2239,6 +2296,8 @@ walk-through is [How the queue orders frames](training/review.md#how-the-queue-o
   (`server::review::steer`), so both give the same order. The snapshot takes:
   - recall from runs.json, read-only;
   - the listed days from heldout-days.json, read-only;
+  - both are kept until the file's time or size changes, a damaged file's nothing too. After a read that
+    failed the next request reads again: neither changes when the file can be read again (`steer.rs`);
   - the spot table from the index rows or a small folder's walk, both through `need::spot_obs` (the export's
     rules).
 
@@ -2449,6 +2508,8 @@ Key files: `server/train/`, `templates/train/`, `assets/train-area.js`, `server/
 - `job.state` is running|paused|queued.
 - `jobs` is counted from the Jobs tab's own list (`jobs::view`, memory only).
 - The check steps' counts come from `server::refine::open_cached`, never waited for.
+- `unreadable` is `Tally.unreadable`. An `export.json` that is not there is an export without a report; one
+  that is there and gives no frame count is `export_unread` (`exports::export_row`).
 
 ### Train area counts
 
@@ -2467,6 +2528,8 @@ A changed meaning gets a new JSON key, never an old key repurposed.
 - `benchmark_model` is the only step that leaves the area. The names in `benchmark.json` are cached per
   file stamp (`BENCHMARKED`).
 - `use_model` links to `/train/models#run-<id>`, which opens that run's Details.
+- With `export_unread` no step says how many frames were reviewed since the last export. With nothing else to
+  do, the last step says why (`export_unread`) in the place of "All caught up".
 - GET /train never leaves the area (`entry_link`).
 
 ### Jobs tab
@@ -2478,7 +2541,8 @@ The Jobs tab is `server/train/jobs.rs`, `runs/history.rs` and `training/eta.rs`:
   `shown=<n>` / `all=1` show more.
 - A finished job is one line (`span.tr-done-head`, ellipsis) until its More opens.
 - `LastLine` / `last_line_with` build the one Last line that Import, Auto-label and Train show.
-- Disk use is measured for failed or cancelled runs only.
+- Disk use is measured for failed or cancelled runs only, as on the Models tab
+  ([Trained models tab](#trained-models-tab)).
 - `JobClock` (`training/eta.rs`) is memory only.
 - The Jobs list is polled on the Jobs tab (riding the history's chain through `TrainArea.ride` while it
   follows a job) and, off it, only by a Last line naming a busy job.
@@ -2507,6 +2571,19 @@ The Models tab shows one row per run:
 - The rows are a fixed-layout table while its box is at least 40rem wide (container query
   `tr-results`), cards below.
 - It never scrolls sideways, so an open Details row is never cut.
+- A row's size (what deleting the run's folder frees) is read from every file of the run, so it is kept
+  (`training/retry/sizes.rs`):
+  - for 10 minutes (`KEEP`), and only while the run has the same state and end;
+  - one view walks folders for about 300 ms (`PAGE_BUDGET`), the newest runs first, but always one. The other
+    rows have no size, and later views measure them. A folder that could not be read whole has none for the
+    10 minutes, so that it does not take the time of the others on every view;
+  - all kept sizes are dropped when a run's folder is deleted (`retry::delete_run_files`), when the Storage
+    card or the daily sweep deletes something (`storage::remove_counted`), when a run's dataset is prepared
+    and when a run fails or is cancelled, because runs, exports and staging folders share files as hard
+    links. What anything else changes (another process, a person, a frame deleted from the dataset) shows
+    after the 10 minutes at the latest.
+- *Remove and delete files* shows while the run's folder is there, whether its size is known or not. An
+  unknown size is left out of the button and its question, never shown as 0. The removal measures for itself.
 
 ## Training
 
@@ -2607,13 +2684,42 @@ flowchart TD
 
 - A queue that finds `.queue.lock` held is a guest: its records are read-only and every job and removal
   is refused. The server's queue retries on each read through `refresh`.
+- Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
+  also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
+  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training.
+- **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
+  folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
+  be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
+  - A queue that opens such a folder is *away* (`Stores::away`): it makes nothing, takes no lock, has no
+    records, writes nothing, and refuses every job and removal with the folder's name. `refresh` opens the
+    folder once it is there. The CLI's job commands end with the same sentence, and settle no ledger entry.
+  - A chosen folder that cannot be made is missing from then on, and not tried again
+    (`training::folder_not_made`).
+  - A folder that goes while the queue owns it is asked for before every job and removal
+    (`TrainingService::folder_there`), and again when a queued job's turn comes (`worker_loop`): that job
+    fails with the folder's name. The records stay in memory and are saved once it is back.
+  - `while_idle` is not refused, because choosing another folder is one of its actions.
+  - An empty mount point passes the rule, so the queue makes its files under the mount. Until it has read or
+    written a record, `refresh` looks whether one has appeared (`task::holds_records`) and opens the folder
+    again. After that the rule for saves holds ([`runs.json` and `tasks.json`](#runsjson-and-tasksjson)).
+  - The Train area's pages, the Storage card and `train list` say that the folder is not available instead of
+    "nothing yet" (`training::folder_problem`), and the strip gives no other advice
+    (`training_folder_missing`).
+  - A review export and `train prepare` that would write into the missing folder are refused. A review export
+    to another folder leaves no note of its scratch folder (`exports-pending/`).
+  - `queue_busy`, which the supervisor asks all the time, reads the folder again only for a guest.
 - The CLI's job commands (`start_owner`) refuse while the service owns the folder; `train list` only
   reads.
 - A run holds `<run dir>.busy` (`storage::busy`) for its whole training.
 - Remove with files, Retry export and the Storage card's Remove export refuse while it is Live
   (`service::run_in_use`).
 - `TrainingService::while_idle` (holds `admit`, which every enqueue takes first) runs remove-env, the
-  training-folder move and SAM 3 Remove with no job queued under them.
+  training-folder move and SAM 3 Remove with no job queued under them. Remove with files holds `admit` too, so
+  no Retry export of the run is queued while its files are deleted.
+- **Runs asked for together are all queued, or none is** (`TrainingService::enqueue_all`, for the Train tab's
+  form and `train run`): a page that says "Not queued" has started nothing. Under one hold of `admit` and of
+  the list, every run is checked against the list and the runs before it (model name, ID) before the first is
+  recorded; then one save. When the queue's thread is gone, all that still wait fail.
 
 ### Protection
 
@@ -2654,6 +2760,8 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
   are, and so does a start while the run's `.busy` marker is Live.
+- A start while the training folder is not there finds no checkpoint, so the entry becomes failed without one,
+  for good.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
@@ -2788,6 +2896,18 @@ The sweeper deletes only rebuildable files:
 - The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
   into a day folder.
 
+### What Clear and Remove say
+
+- Clear (`storage::sweep::clear`) names in `Report::kept` what it could not delete. The answer is then
+  `success: false`, never "nothing to clear".
+- Remove of a review export asks the training runs first. While another process owns the training folder
+  (`task::queue_owned`), only its `runs.json` says which exports it uses. When that file cannot be read in
+  full, a record of a later version included, the export stays (409, `runs_to_check` in `server/storage.rs`).
+  The service's queue is the owner only while its lock file is the one at the path
+  (`TrainingService::owns_folder`): it may lie under the mount of a drive that was connected since.
+  Nor is it the owner after it let its own lock go and another process held the one at the path.
+  In a folder nobody owns a damaged `runs.json` blocks nothing; one that cannot be read now still does.
+
 ### What the Storage card counts
 
 One file can have names in several rows, because exports hard-link the dataset's images and training runs the
@@ -2802,8 +2922,10 @@ exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data"
 - A row inside another row's folder is noted "included in ..." (`note_nested`).
 - A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
   `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
-  models folder in the data folder that was never made is 0 B.
-- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
+  models folder that may still be made is 0 B: the training folder by `training::folder_problem`, the models
+  folder anywhere in the data folder.
+- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear and Remove. The runs' rows show
+  the same number, kept for a while ([Trained models tab](#trained-models-tab)).
 
 ### Saved-image retention
 
@@ -2852,11 +2974,27 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - The CLI and the service save through one `benchmark/save.rs::commit`: merge, seeds, stamp, regrade,
   write.
 - Stored runs are picked by `StoredPreds::run_for`.
+- On Compare, Tune, Images, History and the Config page "no results yet" means that there is no file. One that
+  is there and does not load is a 500 with the reason (`server::benchmark::not_loaded`), so that nobody takes
+  an hour of results for lost. The Config page shows the reason in that sentence's place
+  (`live::bench_summary`, which keeps an unreadable file's answer for 10 s: `UNREADABLE_KEPT`).
+- `GET /v1/benchmark` goes on without a damaged history or predictions file (`unless_damaged`): only the
+  History page needs the whole history. `?only=run` answers whatever does not load, because the next run is
+  what replaces a damaged file.
+- The caches of these answers, keyed by the files' times and lengths, keep the answer of a damaged file, never
+  that of a results, history or predictions file that cannot be read now (`report::is_unreadable`): its key
+  stays the same once it can be read. A labels snapshot that cannot be read is only a warning
+  (`snapshot::overlay`), and "Your cameras" can stay unscored in those caches; the image index is not kept.
+- What runs under such a cache's lock looks at no image folder (`goal_order`): a share that is switched off
+  would hold up Home, Stats and the benchmark poll.
 
 ### Benchmark history (`history/`)
 
 - `benchmark-history.json` holds recent runs per model + one pinned baseline; failed runs are never
   recorded.
+- Without the file the history starts from `benchmark.json`. An edit (pin, delete) is refused when that does
+  not load: it would save an empty history, and a model's saved result gets into that only when the model
+  runs again.
 - Pure `comparable` / `compare` / `trust`, with the noise rules as named constants in
   `history/compare.rs`.
 
@@ -2987,9 +3125,10 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
-- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used, and for a while
-  after a save replaced such a file. It is in the page's flow, never sticky, and shell.js touches it only when
-  its words change, so a poll does not announce it again;
+- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used or has names that
+  are no setting, and for a while after a save replaced a file with edits not in use. It is in the page's
+  flow, never sticky, and shell.js touches it only when its words change, so a poll does not announce it
+  again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 
@@ -3053,6 +3192,12 @@ Home is `server/home.rs`, with pure `view` / `why_failed`.
 
 **Tabs.** Config has four tabs: Models / Resources / Server / Accounts. Accounts holds the accounts and the
 API token; `#accounts` and `#admin-token` open it.
+
+**Answers.** Every answer with the page is made for the one who asks: `config_page::config_template` takes a
+`PageCtx` (who is signed in, the client's address, the headers), so none can leave out the API token card or
+the "you" mark. A refused form gets the page with the status its JSON answer has (`page_answer`), the Server
+form as typed (`ConfigView::overlay`) and the username of *Add an account* as typed
+(`AccountsPanel::typed_name`). A password is never written back into a page.
 
 **Models tab.**
 

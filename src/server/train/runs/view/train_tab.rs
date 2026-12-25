@@ -199,6 +199,8 @@ pub(super) struct DatasetRow {
     pub(super) when: String,
     /// Its frames, when it has an export report.
     pub(super) frames: Option<u64>,
+    /// [`crate::server::train::ExportRow::report_unread`].
+    pub(super) report_unread: bool,
     /// "17 train, 9 held out".
     pub(super) split: String,
     /// "person 27, bicycle 1".
@@ -215,6 +217,7 @@ impl DatasetRow {
             path,
             when: r.when,
             frames: r.frames,
+            report_unread: r.report_unread,
             split: r.split,
             classes: r.classes,
             exists,

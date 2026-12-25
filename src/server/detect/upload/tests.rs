@@ -706,6 +706,99 @@ async fn an_upload_past_the_budget_is_refused_and_drained() {
     assert_eq!(budget.rejected(), 2);
 }
 
+/// A body that gives the parser one of `chunks` at a time (it is pending once after each, which
+/// ends the parser's read-ahead) and then stalls forever.
+fn stalls_after(chunks: Vec<Bytes>) -> Body {
+    use std::task::Poll;
+    let mut chunks = chunks.into_iter();
+    let mut give = false;
+    Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+        give = !give;
+        if give && let Some(c) = chunks.next() {
+            return Poll::Ready(Some(Ok::<_, std::io::Error>(c)));
+        }
+        if chunks.len() > 0 {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    }))
+}
+
+/// N136: an upload the budget refused stays a 503 of the budget, counted once, when its rest
+/// stalls until the read deadline while it is discarded: refused as a chunk arrives
+/// ([`charged_stream`]), and refused as the image's buffer grows ([`read_charged`]).
+#[tokio::test]
+async fn an_upload_past_the_budget_that_stalls_is_still_refused_by_the_budget() {
+    const LIMIT: usize = 3500;
+    let head = || Bytes::from(&IMAGE_HEAD.as_bytes()[..IMAGE_HEAD.len() - 2]);
+    let on_arrival = || vec![head(), Bytes::from(vec![1u8; 5000])];
+    // The third chunk fits, the buffer doubling from 2000 to 4000 bytes for it does not.
+    let on_growth = || {
+        let mut chunks = vec![head()];
+        chunks.extend((0..3).map(|_| Bytes::from(vec![1u8; 1000])));
+        chunks
+    };
+    // Each body is refused where it should be.
+    for (chunks, arrival) in [(on_arrival(), true), (on_growth(), false)] {
+        let budget = body_budget::leaked(LIMIT);
+        let wire = Wire::new(budget, None);
+        let mut fields = multipart_stream(post(stalls_after(chunks)), &wire)
+            .await
+            .ok()
+            .unwrap();
+        let mut field = fields.next_field().await.unwrap().unwrap();
+        let read = read_charged(&mut field, &wire, budget, 0);
+        let refusal = tokio::time::timeout(PATIENCE, read)
+            .await
+            .expect("refused before the body stalls")
+            .unwrap_err();
+        assert_eq!((refusal.is_some(), wire.refused()), (arrival, arrival));
+    }
+
+    let state = test_state();
+    for (what, chunks) in [("arrival", on_arrival()), ("growth", on_growth())] {
+        let budget = body_budget::leaked(LIMIT);
+        let mut upload = multipart_of(post(stalls_after(chunks))).await;
+        upload.budget = budget;
+        upload.drains = Some(state.metrics.clone());
+        let limit = Duration::from_millis(200);
+        let started = Instant::now();
+        let err = parse_body_within(upload, limit).await.unwrap_err();
+        assert!(
+            started.elapsed() >= limit,
+            "{what}: its rest was waited for"
+        );
+        assert_eq!(err.reason, body_budget::REJECT_REASON, "{what}: {err:?}");
+        assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE, "{what}");
+        assert_eq!(err.message, budget_message(budget), "{what}");
+        assert_eq!(budget.rejected(), 1, "{what}: counted once");
+        assert_eq!(budget.used(), 0, "{what}: nothing stays charged");
+        assert_eq!(state.metrics.body_reads(), 0, "{what}: the slot is back");
+    }
+}
+
+/// S5: the two drain pools are apart, and neither is a client: with both full a lone client
+/// still gets every read of its share.
+#[test]
+fn full_drain_pools_take_no_reads_from_a_client() {
+    const READS: usize = 16;
+    let m = Arc::new(Metrics::new("x"));
+    let fill = |pool, slots: usize| -> Vec<BodyReadPermit> {
+        let held = (0..slots).map(|_| m.try_begin_body_read(pool, slots).unwrap());
+        held.collect()
+    };
+    let _overload = fill(DRAIN_POOL, OVERLOAD_DRAINS);
+    let _refused = fill(REFUSED_POOL, REFUSED_DRAINS);
+    let blue_iris: IpAddr = "192.168.1.20".parse().unwrap();
+    let reads: Vec<_> = (0..READS)
+        .map(|i| {
+            m.try_begin_peer_read(blue_iris, READS, READS)
+                .unwrap_or_else(|e| panic!("read {i}: {e:?}"))
+        })
+        .collect();
+    assert_eq!(reads.len(), READS);
+}
+
 /// S2b: a part's headers are held by the multipart parser until their blank line arrives, so
 /// a client could park up to the body limit there, outside the image's charge. Every byte
 /// the parser receives is charged as it arrives: a 30 MB part header trickled in 64 KiB

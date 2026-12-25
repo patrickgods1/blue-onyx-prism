@@ -94,11 +94,18 @@ pub(crate) struct Summary {
     pub(crate) unfiled_queued: u64,
     pub(crate) never_auto_labelled: u64,
     pub(crate) frames_reviewed: u64,
+    /// Label files, index files and folders the walk could not read ([`Tally::unreadable`]): the
+    /// review counts here leave their frames out.
+    pub(crate) unreadable: u64,
     /// Review export folders offered to training ([`crate::training::offered_exports`]: the
     /// Train tab's Datasets list and the Dataset tab's Exports card).
     pub(crate) exports: u64,
-    /// Frames of the newest export.
+    /// Frames of the newest export (0 without one, and with `export_unread`).
     pub(crate) exported_frames: u64,
+    /// The newest export's `export.json` is there but does not say how many frames it holds
+    /// ([`super::ExportRow::report_unread`]): how many were reviewed since is not known, so no step says it,
+    /// and the last one says why.
+    pub(crate) export_unread: bool,
     /// Every training run on the list.
     pub(crate) runs: u64,
     /// Runs that made a model.
@@ -125,6 +132,9 @@ pub(crate) struct Summary {
     pub(crate) can_autolabel: bool,
     /// Why the folder under review cannot be used (an unplugged drive), as the page words it.
     pub(crate) folder_problem: Option<String>,
+    /// Why the training folder is not available: the runs, models and exports above are then not known.
+    #[serde(skip)]
+    pub(crate) training_missing: Option<String>,
     /// Frames to review with no label file: their boxes are in sidecars only, so
     /// `boxes_to_review` undercounts while this is above 0.
     pub(crate) unfiled_to_review: u64,
@@ -187,7 +197,8 @@ const CHECK_COVER_NUM: u64 = 3;
 
 const CHECK_COVER_DEN: u64 = 4;
 
-/// The next step of `s`, the first rule that applies: a job in progress, a finished model nobody
+/// The next step of `s`, the first rule that applies: a job in progress, a folder that is not there (the
+/// one under review, the training folder: no advice from counts that are not known), a finished model nobody
 /// decided about, nothing to work on yet, the dataset check's likely fixes to answer, many night / IR
 /// or newly arrived frames no auto-label run has seen ([`autolabel_gap`]), enough new
 /// reviewed frames to export, frames to label and review, a dataset check over the frames reviewed
@@ -213,6 +224,15 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
             why.clone(),
             "/train/review".to_string(),
             "Open Review",
+        );
+    }
+    if let Some(why) = &s.training_missing {
+        return step(
+            "training_folder_missing",
+            TRAIN,
+            why.clone(),
+            "/train/train".to_string(),
+            "Open Train",
         );
     }
     if let Some(m) = &s.unused_model {
@@ -265,7 +285,11 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
     if let Some(n) = autolabel_gap(s) {
         return n;
     }
-    let unexported = s.frames_reviewed.saturating_sub(s.exported_frames);
+    let unexported = if s.export_unread {
+        0
+    } else {
+        s.frames_reviewed.saturating_sub(s.exported_frames)
+    };
     if s.frames_reviewed >= ENOUGH_TO_EXPORT && unexported >= ENOUGH_TO_EXPORT {
         return export_step(unexported);
     }
@@ -358,6 +382,18 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
             "Why not",
         );
     }
+    if s.export_unread && s.frames_reviewed > 0 {
+        return step(
+            "export_unread",
+            DATASET,
+            "The export.json of your newest export cannot be read or gives no frame count, so how many \
+             reviewed frames are new since then is not known. Export again, or delete that export's \
+             folder."
+                .to_string(),
+            "/train/dataset#exports".to_string(),
+            "See the exports",
+        );
+    }
     if s.collecting {
         return step(
             "done",
@@ -436,23 +472,36 @@ fn autolabel_gap(s: &Summary) -> Option<NextStep> {
     None
 }
 
+/// Nothing collected, imported or reviewed. While something could not be read, no text says that there
+/// are no frames.
 fn collect_or_import(s: &Summary) -> NextStep {
+    let unread = s.unreadable > 0;
     if s.collecting {
+        let none = if unread {
+            "there are no frames in what could be read"
+        } else {
+            "no frames have arrived yet"
+        };
         step(
             "wait_frames",
             IMPORT,
-            "Collecting is on and no frames have arrived yet. You can import footage you already \
-             have while you wait."
-                .to_string(),
+            format!(
+                "Collecting is on and {none}. You can import footage you already have while you wait."
+            ),
             "/train/import".to_string(),
             "Import footage",
         )
     } else {
+        let none = if unread {
+            "No frames in what could be read."
+        } else {
+            "No frames yet."
+        };
         step(
             "start_collecting",
             COLLECT,
             format!(
-                "No frames yet. Turn on collecting, or import footage you already have.{}",
+                "{none} Turn on collecting, or import footage you already have.{}",
                 cannot_train_here(s)
             ),
             "/train/collect".to_string(),

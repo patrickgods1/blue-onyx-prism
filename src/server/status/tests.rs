@@ -26,8 +26,7 @@ fn state_with(models: &[(&str, ModelState)]) -> Arc<AppState> {
         has_gpu: false,
     };
     let registry = ModelRegistry::from_handles(workers, Some(0), info);
-    let dir = std::env::temp_dir().join(format!("bo_st_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::of_this_test("status");
     Arc::new(AppState::new(
         Arc::new(registry),
         Arc::new(metrics),

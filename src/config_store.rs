@@ -57,13 +57,17 @@
 //! ([`ConfigStore::typed_flags`]). `Writer::take` gets the file's own flags only, or the next save
 //! would write a typed one.
 //!
+//! Names in the file that are no setting ([`crate::config::unknown_keys`]) keep it from nothing. They
+//! are shown exactly while the file on disk has them: every read that finds a usable file sets them
+//! (`Writer::unknown`), a save or a deleted file clears them.
+//!
 //! Everything else that a save replaces is copied first, beside the file ([`crate::json_aside`],
 //! `<name>.bad-<time>`): decided from the bytes on disk right before the write, and told on the
 //! pages for [`REPLACED_SHOWN`] ([`Replaced`]). No copy, no save; a file of a later format, one that
 //! cannot be read, or one that is being written is never replaced ([`NotSaved`]). A save that
 //! changes nothing writes nothing.
 
-use crate::config::Config;
+use crate::config::{Config, UnknownKeys, log_unknown_keys, unknown_keys};
 use crate::config_merge::{FieldChange, describe_changes};
 use crate::sync::LockExt;
 use anyhow::Result;
@@ -250,6 +254,7 @@ fn look(path: &Path, w: &mut Writer, typed: [bool; 2]) -> Look {
         Ok(None) => {
             w.unread_since = None;
             w.look_again = true;
+            w.unknown = None;
             return Look::Missing;
         }
         Err(e) => {
@@ -272,6 +277,9 @@ fn look(path: &Path, w: &mut Writer, typed: [bool; 2]) -> Look {
     if taken {
         // The file a restart failed with is gone: put there again, it is an edit.
         w.failed = None;
+    }
+    if taken || judged.is_ok() {
+        w.unknown = w.parsed.as_ref().and_then(|(_, _, names)| names.clone());
     }
     // Refused bytes may be good at the next check: `validate` looks at the folders they name.
     w.look_again = !taken && matches!(judged, Err(Problem::Refused(_)));
@@ -314,10 +322,12 @@ struct Published {
     generation: u64,
     changes: VecDeque<ChangeRecord>,
     file_error: Option<FileError>,
+    /// See [`Writer::unknown`].
+    unknown: Option<UnknownKeys>,
     /// The last file a save replaced that was not this store's own, for [`REPLACED_SHOWN`].
     replaced: Option<Replaced>,
     /// +1 per publish: anything a reader sees changed (config, revision, generation, change
-    /// log, file error, replaced file).
+    /// log, file error, unknown names, replaced file).
     serial: u64,
 }
 
@@ -326,8 +336,11 @@ struct Published {
 struct Writer {
     /// The file as this store last read or wrote it.
     disk: Option<DiskStamp>,
-    /// The last bytes [`Self::judge`] parsed (their hash), and what they hold.
-    parsed: Option<(u64, Result<Config, Problem>)>,
+    /// The last bytes [`Self::judge`] parsed (their hash), what they hold, and the names in them that
+    /// are no setting.
+    parsed: Option<(u64, Result<Config, Problem>, Option<UnknownKeys>)>,
+    /// The names that are no setting in the file on disk, as [`look`] last found it usable.
+    unknown: Option<UnknownKeys>,
     /// The hash of the last bytes this store took over or wrote, which it never adopts again. Bytes
     /// it refused are not in here: they are adopted as soon as they are good.
     taken: Option<u64>,
@@ -357,11 +370,14 @@ impl Writer {
     /// [`judge`] on `bytes` with this hash. The same bytes are parsed once, however often they are
     /// checked, or every check of a refused file would log the parse's warnings again.
     fn judge(&mut self, bytes: &[u8], hash: u64) -> Result<Config, Problem> {
-        let parsed = match self.parsed.take() {
-            Some((of, parsed)) if of == hash => parsed,
-            _ => file_error::parse(bytes).map(|(config, _)| config),
+        let (parsed, unknown) = match self.parsed.take() {
+            Some((of, parsed, unknown)) if of == hash => (parsed, unknown),
+            _ => match file_error::parse(bytes) {
+                Ok((config, text)) => (Ok(config), unknown_keys(text)),
+                Err(problem) => (Err(problem), None),
+            },
         };
-        let config = self.parsed.insert((hash, parsed)).1.clone()?;
+        let config = self.parsed.insert((hash, parsed, unknown)).1.clone()?;
         file_error::validate(&config)?;
         Ok(config)
     }
@@ -417,8 +433,8 @@ impl ConfigRef {
     }
 
     /// Publish counter: equal for two handles exactly when they hold the same published state
-    /// (config, revision, generation, change log, file error, replaced file), so a cache keyed by it
-    /// is never stale.
+    /// (config, revision, generation, change log, file error, unknown names, replaced file), so a
+    /// cache keyed by it is never stale.
     pub fn serial(this: &Self) -> u64 {
         this.0.serial
     }
@@ -439,6 +455,11 @@ impl ConfigRef {
     /// Why the file on disk cannot be used, if so.
     pub fn file_error(this: &Self) -> Option<&FileError> {
         this.0.file_error.as_ref()
+    }
+
+    /// The names in the file on disk that are no setting, if there are any.
+    pub fn unknown(this: &Self) -> Option<&UnknownKeys> {
+        this.0.unknown.as_ref()
     }
 
     /// The file a save replaced lately, if it was not the store's own.
@@ -530,6 +551,8 @@ impl ConfigStore {
         if let Some(e) = &file_error {
             tracing::warn!("{}", e.message());
         }
+        // The start's load said them, unless the file changed since.
+        log_unknown_keys(&path, writer.unknown.as_ref());
         let epoch = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()
@@ -547,6 +570,7 @@ impl ConfigStore {
                 generation: 1,
                 changes: VecDeque::new(),
                 file_error,
+                unknown: writer.unknown.clone(),
                 replaced: None,
                 serial: 1,
             }),
@@ -660,6 +684,14 @@ impl ConfigStore {
         }
     }
 
+    /// Show and log the names that are no setting in the file as it is now ([`Writer::unknown`]).
+    fn show_unknown(&self, w: &Writer) {
+        if self.current.load().unknown != w.unknown {
+            log_unknown_keys(&self.path, w.unknown.as_ref());
+            self.publish(w, |p| p.unknown.clone_from(&w.unknown));
+        }
+    }
+
     /// Bump the revision and log the change from `before` to `p.config`, if any.
     fn record(p: &mut Published, source: &str, before: &Config) -> Option<ChangeRecord> {
         if *before == p.config {
@@ -691,7 +723,10 @@ impl ConfigStore {
     /// go over the file, also after a read that failed only now, which the pages do not show yet.
     fn sync_disk(&self, w: &mut Writer) -> std::result::Result<Option<ChangeRecord>, NotSaved> {
         let cur = self.current.load_full();
-        let (config, flags, text, seeded) = match look(&self.path, w, cur.typed) {
+        let found = look(&self.path, w, cur.typed);
+        // Here, for every way out below: a misspelled name mostly changes nothing in the config.
+        self.show_unknown(w);
+        let (config, flags, text, seeded) = match found {
             Look::Unclear => {
                 tracing::debug!(
                     "config file {} changed but does not read yet; reading it again shortly",
@@ -860,6 +895,7 @@ impl ConfigStore {
                 hash: hash_bytes(file.saved_text()?.as_bytes()),
             });
             w.take(file.one_off_flags());
+            w.unknown = None;
         }
         let told = cur.file_error.is_some() || kept.is_some();
         let (revision, record) = if changed || (wrote && told) {
@@ -883,6 +919,7 @@ impl ConfigStore {
         } else {
             (cur.revision, None)
         };
+        self.show_unknown(&w);
         drop(w);
         if let Some(r) = &kept {
             tracing::warn!(source, "{}", r.line());
@@ -957,7 +994,9 @@ impl ConfigStore {
         }
         // Whether the file has no model, when `config` is what it holds.
         let mut from_the_file = None;
-        match look(&self.path, &mut w, typed) {
+        let found = look(&self.path, &mut w, typed);
+        self.show_unknown(&w);
+        match found {
             // An editor or a failing read: the next check says more.
             Look::Unclear | Look::Unreadable { lasting: false, .. } => {}
             Look::Missing | Look::TakenBefore => self.show_file_error(&w, None, true),

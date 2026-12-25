@@ -548,9 +548,10 @@ pub struct Metrics {
     /// Detection requests being handled now, process-wide (every generation counts: an
     /// in-flight request of an old generation still holds its upload in memory).
     inflight: AtomicUsize,
-    /// Uploads still being read, per peer. An entry exists only while its count is above zero
-    /// and a [`BodyReadPermit`] exists only under an [`InflightPermit`], so the map never holds
-    /// more peers than the in-flight cap allows requests.
+    /// Uploads still being read, per peer. An entry exists only while its count is above zero, and
+    /// a peer's [`BodyReadPermit`] only under an [`InflightPermit`], so the map never holds more
+    /// peers than the in-flight cap allows requests, besides the keys of the two drain pools
+    /// (`server::detect::upload`).
     body_reads: Mutex<HashMap<IpAddr, usize>>,
     /// Clients ([`peer_group`]) refused an upload read lately, for the read pool's fair share.
     read_waiting: Mutex<Waiting>,

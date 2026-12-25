@@ -24,6 +24,7 @@
 
 use crate::benchmark::service::Running as BenchRunning;
 use crate::resources::export::{ExportState, ExportStatus};
+use crate::server::form::Params;
 use crate::server::side_jobs::SideView;
 use crate::server::train::{JOBS, REFINE, tab_title};
 use crate::server::{AppState, blocking, train::runs};
@@ -491,7 +492,7 @@ fn answer(
 /// answer is serialized there too.
 pub(in crate::server) async fn jobs(
     State(state): State<Arc<AppState>>,
-    axum::extract::Query(q): axum::extract::Query<JobsQuery>,
+    Params(q): Params<JobsQuery>,
 ) -> Response {
     blocking(move || {
         let v = answer(

@@ -1,23 +1,15 @@
 //! Tests of the account commands ([`super`]): what they read from stdin, and the setup code.
 
 use super::*;
+use crate::test_dirs::TempDir;
 
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn config() -> (Scratch, Config) {
-    let d = std::env::temp_dir().join(format!("bo_usercmd_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
+fn config() -> (TempDir, Config) {
+    let d = TempDir::new("usercmd");
     let config = Config {
-        download_dir: Some(d.clone()),
+        download_dir: Some(d.to_path_buf()),
         ..Default::default()
     };
-    (Scratch(d), config)
+    (d, config)
 }
 
 fn run(config: &Config, cmd: UserCommand, stdin: &str) -> Result<String> {

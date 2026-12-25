@@ -1359,9 +1359,9 @@ details.more-line .more-word { color: var(--accent); text-decoration: underline;
 details.more-line[open] .more-word { display: none; }
 details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
 details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
-/* The config file cannot be used, or was replaced by a save (`.replaced`) (base.html `#file-notice`,
-   shell.js): in the page's flow under the top bar, so it covers nothing and scrolls away; as wide as
-   the page's content. */
+/* The config file cannot be used; or, no error (`.replaced`), a save replaced it or it has names that
+   are no setting (base.html `#file-notice`, shell.js): in the page's flow under the top bar, so it
+   covers nothing and scrolls away; as wide as the page's content. */
 .file-notice { --page-w: 1200px; margin: var(--sp-3) max(var(--sp-6), calc((100% - var(--page-w)) / 2 + var(--sp-6))) 0; padding: var(--sp-2) var(--sp-4); background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-fg); border-radius: var(--r-md); overflow-wrap: anywhere; }
 .file-notice.replaced { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--border); }
 .shell[data-page="review"] .file-notice { --page-w: 100%; }

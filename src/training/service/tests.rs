@@ -1183,6 +1183,37 @@ fn only_an_owner_interrupts_a_busy_record_and_saves_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A job of this queue that waits or runs is never replaced by what a file says of it; else the later
+/// end counts, and a tie leaves the queue's own.
+#[test]
+fn a_files_record_goes_over_only_an_ended_one_that_finished_earlier() {
+    fn key(finished: Option<&str>, busy: bool) -> Key<'_> {
+        Key {
+            id: "x",
+            created: "",
+            finished,
+            busy,
+        }
+    }
+    let (one, two) = (Some("2026-01-01T10:00:00Z"), Some("2026-01-01T10:00:01Z"));
+    for (found, own, busy, over) in [
+        (two, one, false, true),
+        (two, None, false, true),
+        (one, two, false, false),
+        (None, one, false, false),
+        (one, one, false, false),
+        (None, None, false, false),
+        (two, one, true, false),
+        (two, None, true, false),
+    ] {
+        assert_eq!(
+            goes_over(&key(found, false), &key(own, busy)),
+            over,
+            "{found:?} over {own:?}, busy: {busy}"
+        );
+    }
+}
+
 /// `set_store` takes the new folder's lock before it lets the old one go, and refuses a folder
 /// another queue owns, staying where it was.
 #[test]
@@ -1356,6 +1387,37 @@ fn while_idle_holds_every_enqueue_and_refuses_a_busy_queue() {
     assert!(e.contains("queued or running"), "{e}");
     assert!(svc.cancel(&id));
     svc.wait_task(&id, Duration::from_secs(10)).unwrap();
+    svc.shutdown();
+}
+
+/// N135: *Remove and delete files* holds every enqueue off until the run is forgotten: a Retry export
+/// of it, accepted meanwhile, would run on files that are being deleted.
+#[test]
+fn removing_a_run_with_its_files_holds_every_enqueue() {
+    let dir = crate::test_dirs::TempDir::new("remove-admit");
+    let svc = quick_service();
+    let old: RunRecord = serde_json::from_value(serde_json::json!({
+        "id": "old", "name": "old", "created": "2020-10-01T10:00:00Z",
+        "request": {
+            "recipe": super::super::TrainRecipe::new(
+                crate::resources::catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": [],
+        },
+        "device": "mps", "state": "failed", "stage": null, "step": 8, "steps": 8, "percent": 0,
+        "detail": "", "run_dir": dir.join("old"),
+    }))
+    .unwrap();
+    svc.inner.runs.lock_recover().push(old);
+    let free = || svc.inner.admit.try_lock().is_ok();
+    let mut free_meanwhile = true;
+    svc.remove_with_files("old", |_| {
+        free_meanwhile = free();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!free_meanwhile, "a retry could be queued during the delete");
+    assert!(free());
+    assert!(svc.record("old").is_none());
     svc.shutdown();
 }
 

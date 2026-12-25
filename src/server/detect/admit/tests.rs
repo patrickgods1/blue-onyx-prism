@@ -8,7 +8,7 @@ use crate::server::detect::tests::{
     tracked_body,
 };
 use crate::server::detect::upload::{
-    DISCARD_LIMIT, DISCARD_TIMEOUT, OVERLOAD_DRAINS, parse_detection_body,
+    DISCARD_LIMIT, DISCARD_TIMEOUT, OVERLOAD_DRAINS, REFUSED_DRAINS, parse_detection_body,
 };
 use crate::server::detect::{MULTIPART_READ_TIMEOUT, REQUEST_ID_HEADER};
 use crate::server::test_util::*;
@@ -491,6 +491,69 @@ async fn stalled_refusals_fill_the_drain_slots_and_no_more() {
         OVERLOAD_DRAINS as u64 + 1
     );
     drop(held);
+}
+
+/// S5: hosts the gates refuse (not in `detection_clients`, or a credential on the plain port)
+/// fill [`REFUSED_DRAINS`] and no more, and never an overload slot: with all of theirs stalled, a
+/// Blue Iris answered 503 still has its upload read to the end, so its connection stays usable.
+#[tokio::test]
+async fn stalled_uploads_of_refused_hosts_leave_the_overload_drains_free() {
+    for credential in [false, true] {
+        // With the credential the client itself is allowed: only the plain port's gate refuses.
+        let state = if credential {
+            test_state()
+        } else {
+            test_state_with(|c| c.detection_clients = None)
+        };
+        let refused = |mut req: Request| {
+            if credential {
+                req.headers_mut()
+                    .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer x"));
+            }
+            plain(from_peer(req, PEER_A))
+        };
+        let upload = || {
+            let (body, read) = tracked_body(vec![Bytes::from(image_body(b"jpeg"))]);
+            let req = Request::post("/v1/vision/detection")
+                .header(header::CONTENT_TYPE, MP)
+                .body(body)
+                .unwrap();
+            (req, read)
+        };
+        state.metrics.inflight_limit.store(1, Ordering::Relaxed);
+        let _held = state.metrics.try_begin_detection(1).unwrap();
+        let stalls: Vec<_> = (0..REFUSED_DRAINS)
+            .map(|_| {
+                let (st, req) = (state.clone(), refused(stalled("/v1/vision/detection")));
+                tokio::spawn(async move { call(&st, req).await })
+            })
+            .collect();
+        wait_body_reads(&state, REFUSED_DRAINS).await;
+
+        let (req, read) = upload();
+        let (status, _, body) = call(&state, plain(from_peer(req, LOCAL))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{credential}");
+        let r: VisionDetectionResponse = serde_json::from_slice(&body).unwrap();
+        assert!(r.error.as_deref().unwrap().contains("overloaded"), "{r:?}");
+        assert!(
+            read.load(Ordering::SeqCst),
+            "credential {credential}: Blue Iris's upload was not read to its end"
+        );
+
+        // One more refused upload: answered with its body untouched.
+        let (req, read) = upload();
+        let (status, _, _) = call(&state, refused(req)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{credential}");
+        assert!(
+            !read.load(Ordering::SeqCst),
+            "credential {credential}: more than {REFUSED_DRAINS} refused uploads read at once"
+        );
+
+        for s in stalls {
+            s.abort();
+        }
+        wait_body_reads(&state, 0).await;
+    }
 }
 
 /// A body that declares more than [`DISCARD_LIMIT`] can never end within it: the refusal is

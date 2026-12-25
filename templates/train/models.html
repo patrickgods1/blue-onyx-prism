@@ -6,7 +6,7 @@
   {% else if !current.configured.is_empty() %}<p class="tr-current warn">Default: <code>{{ current.configured }}</code>, {{ current.configured_state }}: nothing is being served. Enable a model on the <a href="/config#at-models">Config</a> page.</p>
   {% else if current.idle %}<p class="tr-current warn">No model is enabled: nothing is being served. Enable a model on the <a href="/config#at-models">Config</a> page.</p>{% endif %}
   {% include "revert.html" %}
-  {% if results.is_empty() %}<p class="muted">No trained model yet: finished runs from the <a href="/train/train">Train</a> tab show here, with their held-out benchmark.</p>{% else %}
+  {% if results.is_empty() %}<p class="muted">{% if training_missing.is_some() %}Not known while the training folder is not available.{% else %}No trained model yet: finished runs from the <a href="/train/train">Train</a> tab show here, with their held-out benchmark.{% endif %}</p>{% else %}
   <p class="muted">Runs scored on the same held-out frames {% call ui::term("heldout", "held-out frames") %}{% endcall %} share a group, best first; scores compare only inside a group. Details holds each run's full benchmark, files, night model and verifier choices and training charts; every device and class is on the <a href="/benchmark/compare">Benchmark</a> page.</p>
   <div class="scroll">
   <table class="rcards tr-results" data-sort="results" data-sort-default="best" data-sort-cols=",,,,,-">
@@ -25,7 +25,7 @@
         <form method="post" action="/train/models/use" class="inline" data-switch="{{ r.id }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="role" value="default"><input type="hidden" name="copy" value="1"><button type="submit" class="small secondary">{% if r.is_default %}Threshold&hellip;{% else %}Use as default&hellip;{% endif %}</button></form>
         <details class="row-menu"><summary aria-label="More actions for {{ r.name }}">&hellip;</summary><div class="row-menu-items">
           <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small secondary">Remove from list</button></form>
-          {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
+          {% if r.files.there %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files{% if !r.files.size.is_empty() %} ({{ r.files.size }}){% endif %}</button></form>{% endif %}
         </div></details></div>
       </td>
     </tr>

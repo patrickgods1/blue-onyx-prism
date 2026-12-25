@@ -664,7 +664,8 @@ fn built(dir: &Path, wanted: Option<&(Vec<String>, Vec<String>)>) -> Option<Arc<
         .iter()
         .find(|c| c.index.is(dir, wanted))
         .map(|c| c.index.clone())?;
-    (!index.cancelled() && !index.building.load(Ordering::Acquire)).then_some(index)
+    // In this order: a build that crashed is cancelled before it stops building.
+    (!index.building.load(Ordering::Acquire) && !index.cancelled()).then_some(index)
 }
 
 /// What changes when any row of `state` does: a sum of its shards' versions, mixed.

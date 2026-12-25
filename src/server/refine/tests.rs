@@ -33,19 +33,29 @@ fn label_files_changed_drops_every_refine_cache() {
     assert!(after.3 > before.3, "coverage");
 }
 
+/// A folder of its own for a test, removed when the test ends.
 pub(super) fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_refine_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dirs::of_this_test("refine")
 }
 
 /// A state whose dataset, training and download folders are `dir`'s.
 pub(super) fn state_in(dir: &Path) -> Arc<AppState> {
-    let dir = dir.to_path_buf();
-    test_state_with(move |c| {
-        c.download_dir = Some(dir.clone());
+    state_with(dir, |_| {})
+}
+
+/// [`state_in`] whose classes are `classes`.
+pub(super) fn state_of(dir: &Path, classes: &[&str]) -> Arc<AppState> {
+    state_with(dir, |c| {
+        c.collect.classes = classes.iter().map(|l| (*l).to_string()).collect();
+    })
+}
+
+fn state_with(dir: &Path, edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
+    test_state_with(|c| {
+        c.download_dir = Some(dir.to_path_buf());
         c.collect.dir = Some(dir.join("dataset"));
         c.training.dir = Some(dir.join("training"));
+        edit(c);
     })
 }
 
@@ -232,7 +242,7 @@ async fn without_a_report_the_answer_has_none_and_no_problem() {
     assert_eq!(v["folder_missing"], false);
     assert_eq!(
         v["open"],
-        serde_json::json!({"add":0,"verify":0,"relabel":0,"tighten":0,"frames":0})
+        serde_json::json!({"add":0,"verify":0,"relabel":0,"tighten":0,"frames":0,"unreadable":0})
     );
     // RF-DETR L's weights are not here: the form's box starts unticked.
     assert_eq!(v["capability"]["tighten_default"], false);
@@ -304,7 +314,9 @@ async fn open_suggestions_are_counted_per_kind_and_answered_or_stale_ones_are_no
     let (_, v) = json(&state, get("/v1/refine")).await;
     assert_eq!(
         v["open"],
-        serde_json::json!({"add": 1, "verify": 1, "relabel": 1, "tighten": 1, "frames": 2}),
+        serde_json::json!({
+            "add": 1, "verify": 1, "relabel": 1, "tighten": 1, "frames": 2, "unreadable": 0
+        }),
         "{v}"
     );
 }

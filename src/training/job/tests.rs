@@ -2933,6 +2933,34 @@ fn the_seeds_of_a_group_link_the_first_seeds_dataset_and_other_groups_do_not() {
     svc.shutdown();
 }
 
+/// A run may link its images to an earlier run's, which then frees less: once its dataset is prepared,
+/// the kept sizes of the runs are measured again.
+#[test]
+fn a_prepared_dataset_forgets_the_sizes_of_the_other_runs() {
+    use crate::training::retry::{disk_use, sizes::PageSizes};
+    let t = tmp("prepared-sizes");
+    let fake = Arc::new(TrainFake::new());
+    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let train = |id: &str| {
+        let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+        j.id = id.into();
+        j.name = format!("night-yolo26n-{id}");
+        j.run_dir = t.0.join("training").join(id);
+        let id = svc.enqueue(j).unwrap();
+        let r = svc.wait(&id, Duration::from_secs(60)).unwrap();
+        assert_eq!(r.state, RunState::Done, "{:?}", r.error);
+        r
+    };
+    let first = train("first");
+    let size = || PageSizes::for_page().of(&first).unwrap().total;
+    let before = size();
+    std::fs::write(first.run_dir.join("more.bin"), [0u8; 5000]).unwrap();
+    train("second");
+    assert_eq!(size(), before + 5000);
+    assert_eq!(size(), disk_use(&first.run_dir));
+    svc.shutdown();
+}
+
 /// An automatic count learns from the job's earlier runs of this machine and recipe: 1 worker was
 /// no faster than 0, so 0 (whatever the limit of the machine running the test), and the log says
 /// why. The run's own record gets its resources with the limit it started under.
@@ -3512,6 +3540,8 @@ fn a_finish_request_carries_over_to_the_out_of_memory_retry() {
     );
 }
 
+mod batch;
+mod folder;
 mod retries;
 mod transcript;
 

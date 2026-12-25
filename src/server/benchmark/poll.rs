@@ -12,7 +12,10 @@
 //!   labelsChanged}`, what the Benchmark pages poll (the run's per-combo states, the shell's
 //!   Re-score banner); a page reloads its own view when `viewTag` changes or the run ends.
 //! - `GET /v1/benchmark`: the full answer, unchanged, with `ETag: W/"<viewTag>-<run hash>"`
-//!   (`If-None-Match` that matches = 304, no body) and `X-Benchmark-View: <viewTag>`.
+//!   (`If-None-Match` that matches = 304, no body) and `X-Benchmark-View: <viewTag>`; 500 with the
+//!   reason when the results do not load, or when the history or the predictions cannot be read now.
+//!   The run is answered then all the same, and the reason is in the tag: Compare, which follows
+//!   it, loads again once the files do; the other pages show them after a reload.
 //!
 //! The saved trees are cached serialized ([`super::SavedView`]), so neither answer copies or
 //! re-serializes them; the body is serialized here, inside `blocking`.
@@ -23,8 +26,8 @@
 //! while the registry, the config store, the config generation and revision stay the same.
 
 use super::{
-    AppState, DevicesSnapshot, LIVE_WARNING, config_view, devices_snapshot, models_now, raw,
-    results_path, saved_view,
+    AppState, DevicesSnapshot, LIVE_WARNING, config_view, devices_snapshot, json_fail, models_now,
+    raw, results_path, saved_view,
 };
 use crate::benchmark::service::{RunState, Status};
 use crate::sync::LockExt;
@@ -247,6 +250,7 @@ fn views(state: &AppState) -> Views {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         &saved.key,
+        &saved.error,
         state.config.generation(),
         state.config.epoch(),
         config.get(),
@@ -359,6 +363,9 @@ pub(super) fn answer(
             models_tag: &models_tag,
             labels_changed: &v.labels_changed,
         }));
+    }
+    if let Some(why) = &v.saved.error {
+        return json_fail(StatusCode::INTERNAL_SERVER_ERROR, why);
     }
     let run_view = run_view(&run, Some(&models));
     let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -15,6 +15,7 @@ use crate::metrics::{DropReason, Metrics, RejectReason};
 use crate::startup::ModelState;
 use crate::worker::WorkerHandle;
 use axum::Json;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -121,11 +122,34 @@ pub(super) async fn detection_default(
 /// `POST /v1/vision/custom/{model}`, an open route.
 pub(super) async fn detection_custom(
     State(state): State<Arc<AppState>>,
-    Path(model): Path<String>,
+    model: Result<Path<String>, PathRejection>,
     headers: axum::http::HeaderMap,
     upload: Upload,
 ) -> Response {
+    let model = match model {
+        Ok(Path(m)) => m,
+        Err(e) => {
+            let why = "The model name in the URL is not valid UTF-8 text; check the model name in \
+                       Blue Iris against /v1/vision/custom/list.";
+            return unreadable_model(&state, upload, e.status(), why).await;
+        }
+    };
     detect_custom_for(Audience::Open, state, model, headers, upload).await
+}
+
+/// The answer to a detection request whose model name cannot be read, in the shape every detection
+/// answer has. The request takes no in-flight slot; its upload is discarded first as a gate's refusal
+/// does it ([`drain_refused`]), so that the client reads the answer rather than a reset.
+pub(super) async fn unreadable_model(
+    state: &AppState,
+    upload: Upload,
+    status: StatusCode,
+    message: impl Into<String>,
+) -> Response {
+    drain_refused(&state.metrics, upload.request).await;
+    let mut r = VisionDetectionResponse::error(message);
+    r.command = "custom".into();
+    with_request_id((status, Json(r)).into_response(), &new_request_id())
 }
 
 /// A detection on the default model, answered for `audience`.

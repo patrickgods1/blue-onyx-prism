@@ -113,7 +113,7 @@ pub(crate) fn balance_of(
 /// sharing the dataset and options fields (`gpu`: `cuda:N`, empty / `auto` = the automatic pick;
 /// the suggested batches are the chosen GPU's; blank `epochs` / `patience` = `training`'s value,
 /// else the family's recommendation, per model). Errors name the field. The paths are taken as
-/// typed: [`queue`](super::routes::queue) checks them ([`checked_datasets`], [`checked_folder`]).
+/// typed: `routes::queue_form` checks them ([`checked_datasets`], [`checked_folder`]).
 pub(crate) fn requests_from_form(
     f: &[(String, String)],
     cap: &Capability,
@@ -167,7 +167,7 @@ pub(crate) fn requests_from_form(
         Some(n) => anyhow::bail!("seeds: {n} is not 1 to 3"),
     };
     let name = field(f, "name").map(str::to_string);
-    // A typed name works with one model x scene; its repeats get `-s<i>` (see `queue`).
+    // A typed name works with one model x scene; its repeats get `-s<i>` (`routes::queue_form`).
     if name.is_some() && models.len() * scenes.len() > 1 {
         anyhow::bail!(
             "a model name works with one run only (one ticked model, one scene); clear it or \

@@ -7,6 +7,7 @@
 //!   starts or ends or a bulk accept writes) with, per spot, its newest labelled frame (`sample`,
 //!   `sample_size`, served by `/v1/dataset/image`) and a padded `crop` of it around the box, so the page
 //!   can show the place. `open_frames` is left out (the accept route finds the frames itself).
+//!   `unreadable` counts the files and folders the walk could not read.
 //! - `POST /v1/refine/accept-spot`: every live `add` suggestion lying at one spot (by geometry,
 //!   [`statics::Table::spot_of_add`]: the spot id a check stored names a spot of that check's own
 //!   table and is not used) scoring `min_score` or more, accepted frame by frame through
@@ -79,6 +80,9 @@ pub(in crate::server) struct Computed {
     table: statics::Table,
     spots: Vec<SpotSummary>,
     samples: HashMap<String, Sample>,
+    /// Label files, sidecars of reviewed frames and folders that could not be read, and frames that could
+    /// not be looked at: they are in no spot.
+    unreadable: usize,
 }
 
 /// The newest frame (by day, then name) with a training box at each spot of `spots`.
@@ -146,6 +150,7 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Computed {
         table,
         spots,
         samples,
+        unreadable: sel.unreadable_frames + sel.unseen_frames + sel.unreadable_folders,
     }
 }
 
@@ -219,6 +224,7 @@ fn spots_of(state: &AppState) -> serde_json::Value {
         "spots": [],
         "truncated": false,
         "totals": { "spots": 0, "labelled_boxes": 0, "open_adds": 0 },
+        "unreadable": 0,
     });
     if let (Some(o), Some(c)) = (v.as_object_mut(), cap_bits(state).as_object()) {
         o.extend(c.clone());
@@ -251,6 +257,7 @@ fn spots_of(state: &AppState) -> serde_json::Value {
         }),
     );
     o.insert("truncated".into(), (order.len() > MAX_SPOTS).into());
+    o.insert("unreadable".into(), all.unreadable.into());
     o.insert(
         "spots".into(),
         order

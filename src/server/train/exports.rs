@@ -10,8 +10,11 @@ pub(in crate::server) struct ExportRow {
     pub(super) path: String,
     /// "2026-11-06 06:47 PST" (the zone's time), or the folder's name.
     pub(super) when: String,
-    /// `frames` of its `export.json`; None without one.
+    /// `frames` of its `export.json`; None without one, and with [`Self::report_unread`].
     pub(super) frames: Option<u64>,
+    /// Its `export.json` is there but cannot be read, is damaged or does not count its frames: how
+    /// many it holds is not known.
+    pub(super) report_unread: bool,
     /// "17 train, 9 held out".
     pub(super) split: String,
     /// "person 27, bicycle 1".
@@ -35,9 +38,11 @@ pub(super) fn train_link(path: &Path) -> String {
 
 /// The row of export folder `dir`, its report read when it has one.
 pub(in crate::server) fn export_row(dir: &Path) -> ExportRow {
-    let report: Option<serde_json::Value> = std::fs::read(dir.join("export.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
+    let (report, there): (Option<serde_json::Value>, bool) =
+        match std::fs::read(dir.join("export.json")) {
+            Ok(b) => (serde_json::from_slice(&b).ok(), true),
+            Err(e) => (None, e.kind() != std::io::ErrorKind::NotFound),
+        };
     let num = |k: &str| report.as_ref().and_then(|r| r.get(k)?.as_u64());
     let mut per: Vec<(String, u64)> = report
         .as_ref()
@@ -49,6 +54,7 @@ pub(in crate::server) fn export_row(dir: &Path) -> ExportRow {
         })
         .unwrap_or_default();
     per.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let frames = num("frames");
     ExportRow {
         saved: false,
         missing: false,
@@ -59,7 +65,8 @@ pub(in crate::server) fn export_row(dir: &Path) -> ExportRow {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         ),
-        frames: num("frames"),
+        frames,
+        report_unread: there && frames.is_none(),
         split: match (num("train"), num("val")) {
             (Some(t), Some(v)) => format!("{t} train, {v} held out"),
             _ => String::new(),

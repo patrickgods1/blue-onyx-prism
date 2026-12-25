@@ -5,7 +5,7 @@
 //! unreviewed frames hold a person proposal that a review would turn into training boxes. One route:
 //!
 //! - `GET /v1/refine/coverage`: one walk over every label file of the folder
-//!   ([`queue::labelled_map`], status any) and one build of the Review queue for the unreviewed
+//!   ([`queue::labelled_map_checked`], status any) and one build of the Review queue for the unreviewed
 //!   person frames ([`queue::build`]), off the async workers, kept 60 s per folder and class list
 //!   and dropped when a check starts or ends or a write of the tab changes boxes (a Review save
 //!   shows within the minute). The recall is joined on every request (a small read) from the full
@@ -25,6 +25,11 @@
 //! listed, so not counted. Rows are by the scene and camera the queue filters on. The vehicle
 //! classes are [`VEHICLE_CLASSES`]. A frame of an unknown scene or camera name (not a path the
 //! walkers accept) is in no row.
+//!
+//! `unreadable` is how many files and folders could not be read. Both walks meet the same label files and
+//! folders, so it is the larger of their two numbers, never the sum: at least that many. The counts may be
+//! too low by their frames, and need not be: a reviewed frame whose sidecar does not read is in its row and
+//! in this number.
 
 use crate::collect::labels::bulk::Wanted;
 use crate::collect::labels::queue::{self, Filters};
@@ -90,6 +95,13 @@ pub(in crate::server) struct Row {
     pub(in crate::server) unreviewed_person_frames: usize,
 }
 
+/// What one walk of the folder knows.
+pub(in crate::server) struct Computed {
+    rows: Vec<Row>,
+    /// Files and folders that could not be read (see the module docs).
+    unreadable: u64,
+}
+
 /// What `file` (frame `rel`) adds to its row; None for a path no walker accepts.
 fn tally_of(rel: &str, file: &LabelFile, wanted: &Wanted<'_>) -> Option<Tally> {
     let r = layout::parse_rel(rel)?;
@@ -145,11 +157,12 @@ fn scene_rank(scene: &str) -> usize {
 /// files for the reviewed counts, and the Review queue itself ([`queue::build`] under
 /// [`unreviewed_person_filters`]) for the unreviewed frames with a person, which include frames
 /// with no label file yet (classes from their sidecar's predictions).
-fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Vec<Row> {
+fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Computed {
     let wanted = Wanted { classes, hidden };
-    let tallies = queue::labelled_map(dir, &Filters::default(), &|_| true, &|rel, file| {
-        tally_of(rel, &file, &wanted)
-    });
+    let (tallies, mut unreadable) =
+        queue::labelled_map_checked(dir, &Filters::default(), &|_| true, &|rel, file| {
+            tally_of(rel, &file, &wanted)
+        });
     let mut rows: BTreeMap<(String, usize), Row> = BTreeMap::new();
     fn row_of<'a>(
         rows: &'a mut BTreeMap<(String, usize), Row>,
@@ -174,30 +187,35 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Vec<Row> {
     }
     // A hidden or unlisted person class counts nowhere.
     if wanted.class_of(PERSON) == Some(PERSON) {
-        for item in queue::build(dir, &unreviewed_person_filters()).items {
+        let queue = queue::build(dir, &unreviewed_person_filters());
+        unreadable = unreadable.max(queue.unreadable);
+        for item in queue.items {
             // The link names the scene, which the queue takes as day, night or ir only.
             if SCENES.contains(&item.scene.as_str()) {
                 row_of(&mut rows, &item.camera, &item.scene).unreviewed_person_frames += 1;
             }
         }
     }
-    rows.into_values().collect()
+    Computed {
+        rows: rows.into_values().collect(),
+        unreadable,
+    }
 }
 
 /// The walks' answers of the process per folder and class list; a test makes its own, so other
 /// tests clearing the process's cannot touch it. Dropped by [`crate::server::refine::label_files_changed`].
-pub(in crate::server) static CACHE: WalkCache<Arc<Vec<Row>>> =
+pub(in crate::server) static CACHE: WalkCache<Arc<Computed>> =
     WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
 /// [`compute`], kept in `cache` [`KEEP_FOR`]; `stamp` names the checks on the queue: when one
 /// starts, ends or is cancelled the kept answer is dropped.
-fn rows(
-    cache: &WalkCache<Arc<Vec<Row>>>,
+fn computed(
+    cache: &WalkCache<Arc<Computed>>,
     dir: &Path,
     classes: &[String],
     hidden: &[String],
     stamp: &str,
-) -> Arc<Vec<Row>> {
+) -> Arc<Computed> {
     cache.get_or_walk(wanted_key(dir, classes, hidden), stamp, || {
         Arc::new(compute(dir, classes, hidden))
     })
@@ -266,11 +284,12 @@ fn coverage_of(state: &AppState) -> serde_json::Value {
             "message": why,
             "rows": [],
             "totals": totals(&[]),
+            "unreadable": 0,
         });
     }
     let stamp = queue_stamp(&runs::tasks(state));
-    let rows = rows(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
-    answer(&rows, recall_report(&ctx.dir).as_ref())
+    let all = computed(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
+    answer(&all, recall_report(&ctx.dir).as_ref())
 }
 
 /// The sums over `rows`.
@@ -287,9 +306,10 @@ fn totals(rows: &[Row]) -> serde_json::Value {
     })
 }
 
-/// The rows with the recall of `report` joined on.
-fn answer(rows: &[Row], report: Option<&RefineReport>) -> serde_json::Value {
-    let json_rows: Vec<serde_json::Value> = rows
+/// The rows of `all` with the recall of `report` joined on.
+fn answer(all: &Computed, report: Option<&RefineReport>) -> serde_json::Value {
+    let json_rows: Vec<serde_json::Value> = all
+        .rows
         .iter()
         .map(|r| {
             let person = report.and_then(|x| recall_of(x, &r.camera, &r.scene, |c| c == PERSON));
@@ -314,7 +334,8 @@ fn answer(rows: &[Row], report: Option<&RefineReport>) -> serde_json::Value {
         "success": true,
         "folder_missing": false,
         "rows": json_rows,
-        "totals": totals(rows),
+        "totals": totals(&all.rows),
+        "unreadable": all.unreadable,
     })
 }
 

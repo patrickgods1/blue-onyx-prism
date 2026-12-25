@@ -36,19 +36,22 @@
 
 <div class="card" id="exports">
   <h2>Exports</h2>
-  {% if exports.is_empty() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% else %}
+  {% if let Some(p) = training_missing %}<p class="warn">{{ p }} Until then the exports in it are not listed.</p>{% endif %}
+  {% if exports.is_empty() %}{% if training_missing.is_none() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% endif %}{% else %}
   {% if more_exports > 0 %}<p class="muted small">The {{ exports_found - more_exports }} newest of {{ exports_found }} exports in <code>{{ exports_dir }}</code> are listed, here and on the Train tab.</p>{% endif %}
   <div class="scroll"><table class="rcards" data-sort="exports">
     <thead><tr><th>Export</th><th class="num">Frames</th><th>Split</th><th>Boxes</th><th>Formats</th><th></th></tr></thead>
-    <tbody>{% for e in exports %}<tr><td class="rc-title"><button type="button" class="term" data-tip="{{ e.path }}">{{ e.when }}</button>{% if e.saved %} <span class="muted small">saved on the Train tab</span>{% endif %}{% if e.missing %} <span class="chip warn">folder missing</span>{% endif %}</td><td class="num" data-label="Frames">{% if let Some(n) = e.frames %}{{ n }}{% else %}?{% endif %}</td><td data-label="Split">{{ e.split }}</td><td data-label="Boxes">{{ e.classes }}</td><td data-label="Formats">{{ e.formats }}</td><td class="rc-action">{% if !e.train_link.is_empty() %}<a class="small" href="{{ e.train_link }}">Train on it</a>{% endif %}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for e in exports %}<tr><td class="rc-title"><button type="button" class="term" data-tip="{{ e.path }}">{{ e.when }}</button>{% if e.saved %} <span class="muted small">saved on the Train tab</span>{% endif %}{% if e.missing %} <span class="chip warn">folder missing</span>{% else if e.report_unread %} <span class="chip warn">export.json gives no frame count</span>{% endif %}</td><td class="num" data-label="Frames">{% if let Some(n) = e.frames %}{{ n }}{% else %}?{% endif %}</td><td data-label="Split">{{ e.split }}</td><td data-label="Boxes">{{ e.classes }}</td><td data-label="Formats">{{ e.formats }}</td><td class="rc-action">{% if !e.train_link.is_empty() %}<a class="small" href="{{ e.train_link }}">Train on it</a>{% endif %}</td></tr>{% endfor %}</tbody>
   </table></div>
   {% endif %}
 </div>
 
 <div class="card" id="coverage">
   <h2>What your reviewed boxes cover</h2>
+  {% if let Some(line) = unread_line %}<p class="warn small" id="coverage-unread">{{ line }}</p>{% endif %}
   {% if folder_missing %}<p class="muted">Not known while the folder under review is not available: <code>{{ dir }}</code>.</p>
   {% else if counting %}<p class="muted">Still counting the frames. Reload in a moment.</p>
+  {% else if coverage.is_empty() && unread_line.is_some() %}<p class="muted">No reviewed boxes in what could be read of <code>{{ dir }}</code>.</p>
   {% else if coverage.is_empty() %}<p class="muted">No reviewed boxes yet in <code>{{ dir }}</code>: <a href="/train/review">review frames</a> to fill this table.</p>
   {% else %}
   <p class="muted">Boxes reviewed {% call ui::term("boxes_reviewed", "boxes reviewed") %}{% endcall %} on the {{ reviewed }} frames reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}, by class, scene and camera. A class with few boxes in a scene will be weak there.</p>

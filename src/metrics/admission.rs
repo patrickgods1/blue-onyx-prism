@@ -26,8 +26,8 @@ const MAX_WAITING_PEERS: usize = 256;
 /// its plain IPv4 address; every loopback address is `127.0.0.1` (a Blue Iris on this machine,
 /// the usual setup, may connect over `::1` one time and `127.0.0.1` the next); any other IPv6
 /// address is its /64, since one host can take as many addresses of its /64 as it likes
-/// (temporary, ULA, link-local). An IPv4 address is itself. The unspecified address (the
-/// overload drains' key) stays unspecified.
+/// (temporary, ULA, link-local). An IPv4 address is itself. An unspecified address (the
+/// key of a drain pool, `server::detect::upload`) stays unspecified.
 pub fn peer_group(ip: IpAddr) -> IpAddr {
     let ip = ip.to_canonical();
     if ip.is_loopback() {
@@ -281,8 +281,8 @@ impl Metrics {
     /// (the per-peer read limit, [`Refused::Full`]), and under the fair share per client
     /// ([`peer_group`], [`fair_share_allows`]) of a pool of `pool` reads (the in-flight cap, which
     /// bounds the reads; [`Refused::FairShare`], or [`Refused::Full`] when the pool is full).
-    /// Keys other than a peer's address (the unspecified address of the overload drains) are no
-    /// client here.
+    /// Unspecified addresses (`::` and `0.0.0.0`, the keys of the two drain pools in
+    /// `server::detect::upload`) are no client here.
     pub fn try_begin_peer_read(
         self: &Arc<Self>,
         peer: IpAddr,

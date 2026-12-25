@@ -66,6 +66,9 @@ shows. How to use each tab: [Train area](../training/README.md#train-area).
     list, unsure ones left out (an export can train on fewer: it leaves out reopened frames,
     frames it cannot read and boxes under the size floor);
   - *exports*: the dataset folders the Train tab offers.
+
+  *Files or folders not read* shows after the review numbers when the count could not read some: these numbers
+  may then be too low.
 - **One suggested next action**, where it leads somewhere (`GET /v1/train/summary`).
 
 `/train` opens the most useful tab.
@@ -83,13 +86,15 @@ service keeps on disk, with sizes, in two groups:
   - the work folders of crashed jobs;
   - old log files.
 
-  A cleared cache makes the next model load slower once. The service also removes these by itself
+  A cleared cache makes the next model load slower once. What cannot be deleted, for example a log file open in
+  another program, is named under the card. The service also removes these by itself
   once a day: caches unused for 60 days, compiled models whose model file is gone or was compiled
   again, staging and crashed jobs' folders, a day-old uv cache, and temporary files a crash left
   (after an hour).
 - **Your data**, never deleted automatically:
   - the dataset and review folders;
-  - review exports (each with a *Remove*) and unfinished review exports;
+  - review exports (each with a *Remove*, refused while a training run uses the export or may use it) and
+    unfinished review exports;
   - training runs, the checkpoints failed runs keep for a retry, and run folders no record names;
   - models;
   - the model export toolchain and the training environment (removed from the Resources card and

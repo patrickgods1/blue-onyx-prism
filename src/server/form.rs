@@ -14,6 +14,9 @@
 //! every such field trimmed and non-empty; [`num`] a [`field`] parsed as a number. A form read
 //! into a map (axum's `Form<HashMap<..>>`, last value wins) has [`field_in`] and [`checked_in`].
 //!
+//! [`Params`] is axum's `Query` for a JSON route that reads its query into a struct: a field given
+//! twice or a required one absent gets the [`rejected`] answer, not axum's plain text.
+//!
 //! The other way, [`encode_uri_component`] writes a value into a query string.
 //!
 //! Refusals, one wording each on every route: [`rejected`] is the 400 of a form or query string
@@ -21,7 +24,11 @@
 //! absent or empty. Both say the page is probably out of date: the pages always send them.
 
 use super::answer::Refused;
+pub(super) use crate::config_form::truthy;
+use axum::extract::{FromRequestParts, Query};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
+use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 
 /// The fields of an `application/x-www-form-urlencoded` body in order, repeated names kept (the
@@ -55,6 +62,21 @@ pub(super) fn all<'a>(f: &'a [(String, String)], k: &str) -> Vec<&'a str> {
 /// [`field`] for a form read into a map (one value per name).
 pub(super) fn field_in<'a>(f: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
     f.get(k).map(|v| v.trim()).filter(|v| !v.is_empty())
+}
+
+/// The query string of a request read into `T`; one that cannot be read is answered with
+/// [`rejected`]. A route with another error shape takes `Result<Params<T>, Refused>`.
+#[derive(Debug)]
+pub(super) struct Params<T>(pub(super) T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Params<T> {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Refused> {
+        Query::try_from_uri(&parts.uri)
+            .map(|Query(q)| Self(q))
+            .map_err(rejected)
+    }
 }
 
 /// The 400 of a form or query string that could not be read (`e`: axum's rejection).
@@ -92,15 +114,6 @@ pub(super) fn num<T: std::str::FromStr>(
                 .map_err(|_| anyhow::anyhow!("{what}: '{v}' is not a number"))
         })
         .transpose()
-}
-
-/// Whether a form value means on: anything but empty, `0`, `false`, `off` or `no` (any case,
-/// surrounding blanks ignored).
-pub(super) fn truthy(v: &str) -> bool {
-    !matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "off" | "no"
-    )
 }
 
 /// Whether the first `k` field of `f` is present and [`truthy`].

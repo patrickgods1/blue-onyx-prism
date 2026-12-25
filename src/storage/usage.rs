@@ -492,7 +492,7 @@ fn is_export_staging(name: &str) -> bool {
 /// crashed (busy marker unlocked), or that have no marker while the export lock is free, and
 /// the folders of `tools/export-work` while the export lock is free. Looked at without waiting:
 /// the export lock is looked at once, only when something needs it.
-fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
+pub(super) fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     let dirs_in = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -804,7 +804,7 @@ fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
     out
 }
 
-/// [`folder_problem`] of the training or models folder `dir`: in the data folder it is not made yet
+/// [`folder_problem`] of the models folder `dir`: in the data folder it is not made yet
 /// when it is not there; anywhere else it may be on a drive that is gone. How the setting is written
 /// does not tell: the Config page saves a full path for a folder in the data folder too.
 fn chosen_folder_problem(config: &crate::config::Config, what: &str, dir: &Path) -> Option<String> {
@@ -973,7 +973,7 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             .action("remove"),
         );
     }
-    match chosen_folder_problem(config, "The training folder", &training) {
+    match crate::training::folder_problem(config) {
         Some(why) => data.push(Item::unknown("runs", "Training runs", &training, &why)),
         None => {
             run_items(runs, &mut disk, &mut data, &training);

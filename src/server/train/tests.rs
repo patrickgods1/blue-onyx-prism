@@ -6,7 +6,9 @@ use super::counts::{
     AutoGap, KEPT, KEPT_MAX, Kept, RAIL_GAP, SpawnWalk, auto_gap, keep_for, prune_kept, spawn_walk,
     walked_with,
 };
-use super::dataset_tab::{COVERAGE_CAMERAS, coverage, size_floor_line, wanted_coverage};
+use super::dataset_tab::{
+    COVERAGE_CAMERAS, coverage, size_floor_line, unread_line, wanted_coverage,
+};
 use super::next_step::{
     ENOUGH_NEW_TO_AUTOLABEL, ENOUGH_NIGHT_TO_AUTOLABEL, ENOUGH_TO_AUTOLABEL, ENOUGH_TO_EXPORT, Job,
     JobCounts, JobState, Summary,
@@ -96,6 +98,55 @@ fn with_nothing_it_points_at_collecting_or_importing() {
     };
     let n = next_step(&s);
     assert_eq!((n.key, n.tab), ("wait_frames", IMPORT));
+}
+
+/// N132: with the training folder away the runs, models and exports are not known, so no advice comes
+/// from their counts.
+#[test]
+fn a_missing_training_folder_is_said_before_any_advice_on_runs_and_exports() {
+    let why = "The training folder is not available: /v/t; connect the drive".to_string();
+    let s = Summary {
+        training_missing: Some(why.clone()),
+        ..counted()
+    };
+    let n = next_step(&s);
+    assert_eq!((n.key, n.tab), ("training_folder_missing", TRAIN));
+    assert_eq!(n.text, why);
+    let both = Summary {
+        folder_problem: Some("gone".into()),
+        ..s
+    };
+    assert_eq!(next_step(&both).key, "folder_missing");
+}
+
+/// N132: the Dataset tab does not call the exports of a training folder that is away "none yet", and
+/// the strip is told.
+#[tokio::test]
+async fn the_dataset_tab_says_that_the_training_folder_is_away() {
+    let dir = crate::test_dirs::TempDir::new("train-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        test_state_with(move |c| {
+            c.download_dir = Some(dir.clone());
+            c.collect.dir = Some(dir.join("dataset"));
+            c.training.dir = Some(training);
+        })
+    };
+    let missing = || {
+        let (s, _) = summary_of(&state, Duration::ZERO, Duration::ZERO);
+        s.training_missing
+    };
+    assert!(missing().unwrap().contains("The training folder"));
+    let (s, html) = get_text(&state, "/train/dataset").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("The training folder is not available: "));
+    assert!(!html.contains("No export in"), "not known, not none");
+    std::fs::create_dir_all(&training).unwrap();
+    assert_eq!(missing(), None);
+    let (_, html) = get_text(&state, "/train/dataset").await;
+    assert!(!html.contains("The training folder is not available"));
+    assert!(html.contains("No export in"));
 }
 
 /// An unplugged drive is not an empty dataset: never advice to collect or import.
@@ -650,8 +701,7 @@ fn a_finished_model_comes_before_more_work() {
         std::path::Path::new("/no/such/config.json"),
         "m"
     ));
-    let dir = std::env::temp_dir().join(format!("bop-bench-names-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench-names");
     let cfg = dir.join("blue_onyx_prism_config.json");
     std::fs::write(
         crate::benchmark::results_path(&cfg),
@@ -665,7 +715,6 @@ fn a_finished_model_comes_before_more_work() {
         !benchmarked(&cfg, "custom-yolo26s"),
         "a damaged file: no results"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -673,8 +722,7 @@ fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
     static CACHE: BenchmarkedCache =
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
     let reads = || BENCHMARK_READS.with(|n| n.get());
-    let dir = std::env::temp_dir().join(format!("bop-bench-reads-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench-reads");
     let cfg = dir.join("blue_onyx_prism_config.json");
     let results = crate::benchmark::results_path(&cfg);
     std::fs::write(&results, r#"{"models": [{"model": "a"}]}"#).unwrap();
@@ -694,7 +742,6 @@ fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
     assert!(!benchmarked_in(&CACHE, &cfg, "a"));
     assert!(!benchmarked_in(&CACHE, &cfg, "a"));
     assert_eq!(reads(), before + 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -702,8 +749,7 @@ fn history_runs_are_counted_per_model_and_read_again_only_when_the_file_changes(
     static CACHE: HistoryRunsCache =
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
     let reads = || HISTORY_READS.with(|n| n.get());
-    let dir = std::env::temp_dir().join(format!("bop-hist-runs-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("hist-runs");
     let cfg = dir.join("blue_onyx_prism_config.json");
     let history = crate::benchmark::history::history_path(&crate::benchmark::results_path(&cfg));
     assert_eq!(
@@ -765,7 +811,6 @@ fn history_runs_are_counted_per_model_and_read_again_only_when_the_file_changes(
     )
     .unwrap();
     assert_eq!(history_runs_in(&CACHE, &cfg, "b"), None, "a newer format");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -988,6 +1033,179 @@ fn export_rows_read_the_report_and_survive_without_one() {
     assert!(r.split.is_empty() && r.classes.is_empty());
 }
 
+/// N134: an `export.json` that is there and does not say how many frames it holds is not one that is
+/// missing.
+#[test]
+fn an_unreadable_export_report_is_not_a_missing_one() {
+    let dir = crate::test_dirs::TempDir::new("export-unread");
+    let row = || {
+        let r = export_row(&dir);
+        (r.frames, r.report_unread)
+    };
+    let report = dir.join("export.json");
+    assert_eq!(row(), (None, false), "missing");
+    for bytes in ["{ not json", "", "{}"] {
+        std::fs::write(&report, bytes).unwrap();
+        assert_eq!(row(), (None, true), "{bytes:?}");
+    }
+    std::fs::write(&report, r#"{"frames": 0}"#).unwrap();
+    assert_eq!(row(), (Some(0), false));
+    // A folder in its place fails a read on every OS.
+    std::fs::remove_file(&report).unwrap();
+    std::fs::create_dir(&report).unwrap();
+    assert_eq!(row(), (None, true));
+}
+
+/// N134: with the newest export's report unreadable nothing says how many frames are new since it, and with
+/// nothing else to do the last step says why; it comes after every other step but "All caught up".
+#[test]
+fn an_unreadable_export_report_gives_no_advice_on_new_frames() {
+    let known = Summary {
+        frames_collected: 500,
+        frames_reviewed: 500,
+        exports: 1,
+        runs: 1,
+        ..counted()
+    };
+    assert_eq!(key(&known), "export");
+    let unread = Summary {
+        export_unread: true,
+        ..known
+    };
+    let n = next_step(&unread);
+    assert_eq!(
+        (n.key, n.tab, n.link.as_str()),
+        ("export_unread", DATASET, "/train/dataset#exports")
+    );
+    assert!(n.text.contains("is not known"), "{}", n.text);
+    let few = Summary {
+        frames_reviewed: 8,
+        collecting: true,
+        ..unread.clone()
+    };
+    assert_eq!(key(&few), "export_unread");
+    // Nothing reviewed: nothing can be new.
+    let none = Summary {
+        frames_reviewed: 0,
+        ..unread.clone()
+    };
+    assert_eq!(key(&none), "done");
+    let failed = Summary {
+        last_run_failed: true,
+        ..unread.clone()
+    };
+    assert_eq!(key(&failed), "run_failed");
+    let untrained = Summary {
+        runs: 0,
+        ..unread.clone()
+    };
+    assert_eq!(key(&untrained), "train");
+    let review = Summary {
+        frames_to_review: 5,
+        frames_queued: 5,
+        ..unread
+    };
+    assert_eq!(key(&review), "review");
+}
+
+/// N134: while something could not be read, the first step does not say that there are no frames.
+#[test]
+fn no_frames_yet_is_not_said_of_what_could_not_be_read() {
+    for collecting in [false, true] {
+        let text = |unreadable| {
+            let n = next_step(&Summary {
+                collecting,
+                unreadable,
+                ..counted()
+            });
+            n.text
+        };
+        let yet = |t: &str| t.contains("No frames yet") || t.contains("have arrived yet");
+        assert!(yet(&text(0)), "{}", text(0));
+        assert!(!yet(&text(2)), "{}", text(2));
+        assert!(
+            text(2).contains("frames in what could be read"),
+            "{}",
+            text(2)
+        );
+    }
+}
+
+/// N134: the strip's answer, the Dataset tab's Exports card and the Train tab's list tell a report without a
+/// frame count from a missing one.
+#[tokio::test]
+async fn an_unreadable_export_report_is_said_on_the_dataset_tab() {
+    const CHIP: &str = "export.json gives no frame count";
+    let dir = crate::test_dirs::TempDir::new("export-unread-tab");
+    let export = dir.join("training/exports/20261106T064704883Z");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    let state = state_in(&dir);
+    let said = async || {
+        let (s, _) = summary_of(&state, Duration::ZERO, Duration::ZERO);
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        assert!(html.contains("20261106T064704883Z"), "{html}");
+        let (_, train) = get_text(&state, "/train/train").await;
+        assert!(train.contains("20261106T064704883Z"), "{train}");
+        (
+            s.exported_frames,
+            s.export_unread,
+            html.contains(CHIP),
+            train.contains(CHIP),
+        )
+    };
+    assert_eq!(said().await, (0, false, false, false), "missing");
+    for bytes in ["{ not json", "{}"] {
+        std::fs::write(export.join("export.json"), bytes).unwrap();
+        assert_eq!(said().await, (0, true, true, true), "{bytes}");
+    }
+    std::fs::write(export.join("export.json"), r#"{"frames": 26}"#).unwrap();
+    assert_eq!(said().await, (26, false, false, false));
+}
+
+/// N134: files and folders the walk could not read are said on the Dataset tab and in the strip's
+/// answer; the boxes are then not "none yet".
+#[tokio::test]
+async fn what_the_walk_could_not_read_is_said() {
+    use crate::collect::labels::bulk::test_support::put_frame_at;
+    assert_eq!(unread_line(0), None);
+    assert_eq!(
+        unread_line(1).unwrap(),
+        "1 file or folder could not be read, so the counts here may be too low."
+    );
+    let said = async |dir: &crate::test_dirs::TempDir| {
+        let state = state_in(dir);
+        walk_finished(&state);
+        let (s, body) = get_text(&state, "/v1/train/summary").await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        (v["summary"]["unreadable"].as_u64(), html)
+    };
+    let whole = crate::test_dirs::TempDir::new("train-read");
+    let broken = crate::test_dirs::TempDir::new("train-unread");
+    for dir in [&whole, &broken] {
+        for camera in ["a", "b"] {
+            put_frame_at(&dir.join("dataset"), camera, "f1", (64, 48), None, vec![]);
+        }
+    }
+    let ir = broken.join("dataset").join("ir");
+    std::fs::write(ir.join("a/2026-10-21/f1.labels.json"), b"{ not json").unwrap();
+    let _broken = crate::collect::layout::break_off(&ir.join("b"), 0);
+    let (n, html) = said(&whole).await;
+    assert_eq!(n, Some(0));
+    assert!(html.contains("No reviewed boxes yet in"), "{html}");
+    assert!(!html.contains("coverage-unread"), "{html}");
+    let (n, html) = said(&broken).await;
+    assert_eq!(n, Some(2));
+    assert!(html.contains(&unread_line(2).unwrap()), "{html}");
+    assert!(!html.contains("No reviewed boxes yet"), "{html}");
+    assert!(
+        html.contains("No reviewed boxes in what could be read of"),
+        "{html}"
+    );
+}
+
 #[test]
 fn coverage_lists_classes_by_boxes_and_folds_the_cameras_past_the_limit() {
     let mut t = Tally::default();
@@ -1061,11 +1279,9 @@ const PAGES: [(&str, &str); 9] = [
     ("/train/jobs", "jobs"),
 ];
 
-/// A folder of its own for a test (under the system's temp folder).
+/// A folder of its own for a test, removed when the test ends.
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_area_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dirs::of_this_test("train-area")
 }
 
 /// A state whose dataset, training and download folders are `dir`'s.

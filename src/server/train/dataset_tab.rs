@@ -104,6 +104,9 @@ struct DatasetTabTemplate {
     classes_json: String,
     classes_text: String,
     exports_dir: String,
+    /// Why the training folder is not available ([`crate::training::folder_problem`]): the exports in it
+    /// are then not known.
+    training_missing: Option<String>,
     /// [`crate::training::offered_exports`].
     exports: Vec<ExportRow>,
     /// Export folders under `exports_dir`, and how many of them are past the newest
@@ -117,6 +120,8 @@ struct DatasetTabTemplate {
     /// Still counted: the coverage table says so instead of waiting.
     counting: bool,
     reviewed: u64,
+    /// What the walk could not read ([`unread_line`]).
+    unread_line: Option<String>,
     coverage: Vec<CoverageRow>,
     coverage_cameras: Vec<String>,
     coverage_other: bool,
@@ -139,6 +144,17 @@ pub(super) fn size_floor_line(floor: Option<crate::collect::labels::SizeFloor>) 
          keeps them as boxes.",
         f.input
     ))
+}
+
+/// The coverage card's line about the `n` files and folders the walk could not read
+/// ([`Tally::unreadable`]); None for none. The Refine cards say the same (`RefineFloor.unreadLine`).
+pub(super) fn unread_line(n: u64) -> Option<String> {
+    let what = if n == 1 {
+        "file or folder"
+    } else {
+        "files or folders"
+    };
+    (n > 0).then(|| format!("{n} {what} could not be read, so the counts here may be too low."))
 }
 
 /// `GET /train/dataset`.
@@ -190,6 +206,7 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
                 .join("exports")
                 .display()
                 .to_string(),
+            training_missing: crate::training::folder_problem(&config),
             more_exports: found.saturating_sub(crate::training::EXPORTS_LISTED),
             exports_found: found,
             exports,
@@ -197,6 +214,7 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
             folder_missing,
             counting: tally.is_none(),
             reviewed: tally.as_ref().map_or(0, |t| t.reviewed),
+            unread_line: tally.as_ref().and_then(|t| unread_line(t.unreadable)),
             coverage: rows,
             coverage_cameras: cameras,
             coverage_other: other,

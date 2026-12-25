@@ -9,7 +9,8 @@ use super::Config;
 /// Layout version of the config file ([`Config::format`]), written on every save. Bumped only
 /// when an older build would misread a file of this build (a key that changes meaning, a value
 /// it cannot parse) or a stored value has to move once; a new key keeps it, older builds ignore
-/// unknown keys. 0.2.0 wrote no `format`: a file without one is format 1 ([`FORMAT_ABSENT`]).
+/// unknown keys (and name them, [`super::unknown_keys`]). 0.2.0 wrote no `format`: a file without one
+/// is format 1 ([`FORMAT_ABSENT`]).
 ///
 /// - 2 (S2b): the default of `max_image_pixels` moved from 50 MP to 24 MP. A file of format 1
 ///   holding exactly the old default gets the new one at load ([`format_moves`] names it for the

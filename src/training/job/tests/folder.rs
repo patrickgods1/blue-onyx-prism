@@ -1,0 +1,634 @@
+//! A training folder on a drive that is not there when the queue opens it, or that goes and comes back
+//! ([`TrainingService::refresh`]): the runs and tasks on the drive are never saved over, no job starts
+//! meanwhile, and nothing makes the folder in the drive's place.
+
+use super::*;
+use crate::test_dirs::TempDir;
+use crate::training::ledger::State;
+use crate::training::service::RUNS_FILE;
+use crate::training::task;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+/// `<tmp>/data` (the data root) and `<tmp>/drive`, which is not made.
+struct Place {
+    tmp: TempDir,
+}
+
+impl Place {
+    fn new(tag: &str) -> Self {
+        let tmp = TempDir::new(tag);
+        std::fs::create_dir(tmp.join("data")).unwrap();
+        Self { tmp }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.tmp.join("data")
+    }
+
+    fn drive(&self) -> PathBuf {
+        self.tmp.join("drive")
+    }
+
+    /// The service's start, with `folder` as its training folder.
+    fn start(&self, folder: &Path, fake: TrainFake) -> Arc<TrainingService> {
+        let fake = Arc::new(fake);
+        TrainingService::start_with(
+            fake.clone(),
+            fake,
+            Arc::new(NoHooks),
+            Some(folder.join(RUNS_FILE)),
+            Ledger::in_root(&self.data()),
+        )
+    }
+
+    /// A run to queue in `folder`.
+    fn job(&self, folder: &Path) -> TrainJob {
+        let mut j = job(
+            &self.data(),
+            TrainFamily::Yolo26,
+            "n",
+            mps(),
+            Platform::MACOS_ARM64,
+        );
+        j.run_dir = folder.join(&j.id);
+        j
+    }
+
+    /// Make `folder` with what earlier starts left there: the runs `old-1` and `old-2`, the task
+    /// `old-task`.
+    fn fill(&self, folder: &Path) {
+        let run = |id: &str, created: &str| {
+            serde_json::json!({
+                "id": id, "name": id, "created": created, "request": self.job(folder).request,
+                "device": "mps", "state": "done", "stage": null, "step": 8, "steps": 8,
+                "percent": 100, "detail": "", "run_dir": folder.join(id),
+            })
+        };
+        let runs = [
+            run("old-1", "2020-10-01T10:00:00Z"),
+            run("old-2", "2020-10-02T10:00:00Z"),
+        ];
+        let tasks = serde_json::json!([{
+            "id": "old-task", "kind": "import", "title": "import", "state": "done",
+            "created": "2020-10-01T09:00:00Z", "step": 1, "steps": 1, "percent": 100,
+        }]);
+        std::fs::create_dir_all(folder).unwrap();
+        let store = folder.join(RUNS_FILE);
+        std::fs::write(&store, serde_json::to_vec(&runs).unwrap()).unwrap();
+        std::fs::write(task::tasks_file(&store), tasks.to_string()).unwrap();
+    }
+
+    /// What is on the drive is mounted over the folder `drive`: another folder at the same path.
+    #[cfg(unix)]
+    fn mount(&self, folder: &Path) {
+        std::fs::rename(self.drive(), self.tmp.join("under the mount")).unwrap();
+        self.fill(folder);
+    }
+}
+
+/// `x`, in the file of runs or tasks: its `state`, its `finished` time, and `note` as its result.
+fn both(file: &Path, state: &str, finished: Option<&str>, note: Option<&str>, more: bool) {
+    let mut v: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    v.truncate(1);
+    let mut x = v[0].clone();
+    x["id"] = "x".into();
+    x["state"] = state.into();
+    x["finished"] = finished.into();
+    x["registered"] = note.into();
+    x["summary"] = note.into();
+    if !more {
+        v.clear();
+    }
+    v.push(x);
+    std::fs::write(file, serde_json::to_vec(&v).unwrap()).unwrap();
+}
+
+/// The ids in the file itself.
+fn ids_in(file: &Path) -> Vec<String> {
+    let v: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    v.iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn runs_in(folder: &Path) -> Vec<String> {
+    ids_in(&folder.join(RUNS_FILE))
+}
+
+fn tasks_in(folder: &Path) -> Vec<String> {
+    ids_in(&folder.join(task::TASKS_FILE))
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait until `runs.json` itself says that run `id` got as far as `done` asks: the queue shows a change
+/// before it saved it, and a test that then replaces the file or its folder would race with that save.
+fn until_saved(folder: &Path, id: &str, done: impl Fn(&service::RunRecord) -> bool) {
+    until("the save", || {
+        service::load_records(&folder.join(RUNS_FILE))
+            .iter()
+            .any(|r| r.id == id && done(r))
+    });
+}
+
+fn stop(svc: &TrainingService) {
+    assert!(svc.stop_for_exit(Instant::now() + WAIT));
+}
+
+/// Case A of N130, without a click: the service starts before the drive is there, the drive comes, the
+/// service stops. Both files are what they were, byte for byte.
+#[test]
+fn a_start_without_the_drive_and_a_stop_with_it_leave_the_records_alone() {
+    let p = Place::new("folder-a");
+    let folder = p.drive().join("training");
+    let svc = p.start(&folder, TrainFake::new());
+    assert!(!p.drive().exists(), "nothing is made in the drive's place");
+    p.fill(&folder);
+    let files = || {
+        (
+            std::fs::read(folder.join(RUNS_FILE)).unwrap(),
+            std::fs::read(folder.join(task::TASKS_FILE)).unwrap(),
+        )
+    };
+    let before = files();
+    stop(&svc);
+    assert_eq!(files(), before);
+}
+
+/// Case B of N130: a job asked for while the drive is away is refused with the folder's name and makes
+/// nothing. With the drive back the records show, and the next run is added to them.
+#[test]
+fn a_job_waits_for_the_drive_and_is_added_to_the_records_on_it() {
+    let p = Place::new("folder-b");
+    let folder = p.drive().join("training");
+    let svc = p.start(&folder, TrainFake::new());
+    let j = p.job(&folder);
+    let e = svc.enqueue(j.clone()).unwrap_err();
+    assert!(
+        e.starts_with("The training folder is not available") && e.contains("connect the drive"),
+        "{e}"
+    );
+    assert!(e.contains(&folder.display().to_string()), "{e}");
+    assert_eq!(svc.remove("old-1").unwrap_err(), e);
+    assert_eq!(svc.remove_with_files("old-1", |_| Ok(())).unwrap_err(), e);
+    assert!(svc.records().is_empty() && svc.tasks().is_empty());
+    assert!(!p.drive().exists(), "nothing is made in the drive's place");
+
+    p.fill(&folder);
+    svc.refresh();
+    let ids: Vec<String> = svc.records().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["old-1", "old-2"]);
+    assert_eq!(svc.tasks().len(), 1);
+    assert!(task::queue_owned(&folder.join(task::QUEUE_LOCK_FILE)));
+    let id = svc.enqueue(j).unwrap();
+    assert_eq!(svc.wait(&id, WAIT).unwrap().state, RunState::Done);
+    assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+    stop(&svc);
+    assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+    assert_eq!(tasks_in(&folder), ["old-task"]);
+}
+
+/// The core of N130 on every system: the files change under a queue that owns the folder. A job adds
+/// itself to the file that is there, and a stop on a folder that was empty at the start leaves it.
+#[test]
+fn a_save_never_replaces_a_file_the_queue_did_not_read() {
+    let p = Place::new("folder-replaced");
+    let folder = p.drive().join("training");
+    p.fill(&folder);
+    let svc = p.start(&folder, TrainFake::new());
+    let store = folder.join(RUNS_FILE);
+    let other = std::fs::read_to_string(&store)
+        .unwrap()
+        .replace("old-2", "new-2");
+    std::fs::write(&store, other).unwrap();
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    stop(&svc);
+    let mut ids = runs_in(&folder);
+    ids.sort();
+    let mut want = ["old-1", "old-2", "new-2", id.as_str()];
+    want.sort_unstable();
+    assert_eq!(ids, want);
+
+    let empty = p.tmp.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let svc = p.start(&empty, TrainFake::new());
+    p.fill(&empty);
+    stop(&svc);
+    assert_eq!(runs_in(&empty), ["old-1", "old-2"]);
+    assert_eq!(tasks_in(&empty), ["old-task"]);
+}
+
+/// A run or task in the list and in the file: the one that finished later stays, with its results.
+#[test]
+fn of_a_record_in_both_the_one_that_finished_later_stays() {
+    const EARLY: Option<&str> = Some("2020-10-03T10:00:00Z");
+    const LATE: Option<&str> = Some("2020-10-03T12:00:00Z");
+    for (done_in_file, failed_at) in [(true, None), (true, EARLY), (false, EARLY), (false, None)] {
+        let p = Place::new("folder-both");
+        let folder = p.drive().join("training");
+        p.fill(&folder);
+        let files = [folder.join(RUNS_FILE), folder.join(task::TASKS_FILE)];
+        let write = |done: bool, more: bool| {
+            for f in &files {
+                if done {
+                    both(f, "done", LATE, Some("the result"), more);
+                } else {
+                    both(f, "failed", failed_at, None, more);
+                }
+            }
+        };
+        write(!done_in_file, true);
+        let svc = p.start(&folder, TrainFake::new());
+        // Without the other record, so that it is another file in every case.
+        write(done_in_file, false);
+        stop(&svc);
+        let tag = format!("done in the file: {done_in_file}, failed at {failed_at:?}");
+        let store = folder.join(RUNS_FILE);
+        let runs = service::load_records(&store);
+        let run = runs.iter().find(|r| r.id == "x").unwrap();
+        assert_eq!(run.state, RunState::Done, "{tag}");
+        assert_eq!(run.registered.as_deref(), Some("the result"), "{tag}");
+        assert_eq!(runs.len(), 2, "{tag}");
+        let tasks = task::load_records(&task::tasks_file(&store));
+        let task = tasks.iter().find(|r| r.id == "x").unwrap();
+        assert_eq!(task.state, RunState::Done, "{tag}");
+        assert_eq!(task.summary.as_deref(), Some("the result"), "{tag}");
+        assert_eq!(tasks.len(), 2, "{tag}");
+    }
+}
+
+/// A queue with nothing to save makes no file, so it goes on looking for the drive's.
+#[test]
+fn an_empty_list_makes_no_file() {
+    let p = Place::new("folder-nothing");
+    let folder = p.drive();
+    std::fs::create_dir(&folder).unwrap();
+    let svc = p.start(&folder, TrainFake::new());
+    stop(&svc);
+    assert!(!folder.join(RUNS_FILE).exists());
+    assert!(!folder.join(task::TASKS_FILE).exists());
+}
+
+/// Version 0.3.0 left files with an empty list under the mount: they are nothing saved, so the drive's
+/// records show without a restart, or are added to those of a job queued before. So is the file of a
+/// queue whose last run was removed.
+#[test]
+fn a_file_with_an_empty_list_is_nothing_saved() {
+    let p = Place::new("folder-empty-lists");
+    let folder = p.drive().join("training");
+    std::fs::create_dir_all(&folder).unwrap();
+    let empty = || {
+        for f in [RUNS_FILE, task::TASKS_FILE] {
+            std::fs::write(folder.join(f), "[]").unwrap();
+        }
+    };
+    empty();
+    let svc = p.start(&folder, TrainFake::new());
+    svc.refresh();
+    assert!(svc.records().is_empty());
+    p.fill(&folder);
+    svc.refresh();
+    assert_eq!((svc.records().len(), svc.tasks().len()), (2, 1));
+    stop(&svc);
+
+    empty();
+    let svc = p.start(&folder, TrainFake::new());
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    until_saved(&folder, &id, |r| r.state == RunState::Done);
+    p.fill(&folder);
+    stop(&svc);
+    assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+    assert_eq!(tasks_in(&folder), ["old-task"]);
+
+    // Without a job: the end of one saves the empty list once more, over a file that already has none.
+    p.fill(&folder);
+    std::fs::write(folder.join(task::TASKS_FILE), "[]").unwrap();
+    let svc = p.start(&folder, TrainFake::new());
+    for id in ["old-1", "old-2"] {
+        svc.remove(id).unwrap();
+    }
+    assert!(runs_in(&folder).is_empty());
+    p.fill(&folder);
+    svc.refresh();
+    assert_eq!((svc.records().len(), svc.tasks().len()), (2, 1));
+    stop(&svc);
+}
+
+/// A chosen folder that cannot be made (its parent is read-only) is refused with the words of the
+/// pages, and not tried again: only the folder itself ends that.
+#[cfg(unix)]
+#[test]
+fn a_chosen_folder_that_cannot_be_made_is_not_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("folder-read-only");
+    let folder = p.drive().join("training");
+    std::fs::create_dir(p.drive()).unwrap();
+    let mode = |m| std::fs::set_permissions(p.drive(), PermissionsExt::from_mode(m)).unwrap();
+    mode(0o555);
+    // Permissions do not hold root back: nothing to test then.
+    if std::fs::create_dir(p.drive().join("probe")).is_ok() {
+        return;
+    }
+    let svc = p.start(&folder, TrainFake::new());
+    mode(0o755);
+    let page = crate::training::folder_problem_at(&folder, Some(&p.data())).unwrap();
+    let e = svc.enqueue(p.job(&folder)).unwrap_err();
+    assert_eq!(format!("{e}."), page);
+    assert!(!folder.exists());
+    std::fs::create_dir(&folder).unwrap();
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    assert_eq!(svc.wait(&id, WAIT).unwrap().state, RunState::Done);
+    stop(&svc);
+}
+
+/// Case A where the mount point is a folder the service may write in (Linux): the start takes it for
+/// a new training folder. `training.dir` below the mount point, and the mount point itself.
+#[cfg(unix)]
+#[test]
+fn a_drive_mounted_over_an_empty_folder_keeps_its_records_at_the_stop() {
+    for below in [true, false] {
+        let p = Place::new("folder-a-mount");
+        std::fs::create_dir(p.drive()).unwrap();
+        let folder = if below {
+            p.drive().join("training")
+        } else {
+            p.drive()
+        };
+        let svc = p.start(&folder, TrainFake::new());
+        p.mount(&folder);
+        stop(&svc);
+        assert_eq!(runs_in(&folder), ["old-1", "old-2"], "below: {below}");
+        assert_eq!(tasks_in(&folder), ["old-task"], "below: {below}");
+    }
+}
+
+/// Case B there: the records show once the drive is mounted, and the next run is added to them.
+#[cfg(unix)]
+#[test]
+fn a_drive_mounted_over_an_empty_folder_is_opened_and_added_to() {
+    let p = Place::new("folder-b-mount");
+    std::fs::create_dir(p.drive()).unwrap();
+    let folder = p.drive().join("training");
+    let svc = p.start(&folder, TrainFake::new());
+    p.mount(&folder);
+    svc.refresh();
+    assert_eq!(svc.records().len(), 2);
+    assert_eq!(svc.tasks().len(), 1);
+    assert!(!svc.foreign_owner(), "not a guest of itself");
+    assert!(task::queue_owned(&folder.join(task::QUEUE_LOCK_FILE)));
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    stop(&svc);
+    assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+    assert_eq!(tasks_in(&folder), ["old-task"]);
+}
+
+/// The drive is mounted while a run already trains in the folder under it. The run goes on as it is,
+/// and its record is added to those of the drive. While another process owns the folder on the drive,
+/// nothing is written there; the first save after that does it.
+#[cfg(unix)]
+#[test]
+fn a_drive_mounted_under_a_running_job_gets_its_record_added() {
+    for owned in [false, true] {
+        let p = Place::new("folder-running");
+        std::fs::create_dir(p.drive()).unwrap();
+        let folder = p.drive().join("training");
+        let hang = TrainFake {
+            hang: true,
+            ..TrainFake::new()
+        };
+        let svc = p.start(&folder, hang);
+        let id = svc.enqueue(p.job(&folder)).unwrap();
+        until_saved(&folder, &id, |r| r.stage == Some(TrainStage::Train));
+        p.mount(&folder);
+        let store = folder.join(RUNS_FILE);
+        let before = std::fs::read(&store).unwrap();
+        let other = owned.then(|| {
+            task::QueueLock::try_take(&task::queue_lock_file(&store), Duration::ZERO)
+                .unwrap()
+                .unwrap()
+        });
+        svc.refresh();
+        assert_eq!(svc.record(&id).unwrap().state, RunState::Running);
+        // A pause saves at once, on this thread.
+        assert!(svc.pause(&id));
+        if let Some(other) = other {
+            assert_eq!(std::fs::read(&store).unwrap(), before, "not ours to write");
+            assert!(!svc.owns_folder(), "the other process has it");
+            drop(other);
+        } else {
+            assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+            assert!(svc.owns_folder(), "the drive's lock is this queue's now");
+        }
+        assert!(svc.cancel(&id));
+        assert_eq!(svc.wait(&id, WAIT).unwrap().state, RunState::Cancelled);
+        stop(&svc);
+        assert_eq!(
+            runs_in(&folder),
+            ["old-1", "old-2", id.as_str()],
+            "owned: {owned}"
+        );
+        assert_eq!(tasks_in(&folder), ["old-task"], "owned: {owned}");
+    }
+}
+
+/// The drive goes while the queue owns its folder: jobs are refused, neither they nor a save make the
+/// folder again, and with the drive back everything goes on.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_goes_later_is_not_made_again() {
+    let p = Place::new("folder-goes");
+    let folder = p.drive().join("training");
+    p.fill(&folder);
+    let svc = p.start(&folder, TrainFake::new());
+    let unplugged = p.tmp.join("unplugged");
+    std::fs::rename(&folder, &unplugged).unwrap();
+    let j = p.job(&folder);
+    let e = svc.enqueue(j.clone()).unwrap_err();
+    assert!(e.starts_with("The training folder is not available"), "{e}");
+    assert!(!folder.exists());
+    std::fs::rename(&unplugged, &folder).unwrap();
+    let id = svc.enqueue(j).unwrap();
+    until_saved(&folder, &id, |r| r.state == RunState::Done);
+    std::fs::rename(&folder, &unplugged).unwrap();
+    stop(&svc);
+    assert!(!folder.exists(), "a stop does not make it either");
+    assert_eq!(runs_in(&unplugged), ["old-1", "old-2", id.as_str()]);
+}
+
+/// The drive goes while a run waits for its turn: that run ends as failed with the folder's name, and
+/// does not make its folder in the drive's place.
+#[cfg(unix)]
+#[test]
+fn a_queued_run_does_not_make_the_folder_when_its_turn_comes() {
+    let p = Place::new("folder-queued");
+    let folder = p.drive().join("training");
+    p.fill(&folder);
+    let hang = TrainFake {
+        hang: true,
+        ..TrainFake::new()
+    };
+    let svc = p.start(&folder, hang);
+    let first = svc.enqueue(p.job(&folder)).unwrap();
+    let mut j = p.job(&folder);
+    j.name.push_str("-next");
+    let next = svc.enqueue(j).unwrap();
+    // The first run writes nothing more after its epoch.
+    let epochs = folder.join(&first).join("history.jsonl");
+    until("the first run's epoch", || {
+        std::fs::read_to_string(&epochs).is_ok_and(|t| t.ends_with('\n'))
+    });
+    let unplugged = p.tmp.join("unplugged");
+    std::fs::rename(p.drive(), &unplugged).unwrap();
+    assert!(svc.cancel(&first));
+    let r = svc.wait(&next, WAIT).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    let e = r.error.unwrap();
+    assert!(
+        e.starts_with("Not started: The training folder is not available"),
+        "{e}"
+    );
+    assert!(!p.drive().exists(), "nothing is made in the drive's place");
+    std::fs::rename(&unplugged, p.drive()).unwrap();
+    stop(&svc);
+    assert_eq!(
+        runs_in(&folder),
+        ["old-1", "old-2", first.as_str(), next.as_str()]
+    );
+}
+
+/// A fresh install: the default folder is made, and made again after somebody deleted it.
+#[test]
+fn the_default_folder_is_made_whenever_it_is_missing() {
+    let p = Place::new("folder-default");
+    let folder = p.data().join("training");
+    for _start in 0..2 {
+        let svc = p.start(&folder, TrainFake::new());
+        assert!(folder.is_dir());
+        let id = svc.enqueue(p.job(&folder)).unwrap();
+        svc.wait(&id, WAIT).unwrap();
+        stop(&svc);
+        assert_eq!(runs_in(&folder), [id.as_str()]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+/// `training.dir` written into the config file by hand: made in a folder that is there; else jobs are
+/// refused until somebody makes it.
+#[test]
+fn a_new_chosen_folder_is_made_only_in_a_folder_that_is_there() {
+    let p = Place::new("folder-new");
+    let new = p.tmp.join("runs");
+    let svc = p.start(&new, TrainFake::new());
+    let id = svc.enqueue(p.job(&new)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    stop(&svc);
+    assert_eq!(runs_in(&new), [id.as_str()]);
+
+    let deep = p.tmp.join("a/runs");
+    let svc = p.start(&deep, TrainFake::new());
+    let e = svc.enqueue(p.job(&deep)).unwrap_err();
+    assert!(e.contains("create this folder if it is new"), "{e}");
+    assert!(!p.tmp.join("a").exists());
+    std::fs::create_dir_all(&deep).unwrap();
+    let id = svc.enqueue(p.job(&deep)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    stop(&svc);
+    assert_eq!(runs_in(&deep), [id.as_str()]);
+}
+
+/// With the drive away another folder can be chosen, which is what the refusal advises; and a folder
+/// that is not there can become the store (the config file names it), where jobs are refused.
+#[test]
+fn the_folder_can_be_changed_while_it_is_away() {
+    let p = Place::new("folder-change");
+    let folder = p.drive().join("training");
+    let svc = p.start(&folder, TrainFake::new());
+    let good = p.tmp.join("good");
+    std::fs::create_dir(&good).unwrap();
+    let moved = svc.while_idle(&|_, _| None, || svc.set_store(&good.join(RUNS_FILE)));
+    assert_eq!(moved, Ok(Ok(true)));
+    let id = svc.enqueue(p.job(&good)).unwrap();
+    svc.wait(&id, WAIT).unwrap();
+    assert_eq!(svc.set_store(&folder.join(RUNS_FILE)), Ok(true));
+    assert!(svc.records().is_empty());
+    let e = svc.enqueue(p.job(&folder)).unwrap_err();
+    assert!(e.starts_with("The training folder is not available"), "{e}");
+    stop(&svc);
+    assert!(!p.drive().exists());
+    assert_eq!(runs_in(&good), [id.as_str()]);
+}
+
+/// A `train` command with the drive away ends with the reason, makes nothing and leaves the ledger's
+/// open entries open.
+#[test]
+fn a_command_is_refused_while_the_folder_is_away() {
+    let p = Place::new("folder-cli");
+    let folder = p.drive().join("training");
+    let ledger = Ledger::in_root(&p.data());
+    assert!(ledger.open("r", &folder, TrainFamily::Yolo26).unwrap());
+    let fake = Arc::new(TrainFake::new());
+    let settled = service::SETTLED.get();
+    let e = TrainingService::start_owner(
+        fake.clone(),
+        fake,
+        Arc::new(NoHooks),
+        folder.join(RUNS_FILE),
+        Ledger::in_root(&p.data()),
+    )
+    .unwrap_err();
+    assert!(e.starts_with("The training folder is not available"), "{e}");
+    assert!(e.contains(&folder.display().to_string()), "{e}");
+    assert!(!p.drive().exists());
+    assert_eq!(service::SETTLED.get(), settled, "nothing is to be settled");
+    assert_eq!(ledger.entries().unwrap()[0].state, State::Open);
+}
+
+/// N131, as it is decided so far: a start with the drive away finds no checkpoint of an interrupted
+/// run and says so in the ledger for good. With the drive back the run is listed, its retry refused.
+#[test]
+fn a_start_without_the_drive_settles_an_interrupted_run_as_without_checkpoint() {
+    let p = Place::new("folder-ledger");
+    let folder = p.drive().join("training");
+    std::fs::create_dir(p.drive()).unwrap();
+    let j = p.job(&folder);
+    let state = || {
+        let v = Ledger::in_root(&p.data()).entries().unwrap();
+        v.into_iter().find(|e| e.run == j.id).unwrap().state
+    };
+    let svc = p.start(
+        &folder,
+        TrainFake {
+            checkpoint: true,
+            hang: true,
+            ..TrainFake::new()
+        },
+    );
+    svc.enqueue(j.clone()).unwrap();
+    let best = j.run_dir.join("work/run/weights/best.pt");
+    until("the checkpoint", || best.is_file());
+    stop(&svc);
+    drop(svc);
+    assert_eq!(state(), State::Open);
+
+    let unplugged = p.tmp.join("unplugged");
+    std::fs::rename(p.drive(), &unplugged).unwrap();
+    let svc = p.start(&folder, TrainFake::new());
+    svc.wait_settled(&j.id);
+    assert_eq!(state(), State::Failed { checkpoint: None });
+    std::fs::rename(&unplugged, p.drive()).unwrap();
+    svc.refresh();
+    assert_eq!(svc.record(&j.id).unwrap().state, RunState::Failed);
+    let e = svc.enqueue_retry(retry_of(&j)).unwrap_err();
+    assert!(e.contains("left no checkpoint when it failed"), "{e}");
+    stop(&svc);
+}

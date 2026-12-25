@@ -2875,3 +2875,100 @@ fn what_could_not_be_read_is_counted_and_never_empty() {
     // None of it is a damaged line as well: the page adds the two up.
     assert_eq!(layout::damaged_lines(&dir, true), 0);
 }
+
+/// N134: [`labelled_map_checked`] counts the label files, the sidecars its filters need and the folders that
+/// do not read; not a frame that is gone, nor one its caller did not ask for.
+#[test]
+fn a_labelled_map_counts_what_it_could_not_read() {
+    use super::super::bulk::test_support::put_frame_at;
+    let dir = crate::test_dirs::TempDir::new("labelled-unread");
+    for (camera, stem) in [("a", "a1"), ("a", "a2"), ("a", "a3"), ("b", "b1")] {
+        put_frame_at(&dir, camera, stem, (64, 48), None, vec![]);
+    }
+    let read = |f: &Filters, keep: &dyn Fn(&str) -> bool| {
+        let (got, unread) = labelled_map_checked(&dir, f, keep, &|rel, _| Some(rel.to_string()));
+        assert_eq!(
+            got,
+            labelled_map(&dir, f, keep, &|rel, _| Some(rel.to_string()))
+        );
+        (got.len(), unread)
+    };
+    let every = Filters::default();
+    assert_eq!(read(&every, &|_| true), (4, 0));
+    let day = dir.join("ir/a/2026-10-21");
+    std::fs::write(day.join("a1.labels.json"), b"{ not json").unwrap();
+    assert_eq!(read(&every, &|_| true), (3, 1));
+    assert_eq!(read(&every, &|rel| !rel.contains("a1")), (3, 0));
+    // A sidecar is read only for a filter that needs it (every frame here is of no bucket).
+    std::fs::write(day.join("a2.json"), b"{ not json").unwrap();
+    assert_eq!(read(&every, &|_| true), (3, 1));
+    let bucket = Filters {
+        bucket: Some(Bucket::Positive),
+        ..Filters::default()
+    };
+    assert_eq!(read(&bucket, &|_| true).1, 1, "a2; a1 is not of the bucket");
+    // Gone is not unread.
+    std::fs::remove_file(day.join("a3.jpg")).unwrap();
+    assert_eq!(read(&every, &|_| true), (2, 1));
+    let _broken = layout::break_off(&dir.join("ir/b"), 0);
+    assert_eq!(read(&every, &|_| true), (1, 2));
+}
+
+/// The same for a label file and a day folder this account may not read.
+#[cfg(unix)]
+#[test]
+fn a_labelled_map_counts_what_it_may_not_read() {
+    use super::super::bulk::test_support::put_frame_at;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::test_dirs::TempDir::new("labelled-rights");
+    for (camera, stem) in [("a", "a1"), ("a", "a2"), ("b", "b1")] {
+        put_frame_at(&dir, camera, stem, (64, 48), None, vec![]);
+    }
+    let file = dir.join("ir/a/2026-10-21/a1.labels.json");
+    for path in [&file, &dir.join("ir/b/2026-10-21")] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if std::fs::read(&file).is_ok() {
+        // Running as root: permissions do not stop a read.
+        return;
+    }
+    let (got, unread) = labelled_map_checked(&dir, &Filters::default(), &|_| true, &|rel, _| {
+        Some(rel.to_string())
+    });
+    assert_eq!(got, ["ir/a/2026-10-21/a2.jpg"]);
+    assert_eq!(unread, 2);
+}
+
+/// N134: a day folder whose files can be named but not looked at. No frame of it is certainly gone, so the
+/// label walk and the tally count each; a symlinked label file stays out without a word.
+#[cfg(unix)]
+#[test]
+fn frames_that_cannot_be_looked_at_are_counted_as_unread() {
+    use super::super::bulk::test_support::put_frame_at;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::test_dirs::TempDir::new("labelled-unseen");
+    for (camera, stem) in [("a", "a1"), ("a", "a2"), ("b", "b1"), ("b", "b2")] {
+        put_frame_at(&dir, camera, stem, (64, 48), None, vec![]);
+    }
+    let counts = || {
+        let (got, unread) =
+            labelled_map_checked(&dir, &Filters::default(), &|_| true, &|rel, _| {
+                Some(rel.to_string())
+            });
+        let t = tally(&dir);
+        (got.len(), unread, t.frames, t.unreadable)
+    };
+    assert_eq!(counts(), (4, 0, 4, 0));
+    let link = dir.join("ir/b/2026-10-21/b2.labels.json");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.join("ir/a/2026-10-21/a1.labels.json"), &link).unwrap();
+    assert_eq!(counts(), (3, 0, 3, 0), "a link is left out on purpose");
+    let day = dir.join("ir/a/2026-10-21");
+    std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if std::fs::metadata(day.join("a1.jpg")).is_ok() {
+        // Running as root: permissions do not stop a look.
+        return;
+    }
+    // The tally cannot open the day's index either.
+    assert_eq!(counts(), (1, 2, 1, 3));
+}

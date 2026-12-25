@@ -1,20 +1,13 @@
 //! The accounts store: fail-closed loading, the account operations and the lock.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::time::Duration;
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_accounts_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("accounts"))
 }
 
 const PW: &str = "correct horse battery staple violet";
@@ -376,6 +369,46 @@ fn the_cache_reads_again_only_after_a_change() {
     assert_eq!(*cache.get(), Snapshot::Missing);
     cache.invalidate();
     assert_eq!(*cache.get(), Snapshot::Missing);
+}
+
+/// A file that cannot be read closes sign-in only as long as that lasts: it reads again with the
+/// same time and length.
+#[test]
+fn the_cache_does_not_keep_a_failed_read() {
+    let d = scratch();
+    let path = with_users(&d, &[]).path();
+    let cache = Cached::new(&d.0);
+    let during;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        let _held = open.read(true).share_mode(0).open(&path).unwrap();
+        during = cache.get();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        during = cache.get();
+        mode(0o600);
+    }
+    #[cfg(windows)]
+    let root = false;
+    // Root reads everything.
+    #[cfg(unix)]
+    let root = crate::command::euid() == Some(0);
+    if !root {
+        assert!(matches!(&*during, Snapshot::Broken(m) if m.contains("could not read")));
+    }
+    let after = cache.get();
+    assert!(matches!(&*after, Snapshot::Users(_)), "{after:?}");
+    // One that reads and is damaged is kept.
+    std::fs::write(&path, "garbage").unwrap();
+    let damaged = cache.get();
+    assert!(matches!(&*damaged, Snapshot::Broken(_)));
+    assert!(Arc::ptr_eq(&damaged, &cache.get()));
 }
 
 #[test]

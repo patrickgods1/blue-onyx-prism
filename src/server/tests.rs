@@ -449,7 +449,7 @@ async fn review_posts_refuse_bodies_over_the_small_limit() {
         "/v1/review/folder",
         "/v1/review/rescan",
     ];
-    // GET only, or (labels, import) a larger limit of its own, pinned in review.rs's tests.
+    // GET only, or (labels, import) a larger limit of its own, pinned in `review/tests.rs`.
     const OTHER: &[&str] = &[
         "/v1/review/next",
         "/v1/review/labels",

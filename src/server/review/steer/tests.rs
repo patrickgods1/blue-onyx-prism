@@ -10,9 +10,7 @@ use crate::training::service::RunState;
 use std::cell::Cell;
 
 fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop_steer_{name}_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("steer-{name}"))
 }
 
 /// A finished run measured over every scene (person: `gt` objects, `missed` missed).
@@ -103,7 +101,7 @@ fn the_table_is_cached_until_runs_json_changes() {
     let get = || {
         cached(&cache, &path, || {
             reads.set(reads.get() + 1);
-            read(&path)
+            Ok(read(&path))
         })
     };
     // Missing: None, and nothing read.
@@ -136,14 +134,14 @@ fn a_damaged_or_empty_runs_json_is_none() {
     let path = dir.join("runs.json");
     let cache = Mutex::new(None);
     std::fs::write(&path, b"{ not json").unwrap();
-    assert!(cached(&cache, &path, || read(&path)).is_none());
+    assert!(cached(&cache, &path, || Ok(read(&path))).is_none());
     std::fs::write(&path, b"[]").unwrap();
-    assert!(cached(&cache, &path, || read(&path)).is_none());
+    assert!(cached(&cache, &path, || Ok(read(&path))).is_none());
     // A run without recall cells measures nothing.
     let mut r = run("a", 40, 4);
     r["benchmark"]["recall_cells"] = serde_json::json!({});
     write(&path, &[r]);
-    assert!(cached(&cache, &path, || read(&path)).is_none());
+    assert!(cached(&cache, &path, || Ok(read(&path))).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -495,4 +493,140 @@ fn the_spot_table_follows_the_index_rows() {
     );
     index::tests::unforce(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// N134: a damaged file is read once: repairing it changes its time or length.
+#[test]
+fn a_damaged_file_is_not_read_again_until_it_changes() {
+    let dir = crate::test_dirs::TempDir::new("steer-damaged");
+    let path = dir.join("runs.json");
+    std::fs::write(&path, b"{ not json").unwrap();
+    let (cache, reads) = (Mutex::new(None), Cell::new(0));
+    for _ in 0..3 {
+        let got = cached(&cache, &path, || {
+            reads.set(reads.get() + 1);
+            crate::training::task::try_read_records(&path)
+        });
+        assert!(got.is_none());
+    }
+    assert_eq!(reads.get(), 1);
+    let listed = Mutex::new(None);
+    let file = dir.join(crate::collect::labels::heldout::FILE);
+    std::fs::write(&file, b"{ not json").unwrap();
+    assert!(listed_in(&listed, &dir).is_empty());
+    assert_eq!(listed.lock_recover().as_ref().unwrap().key, key_of(&file));
+    assert!(key_of(&file).is_some());
+}
+
+/// N134: a file this account may not read for a while steers again once it may: getting its rights back
+/// changes neither its time nor its length.
+#[cfg(unix)]
+#[test]
+fn a_file_that_could_not_be_read_is_read_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let dir = crate::test_dirs::TempDir::new("steer-rights");
+    let days = dir.join(crate::collect::labels::heldout::FILE);
+    let list = serde_json::json!({"version": 1, "days": [{"camera": "drive", "date": "2026-10-21",
+        "added": "2026-11-01T00:00:00Z", "reason": "hash"}]});
+    std::fs::write(&days, serde_json::to_vec(&list).unwrap()).unwrap();
+    let runs = dir.join("runs.json");
+    write(&runs, &[run("a", 40, 4)]);
+    let keys = || (key_of(&days), key_of(&runs));
+    let before = keys();
+    for path in [&days, &runs] {
+        mode(path, 0o000);
+    }
+    if std::fs::read(&days).is_ok() {
+        // Running as root: permissions do not stop a read.
+        return;
+    }
+    let (listed, recalled, reads) = (Mutex::new(None), Mutex::new(None), Cell::new(0));
+    let recall = || {
+        cached(&recalled, &runs, || {
+            reads.set(reads.get() + 1);
+            crate::training::task::try_read_records(&runs)
+        })
+    };
+    let none = listed_in(&listed, &dir);
+    assert!(none.is_empty());
+    assert!(
+        Arc::ptr_eq(&none, &listed_in(&listed, &dir)),
+        "one empty list"
+    );
+    for _ in 0..2 {
+        assert!(recall().is_none());
+    }
+    assert_eq!(reads.get(), 2, "tried at each ask");
+    for path in [&days, &runs] {
+        mode(path, 0o644);
+    }
+    assert_eq!(keys(), before, "nothing but the rights changed");
+    assert_eq!(listed_in(&listed, &dir).len(), 1);
+    assert!(recall().is_some());
+    // Read: kept again.
+    assert!(recall().is_some());
+    assert_eq!(reads.get(), 3);
+}
+
+/// N134: the log tells of a held-out list that cannot be read once, however often it is asked for, and
+/// again when it cannot be read after it could.
+#[cfg(unix)]
+#[test]
+fn a_held_out_list_that_cannot_be_read_is_warned_about_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let dir = crate::test_dirs::TempDir::new("steer-warn");
+    let file = dir.join(crate::collect::labels::heldout::FILE);
+    let mode = |mode: u32| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let write = |dates: &[&str]| {
+        let days: Vec<serde_json::Value> = dates
+            .iter()
+            .map(|d| {
+                serde_json::json!({"camera": "drive", "date": d, "added": "2026-11-01T00:00:00Z",
+                    "reason": "hash"})
+            })
+            .collect();
+        let list = serde_json::json!({"version": 1, "days": days});
+        std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+    };
+    write(&["2026-10-21"]);
+    mode(0o000);
+    if std::fs::read(&file).is_ok() {
+        // Running as root: permissions do not stop a read.
+        return;
+    }
+    let run = || {
+        let cache = Mutex::new(None);
+        for dates in [&["2026-10-21"][..], &["2026-10-21", "2026-10-22"]] {
+            // Another length each time, so a list that was read is looked at again.
+            mode(0o644);
+            write(dates);
+            mode(0o000);
+            for _ in 0..3 {
+                assert!(listed_in(&cache, &dir).is_empty());
+            }
+            mode(0o644);
+            assert_eq!(listed_in(&cache, &dir).len(), dates.len());
+        }
+    };
+    // As in `config_store`'s test of the log: met here first, and with two subscribers.
+    run();
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let logged = crate::logbuf::LogBuffer::new(100);
+    let _here =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    run();
+    let told: Vec<String> = logged
+        .since(0, None, 100)
+        .entries
+        .into_iter()
+        .map(|e| e.message)
+        .filter(|m| m.contains("cannot be read ("))
+        .collect();
+    assert_eq!(told.len(), 2, "one each time it stops reading: {told:?}");
 }

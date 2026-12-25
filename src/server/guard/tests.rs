@@ -347,7 +347,8 @@ fn cross_site_refusals_log_once_per_interval() {
     let buf = crate::logbuf::LogBuffer::new(100);
     let sub = tracing_subscriber::registry().with(buf.clone());
     let got: Vec<Option<u64>> = tracing::subscriber::with_default(sub, || {
-        tracing::callsite::rebuild_interest_cache();
+        // With a second subscriber no other test's thread decides that the line is unwanted.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
         let mut got: Vec<_> = (0..30)
             .map(|i| note_cross_site(&w, 5 + i, &long, &why))
             .collect();

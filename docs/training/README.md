@@ -257,6 +257,11 @@ A count specific to one page has another name:
 - Collect's disk line names the frames retention never deletes (reviewed, or with boxes waiting for a
   decision).
 
+Label files, index files and folders that could not be read are left out of the review counts, as are frames
+that could not be looked at (a folder without rights, a drive that went away). The strip then shows *N files
+or folders not read* after the review counts. It links the Dataset tab's coverage, which says that its counts
+may be too low.
+
 The counts can still differ for a moment after a save: the strip keeps the last walk (at most one every
 5 minutes for the rail) and the collector's brief summary is kept briefly.
 
@@ -319,7 +324,7 @@ counts and one suggested action: the first rule below that applies.
 **Before the numbered rules**, in this order:
 
 1. A job on the queue.
-2. The folder under review missing.
+2. The folder under review missing, then the training folder missing.
 3. A finished model nobody decided about. A finished model nobody uses is the newest run's model when it
    is not the default, not a night model and not a verifier. It is first *Benchmark it* (`benchmark_model`,
    linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train`
@@ -364,6 +369,9 @@ counts and one suggested action: the first rule below that applies.
      (`server::train::counts::auto_gap`, after `queue::tally`, kept with it), never from the request.
    - The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review.
+   - When the newest export's `export.json` is there but cannot be read or gives no frame count, how many
+     frames are new is not known: an export is not suggested, and the Dataset and Train tabs mark that one
+     *export.json gives no frame count*. An export without an `export.json` counts as holding none.
    - The review step counts the Review list's frames and effort in boxes:
      *M boxes on N frames to review.* when every frame to review has a label file, else
      *N frames (M boxes) to review.*, since boxes only a sidecar proposes are not counted
@@ -384,8 +392,10 @@ counts and one suggested action: the first rule below that applies.
    With a model trained here that the quick check can use, the link is *Quick check*
    (`/train/refine#quick-check` opens the form on it) and the text adds that it takes minutes; else
    *Run the check* (`/train/refine#refine-check`).
-5. Any reviewed frames not exported, a failed run, an export not trained on, and otherwise
-   *All caught up*.
+5. Any reviewed frames not exported, a failed run, an export not trained on, the newest export's `export.json`
+   that gives no frame count (`export_unread`), and otherwise *All caught up*.
+   - To get rid of `export_unread`, export again: the new export's `export.json` counts from then on. Or
+     delete that export's folder, when nothing trains on it.
 
 **Where the line shows.** The *Suggested next* line shows only where it leads somewhere
 (`TrainArea.nextShown`):
@@ -456,8 +466,8 @@ from the records the queue holds (`runs.json`, `tasks.json`).
 - A finished row keeps its Log, *Retry export* for a failed run with a checkpoint
   ([Retry export](train.md#retry-export)), and a row menu (**...**) with:
   - *Remove from list* (asks first: *Remove run X from the list? Its files stay.*);
-  - for a failed or cancelled run with files, *Remove and delete files* (asks first, naming the size;
-    only those runs' folders are measured, a finished model's files are the Trained models tab's).
+  - for a failed or cancelled run with files, *Remove and delete files* (asks first, naming the size when it
+    is known; only those runs' folders are measured, a finished model's files are the Trained models tab's).
 - A run that made a model links to its row on the Trained models tab.
 - A finished row's Progress is the outcome's first sentence with the rest behind *More*
   (`history::outcome`), without the "done:" the State column already says.

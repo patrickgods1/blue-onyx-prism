@@ -6,7 +6,13 @@ use crate::server::train::runs::tests::record;
 use crate::training::dataset::SceneFilter;
 
 fn history(runs: &[RunRecord], tasks: &[TaskRecord], filter: HistoryFilter) -> History {
-    super::history(runs, tasks, filter, &Offers::default())
+    super::history(
+        runs,
+        tasks,
+        filter,
+        &Offers::default(),
+        &PageSizes::for_page(),
+    )
 }
 
 fn task(id: &str, kind: TaskKind, state: RunState, created: &str) -> TaskRecord {

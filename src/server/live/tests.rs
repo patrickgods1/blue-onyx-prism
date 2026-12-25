@@ -425,6 +425,75 @@ async fn a_refused_file_comes_and_goes_for_a_poll_with_its_etag() {
     assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "error");
 }
 
+/// N65: a misspelled setting is on every page of someone signed in, by name only, and comes and goes
+/// for a poll with its ETag though no setting changes. An error or a replaced file comes first.
+/// Nobody else gets the name.
+#[tokio::test]
+async fn an_unknown_setting_comes_and_goes_for_a_poll_with_its_etag() {
+    fn port(port: u16) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
+        move |c| {
+            c.port = port;
+            Ok(())
+        }
+    }
+    let state = test_state();
+    super::super::save_config(&state, "test", port(4000)).unwrap();
+    let good = std::fs::read_to_string(&state.config_path).unwrap();
+    let odd = good.replacen('{', "{\"confidence_treshold\": \"hunter2\",", 1);
+    let mut etag: Option<String> = None;
+    let mut poll = async |status: StatusCode| -> Value {
+        let (s, h, b) = call(&state, config_get(etag.as_deref())).await;
+        assert_eq!(s, status);
+        etag = Some(h[header::ETAG].to_str().unwrap().to_string());
+        assert!(!String::from_utf8_lossy(&b).contains("hunter2"));
+        serde_json::from_slice(&b).unwrap_or_default()
+    };
+    let j = poll(StatusCode::OK).await;
+    assert_eq!(j["fileNotice"], Value::Null);
+    let revision = j["revision"].clone();
+
+    std::fs::write(&state.config_path, &odd).unwrap();
+    let j = poll(StatusCode::OK).await;
+    let notice = &j["fileNotice"];
+    assert_eq!(
+        (&notice["kind"], &notice["saveQuestion"], &j["fileError"]),
+        (&json!("unknown"), &Value::Null, &Value::Null)
+    );
+    let line = notice["line"].as_str().unwrap().to_string();
+    assert!(line.contains("\"confidence_treshold\""), "{line}");
+    let more = notice["more"].to_string();
+    assert!(more.contains("did you mean"), "{more}");
+    assert_eq!(j["revision"], revision, "no change of the config");
+    poll(StatusCode::NOT_MODIFIED).await;
+
+    // Meanwhile, for everyone else.
+    for uri in ["/v1/config", "/v1/status", "/login", "/setup"] {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let (_, _, b) = call(&state, anonymous(from_peer(req, REMOTE))).await;
+        let text = String::from_utf8_lossy(&b);
+        for secret in ["fileNotice", "treshold", "hunter2"] {
+            assert!(!text.contains(secret), "{uri} holds {secret}: {text}");
+        }
+    }
+
+    std::fs::write(&state.config_path, "{ not json").unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "error");
+    std::fs::write(&state.config_path, &odd).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "unknown");
+    std::fs::write(&state.config_path, &good).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"], Value::Null);
+    std::fs::write(&state.config_path, &odd).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "unknown");
+    super::super::save_config(&state, "test", port(4001)).unwrap();
+    assert_eq!(poll(StatusCode::OK).await["fileNotice"], Value::Null);
+
+    std::fs::write(&state.config_path, "{ not json").unwrap();
+    super::super::save_config(&state, "test", port(4002)).unwrap();
+    std::fs::write(&state.config_path, &odd).unwrap();
+    let j = poll(StatusCode::OK).await;
+    assert_eq!(j["fileNotice"]["kind"], "replaced");
+}
+
 /// The minimal answer (a request that is not signed in) is cached as well, and follows the
 /// store.
 #[tokio::test]
@@ -600,4 +669,54 @@ fn threshold_cell_texts() {
     assert_eq!(device_key(Some("GPU")), "openvino:gpu");
     assert_eq!(device_key(Some("auto")), "");
     assert_eq!(device_key(None), "");
+}
+
+/// N142: a `benchmark.json` that does not load is no "No benchmark results yet." on the Config
+/// page, which names the file and the reason. One that cannot be read now has the same stamp when it
+/// can be read again: its answer is kept for [`UNREADABLE_KEPT`] only.
+#[tokio::test]
+async fn results_that_do_not_load_are_named_on_the_config_page() {
+    let state = test_state();
+    let path = crate::benchmark::results_path(&state.config_path);
+    let page = async || get_text(&state, "/config").await.1;
+    let html = page().await;
+    assert!(html.contains("No benchmark results yet."), "{html}");
+
+    std::fs::write(&path, "{ broken").unwrap();
+    let html = page().await;
+    assert!(!html.contains("No benchmark results yet."), "{html}");
+    assert!(html.contains("benchmark results did not load"), "{html}");
+    assert!(html.contains("benchmark.json"), "{html}");
+
+    write_profiled_bench(&state);
+    let html = page().await;
+    assert!(html.contains("Last benchmark: "), "{html}");
+}
+
+/// See [`results_that_do_not_load_are_named_on_the_config_page`].
+#[cfg(unix)]
+#[test]
+fn results_that_can_be_read_again_are_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = test_state();
+    write_profiled_bench(&state);
+    let path = crate::benchmark::results_path(&state.config_path);
+    let mode = |m| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let cache = Mutex::new(None);
+    let start = Instant::now();
+    let error = |now| {
+        let summary = bench_summary_at(&cache, &path, now);
+        summary.as_ref().as_ref().unwrap().error.clone()
+    };
+    mode(0o000);
+    if std::fs::read(&path).is_ok() {
+        return; // root reads everything
+    }
+    let closed = error(start);
+    mode(0o644);
+    assert!(closed.unwrap().contains("cannot be read now"));
+    assert!(error(start).is_some(), "not read again for every question");
+    assert_eq!(error(start + UNREADABLE_KEPT), None);
 }

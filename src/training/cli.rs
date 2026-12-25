@@ -13,7 +13,7 @@ use super::capability::Capability;
 use super::compare::{self, CompareRun};
 use super::dataset::{self, Excluded, IgnoreMode, SceneFilter};
 use super::estimate;
-use super::job::{BenchSummary, Hooks, TrainOutput, TrainRequest};
+use super::job::{BenchSummary, Hooks, TrainJob, TrainOutput, TrainRequest};
 use super::preflight;
 use super::recipe::{self, Augment, TrainRecipe};
 use super::service::{self, RunState, TrainingService};
@@ -84,10 +84,11 @@ pub enum TrainCommand {
     /// comparison group and are benchmarked on the same held-out frames; a table of AP per scene
     /// is printed at the end. With early stopping on (the default) --epochs is a cap: a run
     /// stops once the validation mAP (or --select-metric) has not improved for --patience epochs
-    /// and exports its best checkpoint. A running training can be finished early, keeping the
-    /// best checkpoint, from
-    /// the Train tab (Finish now) or by creating the file `<run dir>/work/stop-request`
-    /// (the run dir is under the training folder, see `train list`). Ctrl-C cancels instead.
+    /// and exports its best checkpoint. To finish a run early while it trains, with a model of its
+    /// best epoch, create the file `<run dir>/work/stop-request` (the run dir is under the
+    /// training folder, see `train list`). Ctrl-C cancels all runs of the command instead: the one
+    /// in training makes no model. With --keep-work its checkpoints stay, but Retry export takes
+    /// only a failed run, not a cancelled one.
     Run(RunArgs),
     /// Import frames from a video, an image folder (Blue Iris clips / alerts), a video URL or
     /// pinned open footage into the dataset folder, queued for review.
@@ -1101,6 +1102,13 @@ fn cmd_prepare(
     dry_run: bool,
     allow_large: bool,
 ) -> Result<bool> {
+    // A folder in the training folder would be made in the place of its drive.
+    if let Some(out) = out.as_deref().filter(|_| !dry_run)
+        && std::path::absolute(out)?.starts_with(super::training_dir(config))
+        && let Some(why) = super::folder_problem(config)
+    {
+        bail!("not prepared: {why}");
+    }
     if data.public && !dry_run {
         fetch_public(config, allow_large || config.allow_large_downloads)?;
     }
@@ -1313,12 +1321,6 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
         }
     }
     super::check_jobs(&config, &jobs)?;
-    if jobs.len() > 1 {
-        eprintln!("queued {} runs:", jobs.len());
-        for j in &jobs {
-            eprintln!("  {} ({})", j.name, j.request.scene.as_str());
-        }
-    }
     let hooks: Arc<dyn Hooks> = Arc::new(CliHooks {
         config_path: path.to_path_buf(),
         register: !no_register,
@@ -1338,10 +1340,7 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
     .map_err(anyhow::Error::msg)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _ctrl_c = crate::resources::export::CtrlC::cancels_named(cancel.clone(), "the training");
-    let ids: Vec<String> = jobs
-        .into_iter()
-        .map(|j| svc.enqueue(j).map_err(anyhow::Error::msg))
-        .collect::<Result<_>>()?;
+    let ids = queue_runs(&svc, jobs)?;
     let mut ok = true;
     let mut finished: Vec<service::RunRecord> = Vec::new();
     for id in &ids {
@@ -1383,6 +1382,20 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
         println!("{}", compare_text(&finished));
     }
     Ok(ok)
+}
+
+/// Queue the runs of one `train run`, all or none ([`TrainingService::enqueue_all`]), and list them
+/// when there are several; returns their ids.
+fn queue_runs(svc: &TrainingService, jobs: Vec<TrainJob>) -> Result<Vec<String>> {
+    let listed: Vec<String> = jobs
+        .iter()
+        .map(|j| format!("  {} ({})", j.name, j.request.scene.as_str()))
+        .collect();
+    let ids = svc.enqueue_all(jobs).map_err(anyhow::Error::msg)?;
+    if listed.len() > 1 {
+        eprintln!("queued {} runs:\n{}", listed.len(), listed.join("\n"));
+    }
+    Ok(ids)
 }
 
 /// `train classes`.
@@ -1617,13 +1630,23 @@ fn cmd_refine(config: &Config, a: &RefineArgs) -> Result<bool> {
     run_task_cli(config, Box::new(job), a.verbose)
 }
 
+/// What `train list` says when it found no run.
+fn no_runs_text(config: &Config) -> String {
+    super::folder_problem(config).unwrap_or_else(|| {
+        format!(
+            "no training runs in {}",
+            super::training_dir(config).display()
+        )
+    })
+}
+
 /// `train list`.
 fn cmd_list(config: &Config) -> Result<bool> {
     // A reader: never writes runs.json, and a run another process trains shows running.
     let runs = service::load_records(&super::runs_file(config));
     let dir = super::training_dir(config);
     if runs.is_empty() {
-        println!("no training runs in {}", dir.display());
+        println!("{}", no_runs_text(config));
     }
     for r in &runs {
         println!(
@@ -3206,6 +3229,45 @@ mod tests {
         assert!(seed_run_name(None, &req, all, 1).unwrap().ends_with("-s1"));
     }
 
+    /// P2: `train run` with the same model twice gives two runs of one name: nothing is queued, not
+    /// the first one alone.
+    #[test]
+    fn a_train_run_that_cannot_queue_all_its_runs_queues_none() {
+        use crate::resources::export::fake::Fake;
+        let tmp = crate::test_dirs::TempDir::new("cli-twice");
+        let config = Config {
+            download_dir: Some(tmp.to_path_buf()),
+            ..Config::default()
+        };
+        let cap = capability::capability(
+            &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
+            Some(16.0),
+        );
+        let request: TrainRequest = serde_json::from_value(serde_json::json!({
+            "recipe": TrainRecipe::new(catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": [tmp.join("export")],
+        }))
+        .unwrap();
+        let job = |name: &str| {
+            crate::training::plan_job(&config, request.clone(), &cap, Some(name.into())).unwrap()
+        };
+        let fake = Arc::new(Fake::new());
+        let store = crate::training::runs_file(&config);
+        let svc = TrainingService::start(
+            fake.clone(),
+            fake,
+            Arc::new(crate::training::job::NoHooks),
+            Some(store.clone()),
+        );
+        let e = queue_runs(&svc, vec![job("day"), job("cam"), job("cam")])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("give each model only once"), "{e}");
+        assert!(svc.records().is_empty());
+        assert!(!store.exists());
+        svc.shutdown();
+    }
+
     #[test]
     fn scenes_excluded_classes_and_patience_parse() {
         let TrainCommand::Run(RunArgs {
@@ -3499,6 +3561,44 @@ mod tests {
                 .unwrap()
                 .is_off()
         );
+    }
+
+    /// With the training folder's drive away, `prepare` makes nothing in its place, and `list` does
+    /// not say that there are no runs.
+    #[test]
+    fn prepare_and_list_say_that_the_training_folder_is_away() {
+        let tmp = crate::test_dirs::TempDir::new("cli-away");
+        let drive = tmp.join("drive");
+        let mut cfg = Config {
+            download_dir: Some(tmp.to_path_buf()),
+            ..Config::default()
+        };
+        cfg.training.dir = Some(drive.join("training"));
+        let out = drive.join("training").join("mine");
+        let e = cmd_prepare(&cfg, &prepare_data(&[]), Some(out), false, false).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("not prepared: The training folder is not available: "),
+            "{e}"
+        );
+        assert!(!drive.exists());
+        // Elsewhere it is no hindrance: the next step is what is missing.
+        let e = cmd_prepare(
+            &cfg,
+            &prepare_data(&[]),
+            Some(tmp.join("mine")),
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(e.to_string().starts_with("no dataset: "), "{e}");
+
+        assert_eq!(
+            Some(no_runs_text(&cfg)),
+            crate::training::folder_problem(&cfg)
+        );
+        std::fs::create_dir_all(drive.join("training")).unwrap();
+        assert!(no_runs_text(&cfg).starts_with("no training runs in "));
     }
 
     #[test]

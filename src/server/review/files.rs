@@ -278,6 +278,17 @@ pub(in crate::server) async fn export(
                 Err((s, m)) => return json_fail(s, m),
             },
         };
+        // An export would make the training folder in the place of its drive.
+        let training = crate::training::training_dir(&ctx.config);
+        let training_missing = crate::training::folder_problem(&ctx.config);
+        if let Some(why) = &training_missing
+            && out_dir.starts_with(&training)
+        {
+            return json_fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Not exported: {why}"),
+            );
+        }
         let req = ExportRequest {
             formats,
             out_dir,
@@ -298,9 +309,10 @@ pub(in crate::server) async fn export(
         };
         let (side, shutdown) = (state.side_jobs.clone(), state.shutdown.clone());
         // Where the export notes its scratch folder, so a sweep after a crash or a kill finds it
-        // in a folder of the user's choice too.
-        let pending = crate::training::training_dir(&ctx.config)
-            .join(crate::storage::sweep::EXPORTS_PENDING_DIR);
+        // in a folder of the user's choice too. No note while the training folder is not there.
+        let pending = training_missing
+            .is_none()
+            .then(|| training.join(crate::storage::sweep::EXPORTS_PENDING_DIR));
         drop(state);
         let ReviewCtx { dir, classes, .. } = ctx;
         let job = side.start(SideKind::DatasetExport, export_title(&req));
@@ -312,7 +324,7 @@ pub(in crate::server) async fn export(
             &req,
             &filter,
             (&progress, &stop),
-            Some(&pending),
+            pending.as_deref(),
         );
         drop(job);
         crate::backend::memory::trim_soon("review export built");
@@ -813,9 +825,8 @@ mod tests {
     /// 503 that says so, and the export leaves nothing behind.
     #[tokio::test]
     async fn an_export_or_import_during_a_stop_answers_503_and_leaves_nothing() {
-        let root = std::env::temp_dir().join(format!("bop-files-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (d, r) = (root.join("dataset"), root.clone());
+        let root = crate::test_dirs::TempDir::new("files");
+        let (d, r) = (root.join("dataset"), root.to_path_buf());
         let state = test_state_with(move |c| {
             c.download_dir = Some(r);
             c.collect.dir = Some(d);
@@ -869,6 +880,5 @@ mod tests {
         assert!(m.contains("after 0 of 1 files"), "{m}");
         assert!(m.contains("Import the folder again"), "{m}");
         assert_eq!(frame.labels().unwrap().unwrap(), reviewed, "untouched");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

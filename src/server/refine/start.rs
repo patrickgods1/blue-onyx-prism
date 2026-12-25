@@ -5,6 +5,7 @@
 
 use crate::config::Config;
 use crate::server::answer::{json_body, json_fail};
+use crate::server::form::Params;
 use crate::server::review::folder_unavailable;
 use crate::server::{AppState, Shared, blocking, train::runs};
 use crate::training::capability::Capability;
@@ -14,8 +15,8 @@ use crate::training::service::{NotQueued, RunState};
 use crate::training::task::{Task, TaskKind, TaskRecord};
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -162,10 +163,10 @@ impl PreviewQuery {
 /// `GET /v1/refine/preview?folds=&epochs=&scene=&camera=&gpu=&allow_large=&tighten=&model=`: 200
 /// `{success: true, ...}` ([`check::RefinePreview`]; `refused` says why a start would be refused,
 /// `folder_missing` that the review folder is unplugged), or 400 `{success: false, message}` for a
-/// bad field. Reads every label file of the folder, so the page asks on a click only.
+/// bad or repeated field. Reads every label file of the folder, so the page asks on a click only.
 pub(super) async fn preview(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<PreviewQuery>,
+    Params(q): Params<PreviewQuery>,
 ) -> Response {
     blocking(move || {
         let request = match q.request() {

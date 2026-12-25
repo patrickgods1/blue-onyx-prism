@@ -17,9 +17,10 @@
 //   when another opens.
 // - The config file's notice (`#file-notice`, under the top bar): while the config file on disk
 //   cannot be used, its line and, behind More, the reason, the file and what to do; after a save
-//   replaced such a file, where it is kept (`kind` "replaced", in another colour). The words are the
-//   server's (`fileNotice` of GET /v1/config, through PrismLive.onConfig). A live region, so the page
-//   is touched only when the words change (the same answer again is not announced again), and then in
+//   replaced such a file, where it is kept (`kind` "replaced"); names in the file that are no setting
+//   ("unknown"). Only `kind` "error" has the colour of an error. The words are the server's
+//   (`fileNotice` of GET /v1/config, through PrismLive.onConfig). A live region, so the page is
+//   touched only when the words change (the same answer again is not announced again), and then in
 //   place: More stays open and keeps the focus.
 // - Listeners: S.onSummary(fn) gets every summary the page shows (Home's dataset counts), the last
 //   one at once when there is one.
@@ -101,8 +102,8 @@
     if (!box || words === noticeWords) return;
     noticeWords = words;
     box.hidden = !n;
-    // Where a save put the file it replaced is no error: another colour.
-    box.className = "file-notice" + (n && n.kind === "replaced" ? " replaced" : "");
+    // The service runs with the file on disk, or a save replaced it: no error, another colour.
+    box.className = "file-notice" + (n && n.kind !== "error" ? " replaced" : "");
     if (!n) { PrismDom.clear(box); noticeParts = null; return; }
     if (!noticeParts) {
       var d = PrismDom.el("details", "more-line"), s = PrismDom.el("summary"), word = PrismDom.el("span", "more-word", "More");

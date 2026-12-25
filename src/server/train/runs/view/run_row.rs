@@ -6,6 +6,7 @@ use super::super::history::{Outcome, outcome};
 use crate::resources::catalog;
 use crate::training::ledger::Offers;
 use crate::training::retry;
+use crate::training::retry::sizes::PageSizes;
 use crate::training::service::{RunRecord, RunState};
 
 pub(in crate::server::train::runs) struct RunRow {
@@ -46,45 +47,54 @@ pub(in crate::server::train::runs) struct RunRow {
 
 /// What a finished run leaves on disk.
 pub(in crate::server::train::runs) struct RunFiles {
-    /// "1.2 GB" (bytes deleting the folder frees), empty when there is nothing.
+    /// Its folder is there: the row has Remove and delete files, whether `size` is known or not.
+    pub(in crate::server::train::runs) there: bool,
+    /// "1.2 GB" (bytes deleting the folder frees), empty when it is not known ([`PageSizes::of`]) or
+    /// frees nothing (every file has another name elsewhere).
     pub(in crate::server::train::runs) size: String,
-    /// "1.2 GB on disk, 900 MB of it checkpoints", empty when there is nothing.
+    /// "Run files: 1.2 GB on disk, 900 MB of it checkpoints", empty as `size` is.
     pub(in crate::server::train::runs) text: String,
 }
 
 impl RunFiles {
-    /// Nothing to show (not measured).
+    /// Nothing to show: no folder, or a row that offers no delete.
     fn none() -> Self {
         Self {
+            there: false,
             size: String::new(),
             text: String::new(),
         }
     }
 
-    /// The files of `r`; nothing is measured while it is busy.
-    pub(super) fn of(r: &RunRecord) -> Self {
-        let total = if r.state.is_busy() {
-            0
-        } else {
-            retry::disk_use(&r.run_dir)
-        };
-        if total == 0 {
+    /// The files of `r`, their size from `sizes`; nothing is measured while it is busy.
+    pub(super) fn of(r: &RunRecord, sizes: &PageSizes<'_>) -> Self {
+        if r.state.is_busy() || !r.run_dir.is_dir() {
             return Self::none();
         }
-        let size = catalog::format_size(total);
-        let work = retry::disk_use(&retry::work_dir(&r.run_dir));
-        let text = if work > 0 {
+        let Some(s) = sizes.of(r).filter(|s| s.total > 0) else {
+            return Self {
+                there: true,
+                ..Self::none()
+            };
+        };
+        let size = catalog::format_size(s.total);
+        let text = if s.work > 0 {
             format!(
                 "Run files: {size} on disk, {} of it checkpoints",
-                catalog::format_size(work)
+                catalog::format_size(s.work)
             )
         } else {
             format!("Run files: {size} on disk")
         };
-        Self { size, text }
+        Self {
+            there: true,
+            size,
+            text,
+        }
     }
 
-    /// The Remove button's confirmation. The installed model is not in the run's folder.
+    /// The confirmation of Remove and delete files, without a number when the size is not known. The
+    /// installed model is not in the run's folder.
     pub(super) fn confirm(&self, r: &RunRecord) -> String {
         let model = if r.output.is_some() {
             " The installed model stays, but its held-out frames go, so it can no longer be \
@@ -92,9 +102,14 @@ impl RunFiles {
         } else {
             ""
         };
+        let size = if self.size.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", self.size)
+        };
         format!(
-            "Delete the files of run {} ({}) from this machine?{model}",
-            r.name, self.size
+            "Delete the files of run {}{size} from this machine?{model}",
+            r.name
         )
     }
 }
@@ -127,14 +142,17 @@ pub(super) fn warnings_of(r: &RunRecord) -> Vec<String> {
 }
 
 /// The Jobs tab's row of run `r` ([`super::super::history`]); `offers`: the training ledger, which
-/// decides on the Retry export button.
-pub(in crate::server::train::runs) fn run_row(r: &RunRecord, offers: &Offers) -> RunRow {
+/// decides on the Retry export button; `sizes`: what its files take.
+pub(in crate::server::train::runs) fn run_row(
+    r: &RunRecord,
+    offers: &Offers,
+    sizes: &PageSizes<'_>,
+) -> RunRow {
     let can_retry = offers.retry(r);
-    // Measured only where deleting the files is the row's question: a failed or cancelled run
-    // (a finished model's files are the Models tab's). The history lists up to 100 finished
-    // runs, and each measure walks the run's folder.
+    // Only where deleting the files is the row's question: a failed or cancelled run (a finished
+    // model's files are the Models tab's).
     let files = if matches!(r.state, RunState::Failed | RunState::Cancelled) {
-        RunFiles::of(r)
+        RunFiles::of(r, sizes)
     } else {
         RunFiles::none()
     };

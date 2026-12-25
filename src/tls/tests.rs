@@ -61,6 +61,35 @@ impl TestClock {
     }
 }
 
+/// What this thread logs while it lives.
+struct Log {
+    buf: crate::logbuf::LogBuffer,
+    _guard: tracing::subscriber::DefaultGuard,
+    /// While only one subscriber exists, a log line first reached by another test's thread is taken
+    /// for unwanted everywhere. With a second one tracing asks them all, whichever thread is first.
+    _second: tracing::Dispatch,
+}
+
+impl Log {
+    fn new() -> Self {
+        use tracing_subscriber::layer::SubscriberExt;
+        let buf = crate::logbuf::LogBuffer::new(100);
+        let here = tracing_subscriber::registry().with(buf.clone());
+        Self {
+            buf,
+            _guard: tracing::subscriber::set_default(here),
+            _second: tracing::Dispatch::new(tracing_subscriber::registry()),
+        }
+    }
+
+    /// The lines so far that hold `text`.
+    fn with(&self, text: &str) -> Vec<String> {
+        let entries = self.buf.since(0, None, 100).entries;
+        let lines = entries.into_iter().map(|e| e.message);
+        lines.filter(|m| m.contains(text)).collect()
+    }
+}
+
 fn generated_source(root: &Scratch) -> Source {
     Source::Generated {
         data_root: root.0.clone(),
@@ -418,6 +447,7 @@ fn the_resolver_follows_the_files_and_renews_by_its_clock() {
     let source = generated_source(&root);
     let clock = TestClock::at(SystemTime::now());
     let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    let log = Log::new();
     let first = r.fingerprint();
     assert_eq!(r.current().key.cert.len(), 1);
 
@@ -432,13 +462,14 @@ fn the_resolver_follows_the_files_and_renews_by_its_clock() {
     // A broken file while running: the certificate in memory stays, and no new one is made.
     let (cert, _) = source.paths();
     std::fs::write(&cert, "half written").unwrap();
-    r.refresh();
+    for _ in 0..3 {
+        assert!(r.needs_refresh(), "tried again at every check");
+        r.refresh();
+    }
     assert_eq!(r.fingerprint(), written.fingerprint);
     assert_eq!(std::fs::read_to_string(&cert).unwrap(), "half written");
-    assert!(
-        !r.needs_refresh(),
-        "the same broken file is not tried again"
-    );
+    let said = log.with("do not load");
+    assert_eq!(said.len(), 1, "the same broken file is said once: {said:?}");
     regenerate(&root.0, &identity(), SystemTime::now()).unwrap();
     r.refresh();
     let repaired = r.fingerprint();
@@ -451,6 +482,90 @@ fn the_resolver_follows_the_files_and_renews_by_its_clock() {
     assert_ne!(r.fingerprint(), repaired);
     let on_disk = load(&source, &identity, SystemTime::now(), Mode::Report).unwrap();
     assert_eq!(on_disk.fingerprint, r.fingerprint());
+}
+
+/// A certificate or key deleted while the service runs is said once, by its name, and the
+/// certificate in memory keeps serving: else the restart, which makes a new one or finds no own
+/// files, is the first sign of it. A good pair put back is served, and the next deletion said.
+#[test]
+fn a_deleted_file_is_reported_once_and_the_certificate_keeps_serving() {
+    let root = scratch();
+    let source = generated_source(&root);
+    let clock = TestClock::at(SystemTime::now());
+    let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    let log = Log::new();
+    let (cert, key) = source.paths();
+    for (i, file) in [cert, key].iter().enumerate() {
+        let served = r.fingerprint();
+        assert!(!r.needs_refresh());
+        std::fs::remove_file(file).unwrap();
+        assert!(r.needs_refresh(), "{} not noticed", file.display());
+        r.refresh();
+        r.refresh();
+        let said = log.with("is gone");
+        assert_eq!(said.len(), i + 1, "{said:?}");
+        let want = format!("{} is gone", file.display());
+        assert!(said[i].contains(&want), "{want}: {said:?}");
+        assert_eq!(r.fingerprint(), served);
+        assert!(!file.exists(), "nothing written while running");
+        let back = regenerate(&root.0, &identity(), SystemTime::now()).unwrap();
+        assert!(r.needs_refresh());
+        r.refresh();
+        assert_eq!(r.fingerprint(), back.fingerprint);
+    }
+}
+
+/// Files moved away and back (same time and length) end the failure without a word, so the next
+/// time they are gone is reported too.
+#[test]
+fn files_that_come_back_and_go_again_are_reported_again() {
+    let root = scratch();
+    let source = generated_source(&root);
+    let clock = TestClock::at(SystemTime::now());
+    let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    let log = Log::new();
+    let served = r.fingerprint();
+    let (cert, _) = source.paths();
+    let aside = root.0.join("aside.pem");
+    for times in 1..=2 {
+        std::fs::rename(&cert, &aside).unwrap();
+        r.refresh();
+        assert_eq!(log.with("is gone").len(), times);
+        std::fs::rename(&aside, &cert).unwrap();
+        assert!(r.needs_refresh(), "the failure is over");
+        r.refresh();
+        assert!(!r.needs_refresh());
+    }
+    assert_eq!(r.fingerprint(), served);
+    assert!(log.with("file changed").is_empty(), "nothing new to serve");
+}
+
+/// A pair that did not load is served once it does, also when its time and length are the ones it
+/// failed with (someone gave the service the right to read it).
+#[test]
+fn a_failed_pair_is_served_once_it_loads_with_the_same_stamp() {
+    let root = scratch();
+    let source = generated_source(&root);
+    let clock = TestClock::at(SystemTime::now());
+    let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    let before = r.fingerprint();
+    let made = generate(&identity(), SystemTime::now()).unwrap();
+    let (cert, key) = source.paths();
+    std::fs::write(&key, &made.key_pem).unwrap();
+    std::fs::write(&cert, "x".repeat(made.cert_pem.len())).unwrap();
+    let failed_with = stamp_of(&cert, &key);
+    r.refresh();
+    assert_eq!(r.fingerprint(), before);
+    std::fs::write(&cert, &made.cert_pem).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&cert).unwrap();
+    file.set_modified(failed_with.unwrap().cert.0.unwrap())
+        .unwrap();
+    drop(file);
+    assert_eq!(stamp_of(&cert, &key), failed_with, "the same stamp");
+    assert!(r.needs_refresh());
+    r.refresh();
+    assert_eq!(r.fingerprint(), fingerprint_sha256(&der_of(&made.cert_pem)));
+    assert!(!r.needs_refresh());
 }
 
 /// Audit 2026-11 phase 1: a panic in the reload thread must not leave `busy` set, which would stop
@@ -1002,7 +1117,6 @@ fn a_lock_that_cannot_work_is_gone_without() {
 /// that went on without the lock warns about it.
 #[test]
 fn only_a_write_that_was_done_warns_about_the_missing_lock() {
-    use tracing_subscriber::layer::SubscriberExt;
     let root = scratch();
     let source = generated_source(&root);
     let (_, key) = source.paths();
@@ -1010,16 +1124,8 @@ fn only_a_write_that_was_done_warns_about_the_missing_lock() {
     std::fs::create_dir(auth.join(lock::LOCK_FILE)).unwrap();
     // A folder in the key's place: the write fails.
     std::fs::create_dir_all(key.join("full")).unwrap();
-    let buf = crate::logbuf::LogBuffer::new(100);
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
-    // While only one subscriber exists, a log line first reached by another test's thread is taken
-    // for unwanted everywhere. With a second one tracing asks them all, whichever thread is first.
-    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-    let warned = || {
-        let entries = buf.since(0, None, 100).entries;
-        let of = |e: &&crate::logbuf::LogEntry| e.message.contains("without the lock");
-        entries.iter().filter(of).count()
-    };
+    let log = Log::new();
+    let warned = || log.with("without the lock").len();
     let load = || load(&source, &identity, SystemTime::now(), Mode::Serve);
     for _ in 0..3 {
         load().unwrap_err();

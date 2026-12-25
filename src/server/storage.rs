@@ -6,16 +6,21 @@
 //! - `POST /v1/storage/clear` (`id`: `cache:<name>`, `staging`, `work`, `logs`, `uv-cache`): one
 //!   Clear. Only rebuildable files go; a crashed auto-label's finished frames are written to their
 //!   label files before its folder goes; the uv cache is refused (409) while an export or a
-//!   training environment setup holds the export lock.
+//!   training environment setup holds the export lock. What could not be deleted is named in the message
+//!   (`success: false`).
 //! - `POST /v1/storage/exports/remove` (`name`): delete one review export; refused while a queued
-//!   or running training run reads it.
+//!   or running training run reads it, and while the list of runs that says so cannot be read
+//!   ([`runs_to_check`]).
 //!
 //! Both POSTs answer 400 for a form without their field ([`form::missing`]).
 
 use super::answer::{Answer, Refused, json_fail};
 use super::{AppState, blocking, form};
+use crate::config::Config;
 use crate::resources::catalog::format_size;
 use crate::storage::{self, sweep, usage};
+use crate::training::service::{RunRecord, load_bare_records};
+use crate::training::task;
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -74,14 +79,10 @@ pub(super) async fn clear(
         match result {
             Ok(rep) => {
                 let freed = storage::total(&rep.removed);
-                let mut message = if rep.removed.is_empty() {
-                    "nothing to clear".to_string()
-                } else {
-                    format!(
-                        "removed {} item(s), {} freed",
-                        rep.removed.len(),
-                        format_size(freed)
-                    )
+                let mut message = match (rep.removed.len(), rep.kept.is_empty()) {
+                    (0, true) => "nothing to clear".to_string(),
+                    (0, false) => "nothing was removed".to_string(),
+                    (n, _) => format!("removed {n} item(s), {} freed", format_size(freed)),
                 };
                 if !rep.kept.is_empty() {
                     message.push_str(&format!("; kept: {}", rep.kept.join("; ")));
@@ -100,6 +101,56 @@ pub(super) async fn clear(
     .await)
 }
 
+/// The training runs a removal of an export is checked against. While another process owns the
+/// training folder (a `train` command, a second service), its `runs.json` alone says which exports
+/// it uses: Err, with why, when that list cannot be read in full. In a folder nobody owns a damaged
+/// list blocks nothing (it stays damaged until a queue starts there); one that cannot be read now
+/// still does: it may name a run that is going on (its busy marker is then held).
+fn runs_to_check(state: &AppState, config: &Config) -> Result<Vec<RunRecord>, String> {
+    // First: it may make a queue that waited for the folder its owner.
+    let mut runs = crate::server::train::runs::records(state);
+    let file = crate::training::runs_file(config);
+    let ours = crate::server::train::runs::started_queue()
+        .is_some_and(|q| q.store().as_deref() == Some(file.as_path()) && q.owns_folder());
+    if ours {
+        return Ok(runs);
+    }
+    let owned = task::queue_owned(&task::queue_lock_file(&file));
+    let problem = |why: String| {
+        let file = file.display();
+        if owned {
+            format!(
+                "another blue-onyx-prism process is using the training folder, and which exports \
+                 its runs use is not known: {file} {why}. Try again, or wait for that process to \
+                 finish"
+            )
+        } else {
+            format!(
+                "which exports the training runs use is not known: {file} {why}. Check that no \
+                 other program holds it and that the service may read it, then try again"
+            )
+        }
+    };
+    let bytes = crate::json_aside::read_retrying(&file)
+        .map_err(|e| problem(format!("cannot be read ({e})")))?
+        .unwrap_or_else(|| b"[]".to_vec());
+    let listed = match serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&bytes) {
+        Ok(list) => list.len(),
+        Err(e) if owned => return Err(problem(format!("is damaged ({e})"))),
+        Err(_) => return Ok(runs),
+    };
+    // Read again as records: one of a later version, or a read that fails, makes it too few.
+    let there = load_bare_records(&file);
+    if owned && there.len() < listed {
+        return Err(problem(format!(
+            "holds {} run(s) that could not be read",
+            listed - there.len()
+        )));
+    }
+    runs.extend(there);
+    Ok(runs)
+}
+
 /// `POST /v1/storage/exports/remove` (`name`).
 pub(super) async fn remove_export(
     State(state): State<Arc<AppState>>,
@@ -108,7 +159,15 @@ pub(super) async fn remove_export(
     let name = required(posted, "name")?;
     Ok(blocking(move || {
         let config = state.config_read().clone();
-        let runs = crate::server::train::runs::records(&state);
+        let runs = match runs_to_check(&state, &config) {
+            Ok(r) => r,
+            Err(why) => {
+                return json_fail(
+                    StatusCode::CONFLICT,
+                    format!("the export {name} was not removed: {why}"),
+                );
+            }
+        };
         let training = crate::training::training_dir(&config);
         let configured: Vec<_> = config
             .training
