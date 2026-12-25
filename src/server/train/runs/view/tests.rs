@@ -6,8 +6,10 @@ use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::training::capability::capability;
 use crate::training::dataset::SceneFilter;
+use crate::training::retry::sizes::SizeCache;
 use crate::training::service::RunState;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 #[test]
 fn a_shown_folder_has_one_separator() {
@@ -54,7 +56,9 @@ fn run_rows_and_result_items_read_the_records() {
     failed.log = (1..=8).map(|i| format!("line {i}")).collect();
     let queued = record("q1", SceneFilter::DAY, None, RunState::Queued, None);
     let all = vec![done, failed, no_model, queued];
-    let run_row = |r: &RunRecord| super::run_row(r, &Offers::default());
+    let cache = SizeCache::new();
+    let sizes = PageSizes::of_cache(&cache, Duration::MAX);
+    let run_row = |r: &RunRecord| super::run_row(r, &Offers::default(), &sizes);
     let (q, f) = (run_row(&all[3]), run_row(&all[1]));
     assert_eq!(f.log_tail, "line 3\nline 4\nline 5\nline 6\nline 7\nline 8");
     assert!(q.busy && !f.busy);
@@ -78,13 +82,15 @@ fn run_rows_and_result_items_read_the_records() {
         let mut r = all[1].clone();
         r.state = st;
         r.run_dir = dir.clone();
-        assert_eq!(!run_row(&r).files.size.is_empty(), measured, "{st:?}");
+        let files = run_row(&r).files;
+        assert_eq!(!files.size.is_empty(), measured, "{st:?}");
+        assert_eq!(files.there, measured, "{st:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
     let names = vec!["mine".to_string(), "other".to_string()];
     let mut roles = BTreeMap::new();
     roles.insert("mine".to_string(), vec!["night model of other".to_string()]);
-    let items = result_items(&all, &names, "MINE", "", &roles);
+    let items = result_items(&all, &names, "MINE", "", &roles, &sizes);
     assert_eq!(
         items.len(),
         1,
@@ -98,14 +104,14 @@ fn run_rows_and_result_items_read_the_records() {
     assert_eq!(row.ap, "0.400");
     assert_eq!(row.roles, ["night model of other"]);
     assert!(items[0].benchmarked);
-    let not_default = result_items(&all, &names, "other", "", &BTreeMap::new());
+    let not_default = result_items(&all, &names, "other", "", &BTreeMap::new(), &sizes);
     assert!(not_default[0].row.in_config && !not_default[0].row.is_default);
     assert!(!not_default[0].row.default_disabled);
     // The configured default's entry is disabled: its row says so, and is not the default.
-    let disabled = result_items(&all, &names, "", "mine", &BTreeMap::new());
+    let disabled = result_items(&all, &names, "", "mine", &BTreeMap::new(), &sizes);
     assert!(disabled[0].row.default_disabled && !disabled[0].row.is_default);
     assert!(
-        !result_items(&all, &[], "Mine", "", &BTreeMap::new())[0]
+        !result_items(&all, &[], "Mine", "", &BTreeMap::new(), &sizes)[0]
             .row
             .in_config
     );
@@ -316,5 +322,135 @@ fn chart_scripts_load_only_with_a_run_to_chart() {
     }
     for tab in [IMPORT, AUTOLABEL, TRAIN, REFINE] {
         assert!(!charts(tab, busy()), "{tab}");
+    }
+}
+
+/// The Trained models and Jobs pages of `all` with `budget` for sizes that `cache` does not have.
+fn pages_with_sizes(all: &[RunRecord], cache: &SizeCache, budget: Duration) -> (String, String) {
+    let config = crate::server::test_util::test_state().config_read().clone();
+    let shared = |tab| shared_page(tab, None, None, all, &[], None);
+    let models = models_tab(
+        shared(MODELS),
+        &config,
+        all,
+        |_| false,
+        &PageSizes::of_cache(cache, budget),
+    );
+    let jobs = JobsTab {
+        shared: shared(JOBS),
+        history: history(
+            all,
+            &[],
+            HistoryFilter::default(),
+            &Offers::default(),
+            &PageSizes::of_cache(cache, budget),
+        ),
+    };
+    (models.render().unwrap(), jobs.render().unwrap())
+}
+
+/// *Remove and delete files* shows while the run's folder is there. A size that is not known yet is
+/// left out of the button, of its question and of the files line: it is neither 0 nor nothing to
+/// delete. On the Jobs tab a finished model's row still has no such button.
+#[test]
+fn a_run_can_be_deleted_before_its_size_is_known() {
+    let root = crate::test_dirs::TempDir::new("train-view-sizes");
+    let mut done = installed("d", None);
+    let mut failed = installed("f", None);
+    failed.state = RunState::Failed;
+    failed.output = None;
+    for r in [&mut done, &mut failed] {
+        r.run_dir = root.join(&r.id);
+        std::fs::create_dir_all(&r.run_dir).unwrap();
+        std::fs::write(r.run_dir.join("a.bin"), vec![0u8; 3000]).unwrap();
+    }
+    let all = [done, failed];
+    let cache = SizeCache::new();
+    let check = |budget: Duration, size: &str| {
+        let (models, jobs) = pages_with_sizes(&all, &cache, budget);
+        for (page, r) in [(&models, &all[0]), (&jobs, &all[1])] {
+            assert_eq!(page.matches("name=\"delete_files\"").count(), 1, "{page}");
+            let button = format!(">Remove and delete files{size}</button>");
+            assert!(page.contains(&button), "{page}");
+            let question = format!(
+                "Delete the files of run {}{size} from this machine?",
+                r.name
+            );
+            assert!(page.contains(&question), "{page}");
+            assert_eq!(page.contains("Run files: "), !size.is_empty(), "{page}");
+        }
+    };
+    check(Duration::ZERO, "");
+    check(Duration::MAX, " (3 kB)");
+    // Kept: shown without any time.
+    check(Duration::ZERO, " (3 kB)");
+    // The folders gone: nothing to delete, whatever is kept.
+    for r in &all {
+        std::fs::remove_dir_all(&r.run_dir).unwrap();
+    }
+    let (models, jobs) = pages_with_sizes(&all, &cache, Duration::MAX);
+    assert!(!models.contains("delete_files") && !jobs.contains("delete_files"));
+}
+
+/// The time of the Trained models tab over `BOP_MEASURE_RUNS` finished runs of `BOP_MEASURE_FRAMES`
+/// images (hard links) and as many label files each: the first view, the views until every size is
+/// known, and one more. 50 runs of 2000 frames make 100,000 files and as many links.
+#[test]
+#[ignore = "a measurement: set BOP_MEASURE_RUNS and BOP_MEASURE_FRAMES"]
+fn measure_models_page_with_many_runs() {
+    let number = |key: &str| -> usize {
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("set {key} to a number"))
+    };
+    let (runs, frames) = (number("BOP_MEASURE_RUNS"), number("BOP_MEASURE_FRAMES"));
+    let root = crate::test_dirs::TempDir::new("train-view-measure");
+    // NTFS allows 1024 names per file.
+    let images = (runs * frames).div_ceil(1000).max(100);
+    for i in 0..images {
+        std::fs::write(root.join(format!("{i}.jpg")), [0u8; 4096]).unwrap();
+    }
+    let all: Vec<RunRecord> = (0..runs)
+        .map(|n| {
+            let mut r = installed(&n.to_string(), None);
+            r.run_dir = root.join("runs").join(&r.id);
+            let data = r.run_dir.join("data");
+            for dir in ["images", "labels"] {
+                std::fs::create_dir_all(data.join(dir)).unwrap();
+            }
+            for f in 0..frames {
+                let image = root.join(format!("{}.jpg", (n * frames + f) % images));
+                std::fs::hard_link(image, data.join(format!("images/{f}.jpg"))).unwrap();
+                std::fs::write(data.join(format!("labels/{f}.txt")), b"0 0.5 0.5 0.1 0.1").unwrap();
+            }
+            r
+        })
+        .collect();
+    let config = crate::server::test_util::test_state().config_read().clone();
+    let cache = SizeCache::new();
+    let mut views = 0;
+    loop {
+        views += 1;
+        let start = Instant::now();
+        let page = models_tab(
+            shared_page(MODELS, None, None, &all, &[], None),
+            &config,
+            &all,
+            |_| false,
+            &PageSizes::of_cache(&cache, Duration::from_millis(300)),
+        )
+        .render()
+        .unwrap();
+        let known = page.matches("Run files: ").count();
+        println!(
+            "view {views}: {known} of {runs} sizes, {:?}",
+            start.elapsed()
+        );
+        let walked = cache.walks.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(walked >= views.min(runs), "a view measured nothing");
+        if views > 1 && known == runs {
+            break;
+        }
     }
 }

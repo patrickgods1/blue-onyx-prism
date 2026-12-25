@@ -6,13 +6,14 @@
 //! open; then the finished ones, newest end first, the newest [`HISTORY_SHOWN`] (`shown=<n>`: the
 //! newest n, *Show N more*) unless `all=1`. `kind=` keeps one kind, `failed=1` the failed jobs
 //! only. A finished row is one line until its outcome's More opens the rest (`train/jobs.html`). Everything comes from the records the
-//! queue already holds (`runs.json`, `tasks.json`): nothing is walked for it but a finished run's
-//! folder size, as the Models tab measures it.
+//! queue already holds (`runs.json`, `tasks.json`): nothing is walked for it but the folder of a
+//! failed or cancelled run, for its size ([`crate::training::retry::sizes`], as on the Models tab).
 
 use super::view::{RunRow, run_row};
 use crate::server::train::tasks::{TaskRow, task_row};
 use crate::text::capitalized;
 use crate::training::ledger::Offers;
+use crate::training::retry::sizes::PageSizes;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::{TaskKind, TaskRecord};
 
@@ -228,7 +229,7 @@ impl Job<'_> {
         }
     }
 
-    fn row(&self, tasks: &[TaskRecord], offers: &Offers) -> HistoryRow {
+    fn row(&self, tasks: &[TaskRecord], offers: &Offers, sizes: &PageSizes<'_>) -> HistoryRow {
         let ended = self
             .finished()
             .filter(|_| !self.state().is_busy())
@@ -239,7 +240,7 @@ impl Job<'_> {
                 kind: HistoryKind::Training.label(),
                 when,
                 ended,
-                run: Some(run_row(r, offers)),
+                run: Some(run_row(r, offers, sizes)),
                 task: None,
             },
             Job::Task(t) => HistoryRow {
@@ -254,12 +255,13 @@ impl Job<'_> {
 }
 
 /// The history of `runs` and `tasks` (oldest first, as the queue keeps them) under `filter`;
-/// `offers` decides which failed runs have a Retry export button.
+/// `offers` decides which failed runs have a Retry export button, `sizes` has what their files take.
 pub(in crate::server) fn history(
     runs: &[RunRecord],
     tasks: &[TaskRecord],
     filter: HistoryFilter,
     offers: &Offers,
+    sizes: &PageSizes<'_>,
 ) -> History {
     let jobs: Vec<Job<'_>> = runs
         .iter()
@@ -282,7 +284,7 @@ pub(in crate::server) fn history(
     let rows = busy
         .iter()
         .chain(done.iter().take(keep))
-        .map(|j| j.row(tasks, offers))
+        .map(|j| j.row(tasks, offers, sizes))
         .collect();
     let what = filter
         .kind

@@ -2606,6 +2606,85 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The runs' files may have second names in another run, an export or a staging folder, and deleting a
+/// run frees only what has none. Once this process deleted such a folder, the next page shows the new
+/// size, also the page that answers the removal.
+#[tokio::test]
+async fn a_removal_changes_the_sizes_of_the_other_runs_at_once() {
+    use crate::server::test_util::{call, get_text, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("train-sizes");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let (file, training) = {
+        let c = state.config_read();
+        (
+            crate::training::runs_file(&c),
+            crate::training::training_dir(&c),
+        )
+    };
+    let run = |id: &str| {
+        let mut r = record(id, SceneFilter::DAY, None, RunState::Done, None);
+        r.run_dir = training.join(id);
+        r.finished = Some("2026-12-01T17:09:00Z".into());
+        r.output = Some(TrainOutput {
+            name: r.name.clone(),
+            onnx: root.join(format!("{id}.onnx")),
+            yaml: root.join(format!("{id}.yaml")),
+            provenance: root.join(format!("{id}.provenance.json")),
+            family: ModelFamilyKind::Yolo26,
+            classes: vec!["person".into()],
+            license: "AGPL-3.0".into(),
+            heldout: None,
+            device: "mps".into(),
+            train_seconds: 1.0,
+        });
+        r
+    };
+    let data = training.join("keep/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("own.bin"), vec![0u8; 1_000_000]).unwrap();
+    for (other, megabytes) in [
+        (training.join("gone/data"), 2),
+        (root.join("models/.m.train-staging"), 8),
+        (training.join("exports/e1"), 4),
+    ] {
+        std::fs::create_dir_all(&other).unwrap();
+        let image = other.join(format!("{megabytes}.bin"));
+        std::fs::write(&image, vec![0u8; megabytes * 1_000_000]).unwrap();
+        std::fs::hard_link(&image, data.join(format!("{megabytes}.bin"))).unwrap();
+    }
+    std::fs::write(training.join("exports/e1/classes.txt"), "person\n").unwrap();
+    // The newest run is measured first, whatever time the page has.
+    let records = serde_json::to_vec(&[run("gone"), run("keep")]).unwrap();
+    std::fs::write(&file, records).unwrap();
+    let _queue = own_queue(&state).await;
+    let shows = |page: &str, size: &str| {
+        let row = page.split("id=\"run-keep\"").nth(1).expect("the run's row");
+        let button = format!(">Remove and delete files ({size})</button>");
+        assert!(
+            row.split("</tr>").next().unwrap().contains(&button),
+            "{size}: {row}"
+        );
+    };
+    shows(&get_text(&state, "/train/models").await.1, "1.0 MB");
+
+    let form = "id=gone&delete_files=1&tab=models";
+    let (_, _, page) = call(&state, post_form("/train/jobs/remove", form, true)).await;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Removed run"), "{page}");
+    assert!(!training.join("gone").exists());
+    shows(&page, "3.0 MB");
+
+    for (uri, form, size) in [
+        ("/v1/storage/clear", "id=staging", "11 MB"),
+        ("/v1/storage/exports/remove", "name=e1", "15 MB"),
+    ] {
+        let (code, _, body) = call(&state, post_form(uri, form, false)).await;
+        assert_eq!(code, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        shows(&get_text(&state, "/train/models").await.1, size);
+    }
+}
+
 /// The Models tab's results list: groups of runs whose held-out scores compare (fingerprint,
 /// classes, merges), newest group first, each led by its header row and best first (person
 /// R, vehicle R, AP50-95), with the three figures as sortable columns.

@@ -368,6 +368,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
   another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
   Ctrl+C in the command cancels all its jobs, and a cancelled training makes no model.
+- **The Trained models tab opens quickly with many runs.** Every view read all files of every finished run to show
+  how much space deleting them frees: about a second for 50 runs on a fast SSD, longer on other disks. Sizes are
+  now kept for up to 10 minutes, and a view stops measuring after a moment. Some rows may then have no size yet,
+  and *Remove and delete files* works without it. The Jobs tab does the same for failed and cancelled runs.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label

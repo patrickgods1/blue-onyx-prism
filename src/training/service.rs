@@ -2837,6 +2837,8 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
             });
         }
         TrainReport::Prepared(p) => {
+            // Its images may be links to an earlier run's, which then frees less.
+            super::retry::sizes::forget();
             inner.update_persist(&id, |r| r.dataset = Some(DatasetCounts::of(p)));
         }
         TrainReport::Installed(o) => {
