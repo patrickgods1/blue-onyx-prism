@@ -1,6 +1,6 @@
 //! The queue in front of the download worker: [`Manager`] (start, enqueue, cancel, wait, shutdown)
 //! with its [`ManagerOptions`], the state it shares with the worker (`Shared`), the subscribers of
-//! terminal events, the [`Waiter`]s, and [`install_all`] for the CLI.
+//! terminal events, the [`Waiter`]s, and [`install_all`] and [`install_each`] for the CLI.
 
 use super::*;
 
@@ -664,6 +664,12 @@ impl Drop for Waiter {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+/// [`install_each`], an error when any job is not installed.
+pub fn install_all(opts: ManagerOptions, jobs: Vec<Job>) -> Result<Vec<Status>> {
+    let (statuses, end) = install_each(opts, jobs);
+    end.map(|()| statuses)
 }
 
 /// Install `jobs` now (CLI): one manager, no retries, wait for all. What became of each, and an
