@@ -1962,6 +1962,8 @@ frame it was made on, never lands on the next one, and an error always belongs t
 
 - Frames with a human decision or boxes awaiting review are never pruned (`labels::is_protected`; an
   unreadable label file counts as protected too).
+- A class name only brought to another spelling of the same class (`coco::same_class`) is no human decision;
+  a model's box changed to another class is one (`LabelBox::has_human_decision`).
 - Retention deletes through `labels::unless_protected`, which checks under the label write lock, so a save
   cannot land between the check and the delete ([One label write path](#one-label-write-path)).
 - Reopened frames (`disagreement` + `reviewed_at`) stay out of exports until saved or restored.

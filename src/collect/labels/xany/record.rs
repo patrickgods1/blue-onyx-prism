@@ -111,7 +111,7 @@ fn labels_print(f: Option<&LabelFile>) -> Result<String> {
     let mut boxes: Vec<(BoxKey<'_>, &str)> = f
         .boxes
         .iter()
-        .filter(|b| (reviewed && b.is_training()) || b.is_decided())
+        .filter(|b| (reviewed && b.is_training()) || b.has_human_decision())
         .map(|b| {
             let state = match b.state {
                 BoxState::Accepted | BoxState::Added => "label",

@@ -2244,7 +2244,7 @@ fn remove_work(busy: crate::storage::Busy, work: &std::path::Path) {
 /// (a parked car, a low score), as a run queues those frames too ([`triage::LabelersReport::for_review`]).
 /// It is read from the file alone, so it holds whichever call wrote it.
 fn has_undecided_find(file: &LabelFile) -> bool {
-    let undecided = |b: &labels::LabelBox| !b.auto.is_empty() && !b.is_decided();
+    let undecided = |b: &labels::LabelBox| !b.auto.is_empty() && !b.has_human_decision();
     file.status == Status::Unreviewed && file.boxes.iter().any(undecided)
 }
 

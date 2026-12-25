@@ -301,8 +301,8 @@ The card shows, top to bottom:
     region, no hard negative, not in the repeats history, no reviewer's decision, hidden on the Review tab
     until `i` (`auto=dismissed` finds them), and a frame holding one is never bulk-accepted (`auto=accept`) or
     repeat-only.
-  - Human, moved, unsure and audit boxes, reviewed and skipped frames are never touched, and a frame keeps its
-    status.
+  - Human, moved, unsure and audit boxes, a model's box changed to another class, reviewed and skipped frames
+    are never touched, and a frame keeps its status.
   - With `restore: true` (no saved floor needed) it runs `bulk::bulk_restore_small`: the size floor dismissals
     on unreviewed frames that the saved floor no longer covers (all of them when it is off) go back to
     pending, their reason gone. A reviewed frame keeps its dismissals (it holds no pending box).

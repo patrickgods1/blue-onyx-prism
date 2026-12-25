@@ -245,8 +245,8 @@ pub fn bulk_reject_below(
 
 /// Whether `b` is a box [`resolve_small`] dismisses on a `w` x `h` frame: a pending model or
 /// auto-labeler box under `floor` ([`super::under_floor`]) that shows no person's hand (drawn, moved,
-/// relabelled, marked unsure: [`super::LabelBox::has_human_decision`]) and is no audit sample (it
-/// exists to be looked at, as for [`reject_low`]).
+/// relabelled to another class, marked unsure: [`super::LabelBox::has_human_decision`]) and is no
+/// audit sample (it exists to be looked at, as for [`reject_low`]).
 fn is_small(b: &super::LabelBox, w: u32, h: u32, floor: super::SizeFloor) -> bool {
     b.state == BoxState::Pending
         && b.source != Source::Human

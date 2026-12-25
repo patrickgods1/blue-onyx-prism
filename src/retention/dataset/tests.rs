@@ -53,6 +53,67 @@ fn a_lost_sidecar_counts_as_collected_only_while_the_index_says_so() {
     assert_eq!(cache.days_walked(), 2);
 }
 
+/// Boxes that only got another spelling of their class do not keep a frame once rules rejected them
+/// all; a box still pending, one of another class and a person's verdict each do.
+#[test]
+fn a_frame_of_respelled_boxes_goes_unless_a_person_worked_on_it() {
+    use crate::collect::labels::{self, BoxState, LabelBox, LabelFile, Source, bulk, spots};
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    let day = p.join(rel);
+    let motorcycle = |was: &str, state: BoxState, reason: Option<&str>| LabelBox {
+        source: Source::Model,
+        model_label: Some(was.into()),
+        state,
+        reason: reason.map(str::to_string),
+        ..labels::tests_support::auto_box("motorcycle")
+    };
+    let by_rules = [
+        (BoxState::Rejected, bulk::LOW_SCORE_REASON),
+        (BoxState::Rejected, bulk::OTHER_CLASS_REASON),
+        (BoxState::Rejected, bulk::SIZE_FLOOR_REASON),
+        (BoxState::Accepted, spots::PARKED_REASON),
+    ]
+    .map(|(state, reason)| motorcycle("motorbike", state, Some(reason)));
+    let kept = [
+        ("pending", motorcycle("motorbike", BoxState::Pending, None)),
+        (
+            "other_class",
+            motorcycle("bicycle", BoxState::Rejected, Some(bulk::LOW_SCORE_REASON)),
+        ),
+        (
+            "accepted",
+            motorcycle("motorbike", BoxState::Accepted, None),
+        ),
+        (
+            "rejected",
+            motorcycle("motorbike", BoxState::Rejected, None),
+        ),
+    ];
+    let put = |stem: &str, more: Option<&LabelBox>| {
+        dataset_frame(p, rel, stem, 100, 200);
+        let f = LabelFile {
+            boxes: by_rules.iter().chain(more).cloned().collect(),
+            ..LabelFile::default()
+        };
+        labels::write(&day.join(format!("{stem}.labels.json")), &f).unwrap();
+    };
+    put("by_rules", None);
+    for (stem, b) in &kept {
+        put(stem, Some(b));
+    }
+    let r = prune_dataset(p, 90, 0).unwrap();
+    let there = |stem: &str| {
+        ["jpg", "json", "labels.json"].map(|e| day.join(format!("{stem}.{e}")).exists())
+    };
+    assert_eq!(there("by_rules"), [false; 3]);
+    for (stem, _) in &kept {
+        assert_eq!(there(stem), [true; 3], "{stem}");
+    }
+    assert_eq!((r.deleted, r.usage.protected_frames), (1, 4), "{r:?}");
+}
+
 /// The day cache answers as a fresh walk does: a frame seen between its image and its sidecar
 /// is not kept as someone's own once the rest of it is in.
 #[test]
