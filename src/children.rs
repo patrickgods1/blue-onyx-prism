@@ -710,7 +710,7 @@ mod tests {
 
     const PY: &str = "/tools/env/bin/python";
 
-    // The PIDs of these tests are above every real one (Windows hands out small multiples of 4, and
+    // The PIDs of the tests with a group are above every real one (Windows hands out small multiples of 4, and
     // Linux stops at 4 194 304): one of them was once the test program's own.
 
     #[test]

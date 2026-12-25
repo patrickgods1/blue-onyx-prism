@@ -461,9 +461,9 @@ flowchart TD
   is mounted after the start, is loaded only by *Restart server* or a restart of the service.
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
   (`AppState::running`), never what it started with, plus the saved settings only the next process applies and
-  those that need no restart (one just saved may not be applied yet; `config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
-  runtime loads for it either: then the new config was not to blame, and stays, shown as pending. A config
-  file that cannot be read leaves the live config.
+  the log level just saved on the Logs page (`config_merge::restart_fallback`). The store adopts it, except after
+  a restart for a runtime, and when no runtime loads for it either: then the new config was not to blame, and
+  stays, shown as pending. A config file that cannot be read leaves the live config.
 - An installed runtime starts a new generation the same way, from the live in-memory config, when its download
   ends or when a model is switched to it ([Loading an installed runtime](#loading-an-installed-runtime)). An
   installed model file reloads only the models that failed without it, in the same generation.

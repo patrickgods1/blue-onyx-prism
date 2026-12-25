@@ -177,8 +177,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   They are still never written to the file by themselves.
 - **A `log_level` edited in the config file applies within 2 s.** The pages showed the new level at once, but the
   log kept the old one until *Restart server*.
-- **A restart that fails no longer leaves the new time zone or log level behind.** When the previous settings came
-  back, times and file names could go on in the time zone of the file that was not used.
+- **After a restart that fails, the time zone and log level in use are again those the pages show.** Times and file
+  names could go on in the time zone of the file that was not used.
 - **A log level set on the Logs page right before or during a restart of the server stays.** The restart could put
   the old one back.
 - **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
