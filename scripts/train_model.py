@@ -3183,6 +3183,13 @@ def export_transformers_model(a, model, device: str, names: list[str], em) -> di
 # ---------------------------------------------------------------------------------------------
 
 
+def record_family(a, out: dict) -> None:
+    """Add the family (the service's word) and the size to the class file. The service reads the family when
+    it loads the model: a trained RF-DETR's outputs look like D-FINE's. The size is kept as a fact."""
+    with open(out["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"family: {out['family']}\nsize: {a.size}\n")
+
+
 def export_only(a, names: list[str], em) -> dict:
     """`--export-only`: the checkpoint of an earlier run to ONNX, without training (see the module
     docs). Runs on the CPU: the export never needed the GPU, and a retry should not need one."""
@@ -3233,6 +3240,7 @@ def main() -> int:
     t0 = time.time()
     if a.export_only is not None:
         out = export_only(a, names, em)
+        record_family(a, out)
         event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
               imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device="cpu")
         return 0
@@ -3250,6 +3258,7 @@ def main() -> int:
         out = train_rfdetr(a, device, names, em)
     else:
         out = train_transformers(a, device, names, em)
+    record_family(a, out)
     event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
           imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device=device)
     return 0

@@ -256,8 +256,10 @@ preprocessing to the shared prep pool, runs inference, postprocesses on its own 
 order. The registry replaces a model's worker on a config change; the supervisor reloads models that fail
 while serving.
 
-Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its
-parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+Key files: `src/registry.rs` with its parts in `src/registry/` (`plan.rs` what a model runs on, `start.rs` a
+generation's start, `slots.rs` the served models, `reload.rs` replacing one, `retire.rs` stopping workers),
+`src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its parts in `run/`:
+`load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
 `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models
@@ -1087,9 +1089,9 @@ flowchart TD
   per-model load candidates: compile + warm-up, falling down the list, CPU last (`try_candidates`).
 - A failure is classified by `LoadFailure` (`backend/plan.rs`): `Memory`, `DeviceLost` or `Other`. Only the
   first two may pass, so only they are kept as the better device to try again (`Better`).
-- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in `src/registry.rs`).
-  This happens only for the first candidate of a replacement loading beside the worker that serves; the old
-  worker is retired and the same candidate tried once more.
+- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in
+  `src/registry/reload.rs`). This happens only for the first candidate of a replacement loading beside the
+  worker that serves; the old worker is retired and the same candidate tried once more.
 - A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is handed to a
   reaper (`worker/reap.rs`), which frees it once the device answers, and the next candidate is tried.
 - A device that hangs is skipped ([Hung devices](#hung-devices)).
@@ -1143,11 +1145,17 @@ Rules:
 - `unsafe` is allowed in `src/backend/` only (`#![deny(unsafe_code)]` elsewhere), and every block has a
   `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks`, the lint policy in `src/lib.rs`).
 
-- **OpenVINO wrapper** properties: `CACHE_DIR`; f16 on GPU; and the GPU hint: the hardware profile's choice or
-  `performance_hint`, LATENCY by default on an integrated GPU, THROUGHPUT on Arc.
+- **OpenVINO wrapper** properties: `CACHE_DIR`; f16 on GPU, f32 for the models that need it; and
+  the GPU hint: the hardware profile's choice or `performance_hint`, LATENCY by default on an integrated GPU,
+  THROUGHPUT on Arc.
 - Cache dir: `<cache>/openvino-<device>-<prec>/<stem>-<key16>/`, one per model file with its `model.txt`.
   TensorRT likewise in `tensorrt/`.
-- The CPU cache hash ignores precision.
+- The CPU cache hash ignores precision, so the precision is part of the folder's name: a model that moves from
+  f16 to f32 compiles once more, and the unused folder goes with the sweep.
+- **Precision** (`device/compile.rs`, `needs_f32`): f32 for `catalog::F32_MODELS`, by file name, and for every
+  trained RF-DETR, by its record and only with DETR ports. It holds on a CPU too (f16 is the default on ARM);
+  on a GPU an explicit `gpu_precision` wins. The family `rfdetr` in the config does not count: stock RF-DETR
+  nano to base have it too and run in f16.
 - `LoadRequest::no_cache` also turns off ORT's TensorRT/CoreML caches.
 - `ort.rs` holds all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
   are in `ort_plan.rs`.
@@ -1282,7 +1290,7 @@ the input tensor and the raw outputs into boxes. The worker picks the family fro
 from the output shapes with `auto`) when the model loads, and checks it on the warm-up's outputs, so a
 mismatch fails the load instead of every request.
 
-Key files: `src/model/` (`src/model/mod.rs`), `src/model/name.rs`, `src/model/coco.rs`.
+Key files: `src/model/` (`src/model/mod.rs`), `src/model/record.rs`, `src/model/name.rs`, `src/model/coco.rs`.
 
 ### Families and their tensors
 
@@ -1294,7 +1302,15 @@ Key files: `src/model/` (`src/model/mod.rs`), `src/model/name.rs`, `src/model/co
 | `detr` | D-FINE, RT-DETRv2 trained here | `pixel_values` -> `logits/pred_boxes` |
 | `rfdetr` | RF-DETR | same ports, ImageNet-normalized |
 | `rtdetr` | RT-DETRv2, DEIMv2 | `images` + i64 `orig_target_sizes`; `labels/boxes/scores` |
-| `auto` | any of the above | picked from the output shapes |
+| `auto` | any of the above | picked from the output shapes, and for a trained RF-DETR from its record |
+
+- A trained RF-DETR has the ports of `detr`, so only a record tells it (`model::record`): `family` in
+  `<stem>.yaml`, else `service_family` in `<stem>.provenance.json`; the first that names a family counts.
+- `model::make_family` takes the model's path. The config's family wins unless it is `auto`; then the ports
+  decide, and only where they say `detr` can a record make it `rfdetr`. A record left behind by another model
+  therefore does nothing to one with other ports, but it does turn a D-FINE of the same name into an RF-DETR.
+- It is read at each load, not when the model is added, so entries saved as `auto` are right too.
+- A damaged or unknown record is passed over with a warning; it never fails a load.
 
 ### Model preprocessing
 
@@ -1520,7 +1536,8 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
 
 - A manifest of another exporter version = "needs export" (not loaded), except one listed in
   `catalog::EARLIER_EXPORTERS`.
-- `catalog::F32_MODELS` overflow f16: OpenVINO compiles them in f32 on CPU and GPU.
+- `catalog::F32_MODELS` do not work in f16: OpenVINO compiles them in f32 on CPU and GPU
+  ([Runtime wrappers](#runtime-wrappers)).
 
 ### No float64 in Transformers exports
 
@@ -2401,6 +2418,13 @@ flowchart TD
 - `capability` gates by GPU: CUDA lanes by compute capability + driver, MPS on Apple.
 - Training uses a separate `tools/train-env`, built from `scripts/model-export/locks/train-*.txt`.
 - Families: YOLO26/11/v8, RF-DETR, RT-DETRv2, D-FINE.
+
+### Installed files
+
+- `job::install` writes `<name>.provenance.json`, `<name>.yaml` and, last, `<name>.onnx`.
+- `train_model.py` writes the `.yaml`, for the service as for a run by hand: the class names plus `family`
+  (the service's word) and `size`, because people copy only it and the `.onnx` to another machine. Facts only,
+  no precision; nothing reads `size`. Older versions read the names and ignore the rest.
 
 ### Prepared image names
 
@@ -3621,8 +3645,8 @@ the replacement beside the old worker, which serves until the new one is Ready.
 **Why.** The first GPU start compiles each model, 20-60 s on an iGPU ([Install](guides/install.md)); the old
 worker keeps a healthy reload out of that wait.
 
-**Evidence.** `startup::ModelState`; `Slots::pending` and `finish_replacement` in
-[`registry.rs`](../src/registry.rs); RR-R4 in the [November 2026 release
+**Evidence.** `startup::ModelState`; `Slots::pending` in [`registry/slots.rs`](../src/registry/slots.rs) and
+`finish_replacement` in [`registry/reload.rs`](../src/registry/reload.rs); RR-R4 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review).
 
 ### A verifier that cannot check a box keeps it (fail-open)

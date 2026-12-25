@@ -76,7 +76,7 @@ pub enum Command {
         /// Name in `/v1/vision/custom/{name}` (default: the file name without extension).
         #[arg(long)]
         name: Option<String>,
-        /// Model family (fine-tuned RF-DETR needs `rfdetr`).
+        /// Model family (`auto` does not know a fine-tuned RF-DETR from elsewhere: `rfdetr`).
         #[arg(long, value_parser = family_parser(), default_value = "auto")]
         family: crate::model::ModelFamilyKind,
         /// YAML with the class names (default: `<model>.yaml` beside it, then COCO-80).

@@ -1807,7 +1807,7 @@ impl AutolabelJob {
                         .is_none()
                 {
                     e.context(format!(
-                        "{} has family auto (detected from its outputs); if that is what \
+                        "{} has family auto (detected when it loads); if that is what \
                          failed, set its family on the Config page (Models card) and run again",
                         plan.name
                     ))

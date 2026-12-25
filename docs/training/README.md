@@ -91,10 +91,12 @@ so before you turn collecting on. Blue Onyx Prism on another machine that can tr
    to a USB stick. It is one folder, named by its date and time: `EXPORT` below.
 2. **On the other machine:** install Blue Onyx Prism and copy the folder in. The Train tab lists it the next
    time you open the page: tick it and train ([Dataset](export.md#dataset)). Then copy the trained model to the
-   stick, two files: `NAME.onnx` and `NAME.yaml`.
-3. **Here:** copy both files in and open the Config page, *Models* tab. An RF-DETR model: *Add a model by path*,
-   with the family `rfdetr`. Any other model: *Add to config* under *Local models (not in config)*. Then tick
-   *Load* in the model's row and press **Save models**.
+   stick, two files: `NAME.onnx` and `NAME.yaml`. The `.yaml` holds the class names and the model's family.
+3. **Here:** copy both files in and open the Config page, *Models* tab: *Add to config* under *Local models
+   (not in config)*. Then tick *Load* in the model's row and press **Save models**.
+
+An RF-DETR model trained with 0.3.0 or earlier has no family in its `NAME.yaml`: before step 3, add the line
+`family: rfdetr` at the end of that file.
 
 Put your own names in place of `EXPORT`, `NAME` and the stick's. Started by hand, the program has `training` and
 `models` in its own folder: copy as usual, without the commands. If you set `training.dir`, `exports` is in that

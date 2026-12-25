@@ -293,6 +293,7 @@ impl WorkerCtx {
         let (in_w, in_h) = info.input_size;
         let compile_ms = info.compile_ms;
         let family = crate::model::make_family(
+            &info.path,
             self.cfg.model.family,
             &info.inputs,
             &info.outputs,

@@ -2,18 +2,28 @@
 //! candidates and load failures injected ([`crate::worker::TestFaults`]). What is checked is
 //! order (who serves when, what is retired first), never speed.
 
+use super::reload::ModelAt;
+use super::start::SpawnOptions;
 use super::*;
 use crate::api::{VisionDetectionRequest, VisionDetectionResponse};
 use crate::backend::fake::{FakeScript, Step};
 use crate::backend::plan::LoadFailure;
 use crate::backend::spec::{Device, Runtime, Target};
+use crate::backend::{Candidate, DeviceSpec};
 use crate::config_store::Restarted;
 use crate::image::RgbImage;
+use crate::metrics::Metrics;
 use crate::model::ModelFamilyKind;
+use crate::startup::ModelState;
 use crate::supervisor::Status;
+use crate::sync::LockExt;
 use crate::worker::{TestFaults, WorkItem};
+use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Condvar;
+use std::sync::Weak;
+use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(10);
 const OOM: &str = "[GPU] clEnqueueMapBuffer, error code: -5 CL_OUT_OF_RESOURCES";
