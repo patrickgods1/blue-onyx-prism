@@ -136,7 +136,7 @@ fn a_download_is_not_advised_where_the_variable_decides() {
         }
         let text = diagnostics();
         assert_eq!(text.contains("NOT found"), !there, "{text}");
-        assert!(!text.contains("setup-openvino"), "{text}");
+        assert!(!text.contains("to download OpenVINO"), "{text}");
         assert!(text.contains("correct or unset the variable"), "{text}");
     }
 }

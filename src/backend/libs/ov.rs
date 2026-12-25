@@ -602,7 +602,9 @@ pub(crate) fn diagnostics() -> String {
     if let Some(dir) = openvino_dir_from_outside() {
         s.push_str(&format!(
             " {ENV_INSTALL_DIR} is set to {}, so an OpenVINO downloaded into another folder is not \
-             used: correct or unset the variable, then restart the service or the program.",
+             used: correct or unset the variable, then restart the service or the program. Where it \
+             names the folder the server downloads OpenVINO into, run `blue-onyx-prism setup-openvino` \
+             instead.",
             dir.display()
         ));
     } else if held {

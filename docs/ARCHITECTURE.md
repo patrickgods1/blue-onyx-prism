@@ -947,7 +947,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
     beside the warning about what the variable overrides. The config is never rewritten.
 - **`OPENVINO_INSTALL_DIR` set outside the process wins over ours too**, unless it names the folder ours is
   downloaded into (`libs::openvino_dir_instead_of`). With the library in its folder it counts as installed, like
-  `openvino_dir`: ours is neither downloaded nor updated. Without it, it does not count, `folder_warnings` names
+  `openvino_dir`: ours is neither downloaded nor updated, and when it does not load and no other runtime does,
+  the start ends with that error. Without it, it does not count, `folder_warnings` names
   the variable, and `Provisioner::prepare` plans no download, which would not be used. Only beside an
   OpenVINO of the system does ours stay planned, so that the server starts also when that one does not load.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,

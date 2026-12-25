@@ -221,7 +221,7 @@ pub fn export_model(config: &Config, res: &'static Resource, allow_large: bool) 
 }
 
 /// Why `fetch` of what the config needs leaves our OpenVINO out: `OPENVINO_INSTALL_DIR` names one here.
-/// The service may have another environment than this shell (Intel's `setupvars` script sets it).
+/// The service may have another environment than this shell.
 fn variable_note(config: &Config, root: &Path, req: &FetchRequest) -> Option<String> {
     use crate::backend::libs;
     let for_config = req.for_config || (req.resources.is_empty() && !req.all_for_platform);
@@ -232,8 +232,8 @@ fn variable_note(config: &Config, root: &Path, req: &FetchRequest) -> Option<Str
         })
         .map(|dir| {
             format!(
-                "{} names {}, so OpenVINO is not downloaded; if the service does not have this \
-                 variable, unset it and run this again",
+                "{} names {}, so OpenVINO would not be downloaded; if the service does not have \
+                 this variable, unset it and run this again",
                 libs::ENV_INSTALL_DIR,
                 dir.display()
             )
