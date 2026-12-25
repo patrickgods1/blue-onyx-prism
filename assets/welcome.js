@@ -1,7 +1,7 @@
 // Blue Onyx Prism: Home page (served from /static/; no inline scripts under the CSP).
 // - Dataset counts: "to review" and "reviewed" come from the page's one summary poll (shell.js,
 //   PrismShell.onSummary; GET /v1/train/summary), with the Train area's definitions: to review is
-//   the Review list (`frames_queued`), reviewed `frames_reviewed` (src/server/train/mod.rs
+//   the Review list (`frames_queued`), reviewed `frames_reviewed` (src/server/train/next_step.rs
 //   Summary; train-area.js stripItems shows the same fields). Collected is the server's.
 //   Pure part (globalThis.PrismHome, node-tested in tests/it/js_home.rs): counts(summary),
 //   followEvery(rows), changed(row, model), anyChanged(rows, models).

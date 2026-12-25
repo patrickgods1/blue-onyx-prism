@@ -584,7 +584,7 @@
     return !(n.tab === tab && (!more || more === here));
   }
 
-  // The strip's counts: one definition per word (src/server/train/mod.rs Summary, the glossary's
+  // The strip's counts: one definition per word (src/server/train/next_step.rs Summary, the glossary's
   // frames_* keys). "To review" is the Review list (frames_queued; Review's own count leaves out
   // the frames whose details file is missing or unreadable, which it lists as unreadable); the
   // unreviewed frames never sent to it show as "not sent to review" (on Collect too) so the
