@@ -830,10 +830,13 @@ impl Resolver<'_> {
         self.installed.has(catalog::CUDA_LIBS_ID) || self.installed.system_cuda
     }
 
-    /// Real status of `target` from the live probe, when `flavor` is the loaded one.
+    /// Real status of `target` from the live probe, when `flavor` is the loaded one. The active one
+    /// can be another already, for the next process; it only stands in for an unknown one.
     fn live_status(&self, flavor: Flavor, target: Target) -> Option<Option<String>> {
         let ort = self.installed.live_ort()?;
-        (self.installed.active_flavor() == Some(flavor)).then(|| ort.ep_error(target))
+        let loaded = self.installed.loaded_flavor();
+        let loaded = loaded.or_else(|| self.installed.active_flavor());
+        (loaded == Some(flavor)).then(|| ort.ep_error(target))
     }
 
     /// A probe in which every runtime that is installed or downloadable is present, plus the
@@ -1180,6 +1183,54 @@ pub fn downloadable_options(
     installed: &Installed,
     has_onnx: bool,
 ) -> Vec<Downloadable> {
+    let options = provisionable_options(config, hw, installed, has_onnx).into_iter();
+    options
+        .filter(|(_, u)| !u.missing.is_empty())
+        .map(|(o, u)| Downloadable {
+            device: o.spec,
+            label: o.label,
+            resources: u.missing,
+        })
+        .collect()
+}
+
+/// The devices whose ONNX Runtime flavor is installed with all it needs, while this process holds
+/// another flavor. Only a restart of the process helps, and only once a model is set to the device:
+/// that decides which flavor the next process loads ([`Resolution::ort_activation`]). None where the
+/// library is the user's (`ort_pinned`): that one is loaded again. Pure.
+fn restart_options(
+    config: &Config,
+    hw: &HardwareInfo,
+    installed: &Installed,
+    has_onnx: bool,
+) -> Vec<(Device, String)> {
+    let Some(loaded) = installed.loaded_flavor().filter(|_| !installed.ort_pinned) else {
+        return Vec::new();
+    };
+    let options = provisionable_options(config, hw, installed, has_onnx).into_iter();
+    options
+        .filter(|(_, u)| {
+            let other = |f: Flavor| f != loaded && installed.has(f.resource_id());
+            u.missing.is_empty() && u.flavor.is_some_and(other)
+        })
+        .map(|(o, _)| {
+            let how = format!(
+                "installed: set a model to it on the Config page, save, then restart the service or \
+                 the program (a process holds one ONNX Runtime, now {loaded}; the first model that \
+                 uses ONNX Runtime decides which, the default model before the others)"
+            );
+            (o.spec, how)
+        })
+        .collect()
+}
+
+/// The device options that run with what is installed or can be downloaded, and what each uses.
+fn provisionable_options(
+    config: &Config,
+    hw: &HardwareInfo,
+    installed: &Installed,
+    has_onnx: bool,
+) -> Vec<(select::DeviceOption, Usable)> {
     let r = Resolver {
         config,
         hw,
@@ -1210,17 +1261,14 @@ pub fn downloadable_options(
         .iter()
         .filter(|o| o.runnable)
         .filter_map(|o| match r.check(o.spec, &sel) {
-            Check::Ok(u) if !u.missing.is_empty() => Some(Downloadable {
-                device: o.spec,
-                label: o.label.clone(),
-                resources: u.missing,
-            }),
+            Check::Ok(u) => Some((o.clone(), u)),
             _ => None,
         })
         .collect()
 }
 
-/// Add the downloadable options to `sel` (see [`downloadable_options`]); `auto` is unchanged.
+/// Add to `sel` the downloadable options ([`downloadable_options`]) and those that only a restart of
+/// the process makes usable (`restart_options`); `auto` is unchanged.
 pub fn annotate_selection(
     sel: &mut Selection,
     config: &Config,
@@ -1239,6 +1287,9 @@ pub fn annotate_selection(
                 summary: d.summary(),
             },
         );
+    }
+    for (device, how) in restart_options(config, hw, installed, has_onnx) {
+        sel.offer_restart(device, how);
     }
 }
 
@@ -1378,11 +1429,14 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         ..Installed::default()
     };
 
-    // OpenVINO: our install, or a user-managed one in `openvino_dir`. The system's never counts: it
-    // may be too old or not load. Where it does load, models run on it while ours is missing
+    // OpenVINO: our install, or a user-managed one in `openvino_dir` or in the folder that
+    // `OPENVINO_INSTALL_DIR` names, which wins over ours. The system's never counts: it may be too
+    // old or not load. Where it does load, models run on it while ours is missing
     // (`registry::plan`).
     let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
-    let user_ov = config.usable_openvino_dir().is_some();
+    let user_ov = config.usable_openvino_dir().is_some()
+        || crate::backend::libs::openvino_dir_instead_of(&ov_dir)
+            .is_some_and(|dir| crate::backend::libs::holds_openvino(&dir));
     if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
         out.resources
             .insert(catalog::OPENVINO_RUNTIME_ID.to_string());

@@ -945,6 +945,11 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
     in the log at every server start, and on Home (made with the generation's plan, so a page reads no disk for
     it). An `OPENVINO_INSTALL_DIR` set outside the process wins over the key, and the text says so; Home shows it
     beside the warning about what the variable overrides. The config is never rewritten.
+- **`OPENVINO_INSTALL_DIR` set outside the process wins over ours too**, unless it names the folder ours is
+  downloaded into (`libs::openvino_dir_instead_of`). With the library in its folder it counts as installed, like
+  `openvino_dir`: ours is neither downloaded nor updated. Without it, it does not count, `folder_warnings` names
+  the variable, and `Provisioner::prepare` plans no download, which would not be used. Only beside an
+  OpenVINO of the system does ours stay planned, so that the server starts also when that one does not load.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
   else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
   Windows, and on Unix `backend/libs/ov.rs` loads `openvino_c` from it by path. Without such a folder the finder
@@ -953,6 +958,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
   From then on (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart; until then
   *Restart server* applies it, and the pending changes say so (`config_merge::pending`; ONNX Runtime alike).
+  When the core fails, the error names the library that is held (`libs::diagnostics`), and Home counts it as
+  another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -969,6 +976,10 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   that one whatever the config says, so *Restart server* with an `onnxruntime_dir` that was changed, mistyped or
   removed goes on with it (the change stays pending until a process restart). `Runtimes::new_with` logs the
   library that waits.
+- A device whose flavor is installed while the process holds another one can be chosen all the same
+  (`DeviceOption::after_restart`, `resolve::restart_options`): the choice is what makes
+  `Resolution::ort_activation` write the flavor to `active.txt` for the next process. The first model that
+  uses ONNX Runtime decides, the default model before the others. Not where the library is the user's.
 - `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
 - **Pins per flavor** live in `src/resources/catalog/`:
   - `ONNXRUNTIME_VERSION` for cpu/directml/coreml: the last release with a DirectML package;
@@ -1146,6 +1157,9 @@ The device spec is the `device` value in the config or a model entry, and `--dev
   (`Selection::apply_measured_order`).
 - NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
+- `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): cards it does not list
+  (`CUDA_VISIBLE_DEVICES`) are not offered. Without an answer from the driver N is the position among the
+  NVIDIA cards, and with more than one the option names no card.
 - `OrtProbe.version` is the loaded library's version. The resolver's hypothetical probe carries the version
   the plan installs.
 - CPU inference uses all physical cores but one (`backend/cpu_threads.rs`; on machines with at least 4

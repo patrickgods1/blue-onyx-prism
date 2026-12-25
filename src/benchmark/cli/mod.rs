@@ -2154,6 +2154,7 @@ mod tests {
                 runnable,
                 reason: (!runnable).then(|| "not runnable".to_string()),
                 download: None,
+                after_restart: false,
             })
             .collect();
         crate::backend::Selection {

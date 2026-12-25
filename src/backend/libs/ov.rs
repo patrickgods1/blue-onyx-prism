@@ -72,17 +72,34 @@ pub fn openvino_folder_fixed() -> bool {
 /// openvino-sys has a library. It has no question for this, but once it holds one, a load from
 /// anywhere succeeds and does nothing. There is never a file below the program's own file, so
 /// without one this load fails and changes nothing.
-fn holds_a_library() -> bool {
+pub(crate) fn holds_a_library() -> bool {
     std::env::current_exe().is_ok_and(|exe| openvino_sys::load_from(exe.join("none")).is_ok())
 }
 
-/// After an `openvino::Core::new` that worked: the library is the one the finder picks, unless
-/// [`prepare_environment`] loaded it.
+/// After the `openvino::Core::new` that loaded the library, also when it then failed: it is the one
+/// the finder picks, unless [`prepare_environment`] loaded it.
 pub(crate) fn note_loaded() {
-    let mut loaded = LOADED_OPENVINO_C.lock_recover();
-    if loaded.is_none() {
-        *loaded = openvino_sys::library::find();
+    if let Some(lib) = openvino_sys::library::find() {
+        note_held(&lib);
     }
+}
+
+/// `lib` was just loaded, or tried: record it as this process's library if there is one now and none
+/// is recorded. Not only after a success: a library that is too old gives an error and stays.
+pub(super) fn note_held(lib: &Path) {
+    if holds_a_library() {
+        let mut loaded = LOADED_OPENVINO_C.lock_recover();
+        loaded.get_or_insert_with(|| lib.to_path_buf());
+    }
+}
+
+/// Load `openvino_c` from the file `lib`. A failure is only noted: `Core::new` fails after it.
+fn load_openvino_c(lib: &Path) {
+    match openvino_sys::library::load_from(lib) {
+        Ok(()) => note(format!("loaded {}", lib.display())),
+        Err(e) => note(format!("loading {} failed: {e}", lib.display())),
+    }
+    note_held(lib);
 }
 
 /// Set when `OPENVINO_INSTALL_DIR` overrides the configured `openvino_dir` or the bundled
@@ -115,19 +132,28 @@ fn install_dir_override_warning(
         (None, Some(b)) => ("bundled OpenVINO runtime", b),
         (None, None) => return None,
     };
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    if canon(dir) == canon(env_dir) {
+    if same_folder(dir, env_dir) {
         return None;
     }
+    let instead = if holds_openvino(env_dir) {
+        "so OpenVINO loads from there"
+    } else {
+        "although OpenVINO is not there"
+    };
     Some(format!(
-        "{what} {} is ignored because {ENV_INSTALL_DIR} is set to {}, so OpenVINO loads from \
-         there; the variable was most likely exported by an Intel OpenVINO install's setupvars \
+        "{what} {} is ignored because {ENV_INSTALL_DIR} is set to {}, {instead}; \
+         the variable was most likely exported by an Intel OpenVINO install's setupvars \
          script and may be a different OpenVINO version; unset {ENV_INSTALL_DIR} for the service \
          (or point it at {}) to use the {what}",
         dir.display(),
         env_dir.display(),
         dir.display()
     ))
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(a) == canon(b)
 }
 
 /// The OpenVINO install folder [`prepare_environment`] would use for `explicit` (config
@@ -159,6 +185,12 @@ pub(crate) fn openvino_dir_from_outside() -> Option<PathBuf> {
     std::env::var_os(ENV_INSTALL_DIR)
         .filter(|v| !v.is_empty() && !set_here)
         .map(PathBuf::from)
+}
+
+/// [`openvino_dir_from_outside`] when it is another folder than `ours`, the one the server downloads
+/// OpenVINO into: a downloaded one is then not used.
+pub(crate) fn openvino_dir_instead_of(ours: &Path) -> Option<PathBuf> {
+    openvino_dir_from_outside().filter(|dir| !same_folder(dir, ours))
 }
 
 /// Set up environment variables so the finder can locate the runtime (and, on affected Windows
@@ -292,14 +324,7 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
     {
         preload_dependencies(dir);
         if let Some(lib_dir) = lib_dir_of(dir) {
-            let lib = lib_dir.join(openvino_c_file_name());
-            match openvino_sys::library::load_from(&lib) {
-                Ok(()) => {
-                    note(format!("loaded {}", lib.display()));
-                    *LOADED_OPENVINO_C.lock_recover() = Some(lib.clone());
-                }
-                Err(e) => note(format!("loading {} failed: {e}", lib.display())),
-            }
+            load_openvino_c(&lib_dir.join(openvino_c_file_name()));
         }
     }
     #[cfg(not(any(windows, unix)))]
@@ -328,16 +353,7 @@ fn pin_openvino_c() -> Result<(), String> {
             Some((dir, Depth::Tree)),
         )?;
     }
-    match openvino_sys::library::load_from(&lib) {
-        Ok(()) => {
-            note(format!("loaded {}", lib.display()));
-            let mut g = LOADED_OPENVINO_C.lock_recover();
-            if g.is_none() {
-                *g = Some(lib);
-            }
-        }
-        Err(e) => note(format!("loading {} failed: {e}", lib.display())),
-    }
+    load_openvino_c(&lib);
     Ok(())
 }
 
@@ -387,9 +403,17 @@ fn preload_plan(install_dir: &Path) -> Vec<PathBuf> {
     plan
 }
 
-/// Handles of preloaded libraries; never dropped so the objects stay loaded for the process.
+/// What is still to preload of `plan` when the files `done` are loaded. One that failed is tried
+/// again: it may have been repaired, or the plan is of another folder now.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn still_to_preload(plan: Vec<PathBuf>, done: &[&Path]) -> Vec<PathBuf> {
+    let new = |p: &PathBuf| !done.contains(&p.as_path());
+    plan.into_iter().filter(new).collect()
+}
+
+/// Preloaded libraries by path; never dropped so the objects stay loaded for the process.
 #[cfg(unix)]
-static PRELOADED: Mutex<Vec<libloading::os::unix::Library>> = Mutex::new(Vec::new());
+static PRELOADED: Mutex<Vec<(PathBuf, libloading::os::unix::Library)>> = Mutex::new(Vec::new());
 
 /// Load the OpenVINO dependency chain by absolute path (see the docs of [`super`]). Failures are
 /// only noted: if the libraries are reachable some other way, `Core::new()` still works, and
@@ -398,10 +422,8 @@ static PRELOADED: Mutex<Vec<libloading::os::unix::Library>> = Mutex::new(Vec::ne
 fn preload_dependencies(install_dir: &Path) {
     use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
     let mut loaded = PRELOADED.lock_recover();
-    if !loaded.is_empty() {
-        return;
-    }
-    for path in preload_plan(install_dir) {
+    let done: Vec<&Path> = loaded.iter().map(|(path, _)| path.as_path()).collect();
+    for path in still_to_preload(preload_plan(install_dir), &done) {
         // SAFETY: loading OpenVINO's own runtime libraries (TBB, libopenvino) from the
         // configured install dir; their initializers are the same ones that would run when
         // openvino-sys loads libopenvino_c. The handles are kept for the process lifetime, so
@@ -409,7 +431,7 @@ fn preload_dependencies(install_dir: &Path) {
         match unsafe { Library::open(Some(&path), RTLD_NOW | RTLD_GLOBAL) } {
             Ok(lib) => {
                 note(format!("preloaded {}", path.display()));
-                loaded.push(lib);
+                loaded.push((path, lib));
             }
             Err(e) => note(format!(
                 "could not preload {}: {}",
@@ -530,24 +552,58 @@ pub(crate) fn diagnostics() -> String {
     let mut checked = Vec::new();
     let found = find_openvino_c(&mut checked);
     let notes = NOTES.lock_recover().clone();
-    let mut s = format!(
+    let held = holds_a_library();
+    let mut s = String::new();
+    if held {
+        let lib = LOADED_OPENVINO_C.lock_recover().clone();
+        let lib = lib.map_or_else(
+            || "an OpenVINO library whose path is not known".to_string(),
+            |p| p.display().to_string(),
+        );
+        s = format!(
+            "This process holds {lib}: it was loaded but does not work, because it is too old or a \
+             file beside it is missing or damaged. Another OpenVINO, also a repaired copy, is used \
+             only after a restart of the service or the program. "
+        );
+    }
+    s.push_str(&format!(
         "OpenVINO runtime lookup for {}: checked {}.",
         openvino_c_file_name(),
         checked.join(", ")
-    );
+    ));
     if !notes.is_empty() {
         s.push_str(&format!(" Environment setup: {}.", notes.join("; ")));
     }
     match found {
-        Some(p) => s.push_str(&format!(
-            " Found {} (if loading still fails, a dependent library or plugin next to it is missing).",
-            p.display()
+        // What is held is named above; what is found now can be another one.
+        _ if held => {}
+        Some(p) => {
+            s.push_str(&format!(
+                " Found {} (if loading still fails, a dependent library or plugin next to it is missing).",
+                p.display()
+            ));
+            return s;
+        }
+        None => s.push_str(&format!(
+            " {} was NOT found there (system dirs such as /opt/intel/openvino may still be probed).",
+            openvino_c_file_name()
+        )),
+    }
+    let ours = crate::exe_dir().join(BUNDLED_DIR_NAME);
+    match openvino_dir_instead_of(&ours) {
+        Some(dir) => s.push_str(&format!(
+            " {ENV_INSTALL_DIR} is set to {}, so a downloaded OpenVINO is not used: correct or unset \
+             the variable, then restart the service or the program.",
+            dir.display()
         )),
         None => s.push_str(&format!(
-            " {} was NOT found there (system dirs such as /opt/intel/openvino may still be probed). \
-             Run `blue-onyx-prism setup-openvino` to download the runtime into {}.",
-            openvino_c_file_name(),
-            crate::exe_dir().join(BUNDLED_DIR_NAME).display()
+            " Run `blue-onyx-prism setup-openvino` to download the runtime into {}{}.",
+            ours.display(),
+            if held {
+                " (an `openvino_dir` in the config file wins over it), then restart"
+            } else {
+                ""
+            }
         )),
     }
     s

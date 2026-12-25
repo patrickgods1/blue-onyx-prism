@@ -330,15 +330,32 @@ fn cuda_ordinals_follow_the_driver() {
         .label;
     assert!(label.contains("RTX 3060"), "{label}");
 
-    // Any GPU unknown to the driver: positions in platform order, as before.
-    let a = nvidia("NVIDIA GeForce RTX 3060", 0, Some((1, 8, 6)));
-    let b = nvidia("NVIDIA GeForce RTX 4090", 2, None);
-    let hw = HardwareInfo::new("windows", "x86_64", vec![a, b]);
-    let v: Vec<(u32, u32)> = cuda_ordinals(&hw)
-        .into_iter()
-        .map(|(o, g)| (o, g.index))
-        .collect();
+    // `CUDA_VISIBLE_DEVICES=1`: the driver lists the second card only, as device 0.
+    let ordinals = |cards| {
+        let hw = HardwareInfo::new("windows", "x86_64", cards);
+        let v = cuda_ordinals(&hw).into_iter().map(|(o, g)| (o, g.index));
+        let labels = select(&hw, &everything(), true).options.into_iter();
+        let labels = labels.filter(|o| o.spec.target == Target::Cuda);
+        (v.collect::<Vec<_>>(), labels.map(|o| o.label).collect())
+    };
+    let a = nvidia("NVIDIA GeForce RTX 3060", 0, None);
+    let b = nvidia("NVIDIA GeForce RTX 4090", 2, Some((0, 8, 9)));
+    let (v, labels): (_, Vec<String>) = ordinals(vec![a.clone(), b.clone()]);
+    assert_eq!(v, [(0, 2)]);
+    assert_eq!(labels.len(), 1, "{labels:?}");
+    assert!(labels[0].contains("RTX 4090"), "{labels:?}");
+
+    // The driver says nothing: positions in platform order. Which of two cards is device 0 is a
+    // guess, so none is named; a single one is.
+    let (v, labels) = ordinals(vec![a.clone(), GpuAdapter { cuda: None, ..b }]);
     assert_eq!(v, [(0, 0), (1, 2)]);
+    assert_eq!(
+        labels,
+        ["ONNX Runtime CUDA (GPU 0)", "ONNX Runtime CUDA (GPU 1)"]
+    );
+    let (v, labels) = ordinals(vec![a]);
+    assert_eq!(v, [(0, 0)]);
+    assert!(labels[0].contains("RTX 3060"), "{labels:?}");
 }
 
 #[test]

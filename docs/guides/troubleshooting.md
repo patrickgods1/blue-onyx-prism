@@ -507,7 +507,8 @@ card](web-ui.md#disk-use-the-storage-card) and the dataset's [Disk](../training/
 **Cause.** The OpenVINO runtime is not where the service looks for it. The service starts all the same, so
 Home and the log say this, and no model runs on OpenVINO until it is found. When the message also says
 `loading ... failed`, the library is there but does not load: with no other runtime the service then does not
-start, and tries again.
+start, and tries again. When it says `This process holds ...`, that library was loaded but does not work: repair
+or replace it before you restart.
 
 **Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`. Then
 [restart the service](install.md#controlling-the-service) or the program.
@@ -526,8 +527,8 @@ With `auto_download` off and no other runtime there, no model runs until you dow
 that contains `runtime`, not the folder with the library itself (such as `/usr/lib/x86_64-linux-gnu`);
 `onnxruntime_dir` the folder that directly holds the library. Then
 [restart the service](install.md#controlling-the-service) or the program. The service never changes the key
-itself. When the warning names the environment variable `OPENVINO_INSTALL_DIR`, that variable decides: correct
-or unset it too.
+itself. When the warning names the environment variable `OPENVINO_INSTALL_DIR`, that variable decides, with or
+without the key, and an OpenVINO that the service downloads is not used: correct or unset it too.
 
 ## Windows: crash with an illegal instruction (`0xC000001D`) on the first CPU inference
 
@@ -553,6 +554,9 @@ installed.
    `blue-onyx-prism fetch --resource onnxruntime-cuda`), then
    [restart the service](install.md#controlling-the-service) or the program; **Restart server** is not
    enough.
+4. A reason that starts with `installed: set a model to it` means that the service runs on another ONNX
+   Runtime package, for example DirectML while CUDA is installed too. Set the default model to the device
+   (*Config*, *Models*), save, then restart the service or the program.
 
 ## macOS: OpenVINO offers only the CPU
 

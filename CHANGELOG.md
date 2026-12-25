@@ -39,6 +39,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 
 ### Fixed
 
+- **`ort:cuda` can be chosen while the service runs on DirectML.** With ONNX Runtime CUDA installed too, the
+  Config page greyed it out as not available. Now you can choose it, and it says that the service has to be
+  restarted ([Troubleshooting](docs/guides/troubleshooting.md#an-ort-device-shows-as-unavailable)). The other way
+  round as well.
+- **OpenVINO is not downloaded beside the one that `OPENVINO_INSTALL_DIR` names.** The service uses that one, so its
+  own download was never used. When OpenVINO is not in the folder the variable names, Home and the log say so.
+- **An OpenVINO that is damaged or too old is named in the error.** On Linux and macOS the message said that it was
+  not found. With `auto_download` off, Home now links to the download when the service's own copy is damaged.
+- **With `CUDA_VISIBLE_DEVICES` set, `ort:cuda:N` no longer shows the name of a card that is hidden.**
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says

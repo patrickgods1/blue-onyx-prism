@@ -896,10 +896,16 @@ fn device_choices(snap: &DevicesSnapshot, current: &str, gpu_index: &str) -> Vec
         });
     }
     // Downloadable options are selectable (the download itself is started from the Resources
-    // card / `fetch`; until it is installed the model falls back as usual).
-    let (dl, bad): (Vec<_>, Vec<_>) = bad.into_iter().partition(|o| o.is_downloadable());
-    for o in dl {
-        let summary = o.download.as_ref().map_or("", |d| d.summary.as_str());
+    // card / `fetch`; until it is installed the model falls back as usual). So are those that only
+    // wait for a restart of the process: choosing one is what makes the next process load it.
+    let (later, bad): (Vec<_>, Vec<_>) = bad
+        .into_iter()
+        .partition(|o| o.is_downloadable() || o.after_restart);
+    for o in later {
+        let summary = match &o.download {
+            Some(d) => d.summary.as_str(),
+            None => o.reason.as_deref().unwrap_or_default(),
+        };
         out.push(DeviceChoice {
             value: o.spec.to_string(),
             label: format!("{} \u{2014} {summary}", o.spec),
@@ -1744,6 +1750,22 @@ mod tests {
         let first_disabled = c.iter().position(|d| d.disabled).unwrap();
         assert!(c[..first_disabled].iter().all(|d| !d.disabled));
         assert!(c[first_disabled..].iter().all(|d| d.disabled));
+    }
+
+    /// Choosing it is what makes the next process load its ONNX Runtime.
+    #[test]
+    fn a_device_that_waits_for_a_restart_can_be_chosen() {
+        let mut snap = snapshot(&["CPU"]);
+        let cuda = crate::backend::spec::parse("ort:cuda:0").unwrap();
+        let how = "installed: choose it, then restart".to_string();
+        snap.selection.offer_restart(*cuda.device().unwrap(), how);
+        let c = device_choices(&snap, "auto", "0");
+        let cuda = c.iter().find(|d| d.value == "ort:cuda:0").unwrap();
+        assert!(!cuda.disabled && !cuda.selected);
+        assert_eq!(
+            cuda.label,
+            "ort:cuda:0 \u{2014} installed: choose it, then restart"
+        );
     }
 
     #[test]

@@ -367,6 +367,11 @@ fn plan_by_hand<R: PlanRuntimes>(
 /// downloads ours.
 #[test]
 fn a_model_runs_where_another_openvino_is_loaded() {
+    if !crate::test_dirs::in_own_process(
+        "registry::plan::tests::a_model_runs_where_another_openvino_is_loaded",
+    ) {
+        return;
+    }
     let cpu = Fake::cpu_only();
     let cuda = Fake::new(Some(&["CPU"]), &[Target::Cuda, Target::Cpu]);
     for named in [None, Some("gone")] {
@@ -391,6 +396,11 @@ fn a_model_runs_where_another_openvino_is_loaded() {
 /// missing.
 #[test]
 fn a_model_that_nothing_runs_says_what_is_missing() {
+    if !crate::test_dirs::in_own_process(
+        "registry::plan::tests::a_model_that_nothing_runs_says_what_is_missing",
+    ) {
+        return;
+    }
     let ort = Fake::ort_only();
     for (runtimes, device, present) in [
         (&ort, "openvino:cpu", true),

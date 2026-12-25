@@ -72,6 +72,10 @@ fn a_same_version_install_from_the_old_archive_stays_current() {
 /// so the next provision downloads it again instead of reporting Installed.
 #[test]
 fn a_runtime_that_lost_a_file_is_not_installed() {
+    // Where this shell names an OpenVINO, that one is what counts.
+    if std::env::var_os("OPENVINO_INSTALL_DIR").is_some() {
+        return;
+    }
     let root = crate::test_dirs::TempDir::new("resolve");
     let config = Config::default();
     let flavor = Flavor::Cpu;
@@ -103,6 +107,10 @@ fn a_runtime_that_lost_a_file_is_not_installed() {
 /// manager.
 #[test]
 fn a_truncated_manifest_beside_version_is_not_installed() {
+    // Where this shell names an OpenVINO, that one is what counts.
+    if std::env::var_os("OPENVINO_INSTALL_DIR").is_some() {
+        return;
+    }
     let root = crate::test_dirs::TempDir::new("resolve");
     let config = Config::default();
     let flavor = Flavor::Cpu;
