@@ -1,0 +1,851 @@
+//! Tests of the startup provisioning ([`super`]): what is planned or waited for with named,
+//! loaded and staged runtimes, and subscriptions.
+
+use super::*;
+use crate::backend::detect::{GpuAdapter, GpuVendor, HardwareInfo};
+use crate::config::ModelConfig;
+
+/// After a *Restart server* with an `onnxruntime_dir` that holds no library (or none named any
+/// more), the library this process loaded still serves: nothing is planned as missing.
+#[test]
+fn a_loaded_onnxruntime_is_not_missing_when_its_folder_left_the_config() {
+    // Without this shell's `ORT_DYLIB_PATH`.
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_loaded_onnxruntime_is_not_missing_when_its_folder_left_the_config",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-held");
+    let model = dir.join("m.onnx");
+    std::fs::write(&model, b"onnx").unwrap();
+    for named in [Some(dir.join("mistyped")), None] {
+        let config = Config {
+            download_dir: Some(dir.to_path_buf()),
+            onnxruntime_dir: named.clone(),
+            auto_download: false,
+            models: vec![ModelConfig {
+                path: model.clone(),
+                device: Some("ort:cpu".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ort_needs = |loaded| {
+            let plan = Provisioner::new().prepare(&config, loaded).resolution;
+            let ids = plan.needs.iter().chain(&plan.optional);
+            ids.filter(|n| n.resource.flavor().is_some()).count()
+        };
+        assert_eq!(ort_needs(Some(Flavor::Cpu)), 0, "{named:?}");
+        if cfg!(feature = "onnxruntime") {
+            assert_eq!(ort_needs(None), 1, "{named:?}: needed without one");
+        }
+    }
+}
+
+/// A folder as `openvino_dir` / `onnxruntime_dir` may name it when it is of no use.
+fn useless_folders(dir: &std::path::Path) -> [std::path::PathBuf; 4] {
+    let (empty, other) = (dir.join("empty"), dir.join("other"));
+    for d in [&empty, &other] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(other.join("readme.txt"), b"x").unwrap();
+    // The last one is relative: looked for beside the program.
+    [dir.join("missing"), empty, other, "no-such-folder".into()]
+}
+
+/// A model on `device`, its data root in `dir`; nothing is downloaded.
+fn config_on(device: &str, dir: &std::path::Path) -> Config {
+    let model = dir.join("m.onnx");
+    std::fs::write(&model, b"onnx").unwrap();
+    Config {
+        download_dir: Some(dir.to_path_buf()),
+        auto_download: false,
+        models: vec![ModelConfig {
+            path: model,
+            device: Some(device.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// A complete install of `res` at `version` in the data root `root`, with its library.
+fn install(root: &std::path::Path, res: &Resource, version: &str) {
+    let dir = root.join(res.dest);
+    if let Some(f) = res.flavor() {
+        crate::test_dirs::put_onnxruntime(&dir);
+        std::fs::write(dir.join(crate::backend::libs::ORT_FLAVOR_FILE), f.as_str()).unwrap();
+    } else {
+        crate::test_dirs::put_openvino(&dir);
+    }
+    put_manifest(&dir, res, version, &[]);
+}
+
+fn put_manifest(dir: &std::path::Path, res: &Resource, version: &str, files: &[&str]) {
+    std::fs::create_dir_all(dir).unwrap();
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: version.into(),
+        sha256: Vec::new(),
+        files: files.iter().map(|f| f.to_string()).collect(),
+    };
+    let text = serde_json::to_vec(&m).unwrap();
+    std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
+}
+
+/// The runtime of `config`'s model that its plan downloads.
+fn planned(config: &Config) -> &'static Resource {
+    let plan = Provisioner::new().prepare(config, None).resolution;
+    let device = plan.models[0].device.unwrap();
+    let of_it = |n: &&Need| match device.runtime {
+        Runtime::OpenVino => n.resource.kind == ResourceKind::OpenVinoRuntime,
+        Runtime::Ort => n.resource.flavor().is_some(),
+    };
+    plan.needs.iter().find(of_it).unwrap().resource
+}
+
+/// The plan of `config` downloads `res`, or offers it (a large update).
+fn needs(config: &Config, res: &Resource) -> bool {
+    let plan = Provisioner::new().prepare(config, None).resolution;
+    let mut all = plan.needs.iter().chain(&plan.optional);
+    all.any(|n| n.id() == res.id)
+}
+
+/// A named folder without the library counts as not named: the runtime is planned, then the
+/// downloaded one is used, and a warning says so.
+#[test]
+fn a_named_folder_without_its_library_is_as_if_not_named() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_named_folder_without_its_library_is_as_if_not_named",
+    ) {
+        return;
+    }
+    for device in ["openvino:cpu", "ort:cpu"] {
+        let openvino = device.starts_with("openvino");
+        if !openvino && !cfg!(feature = "onnxruntime") {
+            continue;
+        }
+        // Where the system has an OpenVINO, the warning names that one instead.
+        if openvino && openvino_sys::library::find().is_some() {
+            continue;
+        }
+        for i in 0..4 {
+            let dir = crate::test_dirs::TempDir::new("provision-useless");
+            let folder = useless_folders(&dir)[i].clone();
+            let mut config = config_on(device, &dir);
+            let key = if openvino {
+                config.openvino_dir = Some(folder.clone());
+                "openvino_dir"
+            } else {
+                config.onnxruntime_dir = Some(folder.clone());
+                "onnxruntime_dir"
+            };
+            let warned = || {
+                let w = Provisioner::new().prepare(&config, None).folder_warnings;
+                assert_eq!(w, folder_warnings(&config));
+                assert_eq!(w.len(), 1, "{w:?}");
+                w.into_iter().next().unwrap()
+            };
+            let named = crate::resolve_path(&folder).display().to_string();
+            let res = planned(&config);
+            let root = dir.join(if openvino { "openvino" } else { "onnxruntime" });
+            let w = warned();
+            assert!(w.contains(key) && w.contains(&named), "{w}");
+            assert!(w.contains("in the config file"), "{w}");
+            assert_eq!(w.contains("It must name the"), !openvino, "{w}");
+            assert!(w.contains("No other"), "nothing is downloaded: {w}");
+            let auto = Config {
+                auto_download: true,
+                ..config.clone()
+            };
+            let w = folder_warnings(&auto).remove(0);
+            let title = if openvino { "OpenVINO" } else { "ONNX Runtime" };
+            let into = format!("downloads {title} into {}", root.display());
+            assert!(w.contains(&into), "{w}");
+
+            install(&dir, res, res.version);
+            assert!(!needs(&config, res), "{}", folder.display());
+            let used = if openvino {
+                config.openvino_dir_effective().unwrap()
+            } else {
+                let library = config.ort_options().lookup().library.unwrap();
+                library.parent().unwrap().to_path_buf()
+            };
+            assert_eq!(used, dir.join(res.dest));
+            let w = warned();
+            assert!(
+                w.contains(&format!("{} is used instead", used.display())),
+                "{w}"
+            );
+
+            // Ours, so it is updated.
+            install(&dir, res, "0.1");
+            assert!(needs(&config, res), "{device}: {}", folder.display());
+        }
+    }
+}
+
+/// The folder with the system's libraries holds the file itself, but it is no install folder.
+#[test]
+fn a_folder_with_only_the_library_is_not_said_to_lack_it() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_folder_with_only_the_library_is_not_said_to_lack_it",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-library-only");
+    let file = crate::backend::libs::openvino_c_file_name();
+    let mut config = config_on("openvino:cpu", &dir);
+    for named in [dir.join("lib"), dir.join("openvino")] {
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join(&file), b"").unwrap();
+        config.openvino_dir = Some(named.clone());
+        for auto_download in [false, true] {
+            config.auto_download = auto_download;
+            let w = folder_warnings(&config).remove(0);
+            let what = format!(
+                "openvino_dir names {}, but that is not an OpenVINO install folder, which \
+                     contains the folder runtime with {file} below it. ",
+                named.display()
+            );
+            assert!(w.starts_with(&what), "{w}");
+            assert!(!w.contains("is not there"), "{w}");
+        }
+    }
+}
+
+/// The folder the download goes into anyway needs no correction.
+#[test]
+fn a_named_download_folder_is_only_waited_for() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_named_download_folder_is_only_waited_for",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-same");
+    let mut config = config_on("openvino:cpu", &dir);
+    config.openvino_dir = Some(dir.join("openvino"));
+    config.onnxruntime_dir = Some(dir.join("onnxruntime"));
+    for (auto_download, says) in [
+        (true, " into that folder when a model needs it."),
+        (false, ", download it (Config > Resources)"),
+    ] {
+        config.auto_download = auto_download;
+        let w = folder_warnings(&config);
+        assert_eq!(w.len(), if cfg!(feature = "onnxruntime") { 2 } else { 1 });
+        for w in &w {
+            // Where the system has an OpenVINO, that one is used.
+            if w.starts_with("openvino_dir") && openvino_sys::library::find().is_some() {
+                continue;
+            }
+            assert!(w.contains(says), "{w}");
+            assert!(!w.contains("remove") && !w.contains("orrect"), "{w}");
+        }
+    }
+    crate::test_dirs::put_openvino(&dir.join("openvino"));
+    crate::test_dirs::put_onnxruntime(&dir.join("onnxruntime/cpu"));
+    assert_eq!(folder_warnings(&config), Vec::<String>::new());
+}
+
+/// What this process holds goes on, whatever is found now; and who chose the other one is named.
+#[test]
+fn the_folder_warning_names_what_is_used() {
+    let text = |held: Option<&str>, other: Option<&str>, by_env| {
+        folder_warning(&UselessFolder {
+            key: "onnxruntime_dir",
+            title: "ONNX Runtime",
+            wrong: "ONNX Runtime (libonnxruntime.so) is not there".into(),
+            expected: "It must name the folder. ",
+            named: "/named".into(),
+            held: held.map(Into::into),
+            other: other.map(Into::into),
+            by_env,
+            decided: None,
+            target: "/data/onnxruntime".into(),
+            auto_download: true,
+        })
+    };
+    let restart = "/old/lib.so stays in use until the service or the program is restarted.";
+    for other in [None, Some("/new")] {
+        let w = text(Some("/old/lib.so"), other, false);
+        assert!(w.contains(restart) && !w.contains("/new"), "{w}");
+    }
+    let w = text(Some("/new/lib.so"), Some("/new"), false);
+    assert!(w.contains(". /new is used instead. "), "{w}");
+    let w = text(None, Some("/new"), true);
+    assert!(w.contains("because ORT_DYLIB_PATH names it"), "{w}");
+    assert!(w.contains("(or the option --onnxruntime-dir)"), "{w}");
+}
+
+/// An OpenVINO of the system never counts as installed, with a useless `openvino_dir` as without the
+/// key: it may not load, so ours stays planned and can be downloaded. The warning names what is
+/// used until then.
+#[test]
+fn a_system_openvino_never_counts_as_installed() {
+    const VAR: &str = "INTEL_OPENVINO_DIR";
+    let system = crate::test_dirs::TempDir::new("provision-system");
+    crate::test_dirs::put_openvino(&system);
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::a_system_openvino_never_counts_as_installed",
+        &[(VAR, &system)],
+    ) {
+        return;
+    }
+    let system = std::env::var(VAR).unwrap();
+    let dir = crate::test_dirs::TempDir::new("provision-no-own");
+    let mut config = config_on("openvino:cpu", &dir);
+    let res = planned(&config);
+    for folder in useless_folders(&dir) {
+        config.openvino_dir = Some(folder);
+        for auto_download in [false, true] {
+            config.auto_download = auto_download;
+            // Only the plan: a `Provisioner` would start the download.
+            let found = resolve::detect_installed(&config, &dir, None);
+            let plan = resolve::needed(&config, crate::backend::detect::hardware(), &found);
+            assert!(plan.needs.iter().any(|n| n.id() == res.id), "{plan:?}");
+            let w = folder_warnings(&config).remove(0);
+            assert!(w.contains(&system) && w.contains("is used instead"), "{w}");
+        }
+    }
+    config.auto_download = false;
+    install(&dir, res, "0.1");
+    assert!(needs(&config, res), "ours, so it is updated");
+    let w = folder_warnings(&config).remove(0);
+    assert!(!w.contains(&system), "{w}");
+}
+
+/// `OPENVINO_INSTALL_DIR` wins over the key: a download would not be used, and correcting the key
+/// alone changes nothing.
+#[test]
+fn a_variable_that_wins_over_the_key_is_named() {
+    const VAR: &str = "OPENVINO_INSTALL_DIR";
+    let outside = crate::test_dirs::TempDir::new("provision-variable");
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::a_variable_that_wins_over_the_key_is_named",
+        &[(VAR, &outside)],
+    ) {
+        return;
+    }
+    let outside = std::path::PathBuf::from(std::env::var_os(VAR).unwrap());
+    let dir = crate::test_dirs::TempDir::new("provision-loses");
+    let mut config = config_on("openvino:cpu", &dir);
+    config.auto_download = true;
+    for named in [dir.join("gone"), dir.join("openvino")] {
+        config.openvino_dir = Some(named);
+        for holds in [false, true] {
+            if holds {
+                crate::test_dirs::put_openvino(&outside);
+            }
+            let w = folder_warnings(&config).remove(0);
+            let set = format!("{VAR} is set to {}", outside.display());
+            assert!(w.contains(&set) && w.contains("unset the variable"), "{w}");
+            assert!(!w.contains("download"), "{w}");
+        }
+        std::fs::remove_dir_all(outside.join("runtime")).unwrap();
+    }
+}
+
+/// The system's OpenVINO that this process loaded stays in use when ours is installed later.
+#[test]
+fn a_loaded_system_openvino_is_named_as_in_use() {
+    let system = crate::test_dirs::TempDir::new("provision-system-held");
+    crate::test_dirs::put_openvino(&system);
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::a_loaded_system_openvino_is_named_as_in_use",
+        &[("INTEL_OPENVINO_DIR", &system)],
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-ours");
+    crate::test_dirs::hold_a_library();
+    crate::backend::libs::note_loaded();
+    let system = openvino_sys::library::find().unwrap();
+    let mut config = config_on("openvino:cpu", &dir);
+    config.openvino_dir = Some(dir.join("gone"));
+    crate::test_dirs::put_openvino(&dir.join("openvino"));
+    let w = folder_warnings(&config).remove(0);
+    let held = format!("{} stays in use", system.display());
+    assert!(w.contains(&held), "{w}");
+}
+
+/// A user's own runtime is used as it is, whatever was downloaded: nothing is planned, nothing is
+/// put into its folder and nothing is warned about.
+#[test]
+fn a_users_own_runtime_is_never_replaced() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_users_own_runtime_is_never_replaced",
+    ) {
+        return;
+    }
+    for device in ["openvino:cpu", "ort:cpu"] {
+        let openvino = device.starts_with("openvino");
+        if !openvino && !cfg!(feature = "onnxruntime") {
+            continue;
+        }
+        let dir = crate::test_dirs::TempDir::new("provision-own");
+        let mut config = config_on(device, &dir);
+        let res = planned(&config);
+        let ours = dir.join(res.dest);
+        install(&dir, res, "0.1");
+        let staged = manager::pending_dir(&ours).unwrap();
+        put_manifest(&staged, res, res.version, &[]);
+        let own = dir.join("own");
+        if openvino {
+            crate::test_dirs::put_openvino(&own);
+            config.openvino_dir = Some(own.clone());
+            assert_eq!(config.openvino_dir_effective(), Some(own.clone()));
+        } else {
+            crate::test_dirs::put_onnxruntime(&own);
+            config.onnxruntime_dir = Some(own.clone());
+        }
+        assert!(!needs(&config, res), "{device}");
+        assert_eq!(folder_warnings(&config), Vec::<String>::new());
+        assert!(!own.join(manager::MANIFEST_FILE).exists());
+        assert!(!staged.exists(), "it goes to the downloaded copy");
+    }
+}
+
+/// Only a library that is really in the named folder keeps the plan on its flavor.
+#[test]
+fn the_best_onnxruntime_is_planned_when_the_named_folder_has_none() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::the_best_onnxruntime_is_planned_when_the_named_folder_has_none",
+    ) {
+        return;
+    }
+    let nvidia = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "NVIDIA GeForce RTX 3060".into(),
+        vram_mb: 12288,
+        index: 0,
+        discrete: true,
+        cuda: None,
+    };
+    let machines = [
+        ("linux", "ort:cuda:0", Flavor::Cuda),
+        ("windows", "ort:directml:0", Flavor::DirectMl),
+    ];
+    for (os, device, best) in machines {
+        let hw = HardwareInfo::new(os, "x86_64", vec![nvidia.clone()]);
+        let dir = crate::test_dirs::TempDir::new("provision-flavor");
+        let mut config = config_on(device, &dir);
+        config.allow_large_downloads = true;
+        let plan = |config: &Config| {
+            let mut found = resolve::detect_installed(config, &dir, None);
+            found.ort_in_build = true;
+            resolve::needed(config, &hw, &found)
+        };
+        for folder in useless_folders(&dir) {
+            config.onnxruntime_dir = Some(folder);
+            let r = plan(&config);
+            assert!(!r.ort_pinned);
+            assert!(
+                r.needs.iter().any(|n| n.id() == best.resource_id()),
+                "{r:?}"
+            );
+        }
+        let own = dir.join("own");
+        crate::test_dirs::put_onnxruntime(&own);
+        config.onnxruntime_dir = Some(own);
+        let r = plan(&config);
+        assert!(r.ort_pinned);
+        assert!(
+            r.needs.iter().all(|n| n.resource.flavor().is_none()),
+            "{r:?}"
+        );
+    }
+}
+
+/// A repair that waits beside what is left of the install goes in at the next start. Not while
+/// the runtime is in use.
+#[test]
+fn a_staged_repair_is_put_in_place_at_the_next_start() {
+    if !crate::test_dirs::in_own_process(
+        "resources::provision::tests::a_staged_repair_is_put_in_place_at_the_next_start",
+    ) {
+        return;
+    }
+    for (device, in_use) in [
+        ("openvino:cpu", false),
+        ("ort:cpu", false),
+        ("ort:cpu", true),
+    ] {
+        if device.starts_with("ort") && !cfg!(feature = "onnxruntime") {
+            continue;
+        }
+        let dir = crate::test_dirs::TempDir::new("provision-repair");
+        let config = config_on(device, &dir);
+        let res = planned(&config);
+        let target = dir.join(res.dest);
+        put_manifest(&target, res, res.version, &[]);
+        if in_use {
+            manager::before_load(&target);
+        }
+        put_manifest(&target, res, res.version, &["lib"]);
+        let staged = manager::pending_dir(&target).unwrap();
+        put_manifest(&staged, res, res.version, &["lib"]);
+        std::fs::write(staged.join("lib"), b"new").unwrap();
+        assert_eq!(needs(&config, res), in_use, "{device}");
+        assert_eq!(target.join("lib").is_file(), !in_use);
+        assert_eq!(staged.exists(), in_use);
+    }
+}
+
+/// The same for every runtime there is here, the CUDA libraries too, also when no model needs it
+/// and when what it replaces is whole but older.
+#[test]
+fn what_waits_beside_any_runtime_goes_in_at_the_next_start() {
+    for damaged in [true, false] {
+        let dir = crate::test_dirs::TempDir::new("provision-waits");
+        let config = config_on("openvino:cpu", &dir);
+        let here = catalog::Platform::current();
+        let all: Vec<&Resource> = catalog::for_platform(here.os, here.arch)
+            .filter(|r| r.kind.is_runtime())
+            .collect();
+        for res in &all {
+            let target = dir.join(res.dest);
+            if damaged {
+                put_manifest(&target, res, res.version, &["lib"]);
+            } else {
+                put_manifest(&target, res, "0.1", &[]);
+            }
+            let staged = manager::pending_dir(&target).unwrap();
+            put_manifest(&staged, res, res.version, &["lib"]);
+            std::fs::write(staged.join("lib"), b"new").unwrap();
+        }
+        Provisioner::new().prepare(&config, None);
+        for res in all {
+            let there = dir.join(res.dest).join("lib").is_file();
+            assert!(there, "{} (damaged: {damaged})", res.id);
+        }
+    }
+}
+
+/// Generations that start and end while nothing is downloaded leave no listener behind.
+#[test]
+fn a_dropped_subscription_leaves_the_list() {
+    let p = Provisioner::new();
+    let kept = p.subscribe();
+    for _ in 0..10 {
+        drop(p.subscribe());
+    }
+    assert_eq!(p.subscribers().len(), 1);
+    let ev = manager::Event::Installed {
+        key: "k".into(),
+        id: catalog::OPENVINO_RUNTIME_ID,
+        target: "t".into(),
+    };
+    p.subscribers().emit(&ev);
+    assert_eq!(kept.try_recv(), Ok(ev));
+    drop(kept);
+    assert_eq!(p.subscribers().len(), 0);
+}
+
+/// OpenVINO is not loaded, and `ort` is held (`Some(None)`: a library that does not work).
+fn holding(ort: Option<Option<Flavor>>) -> Loaded {
+    Loaded {
+        openvino: false,
+        ort: ort.flatten(),
+        ort_held: ort.is_some(),
+        cuda_libs: false,
+    }
+}
+
+/// The plan of `m` on `device` on a Linux machine with an NVIDIA GPU where `ids` are installed.
+fn plan_on(device: &str, ids: &[&str], loaded_ort: Option<Flavor>) -> Provision {
+    plan_with(device, ids, loaded_ort, true)
+}
+
+/// [`plan_on`] with `allow_large_downloads` at `large`.
+pub(crate) fn plan_with(
+    device: &str,
+    ids: &[&str],
+    loaded_ort: Option<Flavor>,
+    large: bool,
+) -> Provision {
+    let gpu = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "NVIDIA GeForce RTX 3060".into(),
+        vram_mb: 12288,
+        index: 0,
+        discrete: true,
+        cuda: None,
+    };
+    let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]);
+    let config = Config {
+        allow_large_downloads: large,
+        models: vec![ModelConfig {
+            name: Some("M".into()),
+            path: "m.onnx".into(),
+            device: Some(device.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let installed = resolve::Installed {
+        active_ort: loaded_ort,
+        ort_in_build: true,
+        ..Default::default()
+    }
+    .with_resources(ids)
+    .with_files(&["m.onnx"]);
+    Provision {
+        resolution: resolve::needed(&config, &hw, &installed),
+        installed: installed.resources,
+        ..Provision::none(&config)
+    }
+}
+
+/// [`runtime_to_load`] where no download ended since the start.
+fn ask_for(started: &Provision, plan: &Provision, loaded: Loaded) -> Option<&'static str> {
+    runtime_to_load(started, plan, &BTreeSet::new(), loaded)
+}
+
+#[test]
+fn a_config_change_asks_for_a_runtime_installed_since_the_start() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    const LIBS: &str = catalog::CUDA_LIBS_ID;
+    let (cpu, cuda) = (Flavor::Cpu.resource_id(), Flavor::Cuda.resource_id());
+    type Case<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        Option<Flavor>,
+        Option<&'a str>,
+    );
+    // The device, what was installed at the start and what is now, the loaded flavor.
+    let cases: &[Case] = &[
+        ("openvino:cpu", &[cpu], &[cpu, OV], None, Some(OV)),
+        ("openvino:cpu", &[cpu, OV], &[cpu, OV], None, None),
+        (
+            "openvino:cpu",
+            &[cpu],
+            &[cpu, OV],
+            Some(Flavor::Cpu),
+            Some(OV),
+        ),
+        // Not there yet: its download ends with an event.
+        ("openvino:cpu", &[cpu], &[cpu], None, None),
+        // Installed since, but the model does not run on it.
+        ("openvino:cpu", &[OV], &[OV, cpu], None, None),
+        ("ort:cpu", &[OV], &[OV, cpu], None, Some(cpu)),
+        ("ort:cpu", &[OV, cpu], &[OV, cpu, LIBS], None, None),
+        ("ort:cuda:0", &[OV], &[OV, cuda, LIBS], None, Some(cuda)),
+        // The libraries do nothing before their flavor is there.
+        ("ort:cuda:0", &[OV], &[OV, LIBS], None, None),
+        (
+            "ort:cuda:0",
+            &[OV, cuda],
+            &[OV, cuda, LIBS],
+            None,
+            Some(LIBS),
+        ),
+        (
+            "ort:cuda:0",
+            &[OV, cuda],
+            &[OV, cuda, LIBS],
+            Some(Flavor::Cuda),
+            Some(LIBS),
+        ),
+        (
+            "ort:cuda:0",
+            &[OV, cuda, LIBS],
+            &[OV, cuda, LIBS],
+            None,
+            None,
+        ),
+        // Another flavor is held: only a process restart loads this one, or uses its libraries.
+        (
+            "ort:cuda:0",
+            &[OV, cpu],
+            &[OV, cpu, cuda, LIBS],
+            Some(Flavor::Cpu),
+            None,
+        ),
+    ];
+    for (device, before, now, loaded, want) in cases {
+        let started = plan_on("openvino:cpu", before, None);
+        let plan = plan_on(device, now, *loaded);
+        let planned = plan.resolution.models[0].device.unwrap();
+        assert_eq!(planned.to_string(), *device);
+        let what = format!("{device}: {before:?} -> {now:?}, {loaded:?} loaded");
+        let held = holding(loaded.map(Some));
+        assert_eq!(ask_for(&started, &plan, held), *want, "{what}");
+        // Loaded from the folder the config named when the process first used it.
+        let all = Loaded {
+            openvino: true,
+            ..held
+        };
+        let want = want.filter(|id| *id != OV);
+        assert_eq!(ask_for(&started, &plan, all), want, "{what}");
+    }
+    // Held, but it failed to initialise: no flavor counts as loaded, and no other loads.
+    let started = plan_on("openvino:cpu", &[OV], None);
+    let plan = plan_on("ort:cuda:0", &[OV, cuda, LIBS], None);
+    assert_eq!(ask_for(&started, &plan, holding(Some(None))), None);
+}
+
+/// It was there at the start and was downloaded again since. Not one that this process has loaded
+/// or can no longer load.
+#[test]
+fn a_config_change_asks_for_a_runtime_repaired_since_the_start() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    const LIBS: &str = catalog::CUDA_LIBS_ID;
+    let cuda = Flavor::Cuda.resource_id();
+    let all = [OV, cuda, LIBS];
+    let started = plan_on("openvino:cpu", &all, None);
+    let holds_cuda = holding(Some(Some(Flavor::Cuda)));
+    let openvino = Loaded {
+        openvino: true,
+        ..Default::default()
+    };
+    let tried = Loaded {
+        cuda_libs: true,
+        ..holds_cuda
+    };
+    for (device, id, loaded, want) in [
+        ("openvino:cpu", OV, Loaded::default(), Some(OV)),
+        ("openvino:cpu", OV, openvino, None),
+        ("openvino:cpu", cuda, Loaded::default(), None),
+        ("ort:cuda:0", cuda, Loaded::default(), Some(cuda)),
+        ("ort:cuda:0", cuda, holds_cuda, None),
+        ("ort:cuda:0", LIBS, holds_cuda, Some(LIBS)),
+        ("ort:cuda:0", LIBS, tried, None),
+    ] {
+        let plan = plan_on(device, &all, loaded.ort);
+        let ask = runtime_to_load(&started, &plan, &[id].into(), loaded);
+        assert_eq!(ask, want, "{id} for {device}, {loaded:?}");
+    }
+}
+
+/// With `allow_large_downloads` off, a config change asks for what is there as the end of a
+/// download does: only once the flavor and its libraries both are.
+#[test]
+fn a_config_change_asks_for_large_runtimes_fetched_by_hand_together() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    const LIBS: &str = catalog::CUDA_LIBS_ID;
+    let cuda = Flavor::Cuda.resource_id();
+    let started = plan_with("openvino:cpu", &[OV], None, false);
+    let cases: [(&[&str], _, _); 4] = [
+        (&[OV, cuda], None, None),
+        (&[OV, LIBS], None, None),
+        (&[OV, cuda, LIBS], None, Some(cuda)),
+        (&[OV, cuda, LIBS], Some(Flavor::Cpu), None),
+    ];
+    for (now, held, want) in cases {
+        let plan = plan_with("ort:cuda:0", now, held, false);
+        let ask = ask_for(&started, &plan, holding(held.map(Some)));
+        assert_eq!(ask, want, "{now:?}, {held:?} held");
+    }
+}
+
+/// Without `allow_large_downloads` the CUDA downloads are only on offer, and the model is ready
+/// on another device: fetched by hand, they are loaded once both are there.
+#[test]
+fn large_runtimes_fetched_by_hand_are_loaded_together() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    const LIBS: &str = catalog::CUDA_LIBS_ID;
+    let cuda = Flavor::Cuda.resource_id();
+    let plan = plan_with("ort:cuda:0", &[OV], None, false);
+    let ids = |needs: &[Need]| needs.iter().map(Need::id).collect::<Vec<_>>();
+    assert_eq!(ids(&plan.resolution.optional), [cuda, LIBS]);
+    let resource = |plan: &Provision, id| {
+        let mut listed = plan.resolution.optional.iter();
+        listed.find(|n| n.id() == id).unwrap().resource
+    };
+    let restarts = |plan: &Provision, id, now: &[&str], ort| {
+        plan.restart_for(resource(plan, id), &[], holding(ort), |id| {
+            now.contains(&id)
+        })
+        .is_ok()
+    };
+    for (first, second) in [(cuda, LIBS), (LIBS, cuda)] {
+        assert!(!restarts(&plan, first, &[OV, first], None));
+        assert!(restarts(&plan, second, &[OV, cuda, LIBS], None));
+        // Another flavor is held, or a library that did not work.
+        for ort in [Some(Flavor::Cpu), None] {
+            assert!(!restarts(&plan, second, &[OV, cuda, LIBS], Some(ort)));
+        }
+    }
+
+    // The flavor was there before; this process may have loaded it for the CPU.
+    let plan = plan_with("ort:cuda:0", &[OV, cuda], None, false);
+    assert_eq!(ids(&plan.resolution.optional), [LIBS]);
+    for ort in [None, Some(Some(Flavor::Cuda))] {
+        assert!(restarts(&plan, LIBS, &[OV, cuda, LIBS], ort));
+    }
+
+    // An update keeps for the next process, also one the device cannot do without.
+    let mut plan = plan_with("ort:cuda:0", &[OV], None, false);
+    plan.resolution.optional[0].update_from = Some("1.0".into());
+    assert!(!restarts(&plan, cuda, &[OV, cuda, LIBS], None));
+    assert!(restarts(&plan, LIBS, &[OV, cuda, LIBS], None));
+    plan.resolution.optional[0].unusable = Some("no kernels".into());
+    assert!(!restarts(&plan, cuda, &[OV, cuda, LIBS], None));
+    assert!(!restarts(&plan, LIBS, &[OV, cuda, LIBS], None));
+}
+
+/// A second flavor lands, or the libraries only that one uses, while the first one is held.
+/// The plan of the first generation knows of none.
+#[test]
+fn a_second_flavor_needs_no_new_generation() {
+    let plan = plan_on("ort:cuda:0", &[Flavor::Cpu.resource_id()], None);
+    for id in [Flavor::Cuda.resource_id(), catalog::CUDA_LIBS_ID] {
+        let need = plan.resolution.needs.iter().find(|n| n.id() == id);
+        let ask = |ort| {
+            let res = need.unwrap().resource;
+            plan.restart_for(res, &["m".into()], holding(ort), |_| true)
+        };
+        for ort in [Some(Flavor::Cpu), None] {
+            let why = ask(Some(ort)).unwrap_err();
+            assert!(why.contains("restart the service"), "{id}: {why}");
+        }
+        assert_eq!(ask(None), Ok(()), "{id}");
+        // The libraries go with the flavor that is held; a new copy of that one does not.
+        let cuda = ask(Some(Some(Flavor::Cuda)));
+        assert_eq!(cuda.is_ok(), id == catalog::CUDA_LIBS_ID, "{id}");
+    }
+}
+
+/// All was installed when the plan was made, so it lists nothing; then one is downloaded again.
+/// The model may be ready on another device, as one on `auto` is.
+#[test]
+fn a_runtime_no_plan_lists_is_loaded_for_a_model_planned_on_it() {
+    const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+    const LIBS: &str = catalog::CUDA_LIBS_ID;
+    let cuda = Flavor::Cuda.resource_id();
+    let all = [OV, cuda, Flavor::Cpu.resource_id(), LIBS];
+    for (device, waits_for) in [("openvino:cpu", vec![OV]), ("ort:cuda:0", vec![cuda, LIBS])] {
+        let plan = plan_on(device, &all, None);
+        let r = &plan.resolution;
+        assert!(r.needs.is_empty() && r.optional.is_empty());
+        for id in all {
+            let res = catalog::find(id, "linux", "x86_64").unwrap();
+            let ask = |not_ready: &[String], loaded| {
+                plan.restart_for(res, not_ready, loaded, |_| true).is_ok()
+            };
+            let none = Loaded::default();
+            let waits = waits_for.contains(&id);
+            assert_eq!(ask(&["m".into()], none), waits, "{id} for {device}");
+            assert_eq!(ask(&[], none), waits, "{id} for {device}, ready");
+            for held in [Flavor::Cpu, Flavor::Cuda] {
+                let loaded = Loaded {
+                    openvino: true,
+                    cuda_libs: held == Flavor::Cuda,
+                    ..holding(Some(Some(held)))
+                };
+                assert!(!ask(&["m".into()], loaded), "{id}: loaded, or held off");
+            }
+        }
+    }
+    // The libraries do nothing before their flavor, which is only on offer, is there.
+    let plan = plan_with("ort:cuda:0", &[OV, LIBS], None, false);
+    let libs = catalog::find(LIBS, "linux", "x86_64").unwrap();
+    let ask = plan.restart_for(libs, &[], Loaded::default(), |id| id != cuda);
+    assert!(ask.is_err(), "{ask:?}");
+    // On `auto`, ready on ONNX Runtime CPU.
+    let plan = plan_with("auto", &[OV, Flavor::Cpu.resource_id()], None, false);
+    let res = catalog::find(OV, "linux", "x86_64").unwrap();
+    let on_ort = holding(Some(Some(Flavor::Cpu)));
+    assert_eq!(plan.restart_for(res, &[], on_ort, |_| true), Ok(()));
+}
