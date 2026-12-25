@@ -3,10 +3,8 @@
 //! and what the runtimes offer; no threads are started here (`Spawner::spawn_model`
 //! turns a [`ModelPlan`] into a worker).
 
-use super::{
-    LoadedRuntimes, RELOAD_LOCK_WAIT, load_request, lock_runtimes_within, try_lock_runtimes,
-    validate_names,
-};
+use super::reload::{lock_runtimes_within, try_lock_runtimes};
+use super::{LoadedRuntimes, RELOAD_LOCK_WAIT, load_request, validate_names};
 use crate::backend::spec::Device;
 use crate::backend::{DeviceSpec, LoadRequest, Runtimes};
 use crate::config::{Config, ModelConfig};

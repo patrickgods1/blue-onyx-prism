@@ -1041,7 +1041,7 @@ impl WorkerHandle {
     /// thread runs, looking every [`JOIN_POLL`], until `deadline`; a thread whose inference is
     /// stuck ([`Self::is_stuck`], seen while waiting) or that is still running at `deadline` is
     /// left behind (detached: it ends on its own, dropping what it holds), as
-    /// `registry::retire_worker` does for a worker leaving the registry.
+    /// `registry::retire::retire_worker` does for a worker leaving the registry.
     pub fn join_within(mut self, deadline: Instant) -> Joined {
         let join = self.join.take();
         let stuck = self.stuck.clone();
