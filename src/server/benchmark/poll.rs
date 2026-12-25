@@ -13,8 +13,9 @@
 //!   Re-score banner); a page reloads its own view when `viewTag` changes or the run ends.
 //! - `GET /v1/benchmark`: the full answer, unchanged, with `ETag: W/"<viewTag>-<run hash>"`
 //!   (`If-None-Match` that matches = 304, no body) and `X-Benchmark-View: <viewTag>`; 500 with the
-//!   reason when a saved file is there but does not load. The run is answered then all the same,
-//!   and why it does not load is in the tag, so the pages load again once it does.
+//!   reason when the results do not load, or when the history or the predictions cannot be read now.
+//!   The run is answered then all the same, and the reason is in the tag: Compare, which follows
+//!   it, loads again once the files do; the other pages show them after a reload.
 //!
 //! The saved trees are cached serialized ([`super::SavedView`]), so neither answer copies or
 //! re-serializes them; the body is serialized here, inside `blocking`.

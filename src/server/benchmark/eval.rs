@@ -94,7 +94,7 @@ pub(super) fn load(
         .map_err(|e| super::not_loaded(super::RESULTS, &e))?
         .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
     let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| Refused::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+        .map_err(|e| super::not_loaded(super::PREDICTIONS, &e))?
         .filter(|p| !p.runs.is_empty())
         .ok_or_else(|| {
             Refused::new(

@@ -105,7 +105,7 @@ fn not_deleted(paths: &[PathBuf]) -> Option<String> {
         n => format!("{n} items, such as {first},"),
     };
     Some(format!(
-        "{what} could not be deleted (a file may be open in another program); the log says why"
+        "{what} could not be deleted (a file may still be in use); the log says why"
     ))
 }
 

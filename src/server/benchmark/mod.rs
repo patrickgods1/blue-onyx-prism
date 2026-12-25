@@ -109,11 +109,11 @@ fn log_not_loaded(e: &anyhow::Error) {
     }
 }
 
-/// The stored predictions for an answer that goes on without damaged ones. Err when they cannot be
-/// read now ([`is_unreadable`]): an answer made without them would be kept under the file's
-/// unchanged stamp.
-fn readable_preds(path: &std::path::Path) -> anyhow::Result<Option<Arc<StoredPreds>>> {
-    match StoredPreds::load_cached(path) {
+/// A file beside the results (predictions, history) for an answer that goes on without a damaged
+/// one (logged). Err when it cannot be read now ([`is_unreadable`]): an answer made without it would
+/// be kept under the file's unchanged stamp.
+fn unless_damaged<T>(loaded: anyhow::Result<Option<T>>) -> anyhow::Result<Option<T>> {
+    match loaded {
         Err(e) if !is_unreadable(&e) => {
             warn!("{e:#}");
             Ok(None)
@@ -324,7 +324,7 @@ fn model_ranks_in(cache: &'static RanksCache, state: &AppState) -> Arc<HashMap<S
     let preds = crate::benchmark::search::preds_path(&state.config_path);
     let key = ranks_key(state, &path, stamp);
     let compute = || -> anyhow::Result<HashMap<String, usize>> {
-        let stored = readable_preds(&preds)?;
+        let stored = unless_damaged(StoredPreds::load_cached(&preds))?;
         let Some(r) = BenchmarkResults::load(&path)? else {
             return Ok(HashMap::new());
         };
@@ -466,7 +466,8 @@ fn saved_view_in(
 }
 
 /// What [`saved_view`] caches. The history and the predictions are read first: the results (tens of
-/// MB) are not parsed for a view that fails anyway, which a poll would repeat.
+/// MB) are not parsed for a view that fails anyway, which a poll would repeat. A damaged one of the
+/// two does not hide the results ([`unless_damaged`]).
 fn compute_saved_view(
     state: &AppState,
     key: String,
@@ -477,11 +478,11 @@ fn compute_saved_view(
 ) -> SavedView {
     use crate::benchmark::history::{History, view};
     SAVED_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let history = match History::load(hist) {
+    let history = match unless_damaged(History::load(hist)) {
         Ok(h) => h,
         Err(e) => return SavedView::failed(key, HISTORY, &e),
     };
-    let stored = match readable_preds(preds) {
+    let stored = match unless_damaged(StoredPreds::load_cached(preds)) {
         Ok(p) => p,
         Err(e) => return SavedView::failed(key, PREDICTIONS, &e),
     };
@@ -493,7 +494,8 @@ fn compute_saved_view(
             let points = raw(&crate::benchmark::report::follow_order(r.points(), &order));
             crate::benchmark::current::rebase(&mut r, stored.as_deref(), now);
             crate::benchmark::trained_on::backfill(&mut r, &state.config_read());
-            // No history file yet: seeded in memory (written by the next run, pin or delete).
+            // No history file yet, or a damaged one: seeded in memory (written by the next run,
+            // pin or delete).
             let history = history.unwrap_or_else(|| History::seeded(Some(&r)));
             let mut results = serde_json::to_value(r.summary()).unwrap_or_default();
             view::annotate(&mut results, &r, &history);
@@ -565,9 +567,10 @@ fn goal_order(
 /// threshold in the config, the counts there, exact from the stored predictions) and each
 /// model's `configured` is the device the config resolves to now. `otherHardware` says whether
 /// the results were measured on other GPUs, `goal` is the saved goal as the views name it
-/// ([`crate::benchmark::eval::compare::GoalView`]). 500 with the reason when a saved file is there
-/// but does not load. The pages read the evaluation views instead (`/v1/benchmark/compare`, `/tune`)
-/// and poll `?only=run`, which answers then too.
+/// ([`crate::benchmark::eval::compare::GoalView`]). 500 with the reason when the results do not load,
+/// or when the history or the stored predictions cannot be read now; a damaged one of these two is
+/// left out. The pages read the evaluation views instead (`/v1/benchmark/compare`, `/tune`) and poll
+/// `?only=run`, which answers then too.
 ///
 /// `?only=run[&models=<modelsTag>]` answers the run alone with the tag of the rest (`viewTag`),
 /// for polling during a run; the full answer has an `ETag` (304 on `If-None-Match`) and

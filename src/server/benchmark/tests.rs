@@ -752,11 +752,19 @@ async fn damaged_results_are_an_error_with_the_reason() {
     assert_eq!(run["success"], true, "{run}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
 
-    // Once it loads the answers are back, and the poll's tag has changed.
+    // Good results, damaged predictions: the views that count from them say so.
     let (r, p) = crate::benchmark::eval::tests::fixture(4, 10);
     r.save(&path).unwrap();
-    p.save(&crate::benchmark::search::preds_path(&st.config_path))
-        .unwrap();
+    let preds = crate::benchmark::search::preds_path(&st.config_path);
+    std::fs::write(&preds, "{ broken").unwrap();
+    let (s, v) = call(&st, get("/v1/benchmark/compare")).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    let why = v["message"].as_str().unwrap();
+    assert!(why.contains("stored predictions did not load"), "{why}");
+    assert!(why.contains(&preds.display().to_string()), "{why}");
+
+    // Once it all loads the answers are back, and the poll's tag has changed.
+    p.save(&preds).unwrap();
     for uri in ["/v1/benchmark", "/v1/benchmark/compare"] {
         let (s, v) = call(&st, get(uri)).await;
         assert_eq!(s, StatusCode::OK, "{uri}: {v}");
@@ -821,10 +829,47 @@ fn a_file_that_cannot_be_read_now_is_read_again_later() {
         ranks.clear();
     }
 
+    // A damaged history hides no results, and that answer is kept.
+    std::fs::write(&hist, "{ broken").unwrap();
+    let seeded = view();
+    assert_eq!(seeded.error, None);
+    assert_ne!(seeded.results.get(), "null");
+    assert!(Arc::ptr_eq(&seeded, &view()), "kept while it is the same");
+
     std::fs::write(&results, "{ broken").unwrap();
     let damaged = view();
     assert!(damaged.error.as_deref().unwrap().contains("did not load"));
     assert!(Arc::ptr_eq(&damaged, &view()), "kept while it is the same");
+}
+
+/// N142: the poll's tag changes when the results can be read again, although their stamp does not:
+/// Compare loads again by it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_polls_tag_changes_once_the_results_can_be_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let st = state();
+    let path = results_path(&st.config_path);
+    // Of this machine: `otherHardware` is in the tag too.
+    profile_results(crate::benchmark::report::HardwareSummary::current())
+        .save(&path)
+        .unwrap();
+    let mode = |m| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read(&path).is_ok() {
+        return; // root reads everything
+    }
+    let (closed, _) = call(&st, get("/v1/benchmark")).await;
+    let (_, before) = call(&st, get("/v1/benchmark?only=run")).await;
+    mode(0o644);
+    assert_eq!(closed, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(before["success"], true, "{before}");
+    let (_, after) = call(&st, get("/v1/benchmark?only=run")).await;
+    assert_ne!(after["viewTag"], before["viewTag"]);
+    let (s, v) = call(&st, get("/v1/benchmark")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }
 
 /// N143: the order of Home, Stats and the poll does not depend on which image folders can be read,

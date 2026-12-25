@@ -377,10 +377,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.
 - **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
-  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured,
-  also for up to 10 minutes after the file could be read again. Now they say what is wrong with which file.
-  History does the same for `benchmark-history.json` and no longer shows the last results as if they were all
-  there is. A delete in History could then also save an empty one; it is refused now.
+  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
+  Now they say what is wrong with which file. History does the same for `benchmark-history.json` and no longer
+  shows the last results as if they were all there is. A delete in History could then also save an empty one; it
+  is refused now. The ranks on Home and Stats, the benchmark's frame pictures and `GET /v1/benchmark` also stayed
+  empty after the file could be read again, for as long as something kept asking for them; now they come back.
 - **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
   it.
 - **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset

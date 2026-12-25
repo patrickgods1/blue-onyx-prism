@@ -397,8 +397,9 @@ async fn apply_answers_previous_values_for_undo() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
-/// N142: a history that does not load is an error, never one seeded from the last results as if it
-/// were complete; one that loads does not need the results. Nothing is written.
+/// N142: a history that does not load is an error of the History page, never one seeded from the last
+/// results as if it were complete; the results themselves are answered all the same. One that loads
+/// does not need the results. Nothing is written.
 #[tokio::test]
 async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
     let st = state();
@@ -407,15 +408,16 @@ async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
     results_with(T2, 20.0).save(&path).unwrap();
     std::fs::write(&hist, "{ broken").unwrap();
     let compare = format!("/v1/benchmark/history/compare?model=ipcam-general&a={T1}&b={T2}");
-    for uri in ["/v1/benchmark/history", compare.as_str(), "/v1/benchmark"] {
+    for uri in ["/v1/benchmark/history", compare.as_str()] {
         let (s, v) = call(&st, get(uri)).await;
         assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {v}");
         let why = v["message"].as_str().unwrap();
         assert!(why.contains(&hist.display().to_string()), "{uri}: {why}");
-        if uri != "/v1/benchmark" {
-            assert_eq!(v["error"], v["message"], "{uri}");
-        }
+        assert_eq!(v["error"], v["message"], "{uri}");
     }
+    let (s, v) = call(&st, get("/v1/benchmark")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!v["results"]["models"].as_array().unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&hist).unwrap(), "{ broken");
 
     History::seeded(Some(&results_with(T1, 40.0)))
@@ -431,7 +433,8 @@ async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
 }
 
 /// N142: without a history file an edit starts from the saved results. When those do not load it is
-/// refused: an empty history would be saved, and the runs of the results never get into it.
+/// refused: an empty history would be saved, and a model's saved result gets into it only when the
+/// model runs again.
 #[tokio::test]
 async fn an_edit_is_refused_when_the_results_it_starts_from_do_not_load() {
     let st = state();

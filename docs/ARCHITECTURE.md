@@ -2861,11 +2861,16 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - The CLI and the service save through one `benchmark/save.rs::commit`: merge, seeds, stamp, regrade,
   write.
 - Stored runs are picked by `StoredPreds::run_for`.
-- "No results yet" means that there is no file. A results or history file that is there and does not load is a
-  500 with the reason (`server::benchmark::not_loaded`), so that nobody takes an hour of results for lost.
-  `GET /v1/benchmark?only=run` answers all the same, because the next run is what replaces a damaged file.
+- On Compare, Tune, Images and History "no results yet" means that there is no file. One that is there and
+  does not load is a 500 with the reason (`server::benchmark::not_loaded`), so that nobody takes an hour of
+  results for lost. The Config page still says "No benchmark results yet." then (`server/live.rs`).
+- `GET /v1/benchmark` goes on without a damaged history or predictions file (`unless_damaged`): only the
+  History page needs the whole history. `?only=run` answers whatever does not load, because the next run is
+  what replaces a damaged file.
 - The caches of these answers, keyed by the files' times and lengths, keep the answer of a damaged file, never
-  that of a file that cannot be read now (`report::is_unreadable`): its key stays the same once it can be read.
+  that of a results, history or predictions file that cannot be read now (`report::is_unreadable`): its key
+  stays the same once it can be read. A labels snapshot that cannot be read is only a warning
+  (`snapshot::overlay`), and "Your cameras" can stay unscored in those caches; the image index is not kept.
 - What runs under such a cache's lock looks at no image folder (`goal_order`): a share that is switched off
   would hold up Home, Stats and the benchmark poll.
 
@@ -2874,7 +2879,8 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - `benchmark-history.json` holds recent runs per model + one pinned baseline; failed runs are never
   recorded.
 - Without the file the history starts from `benchmark.json`. An edit (pin, delete) is refused when that does
-  not load: it would save an empty history, which is never filled from the results again.
+  not load: it would save an empty history, and a model's saved result gets into that only when the model
+  runs again.
 - Pure `comparable` / `compare` / `trust`, with the noise rules as named constants in
   `history/compare.rs`.
 

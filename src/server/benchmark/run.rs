@@ -203,7 +203,7 @@ fn start_blocking(state: &AppState, form: &[(String, String)]) -> Response {
             StatusCode::ACCEPTED,
             Json(serde_json::json!({
                 "success": true,
-                "message": "benchmark started; poll GET /v1/benchmark for progress",
+                "message": "benchmark started; poll GET /v1/benchmark?only=run for progress",
             })),
         )
             .into_response(),
@@ -598,9 +598,9 @@ type ImagePaths = HashMap<(String, String), std::path::PathBuf>;
 
 /// The last [`ImagePaths`], or why the results are damaged, keyed by the results file and the
 /// stamps it was built from: the drill-down asks for every image of a run, which must not parse
-/// `benchmark.json` (tens of MB) per image (SV-06). A file that cannot be read now is not kept: its
-/// stamp stays the same once it can be read again. Dropped after
-/// [`crate::benchmark::search::CACHE_IDLE`] unread (RA-098).
+/// `benchmark.json` (tens of MB) per image (SV-06). Not kept while the results or the labels
+/// snapshot cannot be read now: the file's stamp stays the same once it can be read again. Dropped
+/// after [`crate::benchmark::search::CACHE_IDLE`] unread (RA-098).
 type ImagePathsCache = crate::benchmark::search::IdleCache<String, Result<Arc<ImagePaths>, String>>;
 static IMAGE_PATHS: ImagePathsCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
@@ -639,12 +639,14 @@ fn image_paths_in(
         }
     };
     let mut map = ImagePaths::new();
+    let mut keep = true;
     if let Some(r) = results {
         // Your cameras: only the frames of its snapshot, the frames a run scored.
-        let snap = snapshot::GtSnapshot::load(&gt)
-            .map_err(|e| tracing::warn!("{e:#}"))
-            .ok()
-            .flatten();
+        let snap = snapshot::GtSnapshot::load(&gt).unwrap_or_else(|e| {
+            super::log_not_loaded(&e);
+            keep = !is_unreadable(&e);
+            None
+        });
         let snapped: std::collections::HashSet<&str> = snap
             .as_ref()
             .map(|s| s.frames.iter().map(|f| f.file.as_str()).collect())
@@ -662,7 +664,9 @@ fn image_paths_in(
         }
     }
     let map = Arc::new(map);
-    cache.put(key, Ok(map.clone()));
+    if keep {
+        cache.put(key, Ok(map.clone()));
+    }
     Ok(map)
 }
 

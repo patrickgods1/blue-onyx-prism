@@ -450,6 +450,9 @@ async fn start_status_busy_and_cancel() {
     )
     .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    // The poll that answers whatever the saved files are like.
+    let told = v["message"].as_str().unwrap();
+    assert!(told.contains("GET /v1/benchmark?only=run "), "{told}");
     assert!(st.benchmark.wait_idle(Duration::from_secs(60)));
     let (_, v) = call(&st, get("/v1/benchmark")).await;
     match v["state"].as_str().unwrap() {
@@ -719,4 +722,65 @@ fn the_image_index_says_why_the_results_do_not_load() {
     let why = image_paths_in(cache, &path).unwrap_err();
     assert!(why.contains("cannot be read now"), "{why}");
     assert!(cache.is_empty(), "tried again next time");
+}
+
+/// N142: while the labels snapshot cannot be read, the index lacks the frames of "Your cameras", and
+/// it is not kept; without them for a damaged snapshot it is.
+#[test]
+fn the_image_index_is_not_kept_while_the_labels_snapshot_cannot_be_read() {
+    use crate::benchmark::cameras::{ID, snapshot};
+    let dir = crate::test_dirs::TempDir::new("image-index-gt");
+    let path = dir.join("benchmark.json");
+    let gt = snapshot::path_beside(&path);
+    let day = dir.join("day/front/2026-11-01");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("a.jpg"), b"jpeg bytes").unwrap();
+    let frame = "day.front.2026-11-01.a.jpg";
+    let (mut results, _) = crate::benchmark::search::tests::fixture();
+    results.image_sets.truncate(1);
+    results.image_sets[0].dir = Some(dir.to_path_buf());
+    let mut cams = results.image_sets[0].clone();
+    cams.id = ID.into();
+    cams.images.truncate(1);
+    cams.images[0].file = frame.into();
+    results.image_sets.push(cams);
+    results.save(&path).unwrap();
+    let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
+        crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
+    ));
+    let has = |set: &str, file: &str| {
+        let paths = image_paths_in(cache, &path).unwrap();
+        paths.contains_key(&(set.to_string(), file.to_string()))
+    };
+
+    // A folder in the file's place cannot be read as a file, on every system.
+    std::fs::create_dir(&gt).unwrap();
+    assert!(has("night-set", "a.jpg"), "the other sets are served");
+    assert!(!has(ID, frame));
+    assert!(cache.is_empty(), "tried again next time");
+
+    std::fs::remove_dir(&gt).unwrap();
+    std::fs::write(&gt, "{ broken").unwrap();
+    assert!(!has(ID, frame));
+    assert!(!cache.is_empty(), "read once");
+
+    let snap = snapshot::GtSnapshot {
+        version: snapshot::VERSION,
+        set: ID.into(),
+        dir: dir.to_path_buf(),
+        created: "2026-11-02T00:00:00Z".into(),
+        classes: Vec::new(),
+        size_floor: None,
+        frames: vec![snapshot::GtFrame {
+            file: frame.into(),
+            frame: "day/front/2026-11-01/a.jpg".into(),
+            width: 640,
+            height: 480,
+            revision: String::new(),
+            boxes: Vec::new(),
+        }],
+        reviewed: Default::default(),
+    };
+    snap.save(&gt).unwrap();
+    assert!(has(ID, frame));
 }
