@@ -679,17 +679,17 @@ async fn image_file_serves_only_listed_images_from_a_cached_index() {
     let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
     ));
-    let a = image_paths_in(cache, &path);
+    let a = image_paths_in(cache, &path).unwrap();
     assert_eq!(
         a.get(&("night-set".to_string(), "a.jpg".to_string())),
         Some(&dir.join("a.jpg"))
     );
     // No directory (pseudo-set): nothing servable.
     assert!(!a.keys().any(|(set, _)| set == "pseudo-set"));
-    assert!(Arc::ptr_eq(&a, &image_paths_in(cache, &path)));
+    assert!(Arc::ptr_eq(&a, &image_paths_in(cache, &path).unwrap()));
     results.image_sets[0].images.truncate(1);
     results.save(&path).unwrap();
-    let b = image_paths_in(cache, &path);
+    let b = image_paths_in(cache, &path).unwrap();
     assert!(!Arc::ptr_eq(&a, &b));
     assert_eq!(b.len(), 1);
     assert_eq!(Arc::strong_count(&a), 1, "the old index was replaced");
@@ -697,4 +697,26 @@ async fn image_file_serves_only_listed_images_from_a_cached_index() {
     assert!(!cache.sweep_at(std::time::Instant::now() + crate::benchmark::search::CACHE_IDLE));
     assert!(cache.is_empty());
     assert_eq!(Arc::strong_count(&b), 1);
+}
+
+/// N142: why the results do not load is the answer for their images too: kept for a damaged file
+/// (every image of a run asks), not for one that cannot be read now, whose stamp stays the same.
+#[test]
+fn the_image_index_says_why_the_results_do_not_load() {
+    let dir = crate::test_dirs::TempDir::new("image-index");
+    let path = dir.join("benchmark.json");
+    let cache: &'static super::ImagePathsCache = Box::leak(Box::new(
+        crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE),
+    ));
+    std::fs::write(&path, "{ broken").unwrap();
+    let why = image_paths_in(cache, &path).unwrap_err();
+    assert!(why.contains("did not load"), "{why}");
+    assert!(!cache.is_empty(), "read once");
+    cache.clear();
+    // A folder in the file's place cannot be read as a file, on every system.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let why = image_paths_in(cache, &path).unwrap_err();
+    assert!(why.contains("cannot be read now"), "{why}");
+    assert!(cache.is_empty(), "tried again next time");
 }

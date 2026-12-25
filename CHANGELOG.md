@@ -376,6 +376,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.
+- **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
+  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured,
+  also for up to 10 minutes after the file could be read again. Now they say what is wrong with which file.
+  History does the same for `benchmark-history.json` and no longer shows the last results as if they were all
+  there is. A delete in History could then also save an empty one; it is refused now.
+- **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
+  it.
+- **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
+  variable in a script deleted the whole history, or every run of the model.
+- **A review export that a training in another process may use is not removed.** While a
+  `blue-onyx-prism train` command ran and its list of runs could not be read, *Remove* on the Storage card deleted
+  the export under it. Now it says why not, also when no such command runs and the list cannot be read.
+- ***Clear* on the Storage card names what it could not delete**, for example an old log file that is open in another
+  program. It said "nothing to clear".
 
 ### Security
 

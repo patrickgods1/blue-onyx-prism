@@ -88,12 +88,25 @@ pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Debug, Default)]
 pub struct Report {
     pub removed: Vec<Removed>,
-    /// Folders kept although they looked like leftovers, with why.
+    /// What looked like a leftover (or was to be cleared) and stayed, with why: also what could not
+    /// be deleted.
     pub kept: Vec<String>,
     /// Review queues compacted: (folder, lines dropped).
     pub compacted: Vec<(PathBuf, usize)>,
     /// The sweep ended early for a stop; what it did not reach waits for the next one.
     pub stopped: bool,
+}
+
+/// The [`Report::kept`] line of `paths`, which could not be deleted; None without any.
+fn not_deleted(paths: &[PathBuf]) -> Option<String> {
+    let first = paths.first()?.display();
+    let what = match paths.len() {
+        1 => first.to_string(),
+        n => format!("{n} items, such as {first},"),
+    };
+    Some(format!(
+        "{what} could not be deleted (a file may be open in another program); the log says why"
+    ))
 }
 
 /// One full sweep (see the module docs), ending between two items once `cancel` is cancelled.

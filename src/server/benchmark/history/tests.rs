@@ -396,3 +396,80 @@ async fn apply_answers_previous_values_for_undo() {
     let (s, _) = call(&st, thr("model=zzz&threshold=global")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+/// N142: a history that does not load is an error, never one seeded from the last results as if it
+/// were complete; one that loads does not need the results. Nothing is written.
+#[tokio::test]
+async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
+    let st = state();
+    let path = results_path(&st.config_path);
+    let hist = history_path(&path);
+    results_with(T2, 20.0).save(&path).unwrap();
+    std::fs::write(&hist, "{ broken").unwrap();
+    let compare = format!("/v1/benchmark/history/compare?model=ipcam-general&a={T1}&b={T2}");
+    for uri in ["/v1/benchmark/history", compare.as_str(), "/v1/benchmark"] {
+        let (s, v) = call(&st, get(uri)).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {v}");
+        let why = v["message"].as_str().unwrap();
+        assert!(why.contains(&hist.display().to_string()), "{uri}: {why}");
+        if uri != "/v1/benchmark" {
+            assert_eq!(v["error"], v["message"], "{uri}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&hist).unwrap(), "{ broken");
+
+    History::seeded(Some(&results_with(T1, 40.0)))
+        .save(&hist)
+        .unwrap();
+    std::fs::write(&path, "{ broken").unwrap();
+    let (s, v) = call(&st, get("/v1/benchmark/history")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["models"]["ipcam-general"][0]["run_id"], T1);
+    let body = format!("model=ipcam-general&run_id={T1_FORM}&pinned=1");
+    let (s, v) = call(&st, post("/v1/benchmark/history/pin", &body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// N142: without a history file an edit starts from the saved results. When those do not load it is
+/// refused: an empty history would be saved, and the runs of the results never get into it.
+#[tokio::test]
+async fn an_edit_is_refused_when_the_results_it_starts_from_do_not_load() {
+    let st = state();
+    let path = results_path(&st.config_path);
+    let hist = history_path(&path);
+    std::fs::write(&path, "{ broken").unwrap();
+    for (route, body) in [
+        ("delete", "all=1"),
+        ("delete", "model=dfine-s&all=1"),
+        ("pin", "model=ipcam-general&run_id=1"),
+    ] {
+        let uri = format!("/v1/benchmark/history/{route}");
+        let (s, v) = call(&st, post(&uri, body)).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{route} {body}: {v}");
+        let why = v["message"].as_str().unwrap();
+        assert!(why.contains("was not changed"), "{why}");
+        assert!(why.contains("benchmark.json"), "{why}");
+        assert!(!hist.exists(), "{route} {body}");
+    }
+}
+
+/// F7: a field that is there but empty (an unset variable of a script) deletes nothing: without the
+/// name, `all=1` means more than the script asked for.
+#[tokio::test]
+async fn a_delete_with_an_empty_name_deletes_nothing() {
+    let st = state();
+    let hist = history_path(&results_path(&st.config_path));
+    let h = History::seeded(Some(&results_with(T1, 40.0)));
+    h.save(&hist).unwrap();
+    for (body, field) in [
+        ("model=&all=1", "`model`"),
+        ("model=+&all=1", "`model`"),
+        ("model=ipcam-general&run_id=&all=1", "`run_id`"),
+    ] {
+        let (s, v) = call(&st, post("/v1/benchmark/history/delete", body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+        assert!(v["message"].as_str().unwrap().contains(field), "{v}");
+        let left = History::load(&hist).unwrap().unwrap();
+        assert_eq!(left.models, h.models, "{body}");
+    }
+}

@@ -49,13 +49,15 @@ pub(super) use history::{history_compare, history_delete, history_get, history_p
 pub(super) use report::save_report;
 pub(super) use run::{cancel, image_file, images_detail, remove_dataset, settings, start};
 
-use super::answer::json_fail;
+use super::answer::{Refused, json_fail};
 use super::{AppState, DevicesSnapshot, devices_snapshot, global_device_label};
-use crate::benchmark::search::file_stamp;
+use crate::benchmark::report::is_unreadable;
+use crate::benchmark::search::{StoredPreds, file_stamp};
 use crate::benchmark::{BenchmarkResults, configured_device, results_path};
 use crate::config::Config;
 use crate::server::Shared;
 use axum::extract::{RawQuery, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{MethodRouter, get, post};
 use serde_json::value::RawValue;
@@ -67,6 +69,58 @@ use tracing::warn;
 pub(super) const LIVE_WARNING: &str = "Benchmarking runs on the same CPU/GPU as live detections: \
      Blue Iris requests are slower while it runs, and its numbers are noisier when the server is \
      busy. Run it when the cameras are quiet.";
+
+/// The files [`not_loaded`] names, in words.
+const RESULTS: &str = "benchmark results";
+const HISTORY: &str = "benchmark history";
+const PREDICTIONS: &str = "benchmark's stored predictions";
+
+/// Why the file of the `what` ([`RESULTS`], ...) that is there did not load (`e`), and what to do.
+/// The pages add "Reload the page ..." to it.
+fn why_not_loaded(what: &str, e: &anyhow::Error) -> String {
+    if is_unreadable(e) {
+        format!(
+            "The {what} cannot be read now: {e:#}. The file is still there: check that no other \
+             program holds it and that the service may read it."
+        )
+    } else {
+        format!(
+            "The {what} did not load: {e:#}. The file is still there; the next benchmark run \
+             moves it aside (.{}-<time>) and starts a new one.",
+            crate::benchmark::report::ASIDE_TAG
+        )
+    }
+}
+
+/// [`why_not_loaded`] as the answer of a route: 500, logged.
+fn not_loaded(what: &str, e: &anyhow::Error) -> Refused {
+    warn!("{e:#}");
+    Refused::new(StatusCode::INTERNAL_SERVER_ERROR, why_not_loaded(what, e))
+}
+
+/// The log line of a file that did not load for an answer that is polled or asked for per image. A
+/// damaged file is read once (its answer is kept); one that cannot be read is tried again each time,
+/// so it is no warning each time.
+fn log_not_loaded(e: &anyhow::Error) {
+    if is_unreadable(e) {
+        tracing::debug!("{e:#}");
+    } else {
+        warn!("{e:#}");
+    }
+}
+
+/// The stored predictions for an answer that goes on without damaged ones. Err when they cannot be
+/// read now ([`is_unreadable`]): an answer made without them would be kept under the file's
+/// unchanged stamp.
+fn readable_preds(path: &std::path::Path) -> anyhow::Result<Option<Arc<StoredPreds>>> {
+    match StoredPreds::load_cached(path) {
+        Err(e) if !is_unreadable(&e) => {
+            warn!("{e:#}");
+            Ok(None)
+        }
+        r => r,
+    }
+}
 
 /// Normalized model name -> spec of the device it is loaded on (this generation).
 pub(super) fn loaded_devices(state: &AppState) -> HashMap<String, String> {
@@ -208,8 +262,9 @@ fn ranks_of(ranking: &[crate::benchmark::report::RankRow]) -> HashMap<String, us
 /// The last [`ranks_of`] of the saved results, keyed by [`ranks_key`]: the Stats poll (every 5 s)
 /// parses the file again only after a benchmark rewrote it, the config changed or a model moved
 /// to another device or threshold.
-static RANKS_CACHE: crate::benchmark::search::IdleCache<String, Arc<HashMap<String, usize>>> =
+static RANKS_CACHE: RanksCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+type RanksCache = crate::benchmark::search::IdleCache<String, Arc<HashMap<String, usize>>>;
 
 /// What the served models run with now, sorted by name: each worker's loaded device and running
 /// threshold. Part of [`model_ranks`]' key (QA-095: a fallback to another device or a new
@@ -252,31 +307,48 @@ fn ranks_key(
     )
 }
 
-/// [`ranks_of`] of the results beside the config (empty without results), in the goal's order
-/// on the default Compare set ([`goal_order`]). Blocking: it may parse the files.
+/// [`ranks_of`] of the results beside the config (empty without results, or when they do not
+/// load), in the goal's order on the default Compare set ([`goal_order`]). Blocking: it may parse the
+/// files.
 pub(in crate::server) fn model_ranks(state: &AppState) -> Arc<HashMap<String, usize>> {
+    model_ranks_in(&RANKS_CACHE, state)
+}
+
+/// [`model_ranks`] with the cache given (tests). Without a file that cannot be read now there are
+/// no ranks, and that is not kept: the file's stamp stays the same once it can be read again.
+fn model_ranks_in(cache: &'static RanksCache, state: &AppState) -> Arc<HashMap<String, usize>> {
     let path = results_path(&state.config_path);
     let Some(stamp) = file_stamp(&path) else {
         return Arc::default();
     };
     let preds = crate::benchmark::search::preds_path(&state.config_path);
     let key = ranks_key(state, &path, stamp);
-    RANKS_CACHE.get_or_insert_with(key, || {
-        Arc::new(
-            BenchmarkResults::load_or_warn(&path)
-                .map(|r| {
-                    let stored = crate::benchmark::search::StoredPreds::load_cached(&preds)
-                        .ok()
-                        .flatten();
-                    let snap = devices_snapshot(state);
-                    let cfg = state.config_read().clone();
-                    let now = models_now(state, &cfg, &snap);
-                    let order = goal_order(state, &r, stored.as_deref(), &now);
-                    ranks_of(&crate::benchmark::report::follow_order(r.ranking(), &order))
-                })
-                .unwrap_or_default(),
-        )
-    })
+    let compute = || -> anyhow::Result<HashMap<String, usize>> {
+        let stored = readable_preds(&preds)?;
+        let Some(r) = BenchmarkResults::load(&path)? else {
+            return Ok(HashMap::new());
+        };
+        let snap = devices_snapshot(state);
+        let cfg = state.config_read().clone();
+        let now = models_now(state, &cfg, &snap);
+        let order = goal_order(state, &r, stored.as_deref(), &now);
+        Ok(ranks_of(&crate::benchmark::report::follow_order(
+            r.ranking(),
+            &order,
+        )))
+    };
+    let mut keep = true;
+    let ranks = cache.get_or_insert_with(key, || {
+        Arc::new(compute().unwrap_or_else(|e| {
+            log_not_loaded(&e);
+            keep = !is_unreadable(&e);
+            HashMap::new()
+        }))
+    });
+    if !keep {
+        cache.clear();
+    }
+    ranks
 }
 
 /// `results`, `ranking`, `points` and `latest_run_id` of `GET /v1/benchmark`: the saved results
@@ -294,6 +366,37 @@ struct SavedView {
     latest_run_id: Option<String>,
     /// The hardware the results were measured on (`otherHardware`).
     hardware: Option<crate::benchmark::report::HardwareSummary>,
+    /// Why there is nothing above although the files are there ([`why_not_loaded`]).
+    error: Option<String>,
+    /// False when a file could not be read now: the view is not kept, because the file's stamp stays
+    /// the same once it can be read again.
+    keep: bool,
+}
+
+impl SavedView {
+    /// Without saved results.
+    fn empty(key: String) -> Self {
+        Self {
+            key,
+            results: null(),
+            ranking: null(),
+            points: null(),
+            latest_run_id: None,
+            hardware: None,
+            error: None,
+            keep: true,
+        }
+    }
+
+    /// The file of the `what` did not load.
+    fn failed(key: String, what: &str, e: &anyhow::Error) -> Self {
+        log_not_loaded(e);
+        Self {
+            error: Some(why_not_loaded(what, e)),
+            keep: !is_unreadable(e),
+            ..Self::empty(key)
+        }
+    }
 }
 
 /// `value` serialized as its `serde_json::Value` serializes (sorted keys, f32 widened to f64:
@@ -313,13 +416,24 @@ fn null() -> Box<RawValue> {
 /// reads none of the files (tens of MB) again until one of them or the config changes. The view
 /// goes after [`crate::benchmark::search::CACHE_IDLE`] with no poll (M10): an idle
 /// service does not keep it.
-static SAVED_CACHE: crate::benchmark::search::IdleCache<String, Arc<SavedView>> =
+static SAVED_CACHE: SavedCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+type SavedCache = crate::benchmark::search::IdleCache<String, Arc<SavedView>>;
 
 /// How many times [`saved_view`] computed (tests: polling does not recompute).
 static SAVED_COMPUTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn saved_view(
+    state: &AppState,
+    revision: u64,
+    now: &HashMap<String, crate::benchmark::current::ModelNow>,
+) -> Arc<SavedView> {
+    saved_view_in(&SAVED_CACHE, state, revision, now)
+}
+
+/// [`saved_view`] with the cache given (tests).
+fn saved_view_in(
+    cache: &'static SavedCache,
     state: &AppState,
     revision: u64,
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
@@ -342,12 +456,17 @@ fn saved_view(
         file_stamp(&gt)
     );
     // Computed under the cache's lock: polls arriving together compute once.
-    SAVED_CACHE.get_or_insert_with(key.clone(), || {
+    let view = cache.get_or_insert_with(key.clone(), || {
         Arc::new(compute_saved_view(state, key, &path, &preds, &hist, now))
-    })
+    });
+    if !view.keep {
+        cache.clear();
+    }
+    view
 }
 
-/// What [`saved_view`] caches.
+/// What [`saved_view`] caches. The history and the predictions are read first: the results (tens of
+/// MB) are not parsed for a view that fails anyway, which a poll would repeat.
 fn compute_saved_view(
     state: &AppState,
     key: String,
@@ -357,14 +476,17 @@ fn compute_saved_view(
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
 ) -> SavedView {
     use crate::benchmark::history::{History, view};
-    use crate::benchmark::search::StoredPreds;
     SAVED_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match BenchmarkResults::load_or_warn(path) {
-        Some(mut r) => {
-            let stored = StoredPreds::load_cached(preds)
-                .map_err(|e| warn!("{e:#}"))
-                .ok()
-                .flatten();
+    let history = match History::load(hist) {
+        Ok(h) => h,
+        Err(e) => return SavedView::failed(key, HISTORY, &e),
+    };
+    let stored = match readable_preds(preds) {
+        Ok(p) => p,
+        Err(e) => return SavedView::failed(key, PREDICTIONS, &e),
+    };
+    match BenchmarkResults::load(path) {
+        Ok(Some(mut r)) => {
             // `ranking` and `points` follow the goal's rank on the default Compare set.
             let order = goal_order(state, &r, stored.as_deref(), now);
             let ranking = raw(&crate::benchmark::report::follow_order(r.ranking(), &order));
@@ -372,7 +494,7 @@ fn compute_saved_view(
             crate::benchmark::current::rebase(&mut r, stored.as_deref(), now);
             crate::benchmark::trained_on::backfill(&mut r, &state.config_read());
             // No history file yet: seeded in memory (written by the next run, pin or delete).
-            let history = History::load_or_seed(hist, Some(&r));
+            let history = history.unwrap_or_else(|| History::seeded(Some(&r)));
             let mut results = serde_json::to_value(r.summary()).unwrap_or_default();
             view::annotate(&mut results, &r, &history);
             SavedView {
@@ -382,25 +504,24 @@ fn compute_saved_view(
                 points,
                 latest_run_id: view::latest_run_id(&r),
                 hardware: Some(r.hardware.clone()),
+                error: None,
+                keep: true,
             }
         }
-        None => SavedView {
-            key,
-            results: null(),
-            ranking: null(),
-            points: null(),
-            latest_run_id: None,
-            hardware: None,
-        },
+        Ok(None) => SavedView::empty(key),
+        Err(e) => SavedView::failed(key, RESULTS, &e),
     }
 }
 
 /// The (model, device) order of the goal's Compare view on the default set of `results`
-/// ([`crate::benchmark::eval::compare`], the saved goal); empty without stored predictions.
+/// ([`crate::benchmark::eval::compare`], the saved goal); empty without stored predictions. It runs
+/// under the lock of the cache that keeps its answer, so it does not look whether an image folder can
+/// be read (a share that is switched off takes many seconds to say no): that is for the models not on
+/// the set, never for the order.
 fn goal_order(
     state: &AppState,
     results: &BenchmarkResults,
-    preds: Option<&crate::benchmark::search::StoredPreds>,
+    preds: Option<&StoredPreds>,
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
 ) -> Vec<(String, String)> {
     use crate::benchmark::combos::{Inputs, Parts};
@@ -421,7 +542,7 @@ fn goal_order(
         configured: &parts.configured,
         trained: &parts.trained,
         seen: &parts.seen,
-        reachable: &|s| s.dir.as_deref().is_some_and(std::path::Path::is_dir),
+        reachable: &|_| true,
     };
     crate::benchmark::eval::compare::build(
         &inputs,
@@ -444,8 +565,9 @@ fn goal_order(
 /// threshold in the config, the counts there, exact from the stored predictions) and each
 /// model's `configured` is the device the config resolves to now. `otherHardware` says whether
 /// the results were measured on other GPUs, `goal` is the saved goal as the views name it
-/// ([`crate::benchmark::eval::compare::GoalView`]). The pages read the evaluation views instead
-/// (`/v1/benchmark/compare`, `/tune`) and poll `?only=run`.
+/// ([`crate::benchmark::eval::compare::GoalView`]). 500 with the reason when a saved file is there
+/// but does not load. The pages read the evaluation views instead (`/v1/benchmark/compare`, `/tune`)
+/// and poll `?only=run`, which answers then too.
 ///
 /// `?only=run[&models=<modelsTag>]` answers the run alone with the tag of the rest (`viewTag`),
 /// for polling during a run; the full answer has an `ETag` (304 on `If-None-Match`) and

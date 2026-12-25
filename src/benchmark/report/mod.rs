@@ -1183,7 +1183,7 @@ pub(crate) fn unreadable(path: &Path, e: std::io::Error) -> anyhow::Error {
 }
 
 /// Whether `e` says a store could not be read ([`Unreadable`]), not that it is damaged.
-fn is_unreadable(e: &anyhow::Error) -> bool {
+pub(crate) fn is_unreadable(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Unreadable>())
 }
 

@@ -723,3 +723,152 @@ async fn status_shows_the_config_view_and_the_goal() {
     assert_eq!(v["config"]["models"][0]["thresholdSource"], "model");
     assert_eq!(v["goal"]["metric"], "F2");
 }
+
+/// N142: a `benchmark.json` that does not load is an error that names the file, never "no results
+/// yet", and the file stays as it is. The run is still polled: a run is what replaces the file.
+#[tokio::test]
+async fn damaged_results_are_an_error_with_the_reason() {
+    let st = state();
+    let path = results_path(&st.config_path);
+    std::fs::write(&path, "{ broken").unwrap();
+    for uri in [
+        "/v1/benchmark",
+        "/v1/benchmark/compare",
+        "/v1/benchmark/tune?model=dfine-s",
+        "/v1/benchmark/tune/images?model=dfine-s&threshold=0.5",
+        "/v1/benchmark/images?model=dfine-s&device=ort:cpu",
+        "/v1/benchmark/image?set=own&file=a.jpg",
+        "/v1/benchmark/history",
+    ] {
+        let (s, v) = call(&st, get(uri)).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {v}");
+        assert_eq!(v["success"], false, "{uri}: {v}");
+        let why = v["message"].as_str().unwrap();
+        assert!(why.contains(&path.display().to_string()), "{uri}: {why}");
+        assert!(why.contains("did not load"), "{uri}: {why}");
+    }
+    let (s, run) = call(&st, get("/v1/benchmark?only=run")).await;
+    assert_eq!(s, StatusCode::OK, "{run}");
+    assert_eq!(run["success"], true, "{run}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+
+    // Once it loads the answers are back, and the poll's tag has changed.
+    let (r, p) = crate::benchmark::eval::tests::fixture(4, 10);
+    r.save(&path).unwrap();
+    p.save(&crate::benchmark::search::preds_path(&st.config_path))
+        .unwrap();
+    for uri in ["/v1/benchmark", "/v1/benchmark/compare"] {
+        let (s, v) = call(&st, get(uri)).await;
+        assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+    }
+    let (_, now) = call(&st, get("/v1/benchmark?only=run")).await;
+    assert_ne!(now["viewTag"], run["viewTag"]);
+}
+
+/// N142: what a damaged file answers is kept (a poll does not parse it again), what a file that
+/// cannot be read now answers is not: with its rights back it has the same stamp, and it is read
+/// then.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_now_is_read_again_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let st = state();
+    let results = results_path(&st.config_path);
+    let preds = crate::benchmark::search::preds_path(&st.config_path);
+    let hist = crate::benchmark::history::history_path(&results);
+    let r = profile_results(Default::default());
+    r.save(&results).unwrap();
+    let (_, p) = crate::benchmark::eval::tests::fixture(4, 10);
+    p.save(&preds).unwrap();
+    crate::benchmark::history::History::seeded(Some(&r))
+        .save(&hist)
+        .unwrap();
+    let views: &'static SavedCache = Box::leak(Box::new(crate::benchmark::search::IdleCache::new(
+        crate::benchmark::search::CACHE_IDLE,
+    )));
+    let ranks: &'static RanksCache = Box::leak(Box::new(crate::benchmark::search::IdleCache::new(
+        crate::benchmark::search::CACHE_IDLE,
+    )));
+    let now = HashMap::new();
+    let view = || saved_view_in(views, &st, 1, &now);
+    let mode = |p: &std::path::Path, m| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    for file in [&results, &preds, &hist] {
+        // The predictions have a cache of their own, which would answer for the file.
+        crate::benchmark::search::StoredPreds::load_cached(std::path::Path::new("none")).unwrap();
+        let stamp = file_stamp(file);
+        mode(file, 0o000);
+        if std::fs::read(file).is_ok() {
+            return; // root reads everything
+        }
+        let closed = view();
+        let no_ranks = model_ranks_in(ranks, &st);
+        mode(file, 0o644);
+        assert_eq!(file_stamp(file), stamp, "the same stamp");
+        let why = closed.error.as_deref().unwrap();
+        assert!(why.contains("cannot be read now"), "{why}");
+        assert!(why.contains(&file.display().to_string()), "{why}");
+        assert!(views.is_empty(), "not kept: {}", file.display());
+        // The ranks need no history.
+        assert_eq!(no_ranks.is_empty(), *file != hist, "{}", file.display());
+
+        let open = view();
+        assert_eq!(open.error, None);
+        assert_ne!(open.results.get(), "null", "{}", file.display());
+        assert!(!model_ranks_in(ranks, &st).is_empty());
+        views.clear();
+        ranks.clear();
+    }
+
+    std::fs::write(&results, "{ broken").unwrap();
+    let damaged = view();
+    assert!(damaged.error.as_deref().unwrap().contains("did not load"));
+    assert!(Arc::ptr_eq(&damaged, &view()), "kept while it is the same");
+}
+
+/// N143: the order of Home, Stats and the poll does not depend on which image folders can be read,
+/// so [`goal_order`] looks at none (it runs under a cache's lock).
+#[test]
+fn the_goal_order_is_the_same_whether_a_folder_can_be_read() {
+    use crate::benchmark::combos::{Configured, Inputs};
+    use crate::benchmark::eval::compare;
+    let (mut results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    results.image_sets[0].dir = Some("/a/share/that/is/off".into());
+    let configured = ["ipcam-general", "dfine-s", "never-ran"].map(|n| Configured {
+        name: n.into(),
+        blocked: None,
+    });
+    let goal = crate::benchmark::eval::Goal::default();
+    let view = |reachable: &dyn Fn(&crate::benchmark::report::ImageSetInfo) -> bool| {
+        compare::build(
+            &Inputs {
+                results: &results,
+                preds: Some(&preds),
+                now: &HashMap::new(),
+                default_model: None,
+                configured: &configured,
+                trained: &HashMap::new(),
+                seen: &HashMap::new(),
+                reachable,
+            },
+            compare::Request {
+                goal: &goal,
+                weights: Default::default(),
+                set: None,
+                scene: None,
+            },
+        )
+    };
+    let (yes, no) = (view(&|_| true), view(&|_| false));
+    let order = |v: &compare::CompareView| -> Vec<(String, String)> {
+        v.rows
+            .iter()
+            .map(|r| (r.model.clone(), r.device.clone()))
+            .collect()
+    };
+    assert_eq!(order(&yes).len(), 3);
+    assert_eq!(order(&yes), order(&no));
+    // The folder matters to the models that are not on the set, which the order leaves out.
+    assert_ne!(yes.missing, no.missing);
+}

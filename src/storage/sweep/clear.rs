@@ -2,9 +2,10 @@
 //! log files among them ([`old_logs`]), and a review export by name ([`remove_export`]).
 
 use super::super::busy::{self, State};
-use super::super::{Removed, caches, remove_counted};
+use super::super::{Removed, caches, remove_counted, usage};
 use super::{
-    Report, Settings, UvCacheKept, remove_uv_cache, sweep_export_scratch, sweep_staging, sweep_work,
+    Report, Settings, UvCacheKept, export_scratch, leftover_staging_all, not_deleted,
+    remove_uv_cache, sweep_export_scratch, sweep_staging, sweep_work,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -65,6 +66,7 @@ impl Clear {
 }
 
 /// Run one Clear. The cache is looked up among the folders listed, never joined from the name.
+/// What could not be deleted is in [`Report::kept`].
 pub fn clear(s: &Settings, what: &Clear) -> anyhow::Result<Report> {
     let mut rep = Report::default();
     match what {
@@ -81,7 +83,8 @@ pub fn clear(s: &Settings, what: &Clear) -> anyhow::Result<Report> {
                         root.display()
                     )
                 })?;
-            caches::clear(&dir, &mut rep.removed);
+            let stayed = caches::clear(&dir, &mut rep.removed);
+            rep.kept.extend(not_deleted(&stayed));
         }
         Clear::Staging => {
             for dir in s.staging_dirs() {
@@ -89,6 +92,7 @@ pub fn clear(s: &Settings, what: &Clear) -> anyhow::Result<Report> {
             }
             sweep_export_scratch(s, SystemTime::now(), &mut rep.removed);
             crate::resources::export::sweep_leftovers(s.config(), &mut rep.removed, &|| false);
+            rep.kept.extend(not_deleted(&staging_left(s)));
         }
         Clear::Work => sweep_work(s, &mut rep),
         Clear::UvCache => {
@@ -111,17 +115,30 @@ pub fn clear(s: &Settings, what: &Clear) -> anyhow::Result<Report> {
         }
         Clear::Logs => {
             if let Some(dir) = s.log_dir() {
-                for p in old_logs(&dir, SystemTime::now()) {
-                    remove_counted(
-                        &p,
-                        "old log file, cleared from the Storage card",
-                        &mut rep.removed,
-                    );
-                }
+                let why = "old log file, cleared from the Storage card";
+                let mut stayed = old_logs(&dir, SystemTime::now());
+                stayed.retain(|p| !remove_counted(p, why, &mut rep.removed));
+                rep.kept.extend(not_deleted(&stayed));
             }
         }
     }
     Ok(rep)
+}
+
+/// The folders the card's "Leftover staging" row still lists: right after a Clear, the ones that
+/// could not be deleted.
+fn staging_left(s: &Settings) -> Vec<PathBuf> {
+    let mut left = leftover_staging_all(s);
+    left.extend(
+        export_scratch(s)
+            .into_iter()
+            .filter(|e| e.crashed)
+            .map(|e| e.path),
+    );
+    left.extend(usage::export_leftovers(
+        &crate::resources::export::Paths::for_config(s.config()),
+    ));
+    left
 }
 
 /// Remove the review export `name` of `training_dir`'s `exports` folder (the Storage card's
@@ -135,7 +152,7 @@ pub fn remove_export(
     runs: &[crate::training::service::RunRecord],
     configured: &[std::path::PathBuf],
 ) -> anyhow::Result<Removed> {
-    let dir = super::super::usage::exports(training_dir)
+    let dir = usage::exports(training_dir)
         .into_iter()
         .find(|p| p.file_name().is_some_and(|n| n == name))
         .ok_or_else(|| {

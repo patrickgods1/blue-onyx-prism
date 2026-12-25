@@ -2788,6 +2788,15 @@ The sweeper deletes only rebuildable files:
 - The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
   into a day folder.
 
+### What Clear and Remove say
+
+- Clear (`storage::sweep::clear`) names in `Report::kept` what it could not delete. The answer is then
+  `success: false`, never "nothing to clear".
+- Remove of a review export asks the training runs first. While another process owns the training folder
+  (`task::queue_owned`), only its `runs.json` says which exports it uses. When that file cannot be read in
+  full, a record of a later version included, the export stays (409, `runs_to_check` in `server/storage.rs`).
+  In a folder nobody owns a damaged `runs.json` blocks nothing; one that cannot be read now still does.
+
 ### What the Storage card counts
 
 One file can have names in several rows, because exports hard-link the dataset's images and training runs the
@@ -2852,11 +2861,20 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - The CLI and the service save through one `benchmark/save.rs::commit`: merge, seeds, stamp, regrade,
   write.
 - Stored runs are picked by `StoredPreds::run_for`.
+- "No results yet" means that there is no file. A results or history file that is there and does not load is a
+  500 with the reason (`server::benchmark::not_loaded`), so that nobody takes an hour of results for lost.
+  `GET /v1/benchmark?only=run` answers all the same, because the next run is what replaces a damaged file.
+- The caches of these answers, keyed by the files' times and lengths, keep the answer of a damaged file, never
+  that of a file that cannot be read now (`report::is_unreadable`): its key stays the same once it can be read.
+- What runs under such a cache's lock looks at no image folder (`goal_order`): a share that is switched off
+  would hold up Home, Stats and the benchmark poll.
 
 ### Benchmark history (`history/`)
 
 - `benchmark-history.json` holds recent runs per model + one pinned baseline; failed runs are never
   recorded.
+- Without the file the history starts from `benchmark.json`. An edit (pin, delete) is refused when that does
+  not load: it would save an empty history, which is never filled from the results again.
 - Pure `comparable` / `compare` / `trust`, with the noise rules as named constants in
   `history/compare.rs`.
 

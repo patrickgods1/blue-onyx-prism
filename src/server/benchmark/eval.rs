@@ -84,13 +84,14 @@ fn stamp_of(state: &AppState, revision: u64, now: &HashMap<String, ModelNow>) ->
 
 /// Load what the views read, seen through `cfg` and the models' state `now` (the snapshot the
 /// caller keyed its answer by, [`stamp_of`]: the key and the value come from one state); 404
-/// without results or stored predictions.
+/// without results or stored predictions, 500 with the reason when they do not load.
 pub(super) fn load(
     state: &AppState,
     cfg: Config,
     now: HashMap<String, ModelNow>,
 ) -> Result<Loaded, Refused> {
-    let mut results = BenchmarkResults::load_or_warn(&results_path(&state.config_path))
+    let mut results = BenchmarkResults::load(&results_path(&state.config_path))
+        .map_err(|e| super::not_loaded(super::RESULTS, &e))?
         .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
     let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
         .map_err(|e| Refused::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
