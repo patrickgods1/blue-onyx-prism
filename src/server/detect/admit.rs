@@ -3,7 +3,7 @@
 //! limit ([`peer_read_limit`]); the 503 of a refused request, sent once its upload was discarded
 //! ([`after_drain`]).
 
-use super::upload::{Upload, budget_message, declared_length, drain_refused, note_over_budget};
+use super::upload::{Upload, budget_message, declared_length, drain_overload, note_over_budget};
 use super::{BODY_LIMIT, with_request_id};
 use crate::api::VisionDetectionResponse;
 use crate::metrics::{InflightPermit, Refused, RejectReason};
@@ -226,7 +226,7 @@ pub(super) async fn after_drain(
         read_slot: _read_slot,
         ..
     } = upload;
-    drain_refused(&state.metrics, request).await;
+    drain_overload(&state.metrics, request).await;
     with_request_id(resp, id)
 }
 

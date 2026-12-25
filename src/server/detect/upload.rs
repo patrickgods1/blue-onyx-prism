@@ -16,7 +16,7 @@ use bytes::BytesMut;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -34,18 +34,29 @@ pub(crate) const DISCARD_LIMIT: usize = BODY_LIMIT;
 /// unread and the connection closes.
 pub(crate) const DISCARD_TIMEOUT: Duration = MULTIPART_READ_TIMEOUT;
 
-/// Overload answers that may be waiting for their upload to be discarded, server-wide. A 503 is
-/// worth an upload's bytes only because of what a closed socket costs (see [`DISCARD_LIMIT`]), so
-/// this is small: a real upload is thrown away in milliseconds, and a burst over the cap still
-/// fits through a few slots. Past it the 503 goes out at once and the connection closes, which is
-/// no worse than without a drain, so a client that stalls in all of them holds at most this many
-/// sockets for [`DISCARD_TIMEOUT`] and takes nothing from anyone else: a drain holds no in-flight
-/// slot and no read slot of a real peer.
+/// Overload answers that may be waiting for their upload to be discarded, server-wide (refused
+/// clients have slots of their own, [`REFUSED_DRAINS`]). A 503 is worth an upload's bytes only
+/// because of what a closed socket costs (see [`DISCARD_LIMIT`]), so this is small: a real upload
+/// is thrown away in milliseconds, and a burst over the cap still fits through a few slots. Past it
+/// the 503 goes out at once and the connection closes, which is no worse than without a drain, so a
+/// client that stalls in all of them holds at most this many sockets for [`DISCARD_TIMEOUT`] and
+/// takes nothing from anyone else: a drain holds no in-flight slot and no read slot of a real peer.
 pub(crate) const OVERLOAD_DRAINS: usize = 8;
 
 /// Key of [`OVERLOAD_DRAINS`] in the metrics' count of uploads being read: `::` is no address a
 /// TCP peer can have, so no client shares it.
 pub(super) const DRAIN_POOL: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+
+/// Uploads of clients the gates refuse ([`drain_refused`]) that may be discarded at once,
+/// server-wide. Apart from [`OVERLOAD_DRAINS`], so hosts that may not use the detection API cannot
+/// take the slots that keep an allowed Blue Iris's connection usable after a 503. Past it the
+/// refusal goes out at once and the connection closes.
+pub(super) const REFUSED_DRAINS: usize = 8;
+
+/// Key of [`REFUSED_DRAINS`], as [`DRAIN_POOL`] is of [`OVERLOAD_DRAINS`]. It has to be an
+/// unspecified address: `Metrics::try_begin_peer_read` takes any other for a client and would cut
+/// the others' share of the reads.
+const REFUSED_POOL: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
 /// Why a detection body could not be used: the answer text and the metric reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,16 +353,28 @@ async fn discard_body_within(upload: Upload, limit: Duration) {
     discard_raw_within(request.into_body(), limit).await;
 }
 
-/// Discard the body of a refused detection request when that is allowed (the rule of
-/// [`after_drain`](super::admit::after_drain)): its declared length within [`DISCARD_LIMIT`] and
-/// one of the [`OVERLOAD_DRAINS`] slots free, read within [`DISCARD_TIMEOUT`]. Then the client sees
-/// the refusal on a connection that stays usable instead of a reset; otherwise the answer goes out
-/// at once and hyper closes the connection. For every refusal of an upload the handlers do not read
-/// (the plain port's `Authorization` refusal, other gates in front of the detection API).
+/// Discard the body of a detection request that a gate in front of the detection API refuses (the
+/// plain port's `Authorization` refusal, `detection_clients`), under one of the [`REFUSED_DRAINS`]
+/// slots ([`drain`]).
 pub(crate) async fn drain_refused(metrics: &Arc<Metrics>, request: Request) {
+    drain(metrics, request, REFUSED_POOL, REFUSED_DRAINS).await;
+}
+
+/// Discard the body of a request answered 503 at admission
+/// ([`after_drain`](super::admit::after_drain)), under one of the [`OVERLOAD_DRAINS`] slots
+/// ([`drain`]).
+pub(super) async fn drain_overload(metrics: &Arc<Metrics>, request: Request) {
+    drain(metrics, request, DRAIN_POOL, OVERLOAD_DRAINS).await;
+}
+
+/// Discard the body of a refused request when that is allowed: its declared length within
+/// [`DISCARD_LIMIT`] and one of the `slots` of `pool` free, read within [`DISCARD_TIMEOUT`]. Then
+/// the client sees the refusal on a connection that stays usable instead of a reset; otherwise the
+/// answer goes out at once and hyper closes the connection.
+async fn drain(metrics: &Arc<Metrics>, request: Request, pool: IpAddr, slots: usize) {
     let declared = declared_length(&request);
     if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
-        && let Some(_slot) = metrics.try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS)
+        && let Some(_slot) = metrics.try_begin_body_read(pool, slots)
     {
         discard_raw_within(request.into_body(), DISCARD_TIMEOUT).await;
     }
@@ -512,9 +535,10 @@ async fn discard_rest(mut field: axum::extract::multipart::Field<'_>) -> Option<
 /// skipped chunks are not charged. A chunk the
 /// budget has no room for ends the read with a 503 [`BodyError`]; the rest of the body is then
 /// discarded when one of the [`OVERLOAD_DRAINS`] slots of `drains` is free (else the connection
-/// closes after the answer), within the caller's read deadline. Unlike a refusal at admission the
-/// request still holds its in-flight permit and read slot meanwhile: at most [`OVERLOAD_DRAINS`]
-/// of them, for at most [`MULTIPART_READ_TIMEOUT`].
+/// closes after the answer), within the caller's read deadline; the answer stays the 503 when that
+/// runs out ([`parse_body_within`]). Unlike a refusal at admission the request still holds its
+/// in-flight permit and read slot meanwhile: at most [`OVERLOAD_DRAINS`] of them, for at most
+/// [`MULTIPART_READ_TIMEOUT`].
 async fn read_multipart(
     mut multipart: Multipart,
     wire: &Wire,
@@ -612,8 +636,8 @@ async fn read_multipart(
     Ok((req, fields))
 }
 
-/// Parse a detection upload within [`MULTIPART_READ_TIMEOUT`]. The image field is read into
-/// one `Bytes` (`Field::bytes`) that moves on to the worker without another copy.
+/// Parse a detection upload within [`MULTIPART_READ_TIMEOUT`]. The image field is read into one
+/// buffer ([`read_charged`]) that moves on to the worker without another copy.
 /// A body that is not multipart/form-data is discarded (bounded, see [`discard_body`]) before
 /// the error is returned, so the connection stays usable (SV-13).
 pub(in crate::server) async fn parse_detection_body(
@@ -622,7 +646,8 @@ pub(in crate::server) async fn parse_detection_body(
     parse_body_within(upload, MULTIPART_READ_TIMEOUT).await
 }
 
-/// [`parse_detection_body`] with an explicit time limit.
+/// [`parse_detection_body`] with an explicit time limit. An upload the budget refused keeps its 503
+/// when the limit ends the discarding of its rest: the budget is why it is not used, not the time.
 async fn parse_body_within(
     upload: Upload,
     limit: Duration,
@@ -640,6 +665,14 @@ async fn parse_body_within(
         Ok(mp) => {
             let read = read_multipart(mp, &wire, budget, drains.as_ref(), declared);
             tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
+                // `discarding` first: both can be set, and `read_multipart` counted that one.
+                if wire.discarding.load(Ordering::Acquire) {
+                    return Err(BodyError::over_budget(budget));
+                }
+                if wire.refused() {
+                    budget.note_rejected();
+                    return Err(BodyError::over_budget(budget));
+                }
                 Err(BodyError {
                     reason: RejectReason::BodyTimeout,
                     message: format!(

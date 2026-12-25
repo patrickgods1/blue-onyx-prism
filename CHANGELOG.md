@@ -376,6 +376,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.
+- **A device that may not use the detection API can no longer cost Blue Iris its connection while the server is
+  overloaded.** With many refused uploads that never finished, such a device could make the server close Blue Iris's
+  connection after a 503 answer, and Blue Iris's next request on it could fail.
+- **An upload refused because uploads hold too much memory is always answered 503.** When the rest of such an upload
+  did not arrive, the answer was 200 with "Request body not received", and it counted as `body_timeout` instead of
+  `upload_budget` in the metrics.
 
 ### Security
 

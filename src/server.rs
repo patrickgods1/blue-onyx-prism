@@ -795,8 +795,8 @@ pub(super) async fn plain_gate(
                  on the server)."
             ),
         ));
-        // An upload to the detection API is drained like its other refusals, so the client
-        // reads the 403 rather than a reset connection.
+        // An upload to the detection API is drained as one refused by `detection_clients` is, so
+        // the client reads the 403 rather than a reset connection.
         if is_open_path(req.uri().path()) {
             detect::drain_refused(&state.metrics, req).await;
         }
