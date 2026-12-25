@@ -16,6 +16,7 @@ on:
       - "src/resources/catalog/**"
       - "src/accounts/**"
       - "src/admin_token.rs"
+      - "src/admin_token/**"
       - "src/backend/load_guard.rs"
       - "src/backend/load_guard/**"
       - "src/bin/**"

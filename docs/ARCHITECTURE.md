@@ -173,7 +173,7 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
   lists (`open_routes`, `admin_routes`, `login_routes`) in `server.rs`.
 - **URL rule.** A route that is not a page (JSON, an image, a zip) is under `/v1/`. A page's form posts are
   under the page (`<page>/<action>`). There are no aliases: moved URLs answer 404, checked by the `MOVED` /
-  `DROPPED` lists in `server.rs` tests.
+  `DROPPED` lists in `server/tests.rs`.
 - **The listener** is bound once per run (`bind` + `serve_on`) and serves `Shared`, the swappable current
   `AppState`, so it survives generation restarts. Each request reads the generation that is current when it
   arrives and keeps it alive until it finishes (`Shared::current`, one `Arc` clone per request).
@@ -3224,7 +3224,7 @@ The rules live in `assets/style.css`, section *Phones and tablets*.
 
 - Every `vh` height is followed by `dvh`/`svh` (`heights_follow_the_visible_screen_and_text_keeps_its_size`).
 - Every `:hover` rule sits in `@media (hover: hover)` (`hover_styles_apply_only_where_a_pointer_hovers`),
-  because iOS keeps `:hover` after a tap. Both checks are pages.rs tests.
+  because iOS keeps `:hover` after a tap. Both checks are tests in `server/pages/tests.rs`.
 - `viewport-fit=cover`; never `maximum-scale` / `user-scalable`.
 - Side paddings are `max(<pad>, env(safe-area-inset-*))`.
 - Wide tables become cards under 700 px with `table.rcards` + `data-label`.
@@ -3919,7 +3919,7 @@ read is one atomic load; writers serialize on `writer` and publish after the fil
 
 **Evidence.** RR-Q3 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review); the test
-`readers_are_not_blocked_while_a_save_writes` in [`config_store.rs`](../src/config_store.rs).
+`readers_are_not_blocked_while_a_save_writes` in [`config_store/tests.rs`](../src/config_store/tests.rs).
 
 ### A start after a crash kills only children it can prove are its own
 
