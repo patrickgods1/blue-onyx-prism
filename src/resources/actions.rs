@@ -10,8 +10,8 @@ use super::provision::Loaded;
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
-    model_ext, model_installed, model_paths, remove_blocked, same_file, status_of, target_dir,
-    toolchain_cost,
+    model_ext, model_installed, model_paths, own_model, remove_blocked, same_file, status_of,
+    target_dir, toolchain_cost,
 };
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
@@ -144,6 +144,12 @@ pub fn download(
     let update = installed.outdated(res);
     if is_installed(res, &installed, config) && !update {
         return Ok(format!("{} is already installed", res.title));
+    }
+    if let Some(own) = own_model(res, &target_dir(config, res)) {
+        return Err(ActionError::Conflict(format!(
+            "not downloaded: {} is your own file. Rename it first if you want the catalog's model",
+            own.display()
+        )));
     }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
@@ -297,7 +303,8 @@ pub struct EntryRemoved {
     /// Files of the entry that are ours to delete: inside the models folder, not a catalog
     /// download or export, not used by another entry.
     pub files: Vec<PathBuf>,
-    /// Why the model file stays, when it exists and is not in `files`.
+    /// Why the model file stays, when it exists and is not in `files`; or which class file stays
+    /// for another model.
     pub kept: Option<String>,
 }
 
@@ -349,7 +356,8 @@ pub(crate) fn is_classes_file(p: &Path) -> bool {
 /// `.xml` with its `.bin`), their sidecars (`<stem>.yaml`, `<stem>.provenance.json`) and a
 /// `.yaml` / `.yml` classes file, in the models folder; never anything inside the data root's
 /// `auth`, `tools`, `openvino` or `onnxruntime` ([`crate::config::inside_protected`], through a
-/// link too).
+/// link too), nor a sidecar or classes file that belongs to another model file which stays
+/// ([`model_beside`]), whether the config names that one or not.
 fn entry_files(
     config: &Config,
     m: &crate::config::ModelConfig,
@@ -443,7 +451,42 @@ fn entry_files(
             && !in_use.iter().any(|u| same_file(u, f))
     });
     files.dedup_by(|a, b| same_file(a, b));
-    (files, None)
+    let mut stays = None;
+    files.retain(|f| {
+        if model_ext(f).is_some() || f.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
+            return true;
+        }
+        let Some(other) = model_beside(f, &model) else {
+            return true;
+        };
+        if is_classes_file(f) {
+            stays = Some(format!("{} stays: {other} uses it", f.display()));
+        }
+        false
+    });
+    (files, stays)
+}
+
+/// The model file in the folder of `sidecar` (`<stem>.yaml`, `<stem>.provenance.json`) that has its
+/// stem and is not `removed`: `cam.onnx` beside `cam.xml`. Upper and lower case count as the same,
+/// as they are on Windows and macOS.
+fn model_beside(sidecar: &Path, removed: &Path) -> Option<String> {
+    let name = sidecar.file_name()?.to_string_lossy().to_lowercase();
+    let stem = name
+        .strip_suffix(".provenance.json")
+        .or_else(|| name.rsplit_once('.').map(|(s, _)| s))?;
+    std::fs::read_dir(sidecar.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            model_ext(p).is_some()
+                && p.file_stem()
+                    .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+                && p.is_file()
+                && !same_file(p, removed)
+        })
+        .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
 }
 
 /// Remove the config entry `name` (the Models card's Remove): only a disabled entry. Its files
@@ -1007,6 +1050,92 @@ mod remove_tests;
 mod download_tests {
     use super::*;
     use crate::resources::catalog::Flavor;
+    use crate::resources::provision::{ProvisionOptions, Provisioner};
+
+    /// N113: the user's own model under a catalog model's name, without its class file, is not
+    /// offered as a download, and one that is asked for anyway is refused.
+    #[test]
+    fn a_download_is_refused_over_the_users_own_model() {
+        use crate::resources::catalog::{Layout, Part, Provides};
+        use crate::resources::status::{RowState, rows};
+        let part = |file_name, size| Part {
+            url: "http://127.0.0.1:9/none",
+            sha256: "0",
+            size,
+            file_name,
+            archive: None,
+            layout: Layout::File,
+        };
+        let res: &'static Resource = Box::leak(Box::new(Resource {
+            id: "model:own-test",
+            kind: ResourceKind::Model,
+            version: "1",
+            platform: None,
+            parts: Box::leak(Box::new([
+                part("own-test.onnx", 9),
+                part("own-test.yaml", 5),
+            ])),
+            dest: "models",
+            provides: Provides::Model {
+                name: "own-test",
+                family: ModelFamilyKind::Yolo5,
+            },
+            title: "Model own-test",
+            description: "",
+            license: "MIT",
+        }));
+        let root = crate::test_dirs::TempDir::new("own-model");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = Config {
+            download_dir: Some(root.to_path_buf()),
+            auto_download: false,
+            models: Vec::new(),
+            ..Default::default()
+        };
+        let provisioner = std::sync::Arc::new(Provisioner::with_options(ProvisionOptions {
+            extra_models: vec![res],
+            max_attempts: Some(1),
+            ..Default::default()
+        }));
+        let provision = std::sync::Arc::new(provisioner.prepare(&config, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        let row = || {
+            let all = rows(Some(&ctx), &config);
+            all.into_iter().find(|r| r.id == res.id).unwrap()
+        };
+        let own = dir.join("own-test.onnx");
+        std::fs::write(&own, b"trained here").unwrap();
+        let r = row();
+        // `installed` is the state without a Download button; none of its buttons either.
+        assert_eq!(r.state, RowState::Installed);
+        assert!(!r.removable && !r.can_add_to_config && r.update_available.is_none());
+        assert!(
+            r.state_text.contains("is your own file") && r.state_text.contains("own-test.yaml"),
+            "{}",
+            r.state_text
+        );
+        let e = download(&ctx, &config, res.id, true).unwrap_err();
+        assert_eq!(e.status(), 409);
+        assert!(e.message().contains("Rename it first"), "{e}");
+        assert!(ctx.provisioner.manager().is_none(), "nothing is queued");
+        remove(Some(&ctx), &config, res.id).unwrap_err();
+        assert_eq!(std::fs::read(&own).unwrap(), b"trained here");
+
+        // A file of the pinned size may be the catalog's: it is offered, and hashed by the download.
+        std::fs::write(&own, [0u8; 9]).unwrap();
+        assert_eq!(row().state, RowState::Available);
+        // Once the catalog's model is there, the row says where the user's went.
+        std::fs::write(dir.join("own-test.yaml"), b"names").unwrap();
+        std::fs::write(dir.join("own-test-own-1.onnx"), b"trained here").unwrap();
+        let text = row().state_text;
+        assert!(text.contains("kept as own-test-own-1.onnx"), "{text}");
+    }
 
     /// CUDA is of no use with one of its two downloads, also while another library is held.
     #[test]

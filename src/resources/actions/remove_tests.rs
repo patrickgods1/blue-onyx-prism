@@ -208,3 +208,52 @@ fn remove_config_entry_rules() {
     assert!(!root.0.join("models/kept.onnx").exists());
     assert_eq!(names(&c), ["a"]);
 }
+
+/// N114: a class file stays while another model file of its stem does, in the config or not; it is
+/// what gives that model its class names.
+#[test]
+fn a_removed_entry_leaves_the_class_file_another_model_needs() {
+    for (gone, stays) in [("cam.xml", "cam.onnx"), ("cam.onnx", "Cam.XML")] {
+        for named in [false, true] {
+            let mut m = entry("cam", &format!("models/{gone}"), false);
+            m.classes = named.then(|| "models/cam.yaml".into());
+            let (root, mut c) = setup(vec![m]);
+            let dir = root.0.join("models");
+            let files = ["cam.bin", "cam.yaml", "cam.provenance.json", gone, stays];
+            for f in files {
+                std::fs::write(dir.join(f), b"x").unwrap();
+            }
+            let msg = remove_config_entry(&mut c, "cam").unwrap().delete_files();
+            assert!(!dir.join(gone).exists(), "{msg}");
+            for f in ["cam.yaml", "cam.provenance.json", stays] {
+                assert!(dir.join(f).is_file(), "{f} went: {msg}");
+            }
+            assert!(
+                msg.contains("cam.yaml stays") && msg.contains(stays),
+                "{msg}"
+            );
+        }
+    }
+    // The last model file of the stem takes them with it.
+    let (root, mut c) = setup(vec![entry("cam", "models/cam.onnx", false)]);
+    let dir = root.0.join("models");
+    for f in [
+        "cam.onnx",
+        "cam.yaml",
+        "cam.provenance.json",
+        "cam2.onnx",
+        "cam2.yaml",
+    ] {
+        std::fs::write(dir.join(f), b"x").unwrap();
+    }
+    remove_config_entry(&mut c, "cam").unwrap().delete_files();
+    for (f, there) in [
+        ("cam.onnx", false),
+        ("cam.yaml", false),
+        ("cam.provenance.json", false),
+        ("cam2.onnx", true),
+        ("cam2.yaml", true),
+    ] {
+        assert_eq!(dir.join(f).exists(), there, "{f}");
+    }
+}

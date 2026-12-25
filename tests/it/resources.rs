@@ -1069,11 +1069,36 @@ fn missing_model_files() {
         n.reason
     );
 
-    // Only the class file missing: the model resource is still needed.
-    let inst = inst.with_files(&["models/IPcam-general.onnx"]);
-    let r = needed(&cfg, &HardwareInfo::new("linux", "x86_64", vec![]), &inst);
+    // Only the class file missing, the model file is the catalog's by its size: the model resource
+    // is still needed.
+    let file = "models/IPcam-general.onnx";
+    let pinned = r.needs[0].resource.parts[0].size;
+    let inst = inst.with_files(&[file]);
+    let sized = |bytes: u64| inst.clone().with_model_size(file, bytes);
+    let linux = HardwareInfo::new("linux", "x86_64", vec![]);
+    let r = needed(&cfg, &linux, &sized(pinned));
     assert_eq!(ids(&r), ["model:IPcam-general"]);
     assert!(r.needs[0].reason.contains("IPcam-general.yaml"));
+    assert_eq!(r.models[0].note, None);
+    // So it is when our manifest vouches for it (an older pin).
+    let r = needed(&cfg, &linux, &sized(7).with_model_version(file, "v0-old"));
+    assert_eq!(ids(&r), ["model:IPcam-general"]);
+    assert_eq!(r.needs[0].blocking_models, ["IPcam-general"]);
+    // Any other file is the user's own (N113): not needed, it runs as it is, and that is said.
+    let r = needed(&cfg, &linux, &sized(pinned + 1));
+    assert!(r.is_satisfied(), "{:?}", ids(&r));
+    let m = r.model("IPcam-general").unwrap();
+    assert_eq!(m.error, None);
+    assert!(m.device.is_some());
+    let note = m.note.as_deref().unwrap();
+    assert!(
+        note.contains("your own file")
+            && note.contains("IPcam-general.yaml")
+            && note.contains("80 COCO class names"),
+        "{note}"
+    );
+    let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &linux, &sized(1));
+    assert!(text.contains(note), "{text}");
 
     // D-FINE / RF-DETR ship no class file: the model alone is enough, and a missing model
     // needs a single `.onnx` part.
@@ -1708,7 +1733,15 @@ fn catalog_model_from_an_older_pin_is_updated() {
             sha256: vec![],
             files: res.parts.iter().map(|p| p.file_name.to_string()).collect(),
         };
-        std::fs::write(manifest_path(res, &models), serde_json::to_vec(&m).unwrap()).unwrap();
+        // With the sizes, as the manager writes it.
+        let mut m = serde_json::to_value(&m).unwrap();
+        m["sizes"] = res
+            .parts
+            .iter()
+            .map(|p| (p.file_name.to_string(), serde_json::json!(b"weights".len())))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        std::fs::write(manifest_path(res, &models), m.to_string()).unwrap();
     };
     manifest("v0-old");
     let inst = with_ov(detect_installed(&cfg, &root, None));
@@ -1731,6 +1764,27 @@ fn catalog_model_from_an_older_pin_is_updated() {
     // The manager's jobs put it into the models folder under the data root.
     let jobs = blue_onyx_prism::resources::manager::jobs_for(&r, &r.needs, &root);
     assert_eq!(jobs[0].target, root.join("models"));
+
+    // The user's own model saved over it (N113): no update, neither here nor on the card.
+    let file = models.join(res.parts[0].file_name);
+    std::fs::write(&file, b"trained here").unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert_eq!(inst.installed_version(res.id), None);
+    assert!(needed(&cfg, &hw, &inst).is_satisfied());
+    // An update that a crash cut off after the new model came: still one.
+    let new = std::fs::File::create(&file).unwrap();
+    new.set_len(res.parts[0].size).unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert_eq!(ids(&needed(&cfg, &hw, &inst)), [res.id]);
+    std::fs::write(&file, b"weights").unwrap();
+    // A manifest from before 0.3.0 has no sizes, so it cannot tell: no update.
+    let path = manifest_path(res, &models);
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("sizes");
+    std::fs::write(&path, old.to_string()).unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert!(needed(&cfg, &hw, &inst).is_satisfied());
 
     // The current version: nothing.
     manifest(res.version);

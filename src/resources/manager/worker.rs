@@ -361,13 +361,12 @@ fn run_job(
     }
 }
 
-/// Download `part` to `partial` (resuming what is there), verify it, rename it to `dest`.
-/// `progress` hears `base` plus the bytes of this part so far.
+/// Download `part` to `partial` (resuming what is there) and verify it; the caller puts it in
+/// place. `progress` hears `base` plus the bytes of this part so far.
 fn fetch_part(
     run: &JobRun<'_>,
     part: &crate::resources::catalog::Part,
     partial: &Path,
-    dest: &Path,
     base: u64,
     progress: &mut dyn FnMut(u64, bool),
 ) -> Result<()> {
@@ -381,11 +380,16 @@ fn fetch_part(
         |b| progress(base + b, false),
     ))?;
     run.shared.set(run.job, State::Verifying);
-    verify(partial, part, &run.shared.abort)?;
-    std::fs::rename(partial, dest).with_context(|| format!("renaming to {}", dest.display()))
+    verify(partial, part, &run.shared.abort)
 }
 
-/// Model files: verified, then renamed into place next to the target; then the manifest.
+/// `<file>.partial` beside where `part` goes in `dir`.
+fn partial_of(dir: &Path, part: &crate::resources::catalog::Part) -> PathBuf {
+    dir.join(format!("{}.partial", part.file_name))
+}
+
+/// Model files: all of them downloaded beside their places and verified, then put in place
+/// ([`place_files`]: a file of the user's own is kept); then the manifest.
 fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
     let res = job.resource;
@@ -393,6 +397,7 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         .with_context(|| format!("creating {}", job.target.display()))?;
     let mut done = 0u64;
     let mut files = Vec::new();
+    let mut fetched = Vec::new();
     for part in res.parts {
         let dest = job.target.join(part.file_name);
         // A file of the right size is about to be hashed: gigabytes, so it shows.
@@ -402,13 +407,14 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         if file_matches(&dest, part.size, part.sha256, &shared.abort)? {
             done += part.size;
         } else {
-            let partial = job.target.join(format!("{}.partial", part.file_name));
-            fetch_part(run, part, &partial, &dest, done, progress)?;
+            fetch_part(run, part, &partial_of(&job.target, part), done, progress)?;
             done += part.size;
             progress(done, true);
+            fetched.push(part);
         }
         files.push(part.file_name.to_string());
     }
+    place_files(res, &job.target, &fetched, &shared.abort)?;
     write_manifest(
         &manifest_path(res, &job.target),
         &Manifest {
@@ -419,6 +425,137 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         },
         &job.target,
     )
+}
+
+/// Rename the verified `.partial` of each of `parts` into place in `dir`. A file that is there and
+/// that this program did not put there ([`is_ours`]) is the user's own, such as a model they
+/// trained: it is kept beside its place under a new name ([`own_name`]). Looked at only here, after
+/// the download, so a download that fails or is cancelled moves nothing. When one of them cannot be
+/// moved, or no downloaded file could be put in place, all go back. Once one is in place none does:
+/// the user's class file would name the classes of the downloaded model. A crash in between leaves
+/// the user's files under their new names and the `.partial`s complete: the next run of the job puts
+/// those in place.
+fn place_files(
+    res: &Resource,
+    dir: &Path,
+    parts: &[&crate::resources::catalog::Part],
+    stop: &AtomicBool,
+) -> Result<()> {
+    let mut own = Vec::new();
+    for part in parts {
+        let dest = dir.join(part.file_name);
+        let there = match std::fs::symlink_metadata(&dest) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e).with_context(|| format!("looking at {}", dest.display())),
+        };
+        if there && !is_ours(res, dir, part.file_name, stop)? {
+            own.push(dest);
+        }
+    }
+    if stop.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    let mut kept: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut copies: Vec<PathBuf> = Vec::new();
+    let mut placed = false;
+    let result = (|| -> Result<()> {
+        // One number for all, so that a model and its class file still belong together.
+        let n = free_own_number(res, dir);
+        for dest in own {
+            let to = own_name(&dest, n);
+            set_aside(&dest, &to).with_context(|| {
+                format!(
+                    "{} is not a file of this download, so it is not replaced, and it could not \
+                     be renamed to {} (is a program using it?)",
+                    dest.display(),
+                    to.display()
+                )
+            })?;
+            tracing::warn!(
+                "{}: {} was not a file of this download (your own model or class file?). It is \
+                 kept as {}, and the downloaded file takes its place",
+                res.id,
+                dest.display(),
+                to.display()
+            );
+            kept.push((dest, to));
+        }
+        // The class file beside a model that was moved names its classes too, also when it is ours.
+        let model = res.parts.first().map(|p| dir.join(p.file_name));
+        if kept.iter().any(|(dest, _)| Some(dest) == model.as_ref()) {
+            for yaml in res.parts.iter().map(|p| dir.join(p.file_name)) {
+                if yaml.extension().is_some_and(|e| e == "yaml") && yaml.is_file() {
+                    let to = own_name(&yaml, n);
+                    match crate::fsx::copy_new(&yaml, &to) {
+                        Ok(()) => copies.push(to),
+                        Err(e) => tracing::warn!("copying {} failed: {e}", yaml.display()),
+                    }
+                }
+            }
+        }
+        for part in parts {
+            let dest = dir.join(part.file_name);
+            rename(&partial_of(dir, part), &dest)
+                .with_context(|| format!("renaming to {}", dest.display()))?;
+            placed = true;
+        }
+        Ok(())
+    })();
+    if result.is_err() && !placed {
+        for copy in &copies {
+            let _ = std::fs::remove_file(copy);
+        }
+        for (dest, to) in &kept {
+            // Only to a place that is still empty.
+            if std::fs::symlink_metadata(dest).is_ok() {
+                continue;
+            }
+            match rename(to, dest) {
+                Ok(()) => tracing::warn!("{} is back in its place", dest.display()),
+                Err(e) => tracing::warn!("renaming {} back failed: {e}", to.display()),
+            }
+        }
+    }
+    result
+}
+
+/// A rename that waits a moment for a program that has just looked at the file (Windows).
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    use crate::fsx::{RENAME_ATTEMPTS, RENAME_PAUSE, rename_retrying};
+    rename_retrying(from, to, RENAME_ATTEMPTS, RENAME_PAUSE)
+}
+
+/// Rename `from` to `to`, a name nothing has: it is taken with an empty file first, since a rename
+/// replaces what is there.
+fn set_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    rename(from, to).inspect_err(|_| {
+        // Ours alone while it is empty.
+        if std::fs::symlink_metadata(to).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(to);
+        }
+    })
+}
+
+/// Whether `file` in `dir` is what an earlier install of `res` put there: our manifest lists it with
+/// the hash it has. By hash, because a model trained again or an edited class file can have the same
+/// size.
+fn is_ours(res: &Resource, dir: &Path, file: &str, stop: &AtomicBool) -> Result<bool> {
+    let recorded = read_manifest(&manifest_path(res, dir))
+        .filter(|m| m.id == res.id)
+        .and_then(|m| {
+            let at = m.files.iter().position(|f| f == file)?;
+            m.sha256.into_iter().nth(at)
+        });
+    let path = dir.join(file);
+    match recorded {
+        Some(sha256) if path.is_file() => Ok(sha256_file_until(&path, stop)? == sha256),
+        _ => Ok(false),
+    }
 }
 
 /// Archives: download (or take local ones), extract into staging, swap into place.
@@ -448,7 +585,9 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
                 let file = downloads.join(part.file_name);
                 if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
                     let partial = downloads.join(format!("{}.partial", part.file_name));
-                    fetch_part(run, part, &partial, &file, done, progress)?;
+                    fetch_part(run, part, &partial, done, progress)?;
+                    std::fs::rename(&partial, &file)
+                        .with_context(|| format!("renaming to {}", file.display()))?;
                 }
                 done += part.size;
                 progress(done, true);

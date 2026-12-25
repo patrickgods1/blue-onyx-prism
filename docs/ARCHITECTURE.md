@@ -1330,7 +1330,7 @@ flowchart TD
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
-  sha -->|"model file"| model["Each file renamed into place, then the model's manifest"]
+  sha -->|"model file"| model["Once all are there: a file of the user's own set aside, each file renamed into place, then the model's manifest"]
   sha -->|"archive"| staging["Extract the whitelist into staging, write .installed.json"]
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
@@ -1356,6 +1356,38 @@ An OpenVINO folder without its library is not marked in use, because nothing is 
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
 comes later is not loaded by this generation.
+
+### The user's own model files
+
+A model somebody trained can have the name of a catalog model, in `models_dir` or in a folder of their own.
+No download replaces or deletes it. The size decides whether something is needed, the hash whether a file
+may be replaced:
+
+- **No need for a file of their own.** When only the class file is missing, `Resolver::model` asks for the
+  download only if the `.onnx` has the pinned size or our manifest vouches for its size
+  (`manager::downloaded_version`). Any other `.onnx` runs as it is, with the COCO-80 names, and
+  `ModelPlan::note` says so in the log, in `list-resources` and in `fetch`. In `models_dir` the model's
+  *Resources* row says it too (`status::own_model`) and has no *Download* button, and `actions::download`
+  refuses.
+- **No update for it either.** A model saved over a downloaded one no longer has the size in the manifest,
+  so a changed pin does not count for it. A manifest without sizes (written before 0.3.0) cannot tell: such
+  a model gets no update until its files are deleted and downloaded again.
+- **Every install sets it aside.** `manager::worker::place_files` is where all downloads of plain files end
+  (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`). A file that is
+  there, does not match the pin and does not have the hash our manifest records is renamed to
+  `<stem>-own-<n>.<ext>` beside it, the model and its class file with the same number. The log names both
+  paths, the *Resources* row names the new one, and *Local models* lists the model. The kept model gets a
+  copy of a class file that was ours. No clean-up knows the name.
+- **As late as possible.** Files move only once every part is downloaded and verified, so a failed or
+  cancelled download moves nothing. When a file cannot be moved (open on Windows), all go back and the
+  install fails; once a downloaded file is in place none goes back, so that the user's class file never names
+  the classes of the catalog's model. After a crash between the renames the user's files have their new names and the `.partial`
+  files are complete: the next run puts those in place without a request.
+
+*Remove* of a config entry leaves the class file and the provenance file while another model file with their
+stem stays in the folder (`actions::model_beside`): `cam.yaml` names the classes of `cam.onnx` and of
+`cam.xml`. *Delete files…* of a catalog model on the *Resources* tab (`actions::remove`) goes by the file names
+alone: a person asks for it, and it takes a file of their own under those names too.
 
 ### Loading an installed runtime
 

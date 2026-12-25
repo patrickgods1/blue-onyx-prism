@@ -53,6 +53,9 @@ pub fn fetch_jobs(
             if let Some(e) = &m.error {
                 notes.push(format!("model '{}': {e}", m.model));
             }
+            if let Some(n) = &m.note {
+                notes.push(format!("model '{}': {n}", m.model));
+            }
         }
         for n in &r.optional {
             notes.push(format!(
@@ -299,6 +302,9 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
                 let _ = writeln!(out, "model '{}': will run on {d}", m.model);
             }
             _ => {}
+        }
+        if let Some(n) = &m.note {
+            let _ = writeln!(out, "model '{}': {n}", m.model);
         }
     }
     // An installed version that cannot run its device (`Need::unusable`) counts as missing.

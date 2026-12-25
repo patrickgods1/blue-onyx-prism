@@ -306,6 +306,57 @@ pub fn install_damage(manifest: &Path, dir: &Path) -> Option<String> {
     })
 }
 
+/// The version of the model `res` that `file`, its model file in `dir`, was downloaded as: our
+/// manifest names it and `file` has the size it records, or the pinned one (an update a crash cut
+/// off before it wrote the manifest). None for any other file: it is the user's own, such as a
+/// model they trained and saved under that name. So is one whose manifest has no sizes (written
+/// before 0.3.0): nothing tells the two apart without hashing. Two `stat`s and a small read.
+pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Option<String> {
+    let part = res.parts.first()?;
+    let len = std::fs::metadata(file).ok()?.len();
+    let bytes = std::fs::read(manifest_path(res, dir)).ok()?;
+    let m: Manifest = serde_json::from_slice(&bytes).ok()?;
+    let sizes = serde_json::from_slice::<RecordedSizes>(&bytes).ok()?.sizes;
+    (m.id == res.id && (len == part.size || sizes.get(part.file_name) == Some(&len)))
+        .then_some(m.version)
+}
+
+/// `<stem>-own-<n>.<ext>` beside `path`: the name a file of the user's own gets when a download
+/// takes its place. No clean-up knows it, and in `models_dir` the page lists such a model under
+/// Local models.
+fn own_name(path: &Path, n: u32) -> PathBuf {
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!("-own-{n}"));
+    if let Some(ext) = path.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    path.with_file_name(name)
+}
+
+/// The files kept as [`own_name`] number `n` for `res` in `dir`.
+fn own_files(res: &Resource, dir: &Path, n: u32) -> Vec<PathBuf> {
+    res.parts
+        .iter()
+        .map(|p| own_name(&dir.join(p.file_name), n))
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .collect()
+}
+
+/// The first number no file of `res` in `dir` is kept under.
+fn free_own_number(res: &Resource, dir: &Path) -> u32 {
+    (1..u32::MAX)
+        .find(|n| own_files(res, dir, *n).is_empty())
+        .unwrap_or(u32::MAX)
+}
+
+/// The files of the user's own that downloads of `res` into `dir` made room for, oldest first.
+pub(crate) fn kept_own_files(res: &Resource, dir: &Path) -> Vec<PathBuf> {
+    (1..free_own_number(res, dir))
+        .flat_map(|n| own_files(res, dir, n))
+        .collect()
+}
+
 /// `resource` (this version) is installed in `dir` according to its manifest and every file the
 /// manifest lists is intact ([`install_damage`]); for models every file of the catalog must also
 /// still exist.

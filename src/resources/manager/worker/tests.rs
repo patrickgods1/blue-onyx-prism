@@ -1759,3 +1759,260 @@ fn a_partial_that_is_a_link_is_downloaded_afresh() {
     assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
     assert_eq!(std::fs::read(&partial).unwrap(), b"model");
 }
+
+/// A model resource of two files, each from its own server: `pair.onnx` and `pair.yaml`.
+fn pair_resource(onnx: (&str, &[u8]), yaml: (&str, &[u8])) -> &'static Resource {
+    let part = |(url, data): (&str, &[u8]), file_name| Part {
+        url: leak(url.to_string()),
+        sha256: leak(sha_hex(data)),
+        size: data.len() as u64,
+        file_name,
+        archive: None,
+        layout: Layout::File,
+    };
+    Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([part(onnx, "pair.onnx"), part(yaml, "pair.yaml")])),
+        ..*model_resource("", b"", None)
+    }))
+}
+
+const YAML: &[u8] = b"names: [person, cat]\n";
+const OWN: &[u8] = b"a model somebody trained";
+
+/// The names in `dir`, sorted.
+fn listed(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// N113: a download into a folder with the user's own files of those names keeps them, as a pair,
+/// under names that nothing had.
+#[test]
+fn a_download_keeps_the_users_own_files() {
+    let data = body();
+    let (a, b) = (serve(data.clone(), false), serve(YAML.to_vec(), false));
+    let res = pair_resource((&a.url, &data), (&b.url, YAML));
+    let root = tmp("own");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).unwrap();
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    put("pair.onnx", OWN);
+    put("pair.yaml", b"names: [heron]\n");
+    put("pair-own-1.yaml", b"kept before");
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(read("pair.onnx"), data);
+    assert_eq!(read("pair.yaml"), YAML);
+    assert_eq!(read("pair-own-2.onnx"), OWN);
+    assert_eq!(read("pair-own-2.yaml"), b"names: [heron]\n");
+    assert_eq!(read("pair-own-1.yaml"), b"kept before");
+    assert_eq!(
+        kept_own_files(res, &dir),
+        ["pair-own-1.yaml", "pair-own-2.onnx", "pair-own-2.yaml"].map(|n| dir.join(n))
+    );
+    assert_eq!(listed(&dir).len(), 6, "{:?}", listed(&dir));
+}
+
+/// N113: a model of the user's own beside the catalog's class file takes a copy of it along: under
+/// its new name it would have the COCO class names otherwise.
+#[test]
+fn a_kept_model_takes_its_class_names_along() {
+    let data = body();
+    let (a, b) = (serve(data.clone(), false), serve(YAML.to_vec(), false));
+    let res = pair_resource((&a.url, &data), (&b.url, YAML));
+    let root = tmp("own-names");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
+    std::fs::write(dir.join("pair.yaml"), YAML).unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(b.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), data);
+    let kept = dir.join("pair-own-1.onnx");
+    assert_eq!(std::fs::read(&kept).unwrap(), OWN);
+    let names = crate::model::classes::resolve_class_names(&kept, None).unwrap();
+    assert_eq!(names, ["person", "cat"]);
+}
+
+/// N113: nothing moves before everything is downloaded: here the class file is refused, after the
+/// model came.
+#[test]
+fn a_failed_download_leaves_the_users_own_files_in_place() {
+    let data = body();
+    let a = serve(data.clone(), false);
+    let refused = Mode {
+        refuse: Some("404 Not Found"),
+        ..Mode::default()
+    };
+    let b = serve_with(Vec::new(), refused);
+    let res = pair_resource((&a.url, &data), (&b.url, YAML));
+    let root = tmp("own-failed");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
+    let opts = ManagerOptions::new(root.to_path_buf());
+    install_all(opts, vec![Job::into_dir(res, dir.clone())]).unwrap_err();
+    assert_eq!(a.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(b.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+    assert_eq!(listed(&dir), ["pair.onnx", "pair.onnx.partial"]);
+}
+
+/// N113: what our manifest vouches for is replaced (a changed pin). It vouches by hash: an edited
+/// class file of the same size is the user's.
+#[test]
+fn an_update_replaces_our_files_and_keeps_an_edit_of_the_same_size() {
+    let data = body();
+    let (a, b) = (serve(data.clone(), false), serve(YAML.to_vec(), false));
+    let res = pair_resource((&a.url, &data), (&b.url, YAML));
+    let root = tmp("own-update");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (old_onnx, old_yaml) = (b"our older model", b"names: [person, dog]\n");
+    std::fs::write(dir.join("pair.onnx"), old_onnx).unwrap();
+    std::fs::write(dir.join("pair.yaml"), old_yaml).unwrap();
+    let old = Manifest {
+        id: res.id.into(),
+        version: "0".into(),
+        sha256: vec![sha_hex(old_onnx), sha_hex(old_yaml)],
+        files: vec!["pair.onnx".into(), "pair.yaml".into()],
+    };
+    write_manifest(&manifest_path(res, &dir), &old, &dir).unwrap();
+    let edited = b"names: [person, fox]\n";
+    assert_eq!(edited.len(), old_yaml.len());
+    std::fs::write(dir.join("pair.yaml"), edited).unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), data);
+    assert_eq!(std::fs::read(dir.join("pair.yaml")).unwrap(), YAML);
+    assert_eq!(kept_own_files(res, &dir), [dir.join("pair-own-1.yaml")]);
+    assert_eq!(std::fs::read(dir.join("pair-own-1.yaml")).unwrap(), edited);
+}
+
+/// N113: when a file cannot be put in place, or the user's cannot be moved, theirs is back where it
+/// was and no empty file is left.
+#[test]
+fn a_download_that_cannot_be_put_in_place_puts_the_users_file_back() {
+    let res = pair_resource(("", b"new model"), ("", YAML));
+    let parts: Vec<&Part> = res.parts.iter().collect();
+    let dir = tmp("own-back");
+    let go = AtomicBool::new(false);
+    std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
+    std::fs::write(dir.join("pair.yaml"), YAML).unwrap();
+    // No `.partial` to put in place: the copy of the class file goes too.
+    place_files(res, &dir, &parts[..1], &go).unwrap_err();
+    assert_eq!(listed(&dir), ["pair.onnx", "pair.yaml"]);
+    std::fs::remove_file(dir.join("pair.yaml")).unwrap();
+    place_files(res, &dir, &parts, &go).unwrap_err();
+    assert_eq!(listed(&dir), ["pair.onnx"]);
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+    // Cancelled: nothing moves either.
+    std::fs::write(dir.join("pair.onnx.partial"), b"new model").unwrap();
+    std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
+    let e = place_files(res, &dir, &parts, &AtomicBool::new(true)).unwrap_err();
+    assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
+    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+    // The class file's place holds a folder, which cannot take a file's name: the model goes back.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(dir.join("pair.yaml")).unwrap();
+        let e = place_files(res, &dir, &parts, &go).unwrap_err();
+        assert!(format!("{e:#}").contains("could not be renamed"), "{e:#}");
+        assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+        assert_eq!(
+            listed(&dir),
+            [
+                "pair.onnx",
+                "pair.onnx.partial",
+                "pair.yaml",
+                "pair.yaml.partial"
+            ]
+        );
+    }
+}
+
+/// N113: when the model is in place and its class file cannot follow, the user's pair stays whole
+/// under its new names: their class file must not go back beside the catalog's model, and the copy
+/// of ours must not leave theirs.
+#[test]
+fn a_half_placed_download_does_not_split_the_users_pair() {
+    let res = pair_resource(("", b"new model"), ("", YAML));
+    let parts: Vec<&Part> = res.parts.iter().collect();
+    let theirs: &[u8] = b"names: [heron]\n";
+    for ours in [false, true] {
+        let dir = tmp("own-half");
+        std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
+        std::fs::write(dir.join("pair.yaml"), theirs).unwrap();
+        if ours {
+            let old = Manifest {
+                id: res.id.into(),
+                version: "0".into(),
+                sha256: vec![sha_hex(b"our older model"), sha_hex(theirs)],
+                files: vec!["pair.onnx".into(), "pair.yaml".into()],
+            };
+            write_manifest(&manifest_path(res, &dir), &old, &dir).unwrap();
+        }
+        // The class file's `.partial` is gone, so its rename fails.
+        std::fs::write(dir.join("pair.onnx.partial"), b"new model").unwrap();
+        place_files(res, &dir, &parts, &AtomicBool::new(false)).unwrap_err();
+        let read = |name: &str| std::fs::read(dir.join(name)).ok();
+        assert_eq!(read("pair.onnx").unwrap(), b"new model");
+        assert_eq!(read("pair-own-1.onnx").unwrap(), OWN);
+        assert_eq!(read("pair-own-1.yaml").as_deref(), Some(theirs), "{ours}");
+        assert_eq!(read("pair.yaml").is_some(), ours);
+    }
+}
+
+/// N113: a crash after the user's file was moved and before the download took its place. The next
+/// run needs no request, and the clean-up knows neither file.
+#[test]
+fn a_crash_between_the_renames_loses_nothing() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("own-crash");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = own_name(&dir.join("test-model.onnx"), 1);
+    std::fs::write(&kept, OWN).unwrap();
+    std::fs::write(dir.join("test-model.onnx.partial"), &data).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(60 * 60 * 24 * 365);
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    let mut gone = Vec::new();
+    let dirs = [dir.clone()];
+    assert!(super::super::leftovers::clean(
+        &root,
+        &dirs,
+        later,
+        &mut gone,
+        &|| false
+    ));
+    assert_eq!(gone.len(), 0);
+    assert_eq!(std::fs::read(dir.join("test-model.onnx")).unwrap(), data);
+    assert_eq!(std::fs::read(&kept).unwrap(), OWN);
+}
+
+/// N113: a link to the user's model is moved as a link; the model it names is not touched.
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_users_model_is_kept_as_a_link() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = model_resource(&server.url, &data, None);
+    let root = tmp("own-link");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theirs = root.join("best.onnx");
+    std::fs::write(&theirs, OWN).unwrap();
+    std::os::unix::fs::symlink(&theirs, dir.join("test-model.onnx")).unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(std::fs::read(&theirs).unwrap(), OWN);
+    let kept = dir.join("test-model-own-1.onnx");
+    assert_eq!(std::fs::read_link(&kept).unwrap(), theirs);
+    let new = std::fs::symlink_metadata(dir.join("test-model.onnx")).unwrap();
+    assert!(new.is_file());
+}
