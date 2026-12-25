@@ -107,7 +107,7 @@ pub(crate) fn cuda_download_hint(os: &str, arch: &str) -> Option<String> {
 
 /// Whether any of `names` loads by absolute path from one of `dirs` (the ONNX Runtime dir,
 /// `cuda-libs`) or from the enumerated system library directories
-/// ([`libs::cuda_search_dirs`]); never by bare name, so the working directory is never
+/// ([`libs::cuda_search_dirs_here`]); never by bare name, so the working directory is never
 /// consulted (BE-01). A library that loads stays loaded (see [`libs::probe_cuda_library`]).
 fn any_loadable(names: &[&str], dirs: &[&Path]) -> bool {
     names
@@ -121,7 +121,7 @@ fn any_loadable(names: &[&str], dirs: &[&Path]) -> bool {
         })
 }
 
-/// The directory `LD_LIBRARY_PATH`-style variable [`libs::cuda_search_dirs`] reads (the same
+/// The directory `LD_LIBRARY_PATH`-style variable [`libs::cuda_search_dirs_here`] reads (the same
 /// name as `libs`' private `ENV_LIBRARY_PATH`).
 #[cfg(target_os = "windows")]
 const LIBRARY_PATH_VAR: &str = "PATH";

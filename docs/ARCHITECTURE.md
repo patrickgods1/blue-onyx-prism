@@ -256,8 +256,9 @@ preprocessing to the shared prep pool, runs inference, postprocesses on its own 
 order. The registry replaces a model's worker on a config change; the supervisor reloads models that fail
 while serving.
 
-Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` load and run loop,
-`pipeline.rs`, `watch.rs`, `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
+Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its
+parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+`reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models
 
@@ -282,7 +283,7 @@ Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`
 - Inference that never returns makes the model Failed("inference stuck ...") and its device hung
   (`worker::watch::collect_watched`, [Hung devices](#hung-devices)).
 - Repeated errors or all-zero/NaN outputs (a reset GPU) make it Failed("inference broken ...") (`note_health`
-  in `worker/run.rs`).
+  in `worker/run/slots.rs`).
 - The generation's `supervisor` reloads models that failed while serving, with a doubling backoff.
 - A warm-up that never answers abandons that device for the next candidate
   ([Model load and fallback](#model-load-and-fallback)).
@@ -928,7 +929,8 @@ downloads](#resources-and-downloads)), or taken from a folder you name. This are
 looked for, where its pins live and how a new version reaches an install that already runs. The calls into the
 runtimes themselves are in [Backend](#backend).
 
-Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`,
+Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` OpenVINO, `onnxruntime.rs`,
+`cuda.rs`, `loader.rs` how a library is opened), `src/backend/ort.rs`, `src/resources/catalog/`,
 `src/resources/manager/in_use.rs`, `src/setup_onnxruntime.rs`.
 
 ### OpenVINO runtime
@@ -953,7 +955,7 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
     beside the warning about what the variable overrides. The config is never rewritten.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
   else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
-  Windows, and on Unix `backend/libs.rs` loads `openvino_c` from it by path. Without such a folder the finder
+  Windows, and on Unix `backend/libs/ov.rs` loads `openvino_c` from it by path. Without such a folder the finder
   looks for the system's: other variables, the OS library path, the folders of Intel's packages.
 - A process keeps the first OpenVINO library it loads, also one that is too old or fails to start; on Windows it
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
@@ -1023,13 +1025,14 @@ and downloads](#resources-and-downloads).
 (`OpenVino | Ort`), finds the machine's devices, ranks them, and turns a model's device spec into an ordered
 list of load candidates. A model's worker walks that list: it compiles and warms up on each candidate until
 one works, CPU last. `select.rs` decides what can run and in which order, `plan.rs` what one model tries, and
-the worker (`src/worker/run.rs`) does the trying; the registry (`src/registry.rs`) and the supervisor
+the worker (`src/worker/run/load.rs`) does the trying; the registry (`src/registry.rs`) and the supervisor
 (`src/supervisor.rs`) decide when a model loads again.
 
-Key files: `src/backend/mod.rs`, `src/backend/device.rs`, `src/backend/ort.rs`, `src/backend/ort_plan.rs`,
-`src/backend/spec.rs`, `src/backend/detect.rs`, `src/backend/select.rs`, `src/backend/plan.rs`,
-`src/backend/vram.rs`, `src/backend/hang.rs`, `src/backend/memory.rs`, `src/backend/load_guard.rs`,
-`src/worker/run.rs`, `src/worker/reap.rs`.
+Key files: `src/backend/mod.rs`, `src/backend/device.rs` with its parts in `src/backend/device/`,
+`src/backend/ort.rs`, `src/backend/ort_plan.rs`, `src/backend/spec.rs`, `src/backend/detect.rs`,
+`src/backend/select.rs`, `src/backend/plan.rs`, `src/backend/vram.rs`, `src/backend/hang.rs`,
+`src/backend/memory.rs`, `src/backend/load_guard.rs`, `src/worker/run.rs`, `src/worker/run/load.rs`,
+`src/worker/reap.rs`.
 
 ### Model load and fallback
 
@@ -1212,7 +1215,7 @@ root](guides/network-and-accounts.md#commands-run-as-administrator-or-root).
   (`manager::before_load`, `leftovers::recover_missing` / `settle_set_aside`).
 - It reads no compiled-model cache (`load_guard::no_cache`).
 - System CUDA comes from the PATH it started with plus `CUDA_PATH`, never the Windows folder, System32,
-  SysWOW64 or Sysnative (`libs::without_system_folders`). A relative `CUDA_PATH` names nothing.
+  SysWOW64 or Sysnative (`libs::cuda::without_system_folders`). A relative `CUDA_PATH` names nothing.
 - A found folder that fails is skipped with one warning (`load_guard::passes`, which records nothing; none
   left = not found). Only a named one (`CUDA_PATH` / `CUDA_HOME`, the ORT dir, `cuda-libs`) is refused.
 - A folder that passes goes first on the PATH.
@@ -1293,7 +1296,7 @@ Key files: `src/image_stats.rs`, `src/model/filters.rs`, `src/static_memory.rs`,
 
 - `image_stats.rs` gives each request a `Scene` (day|night|ir), computed in `prep.rs` after decode.
 - `model/filters.rs`: night / per-label thresholds, aspect, min area, overlap suppression. All default off;
-  applied in `worker::run::finish` before `to_predictions`.
+  applied in `src/worker/run/finish.rs` before `to_predictions`.
 - `static_memory.rs`: per-camera static-box suppression.
 - `model/enhance.rs`: `preprocess` / `night_preprocess`. The kept frame is always the original.
 
