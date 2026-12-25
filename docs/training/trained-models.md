@@ -44,7 +44,8 @@ change keeps only the new run's models.
 ### Groups and order
 
 The runs are grouped by what makes their held-out scores comparable: the held-out fingerprint of their
-benchmark, their trained classes and their class merges (`server::train::runs::view::result_groups`).
+benchmark, their trained classes and their class merges
+(`server::train::runs::view::models_tab::result_groups`).
 
 - Each group starts with a header row, e.g. "4 runs scored on the same held-out frames (set 3f2a1c…)". When
   two groups share a held-out set, their headers name their classes and merges.
