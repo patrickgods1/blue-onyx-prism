@@ -120,7 +120,8 @@ generation, so a restart swaps what answers without closing the listener
 
 Key files: `src/server.rs` (router, `Shared`, the core route lists), `src/server/` (`listen.rs` listeners,
 `detect.rs` detection handlers, `answer.rs` and `form.rs` helpers, `deadline.rs`, `body_budget.rs`),
-`src/metrics.rs` (in-flight cap and fair share), `src/runner.rs` (the tokio runtime).
+`src/metrics.rs` (counters; in `src/metrics/`: `admission.rs`, the in-flight cap and fair share, and
+`prometheus.rs`), `src/runner.rs` (the tokio runtime).
 
 One detection request from Blue Iris, from the plain-HTTP port to the reply and the dataset collector:
 
@@ -218,8 +219,8 @@ One way each, never a local copy in a handler:
 
 ### Overload
 
-- A process-wide in-flight cap answers 503 (`metrics.rs`; counted in `requests_rejected_total`). Overload 503s
-  drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
+- A process-wide in-flight cap answers 503 (`metrics/admission.rs`; counted in `requests_rejected_total`).
+  Overload 503s drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
 - Uploads still arriving have:
   - a 10 s deadline for the whole body (`MULTIPART_READ_TIMEOUT`);
   - a per-address read limit (`BODY_READS_PER_PEER`), never a cap on one Blue Iris's total requests: a frame
@@ -3653,8 +3654,7 @@ of 64.
 
 **Evidence.** RR-S7 (the per-address read limit) in the
 [November 2026 release review](history/PRODUCTION_REVIEW.md#november-2026-release-review); the docs of
-`fair_share_allows` in [`metrics.rs`](../src/metrics.rs) and of `try_begin_peer_read` in
-[`server/detect.rs`](../src/server/detect.rs).
+`fair_share_allows` and `try_begin_peer_read` in [`metrics/admission.rs`](../src/metrics/admission.rs).
 
 ### The HTTP runtime has two threads, and file or CPU work runs on the blocking pool
 
