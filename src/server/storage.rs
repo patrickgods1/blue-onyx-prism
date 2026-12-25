@@ -113,6 +113,15 @@ fn runs_to_check(state: &AppState, config: &Config) -> Result<Vec<RunRecord>, St
     let ours = crate::server::train::runs::started_queue()
         .is_some_and(|q| q.store().as_deref() == Some(file.as_path()) && !q.foreign_owner());
     if ours {
+        // The lock in hand may be of a file under the mount of a drive connected since: the drive's list
+        // then names the runs of another process (the queue finds out at its next save). Of a run in
+        // both, the queue knows best.
+        let there = load_bare_records(&file);
+        let others: Vec<RunRecord> = there
+            .into_iter()
+            .filter(|r| !runs.iter().any(|own| own.id == r.id))
+            .collect();
+        runs.extend(others);
         return Ok(runs);
     }
     let owned = task::queue_owned(&task::queue_lock_file(&file));

@@ -733,7 +733,8 @@ prepared datasets, held-out sets, logs, import work and the Dataset tab's export
 - **On a drive that is not connected**, the folder counts as missing, not as empty: the tabs say which folder
   it is, no job starts (one that was waiting fails when its turn comes), and `runs.json` and `tasks.json` are
   not written. With the drive back the runs show again, without a restart. A run that a power cut or a stop
-  interrupted keeps no **Retry export** when the service starts without the drive.
+  interrupted keeps no **Retry export** when the service starts without the drive. Neither does a run that was
+  training when the drive went away.
 - **When a missing folder is made:** the default folder always. A folder you wrote into the config file is
   made at its first use when the folder above it exists. Otherwise the tabs say that it is not available and
   ask you to connect the drive or, if the folder is new, to create it: create the training folder itself (all
@@ -743,7 +744,8 @@ prepared datasets, held-out sets, logs, import work and the Dataset tab's export
   refused while the training folder is missing.
 - Linux: a mount point (`/mnt/usb`) that stays as an empty folder while the drive is away looks like a new
   place. A job started then puts its files on the system disk, below the mount. The runs on the drive are
-  kept, and those of that time are added to their list. A folder below one on the drive
+  kept, and those of that time are added to their list. An export made in that time does not know which
+  camera days the runs on the drive trained on, and may hold one of them out. A folder below one on the drive
   (`/mnt/usb/cctv/training`) avoids this.
 
 The dataset folders a run uses are checked too: a ticked folder is used as is only when the page offered it

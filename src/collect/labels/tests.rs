@@ -1616,12 +1616,19 @@ fn a_frame_of_a_folder_that_is_away_is_unseen_and_not_gone() {
     frame_files(&dir.join("ir/cam/2026-10-22"), "plain");
     std::fs::rename(&dir, &away).unwrap();
     assert!(Frame::resolve(&dir, rel).is_none());
-    assert!(Frame::unseen(&dir, rel));
-    assert!(!Frame::unseen(&dir, "ir/cam/2026-10-22/plain.json"));
+    let mut walk = scan::Unseen::new(&dir);
+    assert!(walk.frame(rel));
+    assert!(!walk.frame("ir/cam/2026-10-22/plain.json"));
     std::fs::rename(&away, &dir).unwrap();
     assert!(Frame::resolve(&dir, rel).is_some());
+    // One walk asks a folder that did not answer once: another frame of the day, which is not there now,
+    // gets the same answer.
+    let none = "ir/cam/2026-10-22/none.jpg";
+    assert!(walk.frame(none), "asked again");
+    let mut walk = scan::Unseen::new(&dir);
+    assert!(!walk.frame(none));
     std::fs::remove_file(dir.join("ir/cam/2026-10-22/plain.json")).unwrap();
-    assert!(!Frame::unseen(&dir, rel), "its sidecar is gone");
+    assert!(!walk.frame(rel), "its sidecar is gone");
 }
 
 #[test]
@@ -1643,8 +1650,9 @@ fn a_walker_answers_what_resolve_answers() {
     std::fs::create_dir(day.join("folder-json.json")).unwrap();
     frame_files(&day, "folder-labels");
     std::fs::create_dir(day.join("folder-labels.labels.json")).unwrap();
-    // A day "folder" that is a file.
+    // A day and a camera "folder" that is a file.
     std::fs::write(dir.join("ir/cam/2026-10-25"), b"x").unwrap();
+    std::fs::write(dir.join("ir/file"), b"x").unwrap();
 
     let mut walker = layout::Walker::new(&dir);
     let at = |d: &str, stem: &str| format!("{d}/{stem}.jpg");
@@ -1659,6 +1667,7 @@ fn a_walker_answers_what_resolve_answers() {
         at("ir/cam/2026-01-01", "plain"),
         at("ir/nobody/2026-10-22", "plain"),
         at("ir/cam/2026-10-25", "plain"),
+        at("ir/file/2026-10-25", "plain"),
         "ir/cam/2026-10-22/plain.json".to_string(),
         "ir/cam/2026-10-22/plain.labels.json".to_string(),
         "../data/ir/cam/2026-10-22/plain.jpg".to_string(),
@@ -1666,7 +1675,7 @@ fn a_walker_answers_what_resolve_answers() {
     ] {
         assert!(!agree(&dir, &mut walker, &refused), "{refused}");
         assert!(
-            !Frame::unseen(&dir, &refused),
+            !scan::Unseen::new(&dir).frame(&refused),
             "{refused}: gone or no frame"
         );
     }
@@ -1714,7 +1723,10 @@ fn a_walker_answers_what_resolve_answers() {
             at("ir/cam/2026-10-22", "link-labels"),
         ] {
             assert!(!agree(&dir, &mut walker, &refused), "{refused}");
-            assert!(!Frame::unseen(&dir, &refused), "{refused}: a link");
+            assert!(
+                !scan::Unseen::new(&dir).frame(&refused),
+                "{refused}: a link"
+            );
         }
         let real = dir
             .canonicalize()

@@ -2584,6 +2584,49 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
 }
 
+/// N144: a queue that believes it owns the folder still asks the file which exports are in use. On Linux its
+/// lock can be of a file under the mount of a drive connected since, and another process trains there.
+#[tokio::test]
+async fn an_export_stays_that_a_run_only_the_file_names_trains_on() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("train-unknown-run");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let (file, training) = {
+        let c = state.config_read();
+        (
+            crate::training::runs_file(&c),
+            crate::training::training_dir(&c),
+        )
+    };
+    let export = training.join("exports/e1");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    let _queue = own_queue(&state).await;
+    let owner = started_queue().unwrap();
+    assert!(!owner.foreign_owner());
+    let write = |run_state| {
+        let mut other = record("theirs", SceneFilter::DAY, None, run_state, None);
+        other.run_dir = training.join("theirs");
+        other.request.datasets = vec![export.clone()];
+        std::fs::write(&file, serde_json::to_vec(&[other]).unwrap()).unwrap();
+    };
+    let remove = || async {
+        let form = post_form("/v1/storage/exports/remove", "name=e1", true);
+        let (code, _, body) = call(&state, form).await;
+        (code, String::from_utf8(body).unwrap())
+    };
+    write(RunState::Running);
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
+    assert!(why.contains("theirs"), "{why}");
+    assert!(export.is_dir());
+    write(RunState::Done);
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert!(!export.exists());
+}
+
 /// The runs' files may have second names in another run, an export or a staging folder, and deleting a
 /// run frees only what has none. Once this process deleted such a folder, the next page shows the new
 /// size, also the page that answers the removal.

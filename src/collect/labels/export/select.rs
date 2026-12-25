@@ -12,6 +12,7 @@
 
 use super::split::{Split, SplitConfig, assign_splits, groups_of, set_splits};
 use super::{ExportFrame, ExportStep, ProgressFn, StopFn, flat_name};
+use crate::collect::labels::scan::Unseen;
 use crate::collect::labels::{BoxState, Frame, LabelBox, LabelFile, SizeFloor, Status};
 use crate::collect::layout::{self, Walker};
 use crate::collect::record::Record;
@@ -100,7 +101,7 @@ pub struct Selection {
     pub filtered_out: usize,
     /// [`super::ExportReport::lost_frames`].
     pub lost_frames: usize,
-    /// Of them, those that could not be looked at (`Frame::unseen`): not known to be gone.
+    /// Of them, those that could not be looked at (`labels::scan::Unseen`): not known to be gone.
     pub unseen_frames: usize,
     /// [`super::ExportReport::unreadable_folders`].
     pub unreadable_folders: usize,
@@ -218,7 +219,7 @@ pub(super) fn select_with(
     let mut filtered_out = 0;
     let mut changed = 0;
     let (mut pending, mut off_class_list, mut unreadable_frames) = (0, 0, 0);
-    let mut unseen_frames = 0;
+    let (mut unseen, mut unseen_frames) = (Unseen::new(dir), 0);
     let mut unreadable = Vec::new();
     let mut unsure = BTreeSet::new();
     let flat_of = |rel: &str| layout::parse_rel(rel).map(|r| flat_name(&r));
@@ -267,7 +268,7 @@ pub(super) fn select_with(
     for (rel, read) in read {
         let (frame, labels, rec, revision) = match read {
             ReadFrame::Lost => {
-                unseen_frames += usize::from(Frame::unseen(dir, &rel));
+                unseen_frames += usize::from(unseen.frame(&rel));
                 lost.push(rel);
                 continue;
             }

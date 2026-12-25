@@ -1995,7 +1995,7 @@ flowchart LR
     `Summary::damaged_lines`, `queue::labelled_map_checked`), and the page says it beside the numbers it makes
     too low: the Train area's strip, the Dataset tab's coverage, and the Findings, Static objects and Coverage
     cards of Refine;
-  - those of the Train area count each frame that could not be looked at as well (`Frame::unseen`): one that
+  - those of the Train area count each frame that could not be looked at as well (`labels::scan::Unseen`, which asks a day folder that does not answer once per walk): one that
     did not resolve and is not certainly gone. Symlinks and folders in the place of a frame's files stay out
     without a word. The review queue's walk and its index leave such a frame out alike, not counted;
   - an export warns and names it (`labels::scan_labels`, `ExportReport::unreadable_folders`);
@@ -2903,6 +2903,8 @@ The sweeper deletes only rebuildable files:
 - Remove of a review export asks the training runs first. While another process owns the training folder
   (`task::queue_owned`), only its `runs.json` says which exports it uses. When that file cannot be read in
   full, a record of a later version included, the export stays (409, `runs_to_check` in `server/storage.rs`).
+  A queue that owns the folder adds the runs only the file names: its lock may be of a file under the mount
+  of a drive that was connected since.
   In a folder nobody owns a damaged `runs.json` blocks nothing; one that cannot be read now still does.
 
 ### What the Storage card counts

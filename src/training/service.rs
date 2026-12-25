@@ -490,6 +490,10 @@ pub fn run_in_use(r: &RunRecord) -> Option<String> {
     })
 }
 
+/// How long a save waits for the folder's lock ([`Inner::merge_found`]): a page that only looks whether
+/// somebody holds it ([`task::queue_owned`]) has it for a moment, and is no owner.
+const LOOK_GRACE: Duration = Duration::from_millis(100);
+
 /// Why a guest queue ([`TrainingService::foreign_owner`]) takes no job and removes nothing.
 fn guest_refusal(dir: &Path) -> String {
     format!("{}; wait for it to finish, then try again", in_use(dir))
@@ -1118,7 +1122,7 @@ impl Inner {
         // queue out too. `stores` is not held over the disk (`persist_lock` keeps others from it).
         let old = self.stores.lock_recover().lock.take();
         drop(old);
-        let lock = match task::QueueLock::try_take(&task::queue_lock_file(path), Duration::ZERO) {
+        let lock = match task::QueueLock::try_take(&task::queue_lock_file(path), LOOK_GRACE) {
             Ok(None) => {
                 tracing::error!(
                     "{} is not saved for now: {}",
