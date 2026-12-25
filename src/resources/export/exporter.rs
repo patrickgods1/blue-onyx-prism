@@ -348,6 +348,12 @@ impl Exporter {
         }
     }
 
+    /// What the exports download with (tests).
+    #[cfg(test)]
+    pub(crate) fn fetcher(&self) -> Arc<dyn Fetcher> {
+        self.shared.fetcher.clone()
+    }
+
     /// Run `hook` on the worker between receiving each request and picking it up (tests).
     #[cfg(test)]
     pub(crate) fn set_pickup_hook(&self, hook: impl Fn() + Send + 'static) {

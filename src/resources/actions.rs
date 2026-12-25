@@ -216,10 +216,7 @@ fn after_download(
         (_, Some(old)) => format!(
             "replaces the installed {old}; if that one is in use now, {next} to use the new one"
         ),
-        (kind, None)
-            if loaded.rules_out(kind)
-                || kind == ResourceKind::OpenVinoRuntime && loaded.openvino =>
-        {
+        (kind, None) if loaded.rules_out(kind) => {
             format!(
                 "this process keeps the runtime libraries it loaded first; {next} to use what was \
                  downloaded, Restart server is not enough{cuda}"

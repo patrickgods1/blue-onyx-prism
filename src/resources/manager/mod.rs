@@ -965,11 +965,11 @@ impl Shared {
         match reason {
             Some(r) => format!(
                 "the download worker stopped ({r}); this is usually a missing TLS certificate \
-                 store or an exhausted thread/file limit; fix it, then press Download \
-                 (Config > Resources) or rerun the command"
+                 store or an exhausted thread/file limit; fix it, then start the \
+                 download, export or job again"
             ),
-            None => "the download manager was stopped before this download finished; press \
-                     Download (Config > Resources) or rerun the command"
+            None => "the download manager was stopped before this download finished; start the \
+                     download, export or job again"
                 .to_string(),
         }
     }

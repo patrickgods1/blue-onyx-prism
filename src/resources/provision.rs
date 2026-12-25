@@ -19,9 +19,9 @@
 //!   loaded runtime's update is used after the process restarts (`manager::in_use`). Before
 //!   planning, what waits beside any runtime that is not in use is swapped in, when it is the
 //!   catalog's version, and a runtime that a crash left missing mid-swap is put back.
-//! - **An install whose files are gone again** (an antivirus program) is downloaded again, at most
-//!   [`MAX_LOST_INSTALLS`] times in one run; then its models are `Failed` until a person presses
-//!   Download.
+//! - **An install whose files are gone again** (an antivirus program) is downloaded again, until
+//!   it was installed [`MAX_LOST_INSTALLS`] times in one run. Then its models load on what else runs
+//!   them, or are `Failed`, until a person presses Download.
 //! - **`auto_download: false`**: nothing is downloaded; blocked models are `Failed` with
 //!   [`Resolution::manual_message`] (the missing resources and the command to run). One that lacks
 //!   only our OpenVINO runs all the same where another one is loaded (`registry::plan`).
@@ -147,7 +147,7 @@ fn lost_message(job: &Job) -> String {
         "{} was installed {MAX_LOST_INSTALLS} times and its files were gone again each time, so it is \
          not downloaded any more. The usual cause is an antivirus program: look at its log and \
          exclude the folder {}. Then press Download (Config > Resources) or, if the files are \
-         back, press Restart server",
+         back, restart the service or the program",
         job.resource.title,
         job.target.display()
     )
@@ -334,7 +334,7 @@ impl Provisioner {
         *count
     }
 
-    /// A person downloads or removes the resource `id`: what was lost of it no longer counts.
+    /// A person downloads the resource `id`: what was lost of it no longer counts.
     pub(super) fn forget_lost(&self, id: &str) {
         self.lost.lock_recover().remove(id);
     }
@@ -1056,9 +1056,7 @@ impl Provision {
         if !resource.kind.is_runtime() {
             return Err("it is no runtime".into());
         }
-        if loaded.rules_out(resource.kind)
-            || resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino
-        {
+        if loaded.rules_out(resource.kind) {
             return Err(
                 "this process keeps the runtime libraries it loaded first; restart the service \
                  or the program to use what was installed"
@@ -1130,8 +1128,8 @@ impl Provision {
     }
 }
 
-/// The runtimes this process has loaded. A new generation can load the others, except an ONNX
-/// Runtime library beside the one that is held, a new copy of an OpenVINO library that opened but
+/// The runtimes this process has loaded, which it keeps. A new generation can load the others, except an
+/// ONNX Runtime library beside the one that is held, a new copy of an OpenVINO library that opened but
 /// failed, and CUDA libraries after the first try.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Loaded {
@@ -1151,6 +1149,7 @@ impl Loaded {
     /// uses the CUDA libraries.
     pub fn rules_out(&self, runtime: ResourceKind) -> bool {
         match runtime {
+            ResourceKind::OpenVinoRuntime => self.openvino,
             ResourceKind::OnnxRuntime(_) => self.ort_held,
             ResourceKind::CudaLibs => {
                 self.cuda_libs || self.ort_held && self.ort != Some(Flavor::Cuda)
@@ -1183,7 +1182,7 @@ pub fn runtime_to_load(
         .flat_map(|d| plan.runtimes_of(d))
         .filter(|kind| !loaded.rules_out(*kind))
         .filter_map(|kind| match kind {
-            ResourceKind::OpenVinoRuntime if !loaded.openvino => Some(catalog::OPENVINO_RUNTIME_ID),
+            ResourceKind::OpenVinoRuntime => Some(catalog::OPENVINO_RUNTIME_ID),
             ResourceKind::OnnxRuntime(f) => Some(f.resource_id()),
             // Of no use before their flavor is there.
             ResourceKind::CudaLibs if has_cuda || loaded.ort_held => Some(catalog::CUDA_LIBS_ID),

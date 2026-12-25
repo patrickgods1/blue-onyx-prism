@@ -939,7 +939,7 @@ fn works_in(m: &Manager, root: &Path) -> bool {
 
 /// `download_dir` changed: the next generation moves the downloads to a manager in the new root (its
 /// lock file, its archives), and nothing before it does. The old one is stopped, and who listens hears
-/// of the new one. The exporter, which lives for the whole run, downloads through the new one too.
+/// of the new one.
 #[test]
 fn a_generation_with_a_new_data_root_moves_the_downloads() {
     let (a, b) = (
@@ -950,7 +950,6 @@ fn a_generation_with_a_new_data_root_moves_the_downloads() {
     let p = patient();
     let _stop = Stopped(&p);
     let told = p.subscribe();
-    let exports = DownloadsNow(p.manager.clone());
     p.start_generation(&config_a, None);
     assert!(p.manager().is_none(), "nothing was downloaded");
     // A page or a save that has read the new file already.
@@ -974,11 +973,40 @@ fn a_generation_with_a_new_data_root_moves_the_downloads() {
         matches!(&ev, manager::Event::Installed { target, .. } if target.starts_with(&*b)),
         "{ev:?}"
     );
-    use super::super::export::Fetcher as _;
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    exports
-        .fetch(res, &b.join(res.dest), &mut |_, _| (), &cancel)
-        .unwrap();
+}
+
+/// The exporter lives for the whole run. It downloads with the manager of now: the one of a new data
+/// root, and the one that took over from a dead one when the next export is asked for.
+#[test]
+fn an_export_downloads_with_the_present_manager() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-export-a"),
+        crate::test_dirs::TempDir::new("provision-export-b"),
+    );
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    // In place, so nothing is fetched.
+    let res = openvino();
+    install(&b, res, res.version);
+    let p = patient();
+    let _stop = Stopped(&p);
+    p.start_generation(&config_a, None);
+    let exporter = p.exporter_for(&config_a);
+    let fetch = || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let to = b.join(res.dest);
+        exporter.fetcher().fetch(res, &to, &mut |_, _| (), &cancel)
+    };
+
+    p.start_generation(&config_b, None);
+    fetch().unwrap();
+    let new = p.manager().unwrap();
+    assert!(works_in(&new, &b));
+    assert!(new.statuses().iter().any(|s| s.id == res.id));
+
+    new.shutdown();
+    let again = p.exporter_for(&config_b);
+    assert!(Arc::ptr_eq(&again, &exporter));
+    fetch().unwrap();
 }
 
 /// A download that is queued or runs is finished where it was started; the generation after that

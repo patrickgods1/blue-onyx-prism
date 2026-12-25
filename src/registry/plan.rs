@@ -164,14 +164,18 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
     };
 
     // Downloads this model waits for (phase 7.3).
-    let provision =
-        provision.filter(|p| !runs_without_ours(p.blocks(&name), spec, &path, runtimes));
+    // What was lost too often is given up, but not a model that something else runs.
+    let runs_on_another = |p: &Provision| {
+        p.auto_download
+            && p.manual_failure(&name).is_some()
+            && p.blocks(&name).iter().all(Block::is_runtime)
+            && serves_now(spec, &path, runtimes)
+    };
+    let provision = provision.filter(|p| {
+        !runs_without_ours(p.blocks(&name), spec, &path, runtimes) && !runs_on_another(p)
+    });
     if let Some(p) = provision
         && let Some(msg) = p.manual_failure(&name)
-        // What was lost too often is given up, but not a model that something else runs.
-        && !(p.auto_download
-            && p.blocks(&name).iter().all(Block::is_runtime)
-            && serves_now(spec, &path, runtimes))
     {
         plan.outcome = PlanOutcome::Failed(msg);
         return plan;
