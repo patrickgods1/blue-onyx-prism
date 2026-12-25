@@ -9,7 +9,12 @@ use super::classes::parse_yaml;
 use crate::resources::actions::MAX_CLASSES_FILE_BYTES;
 use anyhow::{Context, Result, bail};
 use serde_yaml_ng::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The training record of the model file `path`: `<stem>.provenance.json` beside it.
+pub fn provenance_of(path: &Path) -> PathBuf {
+    path.with_extension("provenance.json")
+}
 
 /// Whether a record beside the model file `path` says a trained RF-DETR: the first record that
 /// names a family counts. Also what is wrong with each record passed over before it (a text names

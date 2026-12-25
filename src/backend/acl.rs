@@ -380,19 +380,21 @@ pub enum FolderWriters {
     Broad(Vec<String>),
 }
 
-/// The broad groups `dir`'s DACL lets write in it ([`FolderWriters`]). Windows only
-/// (`GetVolumeInformationW` for `FILE_PERSISTENT_ACLS`, then `GetNamedSecurityInfoW` and
-/// `GetAce` over the DACL); elsewhere always `Broad(vec![])` (Unix callers read the mode).
+/// The broad groups `dir`'s DACL ([`read_dacl`]) lets write in it ([`FolderWriters`]). Windows only;
+/// elsewhere always `Broad(vec![])` (Unix callers read the mode).
 pub fn folder_writers(dir: &Path) -> Result<FolderWriters> {
-    #[cfg(windows)]
-    {
-        windows_folder_entries(dir, ace_grants_write)
+    let entries = match read_dacl(dir)? {
+        Dacl::NoAcls => return Ok(FolderWriters::NoAcls),
+        Dacl::Null { .. } => return Ok(FolderWriters::Broad(vec!["S-1-1-0".to_string()])),
+        Dacl::Entries { entries, .. } => entries,
+    };
+    let mut broad = Vec::new();
+    for e in entries {
+        if ace_grants_write(e.ace_type, e.mask, &e.sid) && !broad.contains(&e.sid) {
+            broad.push(e.sid);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        Ok(FolderWriters::Broad(Vec::new()))
-    }
+    Ok(FolderWriters::Broad(broad))
 }
 
 /// One entry of a DACL as [`read_dacl`] reads it: type, flags, access mask and trustee SID as
@@ -868,84 +870,6 @@ fn sid_text(sid: windows::Win32::Security::PSID) -> Option<String> {
         )))
     };
     out
-}
-
-/// The SIDs of `dir`'s DACL entries that `keep` (type, mask, SID) picks, each once; a NULL DACL
-/// (everyone full control) lists Everyone.
-#[cfg(windows)]
-fn windows_folder_entries(dir: &Path, keep: fn(u8, u32, &str) -> bool) -> Result<FolderWriters> {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-    use windows::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
-        PSECURITY_DESCRIPTOR, PSID,
-    };
-    if !volume_keeps_acls(dir)? {
-        return Ok(FolderWriters::NoAcls);
-    }
-    let name = wide(dir.as_os_str());
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `dacl` and `sd` are
-    // live, writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed by
-    // `Descriptor`'s drop) and `dacl` points into it or is null (a NULL DACL).
-    let rc = unsafe {
-        GetNamedSecurityInfoW(
-            windows::core::PCWSTR(name.as_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(&mut dacl),
-            None,
-            &mut sd,
-        )
-    };
-    if rc != ERROR_SUCCESS {
-        anyhow::bail!(
-            "reading the permissions of {} failed (Windows error {}); check that the folder \
-             exists and that this account may read its permissions",
-            dir.display(),
-            rc.0
-        );
-    }
-    let _sd = Descriptor(sd);
-    if dacl.is_null() {
-        return Ok(FolderWriters::Broad(vec!["S-1-1-0".to_string()]));
-    }
-    // SAFETY: `dacl` is non-null and points to the ACL header inside the descriptor `_sd` keeps
-    // alive until the end of this function.
-    let count = unsafe { (*dacl).AceCount };
-    let mut broad = Vec::new();
-    for i in 0..u32::from(count) {
-        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `dacl` is a valid ACL (above) and `i` is below its entry count; `ace` is a
-        // live, writable out pointer, set to an entry inside the ACL.
-        if unsafe { GetAce(dacl, i, &mut ace) }.is_err() || ace.is_null() {
-            continue;
-        }
-        // SAFETY: every entry starts with an ACE_HEADER; `ace` points to one inside the ACL.
-        let header = unsafe { *ace.cast::<ACE_HEADER>() };
-        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
-            continue;
-        }
-        // SAFETY: an entry of type ACCESS_ALLOWED_ACE_TYPE has the ACCESS_ALLOWED_ACE layout:
-        // the header, the mask, then the SID starting at `SidStart`, all inside the ACL.
-        let (mask, sid) = unsafe {
-            let a = ace.cast::<ACCESS_ALLOWED_ACE>();
-            (
-                (*a).Mask,
-                PSID(std::ptr::addr_of_mut!((*a).SidStart).cast()),
-            )
-        };
-        if let Some(text) = sid_text(sid)
-            && keep(header.AceType, mask, &text)
-            && !broad.contains(&text)
-        {
-            broad.push(text);
-        }
-    }
-    Ok(FolderWriters::Broad(broad))
 }
 
 #[cfg(test)]

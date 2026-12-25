@@ -169,6 +169,37 @@ pub(super) fn mb(b: u64) -> String {
     format!("{:.1}", b as f64 / 1e6)
 }
 
+/// One run of stages: its job, what runs commands and downloads for it, who hears of it, and where it is.
+pub(crate) struct StageCtx<'a> {
+    pub job: &'a ExportJob,
+    pub runner: &'a dyn CommandRunner,
+    pub fetcher: &'a dyn Fetcher,
+    pub report: &'a mut dyn FnMut(Progress<'_>),
+    pub cancel: &'a AtomicBool,
+    /// The stage a failure is blamed on (None: no stage's fault).
+    pub stage: Option<Stage>,
+}
+
+impl StageCtx<'_> {
+    /// `stage` is where the run is now; tell who listens.
+    pub fn enter(&mut self, stage: Stage, percent: Option<u8>, detail: &str) {
+        self.stage = Some(stage);
+        (self.report)(Progress::Stage {
+            stage,
+            percent,
+            detail,
+        });
+    }
+
+    /// [`Cancelled`] once the run is.
+    fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            bail!(Cancelled);
+        }
+        Ok(())
+    }
+}
+
 /// Run every stage of `job` (see the module docs). Progress and child output go to `report`.
 pub(crate) fn run_export(
     job: &ExportJob,
@@ -177,9 +208,15 @@ pub(crate) fn run_export(
     report: &mut dyn FnMut(Progress<'_>),
     cancel: &AtomicBool,
 ) -> Result<ExportOutput, ExportError> {
-    let mut stage: Option<Stage> = None;
-    let result = run_stages(job, runner, fetcher, report, cancel, &mut stage);
-    result.map_err(|e| ExportError::from_run(&e, stage, cancel))
+    let mut cx = StageCtx {
+        job,
+        runner,
+        fetcher,
+        report,
+        cancel,
+        stage: None,
+    };
+    run_stages(&mut cx).map_err(|e| ExportError::from_run(&e, cx.stage, cancel))
 }
 
 impl ExportError {
@@ -199,14 +236,8 @@ impl ExportError {
     }
 }
 
-fn run_stages(
-    job: &ExportJob,
-    runner: &dyn CommandRunner,
-    fetcher: &dyn Fetcher,
-    report: &mut dyn FnMut(Progress<'_>),
-    cancel: &AtomicBool,
-    current: &mut Option<Stage>,
-) -> Result<ExportOutput> {
+fn run_stages(cx: &mut StageCtx<'_>) -> Result<ExportOutput> {
+    let (job, runner, fetcher, cancel) = (cx.job, cx.runner, cx.fetcher, cx.cancel);
     let res = job.resource;
     let p = &job.paths;
     let (os, arch) = (job.platform.os, job.platform.arch);
@@ -228,26 +259,9 @@ fn run_stages(
         catalog::Provides::Model { family, .. } => family,
         _ => bail!("{} is not a model", res.id),
     };
-    let check = |cancel: &AtomicBool| -> Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            Err(anyhow!(Cancelled))
-        } else {
-            Ok(())
-        }
-    };
-    macro_rules! enter {
-        ($stage:expr, $pct:expr, $detail:expr) => {{
-            *current = Some($stage);
-            report(Progress::Stage {
-                stage: $stage,
-                percent: $pct,
-                detail: $detail,
-            });
-        }};
-    }
 
     std::fs::create_dir_all(&p.tools).with_context(|| format!("creating {}", p.tools.display()))?;
-    enter!(Stage::Uv, None, "checking the toolchain");
+    cx.enter(Stage::Uv, None, "checking the toolchain");
     let _lock = ExportLock::acquire(&p.lock_file(), cancel, job.timeouts.lock_wait, || {
         tracing::info!(
             "another process is exporting a model; waiting up to {} min",
@@ -257,21 +271,21 @@ fn run_stages(
 
     // Before anything is fetched. Under the lock: another export may be installing these files. No stage of
     // the toolchain is to blame for what this finds.
-    *current = None;
+    cx.stage = None;
     let files = [onnx_name.as_str(), yaml_name.as_str()];
     if let Some(why) = manager::not_ours_in_the_way(res, &p.models, &files, cancel)? {
         bail!(why);
     }
 
     // 1-4. uv, Python, the packages, the Visual C++ runtime
-    let msvcp140 = prepare_env(job, &lock, true, runner, fetcher, report, cancel, current)?;
-    check(cancel)?;
+    let msvcp140 = prepare_env(cx, &lock, true)?;
+    cx.check()?;
 
     // 5. Self-check: import what the recipe needs (a broken library fails here in seconds).
-    enter!(
+    cx.enter(
         Stage::SelfCheck,
         Some(0),
-        &format!("importing what {} needs", recipe.exporter())
+        &format!("importing what {} needs", recipe.exporter()),
     );
     std::fs::create_dir_all(&p.work).with_context(|| format!("creating {}", p.work.display()))?;
     std::fs::create_dir_all(&p.yolo_config)
@@ -295,12 +309,12 @@ fn run_stages(
         .run(
             &cmd,
             &mut |l| {
-                report(Progress::Line {
+                (cx.report)(Progress::Line {
                     stage: Stage::SelfCheck,
                     line: l,
                 });
                 imported = imported.saturating_add(10).min(90);
-                report(Progress::Stage {
+                (cx.report)(Progress::Stage {
                     stage: Stage::SelfCheck,
                     percent: Some(imported),
                     detail: l,
@@ -310,8 +324,8 @@ fn run_stages(
         )
         .map_err(|e| explained(e, job, msvcp140, true))
         .context("the export environment's self-check failed")?;
-    enter!(Stage::SelfCheck, Some(100), "the environment loads");
-    check(cancel)?;
+    cx.enter(Stage::SelfCheck, Some(100), "the environment loads");
+    cx.check()?;
 
     // 6. Weights (and the code a recipe needs)
     let weights_dir = p.weights_of(name);
@@ -330,13 +344,13 @@ fn run_stages(
         .filter(|(r, dir)| !manager::is_installed(r, dir))
         .collect();
     if missing.is_empty() {
-        enter!(Stage::Weights, Some(100), "weights already downloaded");
+        cx.enter(Stage::Weights, Some(100), "weights already downloaded");
     } else {
         let total: u64 = missing.iter().map(|(r, _)| r.size()).sum();
         let mut done = 0u64;
         for (r, dir) in missing {
             let label = r.parts.first().map_or(r.title, |p| p.file_name);
-            enter!(Stage::Weights, Some(manager::percent(done, total)), label);
+            cx.enter(Stage::Weights, Some(manager::percent(done, total)), label);
             fetcher.fetch(
                 r,
                 dir,
@@ -344,7 +358,7 @@ fn run_stages(
                     let all = done + b;
                     let pct = (all * 100).checked_div(total).unwrap_or(0).min(100) as u8;
                     let d = format!("{label} {} of {} MB", mb(all), mb(total));
-                    report(Progress::Stage {
+                    (cx.report)(Progress::Stage {
                         stage: Stage::Weights,
                         percent: Some(pct),
                         detail: &d,
@@ -360,16 +374,16 @@ fn run_stages(
                 );
             }
             done += r.size();
-            check(cancel)?;
+            cx.check()?;
         }
     }
-    check(cancel)?;
+    cx.check()?;
 
     // 7. Export
-    enter!(
+    cx.enter(
         Stage::Export,
         Some(0),
-        &format!("starting {}", recipe.exporter())
+        &format!("starting {}", recipe.exporter()),
     );
     std::fs::create_dir_all(&p.models)
         .with_context(|| format!("creating {}", p.models.display()))?;
@@ -423,14 +437,14 @@ fn run_stages(
     let export = runner.run(
         &cmd,
         &mut |l| {
-            report(Progress::Line {
+            (cx.report)(Progress::Line {
                 stage: Stage::Export,
                 line: l,
             });
             lines += 1;
             // No real progress from the exporters: creep towards 90% with the output.
             let pct = u8::try_from(lines.min(45) * 2).unwrap_or(90);
-            report(Progress::Stage {
+            (cx.report)(Progress::Stage {
                 stage: Stage::Export,
                 percent: Some(pct),
                 detail: l,
@@ -444,14 +458,14 @@ fn run_stages(
         let _ = manager::remove_any(&staging);
         return Err(explained(e, job, msvcp140, true));
     }
-    check(cancel)?;
+    cx.check()?;
 
     // 8. Install
-    enter!(Stage::Install, Some(0), "checking the output");
+    cx.enter(Stage::Install, Some(0), "checking the output");
     let out = install_outputs(res, &staging, &p.models, &onnx_name, &yaml_name, cancel);
     let _ = manager::remove_any(&staging);
     let out = out?;
-    enter!(Stage::Install, Some(100), "installed");
+    cx.enter(Stage::Install, Some(100), "installed");
     Ok(out)
 }
 
@@ -473,51 +487,29 @@ impl Drop for RemoveOnDrop {
 /// toolchain of earlier versions while building (the export environment only). Reports
 /// [`Stage::Uv`] .. [`Stage::Runtime`] and returns System32's `msvcp140.dll` version once probed.
 /// The caller holds the export lock.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_env(
-    job: &ExportJob,
+    cx: &mut StageCtx<'_>,
     lock: &PackageLock,
     remove_legacy: bool,
-    runner: &dyn CommandRunner,
-    fetcher: &dyn Fetcher,
-    report: &mut dyn FnMut(Progress<'_>),
-    cancel: &AtomicBool,
-    current: &mut Option<Stage>,
 ) -> Result<Option<vc_runtime::FileVersion>> {
+    let (job, runner, fetcher, cancel) = (cx.job, cx.runner, cx.fetcher, cx.cancel);
     let p = &job.paths;
     let (os, arch) = (job.platform.os, job.platform.arch);
     let windows = os == "windows";
-    let check = |cancel: &AtomicBool| -> Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            Err(anyhow!(Cancelled))
-        } else {
-            Ok(())
-        }
-    };
-    macro_rules! enter {
-        ($stage:expr, $pct:expr, $detail:expr) => {{
-            *current = Some($stage);
-            report(Progress::Stage {
-                stage: $stage,
-                percent: $pct,
-                detail: $detail,
-            });
-        }};
-    }
     // 1. uv
     let uv_res = catalog::uv_for(os, arch).ok_or_else(|| anyhow!("no uv for {os}/{arch}"))?;
     let uv = p.uv_exe(windows);
     if manager::is_installed(uv_res, &p.uv_dir) && uv.is_file() {
-        enter!(Stage::Uv, Some(100), "uv is installed");
+        cx.enter(Stage::Uv, Some(100), "uv is installed");
     } else {
-        enter!(Stage::Uv, Some(0), uv_res.title);
+        cx.enter(Stage::Uv, Some(0), uv_res.title);
         fetcher.fetch(
             uv_res,
             &p.uv_dir,
             &mut |b, t| {
                 let pct = manager::percent(b, t);
                 let d = format!("{} of {} MB", mb(b), mb(t));
-                report(Progress::Stage {
+                (cx.report)(Progress::Stage {
                     stage: Stage::Uv,
                     percent: Some(pct),
                     detail: &d,
@@ -529,12 +521,12 @@ pub(crate) fn prepare_env(
             bail!("{} is missing after installing uv", uv.display());
         }
     }
-    check(cancel)?;
+    cx.check()?;
 
     // 2 + 3. Python and the packages
     if env_ready(p, job.platform, lock) {
-        enter!(Stage::Python, Some(100), "reusing the Python environment");
-        enter!(Stage::Packages, Some(100), "packages already installed");
+        cx.enter(Stage::Python, Some(100), "reusing the Python environment");
+        cx.enter(Stage::Packages, Some(100), "packages already installed");
     } else {
         let _ = std::fs::remove_file(p.env.join(ENV_MARKER));
         // The YOLO26-only toolchain of earlier versions (same tools, older names) is replaced.
@@ -545,7 +537,7 @@ pub(crate) fn prepare_env(
                 }
             }
         }
-        enter!(Stage::Python, Some(0), "uv python install 3.13");
+        cx.enter(Stage::Python, Some(0), "uv python install 3.13");
         let mut py_args: Vec<&std::ffi::OsStr> = vec![
             "python".as_ref(),
             "install".as_ref(),
@@ -559,10 +551,10 @@ pub(crate) fn prepare_env(
         }
         let cmd = uv_cmd(job, Stage::Python, job.timeouts.python, &py_args);
         runner
-            .run(&cmd, &mut |l| python_line(report, l), cancel)
+            .run(&cmd, &mut |l| python_line(cx.report, l), cancel)
             .map_err(|e| explained(e, job, None, false))?;
-        check(cancel)?;
-        enter!(Stage::Python, Some(60), "uv venv");
+        cx.check()?;
+        cx.enter(Stage::Python, Some(60), "uv venv");
         let cmd = uv_cmd(
             job,
             Stage::Python,
@@ -577,11 +569,11 @@ pub(crate) fn prepare_env(
             ],
         );
         runner
-            .run(&cmd, &mut |l| python_line(report, l), cancel)
+            .run(&cmd, &mut |l| python_line(cx.report, l), cancel)
             .map_err(|e| explained(e, job, None, false))?;
-        check(cancel)?;
+        cx.check()?;
 
-        enter!(Stage::Packages, Some(0), lock.name);
+        cx.enter(Stage::Packages, Some(0), lock.name);
         let lockfile = p.tools.join(LOCKFILE_NAME);
         std::fs::write(&lockfile, lock.text)
             .with_context(|| format!("writing {}", lockfile.display()))?;
@@ -608,12 +600,12 @@ pub(crate) fn prepare_env(
             .run(
                 &cmd,
                 &mut |l| {
-                    report(Progress::Line {
+                    (cx.report)(Progress::Line {
                         stage: Stage::Packages,
                         line: l,
                     });
                     if let Some((pct, detail)) = pp.line(l) {
-                        report(Progress::Stage {
+                        (cx.report)(Progress::Stage {
                             stage: Stage::Packages,
                             percent: Some(pct),
                             detail: &detail,
@@ -623,7 +615,7 @@ pub(crate) fn prepare_env(
                 cancel,
             )
             .map_err(|e| explained(e, job, None, false))?;
-        check(cancel)?;
+        cx.check()?;
         if !python.is_file() {
             bail!(
                 "{} is missing after creating the environment",
@@ -643,23 +635,23 @@ pub(crate) fn prepare_env(
         let marker = serde_json::to_vec_pretty(&marker_for(lock)).map_err(|e| anyhow!(e))?;
         std::fs::write(p.env.join(ENV_MARKER), marker)
             .with_context(|| format!("writing the marker in {}", p.env.display()))?;
-        enter!(Stage::Packages, Some(100), "packages installed");
+        cx.enter(Stage::Packages, Some(100), "packages installed");
     }
-    check(cancel)?;
+    cx.check()?;
 
     // 4. The Visual C++ runtime PyTorch needs (Windows; cheap, runs every export).
     let mut msvcp140 = None;
     if windows {
-        enter!(Stage::Runtime, Some(0), "probing the installed runtime");
-        let found = vc_runtime::ensure(job, fetcher, report, cancel)?;
+        cx.enter(Stage::Runtime, Some(0), "probing the installed runtime");
+        let found = vc_runtime::ensure(job, fetcher, cx.report, cancel)?;
         msvcp140 = found
             .iter()
             .find(|f| f.name == "msvcp140.dll")
             .and_then(|f| f.system);
     } else {
-        enter!(Stage::Runtime, Some(100), &format!("not needed on {os}"));
+        cx.enter(Stage::Runtime, Some(100), &format!("not needed on {os}"));
     }
-    check(cancel)?;
+    cx.check()?;
     Ok(msvcp140)
 }
 
@@ -753,13 +745,9 @@ struct InstallTx {
 impl InstallTx {
     /// Move `src` to `dst`, keeping a previous `dst` aside.
     fn put(&mut self, src: &Path, dst: &Path) -> Result<()> {
-        let name = dst
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let parent = dst.parent().unwrap_or(Path::new("."));
         let aside = if std::fs::symlink_metadata(dst).is_ok() {
-            let a = parent.join(format!(".{name}.old-{}", std::process::id()));
+            let a = manager::set_aside_path(dst)
+                .with_context(|| format!("{} has no file name", dst.display()))?;
             let _ = std::fs::remove_file(&a);
             crate::fsx::rename_waiting(dst, &a)
                 .with_context(|| format!("replacing {}", dst.display()))?;

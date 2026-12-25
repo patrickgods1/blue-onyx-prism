@@ -60,7 +60,7 @@ pub struct ProvisionOptions {
     pub backoff: Option<fn(u32) -> Duration>,
     /// Attempts per download before giving up (default [`manager::SERVICE_MAX_ATTEMPTS`]).
     pub max_attempts: Option<u32>,
-    /// Replaces the YOLO26 exporter's process runner and downloads (tests).
+    /// Replaces the model exporter's process runner and downloads (tests).
     pub export_hooks: Option<(
         Arc<dyn super::export::CommandRunner>,
         Arc<dyn super::export::Fetcher>,
@@ -86,7 +86,7 @@ impl std::fmt::Debug for ProvisionOptions {
     }
 }
 
-/// Owns the download manager (and the YOLO26 exporter) across registry generations, and the list
+/// Owns the download manager (and the model exporter) across registry generations, and the list
 /// of who hears of its downloads ([`Self::subscribe`]): the manager is made when something is
 /// first downloaded, which can be long after a generation started. A generation with another data
 /// root gets a new one ([`Self::start_generation`]).
@@ -207,12 +207,12 @@ impl Provisioner {
         }
     }
 
-    /// The YOLO26 exporter, once an export was started.
+    /// The model exporter, once an export was started.
     pub fn exporter(&self) -> Option<Arc<super::export::Exporter>> {
         self.exporter.lock_recover().clone()
     }
 
-    /// The YOLO26 exporter, started on first use (Config page Export buttons). Its downloads go
+    /// The model exporter, started on first use (Config page Export buttons). Its downloads go
     /// through [`Self::manager_for`].
     pub fn exporter_for(&self, config: &Config) -> Arc<super::export::Exporter> {
         let mut slot = self.exporter.lock_recover();

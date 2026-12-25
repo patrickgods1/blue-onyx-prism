@@ -4,10 +4,8 @@
 use super::super::fake::Fake;
 use super::*;
 
-fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-train-env-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(tag: &str) -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new(&format!("train-env-{tag}"))
 }
 
 fn resource(id: &'static str, provides: catalog::Provides) -> Resource {
@@ -152,7 +150,6 @@ fn removing_the_env_deletes_a_left_uv_cache_under_the_tool_locks() {
     assert!(p.export.uv_dir.join("sub/f").is_file(), "uv stays");
     assert!(p.export.python_installs.join("sub/f").is_file());
     assert!(p.export.lock_file().is_file() && p.train_lock_file().is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -194,7 +191,6 @@ fn env_setup_installs_the_cuda_lock_with_its_torch_index() {
     let n = fake.runs.load(Ordering::SeqCst);
     prepare_train_env(&job, TrainLane::Cu126, &fake, &fake, &mut |_| {}, &cancel).unwrap();
     assert_eq!(fake.runs.load(Ordering::SeqCst), n);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// QA-084: a full disk while the training environment's packages install is worded for the
@@ -222,7 +218,6 @@ fn a_failed_env_setup_is_not_worded_for_an_export() {
         e.message
     );
     assert!(!e.message.contains("export again"), "{}", e.message);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -234,7 +229,6 @@ fn train_lock_is_exclusive() {
     assert!(format!("{e:#}").contains("another process"), "{e:#}");
     drop(held);
     TrainLock::try_acquire(&path).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

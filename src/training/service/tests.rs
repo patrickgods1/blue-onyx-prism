@@ -1015,17 +1015,6 @@ fn a_closed_queue_refuses_everything() {
     assert!(svc.stop_for_exit(Instant::now()));
 }
 
-#[test]
-fn a_panic_message_is_read_from_either_payload() {
-    let p = std::panic::catch_unwind(|| panic!("plain")).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "plain");
-    let n = 3;
-    let p = std::panic::catch_unwind(|| panic!("formatted {n}")).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "formatted 3");
-    let p = std::panic::catch_unwind(|| std::panic::panic_any(7u8)).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "a panic without a message");
-}
-
 fn hold_service(runner: &Arc<HoldRunner>, store: Option<PathBuf>) -> Arc<TrainingService> {
     TrainingService::start(
         runner.clone(),

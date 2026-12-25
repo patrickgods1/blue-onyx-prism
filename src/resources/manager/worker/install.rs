@@ -3,6 +3,7 @@
 //! ([`refuse_not_ours`]); archives extracted into staging and swapped or merged in
 //! ([`put_in_place`]).
 
+use super::super::leftovers::{keep_marker, set_aside_path, sibling, write_keep_marker};
 use super::*;
 
 /// What every step of one job reads: the worker's state, its HTTP client and runtime, the job.
@@ -290,7 +291,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
         .with_context(|| format!("{} is not an archive", archive.display()))?;
         kinds.push(kind);
     }
-    let staging = sibling(&job.target, "staging")?;
+    let staging = sibling(&job.target, "staging").with_context(|| no_name(&job.target))?;
     remove_any(&staging)?;
     // The target can be on another volume than the downloads. The size is only worked out when there
     // is something to compare it with.
@@ -345,10 +346,10 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
     super::super::in_use::place(res, &staging, &job.target)?;
     if !local {
         for a in &archives {
-            let keep = super::super::leftovers::keep_marker(a);
+            let keep = keep_marker(a);
             if job.keep_downloads {
                 // Kept on purpose: the cleanup leaves an archive with this marker alone.
-                if let Err(e) = super::super::leftovers::write_keep_marker(&keep) {
+                if let Err(e) = write_keep_marker(&keep) {
                     tracing::debug!("{}: {e}", keep.display());
                 }
             } else {
@@ -397,15 +398,9 @@ fn archive_kind_of(p: &Path) -> Option<ArchiveKind> {
     }
 }
 
-/// `<parent>/.<name>.<what>` next to `dir` (same filesystem, so renames are atomic).
-fn sibling(dir: &Path, what: &str) -> Result<PathBuf> {
-    let name = dir
-        .file_name()
-        .with_context(|| format!("{} has no directory name", dir.display()))?
-        .to_string_lossy();
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    Ok(parent.join(format!(".{name}.{what}")))
+/// Said of a folder to install into that nothing can be put beside.
+fn no_name(dir: &Path) -> String {
+    format!("{} has no directory name", dir.display())
 }
 
 /// Bytes of the regular files under `p`, recursively (symlinks not followed); 0 when it cannot
@@ -505,7 +500,7 @@ fn swap_owned(from: &Path, target: &Path) -> Result<()> {
             target.display()
         ))
     };
-    let old = sibling(target, &format!("old-{}", std::process::id()))?;
+    let old = set_aside_path(target).with_context(|| no_name(target))?;
     remove_any(&old)?;
     // No wait: on Windows this refusal is how a loaded library is noticed.
     std::fs::rename(target, &old).map_err(in_use_hint)?;

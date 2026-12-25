@@ -138,7 +138,7 @@ impl Drop for Sweeper {
         self.stop.cancel();
         if let Some(j) = self.join.take() {
             // Past the deadline the thread is left to finish its item (logged by join_within).
-            let _ = crate::retention::join_within(j, Instant::now() + SWEEPER_JOIN, "retention");
+            let _ = crate::sync::join_within(j, Instant::now() + SWEEPER_JOIN, "retention");
         }
     }
 }

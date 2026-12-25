@@ -435,16 +435,12 @@ fn entry_files(
             )),
         );
     }
-    let stem = model
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
     let mut files = vec![model.clone()];
     if model_ext(&model) == Some("xml") {
         files.push(model.with_extension("bin"));
     }
     files.push(model.with_extension("yaml"));
-    files.push(model.with_file_name(format!("{stem}.provenance.json")));
+    files.push(crate::model::record::provenance_of(&model));
     if let Some(c) = &m.classes {
         let c = config.data_path(c);
         if under_root(&c, &models_dir) && is_classes_file(&c) {
@@ -695,7 +691,7 @@ pub fn remove(
             // the next download, which names both. Without a class file of theirs it goes, to stop none.
             let (yaml, p) = (
                 model.with_extension("yaml"),
-                model.with_extension("provenance.json"),
+                crate::model::record::provenance_of(&model),
             );
             if model_beside(&p, &p).is_none() {
                 if yaml.symlink_metadata().is_ok() && !our_class_file_stays {

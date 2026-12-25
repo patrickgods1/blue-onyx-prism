@@ -121,13 +121,20 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
             }
         }
         let result = run_job(shared, &client, &rt, &job);
-        let cancelled = {
-            let mut cancels = shared.cancels.lock_recover();
-            cancels.running = None;
-            cancels.keys.contains(&key)
-        };
-        if cancelled && result.is_err() && !shared.stop.load(Ordering::Relaxed) {
+        // One lock until its state says so: a download asked for meanwhile is either `again` or finds this
+        // one ended.
+        let mut cancels = shared.cancels.lock_recover();
+        cancels.running = None;
+        let again = cancels.again.take();
+        if cancels.keys.contains(&key) && result.is_err() && !shared.stop.load(Ordering::Relaxed) {
             tracing::info!("download of {} stopped: cancelled", job.resource.id);
+            if let Some(again) = again {
+                // Never shown as failed: whoever asked again waits for this one.
+                cancels.keys.remove(&key);
+                shared.set(&again, State::Queued);
+                queue.push_back((again, 0));
+                continue;
+            }
             shared.set(
                 &job,
                 State::Failed {
@@ -136,6 +143,7 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                     attempts,
                 },
             );
+            drop(cancels);
             shared.emit(Event::Failed {
                 key,
                 id: job.resource.id,
@@ -144,6 +152,7 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
             });
             continue;
         }
+        drop(cancels);
         match result {
             Ok(()) => {
                 shared.set(&job, State::Installed);

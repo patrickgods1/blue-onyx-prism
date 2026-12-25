@@ -31,7 +31,7 @@
 //!   toolchain" deletes it but the zero-byte lock files, and only while no export, training
 //!   setup or training holds `tools/.model-export.lock` or `tools/.train.lock` (`hold_tools`,
 //!   [`ToolsBusy`]; Remove of an export takes the same locks). Each export runs in a fresh work directory
-//!   under `tools/work/`.
+//!   under `tools/export-work/`.
 //!
 //! # Trust model of the child processes
 //!

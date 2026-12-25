@@ -44,6 +44,9 @@ pub struct Live {
     pub resources: Option<serde_json::Value>,
     /// Prometheus text.
     pub metrics: Option<String>,
+    /// Where the service's log files go, as it opened them at its start: `log_path` in the config can
+    /// name another folder by now. None: the config's.
+    pub log_path: Option<PathBuf>,
     /// The in-memory log, one line per event.
     pub recent_logs: Option<String>,
     /// Why a part is missing (e.g. "the service is not running").
@@ -309,7 +312,8 @@ pub fn build(config: &Config, config_path: &Path, live: Live) -> Result<Vec<u8>>
             config_path.display()
         )),
     }
-    match config.log_path.as_deref().map(crate::resolve_path) {
+    let log_path = live.log_path.as_deref().or(config.log_path.as_deref());
+    match log_path.map(crate::resolve_path) {
         Some(dir) => {
             let logs = log_tail(&dir, LOG_TAIL_BYTES);
             if logs.is_empty() {

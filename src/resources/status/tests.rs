@@ -191,9 +191,9 @@ fn a_waiting_repair_is_not_offered_for_deletion() {
 /// `pending_update`: only a runtime's `.pending` whose manifest names it, with its size.
 #[test]
 fn pending_update_is_ours_only() {
-    let root = std::env::temp_dir().join(format!("bop-status-pend-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("status-pend");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Default::default()
     };
     let res = catalog::all()
@@ -220,7 +220,6 @@ fn pending_update_is_ours_only() {
     assert!(ours(res, &c), "a pending of ours makes it ours to remove");
     let model = catalog::model("dfine-m").unwrap();
     assert_eq!(pending_update(model, &c), None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// QA-025: Remove deletes a runtime's whole folder, so only a folder that is our install

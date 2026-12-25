@@ -38,6 +38,7 @@ pub(super) async fn download(State(state): State<Arc<AppState>>) -> Response {
         devices: Some(devices),
         resources,
         metrics: Some(metrics),
+        log_path: state.running().log_path.clone(),
         recent_logs: recent_log(&state),
         notes: Vec::new(),
     };
@@ -76,6 +77,7 @@ pub(super) async fn download(State(state): State<Arc<AppState>>) -> Response {
 mod tests {
     use crate::diagnostics::tests::{entries, planted, planted_secrets};
     use crate::server::test_util::*;
+    use crate::test_dirs::TempDir;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
 
@@ -147,5 +149,23 @@ mod tests {
         .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         let _ = std::fs::remove_dir_all(remote.config_read().data_root());
+    }
+
+    /// The log goes on in the folder it was opened in when a save names another one.
+    #[tokio::test]
+    async fn the_zip_has_the_log_files_of_the_opened_folder() {
+        let logs = TempDir::new("diag-logs");
+        let name = "blue_onyx_prism.log.2026-12-24";
+        std::fs::write(logs.join(name), "a line\n").unwrap();
+        let state = test_state_with(|c| c.log_path = Some(logs.to_path_buf()));
+        let update = |c: &mut crate::config::Config| {
+            c.log_path = Some(logs.join("new"));
+            Ok(())
+        };
+        state.config.update("test", update).unwrap();
+        let req = Request::get("/v1/diagnostics").body(Body::empty());
+        let (_, _, body) = call(&state, req.unwrap()).await;
+        let want = (format!("logs/{name}"), "a line\n".to_string());
+        assert!(entries(&body).contains(&want));
     }
 }

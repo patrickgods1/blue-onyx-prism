@@ -106,11 +106,11 @@ pub use ov::{
 };
 
 #[cfg(target_os = "windows")]
-const ENV_LIBRARY_PATH: &str = "PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "PATH";
 #[cfg(target_os = "macos")]
-const ENV_LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const ENV_LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 
 /// What `prepare_environment` decided, for `diagnostics()`.
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());

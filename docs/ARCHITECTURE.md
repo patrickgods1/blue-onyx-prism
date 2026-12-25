@@ -991,6 +991,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
   From then on (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart; until then
   *Restart server* applies it, and the pending changes say so (`config_merge::pending`; ONNX Runtime alike).
+  Not on Linux and macOS after a load that failed halfway: the libraries under OpenVINO that `ov.rs` loaded
+  first stay (`PRELOADED`), so a repaired or another folder can need a process restart, and no page says so.
   When a library loads but its core fails, the error names it (`libs::diagnostics`). Home counts the loaded one
   as another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
@@ -1173,7 +1175,7 @@ Rules:
   on a GPU an explicit `gpu_precision` wins. The family `rfdetr` in the config does not count: stock RF-DETR
   nano to base have it too and run in f16.
 - `LoadRequest::no_cache` also turns off ORT's TensorRT/CoreML caches.
-- `ort.rs` holds all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
+- `ort.rs` and its tests (`ort/tests.rs`) hold all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
   are in `ort_plan.rs`.
 - `pdh.rs` owns the Windows PDH query handles.
 
@@ -1583,7 +1585,8 @@ starts no generation while every model is ready; the next one loads it.
 - `catalog`: the pins.
 - `resolve`: pure needs from config + hardware + installed.
 - `manager`: one download thread, Range resume, SHA-256, staging + atomic rename, `.installed.json`,
-  `.downloads.lock`, backoff, `SERVICE_MAX_ATTEMPTS`.
+  `.downloads.lock`, backoff, `SERVICE_MAX_ATTEMPTS`. A cancelled download that is asked for again while it
+  still stops is queued once it has (`Cancels::again`), and nobody hears that it was cancelled.
 - A runtime missing a listed file is not installed (`manager::install_damage`).
 - `extract`: whitelist-only, nothing executed.
 - `provision`: models wait with progress; a new runtime starts a new registry generation ([Loading an installed

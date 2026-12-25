@@ -81,7 +81,8 @@ impl Drop for Subscription {
     }
 }
 
-/// Progress hook: called on every state change (downloads at most every 100 ms).
+/// Progress hook: called on every state change (downloads at most every 100 ms). It must not call the
+/// manager, which can hold a lock then.
 pub(crate) type ProgressFn = Arc<dyn Fn(&Status) + Send + Sync>;
 
 /// How gated downloads sign in.
@@ -191,6 +192,8 @@ pub(super) struct Shared {
 pub(super) struct Cancels {
     pub(super) keys: HashSet<String>,
     pub(super) running: Option<String>,
+    /// The running job, cancelled, was asked for again: the worker queues this one when it has ended.
+    pub(super) again: Option<Job>,
 }
 
 /// Who wants a key: `pinned` by a plain [`Manager::enqueue`] until the job ends, plus the
@@ -254,6 +257,7 @@ impl Shared {
         cancels.keys.insert(key.to_string());
         if cancels.running.as_deref() == Some(key) {
             // The worker marks it cancelled when the job returns.
+            cancels.again = None;
             self.abort.store(true, Ordering::SeqCst);
         } else {
             let attempts = match st.state {
@@ -455,7 +459,8 @@ impl Manager {
 
     /// Queue `job` unless the same key is already queued, running or installed (and still is:
     /// an install that lost a file is queued again). Returns the key. The key stays wanted until
-    /// the job ends: a [`Waiter::give_up`] does not cancel it meanwhile.
+    /// the job ends: a [`Waiter::give_up`] does not cancel it meanwhile. One that was cancelled and still
+    /// runs is queued when it has stopped, and is not reported as cancelled.
     pub fn enqueue(&self, job: Job) -> String {
         self.shared
             .interest
@@ -491,8 +496,20 @@ impl Manager {
         self.shared.cancel(key)
     }
 
+    /// `key` was cancelled since it was last asked for: one that still runs is stopping.
+    pub(crate) fn is_cancelled(&self, key: &str) -> bool {
+        self.shared.is_cancelled(key)
+    }
+
     fn enqueue_inner(&self, job: Job) -> String {
         let key = job.key();
+        if self.is_alive() {
+            let mut cancels = self.shared.cancels.lock_recover();
+            if cancels.running.as_ref() == Some(&key) && cancels.keys.contains(&key) {
+                cancels.again = Some(job);
+                return key;
+            }
+        }
         let busy = match self.shared.state(&key) {
             Some(
                 State::Queued | State::Downloading { .. } | State::Verifying | State::Extracting,
@@ -601,20 +618,15 @@ impl Manager {
     /// `SHUTDOWN_JOIN` from now). Idempotent.
     pub fn shutdown_by(&self, deadline: Instant) {
         self.request_stop();
-        let handle = self.thread.lock_recover().take();
-        if let Some(h) = handle {
-            let until = deadline.min(Instant::now() + SHUTDOWN_JOIN);
-            while !h.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            } else {
-                tracing::warn!(
-                    "download worker still busy after the stop request; leaving it to finish \
-                     in the background (an unfinished download resumes on the next start)"
-                );
-            }
+        let until = deadline.min(Instant::now() + SHUTDOWN_JOIN);
+        let thread = self.thread.lock_recover().take();
+        if let Some(h) = thread
+            && crate::sync::join_within(h, until, "downloads").is_err()
+        {
+            tracing::warn!(
+                "download worker still busy after the stop request; leaving it to finish \
+                 in the background (an unfinished download resumes on the next start)"
+            );
         }
     }
 }

@@ -272,7 +272,7 @@ pub(crate) fn not_ours_in_the_way(
         if in_the_way(&file) && !is_ours(res, dir, name, stop)? {
             return Ok(Some(not_ours_text(&file, class_file, how(res))));
         }
-        let provenance = file.with_extension("provenance.json");
+        let provenance = crate::model::record::provenance_of(&file);
         if name.ends_with(".onnx") && in_the_way(&provenance) {
             return Ok(Some(not_ours_text(&provenance, class_file, how(res))));
         }

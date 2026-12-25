@@ -1579,6 +1579,46 @@ fn cancel_stops_the_running_download_and_keeps_the_partial() {
     m.shutdown();
 }
 
+/// R5: a cancelled download that is asked for again while it still stops runs again, and nobody hears
+/// that it was cancelled. Cancelled once more by then, it stays so.
+#[test]
+fn a_download_asked_for_again_while_it_stops_runs_again() {
+    let limit = Duration::from_secs(20);
+    for cancelled_again in [false, true] {
+        let data = body();
+        let server = serve(data.clone(), false);
+        let res = model_resource(&server.url, &data, None);
+        let root = tmp("cancel-again");
+        let (seen, downloading) = crossbeam_channel::unbounded();
+        let (go, gate) = crossbeam_channel::bounded::<()>(0);
+        let mut opts = ManagerOptions::new(root.to_path_buf());
+        opts.on_progress = Some(Arc::new(move |s: &Status| {
+            if matches!(s.state, State::Downloading { .. }) {
+                let _ = seen.send(());
+                // Until `go` is dropped.
+                let _ = gate.recv();
+            }
+        }));
+        let m = Manager::start(opts);
+        let events = m.subscribe();
+        let job = || Job::into_dir(res, root.join("models"));
+        let key = m.enqueue(job());
+        downloading.recv_timeout(limit).unwrap();
+        assert!(m.cancel(&key));
+        m.enqueue(job());
+        if cancelled_again {
+            assert!(m.cancel(&key));
+        }
+        drop(go);
+        let first = events.recv_timeout(limit).unwrap();
+        let installed = matches!(first, Event::Installed { .. });
+        assert_eq!(installed, !cancelled_again, "{first:?}");
+        let state = m.status(&key).unwrap().state;
+        assert_eq!(is_cancelled(&state), cancelled_again, "{state:?}");
+        m.shutdown();
+    }
+}
+
 /// A dead port: every attempt fails, retried after `backoff`. Returns the port and the
 /// number of connections it saw.
 fn dead_port() -> (u16, Arc<AtomicUsize>) {

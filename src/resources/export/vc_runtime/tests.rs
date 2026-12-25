@@ -201,7 +201,7 @@ fn pyvenv_home_line() {
 
 #[test]
 fn base_python_dir_must_be_ours_and_place_copies() {
-    let root = std::env::temp_dir().join(format!("bop-vcrt-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("vcrt");
     let paths = Paths::new(&root, root.join("models"));
     assert!(base_python_dir(&paths, "export").is_err(), "no pyvenv.cfg");
     // QA-084: a training environment setup is told about the training environment.
@@ -264,5 +264,4 @@ fn base_python_dir_must_be_ours_and_place_copies() {
         .filter(|e| e.file_name().to_string_lossy().contains("bop-tmp"))
         .collect();
     assert!(leftovers.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }

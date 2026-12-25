@@ -1,8 +1,8 @@
 //! ONNX Runtime backend (Cargo feature `onnxruntime`), built on the `ort` 2.x crate with
 //! `load-dynamic`: the ONNX Runtime shared library is opened at startup from config
 //! `onnxruntime_dir`, `ORT_DYLIB_PATH` or `<exe_dir>/onnxruntime` (see
-//! `libs::find_onnxruntime`), never linked. Every call into the `ort` crate lives in this file;
-//! its crate-free rules (dependency checks, environment switches, shape pinning) are in
+//! `libs::find_onnxruntime`), never linked. Every call into the `ort` crate lives in this file
+//! and its tests; its crate-free rules (dependency checks, environment switches, shape pinning) are in
 //! [`super::ort_plan`].
 //!
 //! - [`OrtRuntime::new`] loads the library once per process (a process can hold only one ONNX

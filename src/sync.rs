@@ -1,4 +1,5 @@
-//! Poison-tolerant lock helpers, and [`nap`]: a thread's sleep that cancellation cuts short.
+//! Poison-tolerant lock helpers, [`nap`]: a thread's sleep that cancellation cuts short, and
+//! [`join_within`]: the bounded join of a stopping thread.
 //!
 //! Every `Mutex` / `RwLock` in this crate guards small state whose critical sections are short
 //! and panic-free, so a lock poisoned by a panic elsewhere on the holding thread still guards
@@ -14,7 +15,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::task::{Context, Poll, Wake, Waker};
-use std::thread::Thread;
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -112,6 +113,26 @@ fn nap_counted(total: Duration, stop: &CancellationToken) -> (bool, u32) {
     }
 }
 
+/// Join `handle` if its thread ends by `deadline` (polled every 10 ms; std has no timed join).
+/// Err(handle) when it is still running then: the caller warns and leaves it (detached when the
+/// handle drops). A thread that panicked counts as ended, with a warning naming `what`.
+pub fn join_within(
+    handle: JoinHandle<()>,
+    deadline: Instant,
+    what: &str,
+) -> Result<(), JoinHandle<()>> {
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return Err(handle);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if handle.join().is_err() {
+        tracing::warn!("the {what} thread panicked while stopping");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +222,22 @@ mod tests {
         assert!(l.is_poisoned());
         l.write_recover().push('b');
         assert_eq!(*l.read_recover(), "ab");
+    }
+
+    #[test]
+    fn join_within_waits_for_a_thread_that_ends_and_gives_up_on_one_that_does_not() {
+        let quick = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(20)));
+        assert!(join_within(quick, Instant::now() + Duration::from_secs(10), "t").is_ok());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let stuck = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        let started = Instant::now();
+        let back = join_within(stuck, Instant::now() + Duration::from_millis(50), "t").unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tx.send(()).unwrap();
+        back.join().unwrap();
+        let panics = std::thread::spawn(|| panic!("test panic"));
+        assert!(join_within(panics, Instant::now() + Duration::from_secs(10), "t").is_ok());
     }
 }

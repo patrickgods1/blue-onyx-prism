@@ -202,12 +202,7 @@ pub fn find_entry<'a>(config: &'a Config, name: &str) -> Option<&'a ModelConfig>
 
 /// The training record beside `m`'s model file.
 pub fn record_path(config: &Config, m: &ModelConfig) -> PathBuf {
-    let path = config.data_path(&m.path);
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!("{stem}.provenance.json"))
+    crate::model::record::provenance_of(&config.data_path(&m.path))
 }
 
 /// Why a quick check refuses: what is missing and why it matters.

@@ -2,14 +2,13 @@
 //! folder's protection, the probe's answers and `hf-login`.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::collections::HashMap;
 
 const TOKEN: &str = "hf_NotARealTokenOnlyForTests123";
 
-fn tmp() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-hf-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp() -> TempDir {
+    TempDir::new("hf")
 }
 
 fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
@@ -74,7 +73,6 @@ fn lookup_order_and_source_labels() {
     assert!(TokenSource::Env.label().contains("HF_TOKEN"));
     assert!(TokenSource::Saved.label().contains("hf-login"));
     assert!(TokenSource::HfCli.label().contains("hf CLI"));
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -86,7 +84,6 @@ fn blank_sources_are_skipped_and_whitespace_trimmed() {
     let env = env_of(&[("HF_TOKEN", "   "), ("HF_HOME", hf.to_str().unwrap())]);
     let l = lookup_with(&env, &root);
     assert_eq!(found(&l), ("real-token", TokenSource::HfCli));
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A file that exists but cannot be read is not "no file", and it stops the lookup. A
@@ -109,7 +106,6 @@ fn unreadable_file_is_told_apart_from_no_file() {
     }
     assert!(l.problem().unwrap().contains("cannot be read"));
     assert!(l.token().is_none());
-    std::fs::remove_dir_all(&root).ok();
 
     // Not text, or not a token: unreadable too, and the content is not quoted.
     let root = tmp();
@@ -166,7 +162,6 @@ fn save_and_remove_round_trip() {
     }
     assert!(remove_saved(&root).unwrap());
     assert!(!remove_saved(&root).unwrap());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A login that is on disk already (an earlier `hf-login`, or written by hand) is replaced
@@ -185,7 +180,6 @@ fn save_replaces_an_existing_token_and_leaves_no_temp_file() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(names, ["token"], "no temp file left");
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A save that cannot finish keeps the old login and leaves no copy of the new token behind.
@@ -207,7 +201,6 @@ fn a_failed_save_keeps_the_old_login_and_leaves_no_temp_file() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(names, ["token"], "no temp file left");
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The folder is protected before the token exists in it.
@@ -227,7 +220,6 @@ fn the_folder_is_protected_before_the_token_is_written() {
     assert!(seen.get());
     assert_eq!(saved.warning, None);
     assert_eq!(std::fs::read_to_string(saved.path).unwrap(), TOKEN);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// An ACL that cannot be set does not lose the login, and the user is told.
@@ -256,7 +248,6 @@ fn a_failed_acl_is_a_visible_warning_and_the_token_is_still_saved() {
         "{}",
         report.text(None)
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The token's folder as `protect_token_folder` protects it on Windows, with `run` as the
@@ -320,7 +311,6 @@ fn protect_runs_whoami_then_both_icacls_steps_and_no_argument_is_the_token() {
     for (_, args) in calls.iter() {
         assert!(!args.iter().any(|a| a.contains(TOKEN)), "{args:?}");
     }
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -331,7 +321,6 @@ fn env_override_is_reported_only_over_a_login_on_disk() {
     write(&saved_token_path(&root), "from-saved");
     assert!(env_overrides_login_with(&env, &root));
     assert!(!env_overrides_login_with(&env_of(&[]), &root));
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -405,7 +394,6 @@ fn parts_present_needs_every_file_at_its_pinned_size() {
     f.set_len(1).unwrap();
     drop(f);
     assert!(!parts_present(res, &dir));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -414,7 +402,6 @@ fn sam3_is_not_ready_until_its_manifest_says_so() {
     let paths = TrainPaths::new(&root, root.join("models"));
     assert!(!sam3_ready(&paths));
     assert!(!sam3_parts_present(&paths));
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The login's note is the shared one plus what the command asks for.
@@ -574,7 +561,6 @@ fn login_validates_then_saves_then_reports() {
         std::fs::read_to_string(saved_token_path(&root)).unwrap(),
         TOKEN
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A bad token is refused before anything is written, and the message does not repeat it.
@@ -596,7 +582,6 @@ fn a_refused_login_saves_nothing() {
     assert!(text.contains("nothing was saved"), "{text}");
     assert!(!text.contains(TOKEN), "{text}");
     assert!(!saved_token_path(&root).exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// `tools/hf` that is a link: the login is refused, the target keeps its mode and gets no file.

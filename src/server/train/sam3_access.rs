@@ -330,7 +330,9 @@ async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
     };
     let job = Job::into_dir(t.res, dir.clone());
     let key = job.key();
-    let busy = manager.status(&key).is_some_and(|s| running(&s.state));
+    // One that is stopping is asked for again.
+    let busy =
+        manager.status(&key).is_some_and(|s| running(&s.state)) && !manager.is_cancelled(&key);
     if installed || busy {
         return reply(StatusCode::OK, view_now(&state, &t).await);
     }

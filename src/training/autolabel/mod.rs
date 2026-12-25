@@ -1023,9 +1023,7 @@ pub fn seen_frames(
         run_id: String,
     }
     let name = model.effective_name();
-    let path = config.data_path(&model.path);
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    let record = path.with_file_name(format!("{}.provenance.json", stem.unwrap_or_default()));
+    let record = crate::model::record::provenance_of(&config.data_path(&model.path));
     let text = match std::fs::read_to_string(&record) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             warnings.push(no_training_record(&name));
