@@ -198,6 +198,8 @@ One way each, never a local copy in a handler:
 - `server/form.rs`:
   - `parse`, `value`, `field`, `all`, `num`, `truthy`, `checked` read a form or query;
   - `field_in` / `checked_in` do the same for maps;
+  - `Params` replaces axum's `Query` on a JSON route that reads its query into a struct: a field given twice or
+    a required one absent is answered with `rejected`, not with axum's plain text;
   - `encode_uri_component` writes a value into a URL's query, as JavaScript's `encodeURIComponent` does;
   - `rejected` / `missing` are the one 400 wording for an unreadable form or query and for a missing field;
   - values are trimmed.

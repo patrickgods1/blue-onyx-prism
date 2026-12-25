@@ -5,6 +5,7 @@
 
 use crate::server::answer::json_error;
 use axum::extract::Path;
+use axum::extract::rejection::PathRejection;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::borrow::Cow;
@@ -236,9 +237,16 @@ fn serve_static(name: &str) -> Response {
     }
 }
 
-/// `GET /static/{file}`: the page scripts, the stylesheet, the web app manifest and its icons.
-pub(in crate::server) async fn static_asset(Path(file): Path<String>) -> Response {
-    serve_static(&file)
+/// `GET /static/{file}`: the page scripts, the stylesheet, the web app manifest and its icons. A
+/// name that is not valid UTF-8 names none of them: 404 as well.
+pub(in crate::server) async fn static_asset(file: Result<Path<String>, PathRejection>) -> Response {
+    match file {
+        Ok(Path(file)) => serve_static(&file),
+        Err(_) => json_error(
+            StatusCode::NOT_FOUND,
+            "Not found: the file name under /static/ is not valid UTF-8 text",
+        ),
+    }
 }
 
 pub(in crate::server) async fn style_css() -> Response {

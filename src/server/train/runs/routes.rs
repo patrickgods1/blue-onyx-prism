@@ -17,7 +17,7 @@ use super::{poll, records, runs, service, shown, started_queue, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::json_fail;
-use crate::server::form::{checked, field};
+use crate::server::form::{Params, checked, field};
 use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::retry;
@@ -97,7 +97,7 @@ pub(in crate::server) struct TrainingQuery {
 /// the epochs it does not hold, and none of what its tick never reads ([`poll`]).
 pub(in crate::server) async fn json(
     State(state): State<Arc<AppState>>,
-    axum::extract::Query(q): axum::extract::Query<TrainingQuery>,
+    Params(q): Params<TrainingQuery>,
 ) -> Response {
     blocking(move || {
         let columns = state.config_read().training.effective_metric_columns();

@@ -18,9 +18,10 @@
 
 use super::AppState;
 use super::answer::Refused;
+use super::form::Params;
 use crate::config::Config;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -106,7 +107,7 @@ pub(super) struct Listing {
 /// runtime threads that serve detections (SV-07).
 pub(super) async fn browse(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<BrowseQuery>,
+    Params(q): Params<BrowseQuery>,
 ) -> Response {
     super::blocking(move || {
         let cfg = state.config_read().clone();
