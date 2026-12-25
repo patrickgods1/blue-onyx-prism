@@ -996,7 +996,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   Not on Linux and macOS after a load that failed halfway: the libraries under OpenVINO that `ov.rs` loaded
   first stay (`PRELOADED`), so a repaired or another folder can need a process restart, and no page says so.
   When a library loads but its core fails, the error names it (`libs::diagnostics`). Home counts the loaded one
-  as another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
+  as another OpenVINO only when it is not in `<data root>/openvino`
+  (`pages::welcome::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -2924,19 +2925,19 @@ pin lives in pure modules that node runs from `tests/it/js_*.rs`; rules with a R
 there. What each page shows and does: [Web UI](guides/web-ui.md#the-pages); the Review tab's layout and keys:
 [Review labels](training/review.md#what-is-around-the-frame).
 
-Key files: `src/server/pages.rs`, `src/server/page.rs`, `src/server/home.rs`, `templates/base.html`,
-`templates/ui_macros.html`, `assets/style.css`, `assets/theme.js`, `assets/shell.js`, `assets/live.js`,
-`assets/dom.js`, `assets/glossary.js`, `assets/sort.js`, `assets/review.js`, `assets/review-keys.js`,
-`eslint.config.js`.
+Key files: `src/server/pages.rs`, `src/server/pages/`, `src/server/page.rs`, `src/server/home.rs`,
+`templates/base.html`, `templates/ui_macros.html`, `assets/style.css`, `assets/theme.js`, `assets/shell.js`,
+`assets/live.js`, `assets/dom.js`, `assets/glossary.js`, `assets/sort.js`, `assets/review.js`,
+`assets/review-keys.js`, `eslint.config.js`.
 
 ### Web UI assets
 
 The assets are `assets/` (scripts, `assets/style.css`, icons) and `templates/` (askama).
 
-- A debug build reads `assets/` from the source tree on every request (`embedded!` in `server/pages.rs` is
-  empty there; `static_body` reads the file), so an edited asset shows on the next reload without a rebuild
-  (templates are compiled by askama and still need one). A debug binary moved off its tree answers 500 on
-  `/static/*`.
+- A debug build reads `assets/` from the source tree on every request (`embedded!` in
+  `server/pages/static_files.rs` is empty there; `static_body` reads the file), so an edited asset shows on the
+  next reload without a rebuild (templates are compiled by askama and still need one). A debug binary moved off
+  its tree answers 500 on `/static/*`.
 - A release build embeds them (`embedded!` is `include_str!`).
 - Every `/static/` URL a page names carries `?v=` from `pages::asset_tag()`: in a release, a hash of the
   embedded assets; in a debug build, the start time.
@@ -3224,7 +3225,7 @@ The rules live in `assets/style.css`, section *Phones and tablets*.
 
 - Every `vh` height is followed by `dvh`/`svh` (`heights_follow_the_visible_screen_and_text_keeps_its_size`).
 - Every `:hover` rule sits in `@media (hover: hover)` (`hover_styles_apply_only_where_a_pointer_hovers`),
-  because iOS keeps `:hover` after a tap. Both checks are tests in `server/pages/tests.rs`.
+  because iOS keeps `:hover` after a tap. Both checks are tests in `server/pages/tests/style.rs`.
 - `viewport-fit=cover`; never `maximum-scale` / `user-scalable`.
 - Side paddings are `max(<pad>, env(safe-area-inset-*))`.
 - Wide tables become cards under 700 px with `table.rcards` + `data-label`.
@@ -3956,4 +3957,4 @@ sessions ([`CHANGELOG.md`](../CHANGELOG.md), 0.3.0).
 need a rebuild instead of a reload.
 
 **Evidence.** The doc comments of `embedded!` and `static_body` in
-[`server/pages.rs`](../src/server/pages.rs).
+[`server/pages/static_files.rs`](../src/server/pages/static_files.rs).

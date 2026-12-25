@@ -161,7 +161,7 @@ The check is there for the split of the large files and is removed once that is 
 
 - `scripts/ci/check_move.py`, its line in `scripts/ci/python_self_tests.sh`, and
   `packaging/windows/msi-files.ps1`;
-- the test `served_files_snapshot` (`src/server/pages/tests.rs`);
+- the test `served_files_snapshot` (`src/server/pages/static_files/tests.rs`);
 - in `ci.yml` and `packaging.yml`: the job `move-check`, the two steps for `move/` branches that end the job
   before it, and `fetch-depth: 2`;
 - this section with its row in the jobs table, and the lines about it in `CLAUDE.md` and

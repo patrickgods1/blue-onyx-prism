@@ -104,7 +104,7 @@ Each area's rules are in its `docs/ARCHITECTURE.md` section. Read it before you 
 | Footage import, auto-label | [Import and auto-label](docs/ARCHITECTURE.md#import-and-auto-label) | `src/training/import/`, `src/training/autolabel/`, `scripts/import_footage.py`, `scripts/autolabel.py` |
 | Cleanup, disk, memory | [Storage and memory](docs/ARCHITECTURE.md#storage-and-memory) | `src/storage/`, `src/retention.rs`, `src/retention/`, `src/backend/memory.rs` |
 | Benchmark, Compare, Tune, History | [Benchmark](docs/ARCHITECTURE.md#benchmark) | `src/benchmark/`, `src/server/benchmark/`, `assets/bench-*.js` |
-| Pages, styles, scripts, node tests | [Web UI](docs/ARCHITECTURE.md#web-ui) | `assets/`, `templates/`, `src/server/page.rs`, `src/server/pages.rs`, `tests/it/js_*.rs` |
+| Pages, styles, scripts, node tests | [Web UI](docs/ARCHITECTURE.md#web-ui) | `assets/`, `templates/`, `src/server/page.rs`, `src/server/pages.rs`, `src/server/pages/`, `tests/it/js_*.rs` |
 | Service, installers, install scripts, release | [Packaging and services](docs/ARCHITECTURE.md#packaging-and-services) | `src/bin/blue_onyx_prism_service.rs`, `packaging/`, `scripts/*.ps1`, `scripts/*.sh`, `deploy/` |
 | Why it is built this way | [Design decisions](docs/ARCHITECTURE.md#design-decisions) | |
 

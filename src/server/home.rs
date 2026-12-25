@@ -10,7 +10,7 @@
 //!   that this generation's provision lists resources for ([`crate::resources::provision::
 //!   Provision::blocks`]) and the manager has not installed since waits for a download, with
 //!   auto download off ([`Why::Download`], [`why_failed`]). Our OpenVINO does not count where another
-//!   one runs (`pages::home_facts`). A worker whose inference never returned is [`Why::Stuck`]; anything else did not load
+//!   one runs (`pages::welcome::home_facts`). A worker whose inference never returned is [`Why::Stuck`]; anything else did not load
 //!   ([`Why::Load`]).
 //! - **A GPU that stopped answering is said although the model is Ready** ([`gpu_hung`]): it
 //!   serves on another device until the driver answers or the service is restarted. Only
