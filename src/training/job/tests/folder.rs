@@ -423,9 +423,11 @@ fn a_drive_mounted_under_a_running_job_gets_its_record_added() {
         assert!(svc.pause(&id));
         if let Some(other) = other {
             assert_eq!(std::fs::read(&store).unwrap(), before, "not ours to write");
+            assert!(!svc.owns_folder(), "the other process has it");
             drop(other);
         } else {
             assert_eq!(runs_in(&folder), ["old-1", "old-2", id.as_str()]);
+            assert!(svc.owns_folder(), "the drive's lock is this queue's now");
         }
         assert!(svc.cancel(&id));
         assert_eq!(svc.wait(&id, WAIT).unwrap().state, RunState::Cancelled);

@@ -2905,6 +2905,7 @@ The sweeper deletes only rebuildable files:
   full, a record of a later version included, the export stays (409, `runs_to_check` in `server/storage.rs`).
   The service's queue is the owner only while its lock file is the one at the path
   (`TrainingService::owns_folder`): it may lie under the mount of a drive that was connected since.
+  Nor is it the owner after it let its own lock go and another process held the one at the path.
   In a folder nobody owns a damaged `runs.json` blocks nothing; one that cannot be read now still does.
 
 ### What the Storage card counts

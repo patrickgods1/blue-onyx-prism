@@ -2645,6 +2645,11 @@ async fn a_queue_whose_lock_file_was_replaced_asks_the_list_of_the_one_that_is_t
     let (code, why) = remove().await;
     assert_eq!(code, StatusCode::CONFLICT, "{why}");
     assert!(why.contains("theirs"), "{why}");
+    // A save that is refused because of the other's lock leaves this queue without one.
+    owner.remove("ours").unwrap();
+    assert!(!owner.owns_folder() && !owner.foreign_owner());
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
     std::fs::write(&file, "{ not json").unwrap();
     let (code, why) = remove().await;
     assert_eq!(code, StatusCode::CONFLICT, "{why}");

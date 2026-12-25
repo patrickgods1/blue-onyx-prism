@@ -735,6 +735,9 @@ struct Stores {
     /// The folder's owner lock, held for as long as this is the store (None: memory only, a
     /// guest, a folder that is not there, or one whose lock cannot work, warned).
     lock: Option<task::QueueLock>,
+    /// The lock was let go for that of the file at the path now, and this queue does not have that one
+    /// ([`Inner::merge_found`]): the folder is another process's.
+    lock_lost: bool,
     /// Another process's queue owns the folder: its records are read, never written, and every
     /// job and removal is refused ([`guest_refusal`]).
     guest: bool,
@@ -833,6 +836,7 @@ impl Stores {
                 runs: Some(runs),
                 tasks: Some(tasks),
                 lock,
+                lock_lost: false,
                 guest: false,
             },
             runs: run_records.records,
@@ -1120,7 +1124,11 @@ impl Inner {
     ) -> bool {
         // The lock in hand may be of a file under the mount. Let go first: held here, it would keep this
         // queue out too. `stores` is not held over the disk (`persist_lock` keeps others from it).
-        let old = self.stores.lock_recover().lock.take();
+        let old = {
+            let mut stores = self.stores.lock_recover();
+            stores.lock_lost = true;
+            stores.lock.take()
+        };
         drop(old);
         let lock = match task::QueueLock::try_take(&task::queue_lock_file(path), LOOK_GRACE) {
             Ok(None) => {
@@ -1135,7 +1143,11 @@ impl Inner {
             // As in [`Stores::open`]: a folder whose lock cannot work.
             Err(_) => None,
         };
-        self.stores.lock_recover().lock = lock;
+        {
+            let mut stores = self.stores.lock_recover();
+            stores.lock = lock;
+            stores.lock_lost = false;
+        }
         let mut found = task::load_or_move_aside::<T>(path);
         if !found.writable {
             return false;
@@ -1560,7 +1572,7 @@ impl TrainingService {
         let (path, file) = {
             let stores = self.inner.stores.lock_recover();
             match (&stores.runs, &stores.lock) {
-                _ if stores.guest => return false,
+                _ if stores.guest || stores.lock_lost => return false,
                 (Some(runs), Some(lock)) => (task::queue_lock_file(runs), lock.file()),
                 _ => return true,
             }
