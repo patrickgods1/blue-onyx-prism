@@ -2602,9 +2602,14 @@ async fn an_export_stays_that_a_run_only_the_file_names_trains_on() {
     let export = training.join("exports/e1");
     std::fs::create_dir_all(&export).unwrap();
     std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    // A queue with a run of its own: one without opens a file that appears.
+    let mut own = record("ours", SceneFilter::DAY, None, RunState::Done, None);
+    own.run_dir = training.join("ours");
+    std::fs::write(&file, serde_json::to_vec(&[own]).unwrap()).unwrap();
     let _queue = own_queue(&state).await;
     let owner = started_queue().unwrap();
     assert!(!owner.foreign_owner());
+    assert_eq!(owner.records().len(), 1);
     let write = |run_state| {
         let mut other = record("theirs", SceneFilter::DAY, None, run_state, None);
         other.run_dir = training.join("theirs");
