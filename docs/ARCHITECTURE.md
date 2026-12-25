@@ -256,8 +256,9 @@ preprocessing to the shared prep pool, runs inference, postprocesses on its own 
 order. The registry replaces a model's worker on a config change; the supervisor reloads models that fail
 while serving.
 
-Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` load and run loop,
-`pipeline.rs`, `watch.rs`, `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
+Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its
+parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+`reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models
 
@@ -282,7 +283,7 @@ Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`
 - Inference that never returns makes the model Failed("inference stuck ...") and its device hung
   (`worker::watch::collect_watched`, [Hung devices](#hung-devices)).
 - Repeated errors or all-zero/NaN outputs (a reset GPU) make it Failed("inference broken ...") (`note_health`
-  in `worker/run.rs`).
+  in `worker/run/slots.rs`).
 - The generation's `supervisor` reloads models that failed while serving, with a doubling backoff.
 - A warm-up that never answers abandons that device for the next candidate
   ([Model load and fallback](#model-load-and-fallback)).
@@ -1016,13 +1017,14 @@ and downloads](#resources-and-downloads).
 (`OpenVino | Ort`), finds the machine's devices, ranks them, and turns a model's device spec into an ordered
 list of load candidates. A model's worker walks that list: it compiles and warms up on each candidate until
 one works, CPU last. `select.rs` decides what can run and in which order, `plan.rs` what one model tries, and
-the worker (`src/worker/run.rs`) does the trying; the registry (`src/registry.rs`) and the supervisor
+the worker (`src/worker/run/load.rs`) does the trying; the registry (`src/registry.rs`) and the supervisor
 (`src/supervisor.rs`) decide when a model loads again.
 
-Key files: `src/backend/mod.rs`, `src/backend/device.rs`, `src/backend/ort.rs`, `src/backend/ort_plan.rs`,
-`src/backend/spec.rs`, `src/backend/detect.rs`, `src/backend/select.rs`, `src/backend/plan.rs`,
-`src/backend/vram.rs`, `src/backend/hang.rs`, `src/backend/memory.rs`, `src/backend/load_guard.rs`,
-`src/worker/run.rs`, `src/worker/reap.rs`.
+Key files: `src/backend/mod.rs`, `src/backend/device.rs` with its parts in `src/backend/device/`,
+`src/backend/ort.rs`, `src/backend/ort_plan.rs`, `src/backend/spec.rs`, `src/backend/detect.rs`,
+`src/backend/select.rs`, `src/backend/plan.rs`, `src/backend/vram.rs`, `src/backend/hang.rs`,
+`src/backend/memory.rs`, `src/backend/load_guard.rs`, `src/worker/run.rs`, `src/worker/run/load.rs`,
+`src/worker/reap.rs`.
 
 ### Model load and fallback
 
@@ -1286,7 +1288,7 @@ Key files: `src/image_stats.rs`, `src/model/filters.rs`, `src/static_memory.rs`,
 
 - `image_stats.rs` gives each request a `Scene` (day|night|ir), computed in `prep.rs` after decode.
 - `model/filters.rs`: night / per-label thresholds, aspect, min area, overlap suppression. All default off;
-  applied in `worker::run::finish` before `to_predictions`.
+  applied in `src/worker/run/finish.rs` before `to_predictions`.
 - `static_memory.rs`: per-camera static-box suppression.
 - `model/enhance.rs`: `preprocess` / `night_preprocess`. The kept frame is always the original.
 
