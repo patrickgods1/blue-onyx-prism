@@ -344,6 +344,14 @@ impl Ledger {
         Self(Home::Memory(Mutex::new(Vec::new())))
     }
 
+    /// The data root it is in; None in memory.
+    pub fn data_root(&self) -> Option<&Path> {
+        match &self.0 {
+            Home::Root(root) => Some(root),
+            Home::Memory(_) => None,
+        }
+    }
+
     /// Every entry; a missing file has none. An error (why) for a file that cannot be used; the
     /// file is not touched.
     pub fn entries(&self) -> Result<Vec<Entry>, String> {

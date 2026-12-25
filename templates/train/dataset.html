@@ -36,7 +36,8 @@
 
 <div class="card" id="exports">
   <h2>Exports</h2>
-  {% if exports.is_empty() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% else %}
+  {% if let Some(p) = training_missing %}<p class="warn">{{ p }} Until then the exports in it are not listed.</p>{% endif %}
+  {% if exports.is_empty() %}{% if training_missing.is_none() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% endif %}{% else %}
   {% if more_exports > 0 %}<p class="muted small">The {{ exports_found - more_exports }} newest of {{ exports_found }} exports in <code>{{ exports_dir }}</code> are listed, here and on the Train tab.</p>{% endif %}
   <div class="scroll"><table class="rcards" data-sort="exports">
     <thead><tr><th>Export</th><th class="num">Frames</th><th>Split</th><th>Boxes</th><th>Formats</th><th></th></tr></thead>

@@ -3453,6 +3453,48 @@ fn the_balance_fieldset_starts_from_training_balance() {
     assert!(page.contains("value=\"2.5\""));
 }
 
+/// N132: while the training folder is not there, the Train, Trained models and Jobs tabs name it and
+/// none says "nothing yet".
+#[test]
+fn no_tab_says_nothing_yet_while_the_training_folder_is_away() {
+    let dir = crate::test_dirs::TempDir::new("runs-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let page = |tab| {
+        let cap = crate::training::capability::host_for_tests();
+        view_with(&state, tab, None, None, Vec::new(), cap).unwrap()
+    };
+    let nothing = [
+        (TRAIN, "Nothing to train on yet"),
+        (MODELS, "No trained model yet"),
+        (JOBS, "Start with an <a"),
+    ];
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(
+            html.contains("The training folder is not available: "),
+            "{tab}"
+        );
+        assert!(!html.contains(words), "{tab}");
+    }
+    std::fs::create_dir_all(&training).unwrap();
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(
+            !html.contains("The training folder is not available"),
+            "{tab}"
+        );
+        // The Jobs tab also lists what other tests queued in this process.
+        assert!(tab == JOBS || html.contains(words), "{tab}");
+    }
+}
+
 /// A task that ends at once, or (`hold`) runs until cancelled.
 struct EnvTask {
     id: &'static str,

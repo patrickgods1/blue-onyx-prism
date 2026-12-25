@@ -729,6 +729,17 @@ prepared datasets, held-out sets, logs, import work and the Dataset tab's export
   auto-label job is queued or running, and the page refuses the change (409) while one is.
 - Runs, imports and exports in the old folder stay there and are not moved (set the old folder again to see
   them).
+- **On a drive that is not connected**, the folder counts as missing, not as empty: the tabs say which folder
+  it is, no job starts (one that was waiting fails when its turn comes), and `runs.json` and `tasks.json` are
+  not written. With the drive back the runs show again, without a restart. A run that a power cut or a stop
+  interrupted keeps no **Retry export** when the service starts without the drive.
+- **When a missing folder is made:** the default folder always; a folder you chose only when the folder it is
+  in exists, and not again once the service has seen it. For `/mnt/usb/cctv/training` create `cctv` yourself
+  first.
+- Linux: a mount point (`/mnt/usb`) that stays as an empty folder while the drive is away looks like a new
+  place. A job started then puts its files on the system disk, below the mount. The runs on the drive are
+  kept, and those of that time are added to their list. A folder below one on the drive
+  (`/mnt/usb/cctv/training`) avoids this.
 
 The dataset folders a run uses are checked too: a ticked folder is used as is only when the page offered it
 (`training.datasets` or an export under `<training dir>/exports`); any other value, the typed *Another folder*

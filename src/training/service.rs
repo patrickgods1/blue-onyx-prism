@@ -23,6 +23,18 @@
 //! provably gone. Remove with files and Retry export refuse a run whose marker is held
 //! ([`run_in_use`]).
 //!
+//! A folder that is not there. A training folder on a drive that is not connected is not an empty one
+//! ([`super::folder_problem_at`]). A queue that opens such a folder is *away*: it makes nothing, holds
+//! no lock, has no records, writes nothing and refuses every job and removal, naming the folder, until
+//! [`TrainingService::refresh`] finds the folder there. A queue whose folder goes later refuses them
+//! too, fails a queued job whose turn comes meanwhile (`worker_loop`), and keeps its records in memory
+//! until the folder is back.
+//!
+//! What a save replaces. The rule cannot see everything: an empty mount point looks like a new
+//! folder, and the drive's own files are at the same path once it is mounted. So a save only ever
+//! replaces what this queue read or wrote last ([`task::mark`]). Another file there is loaded first and
+//! its records are added to the list (`Inner::merge_found`).
+//!
 //! What reaches the disk: a state or stage change at once, progress at most every
 //! [`PROGRESS_SAVE_EVERY`] (a crash loses at most that much of the progress shown, never a state
 //! change or a result), and a run's per-epoch metrics in its own `history.jsonl`, appended per
@@ -82,6 +94,7 @@ use crate::resources::export::{CommandRunner, Fetcher, PausableRunner};
 use crate::storage::busy;
 use crate::sync::{LockExt, join_within};
 use crossbeam_channel::{Receiver, Sender};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -430,30 +443,35 @@ fn open_records(path: &Path) -> (task::Loaded<RunRecord>, bool) {
     let mut loaded = task::load_or_move_aside::<RunRecord>(path);
     let mut changed = false;
     for r in &mut loaded.records {
-        let busy_now = r.state.is_busy();
-        changed |= busy_now;
-        match busy::probe(&r.run_dir) {
-            busy::State::Live => {
-                if busy_now {
-                    r.state = RunState::Failed;
-                    r.error = Some(STILL_RUNNING.into());
-                    r.retrying = false;
-                }
+        changed |= end_busy(r);
+    }
+    (loaded, changed)
+}
+
+/// [`open_records`]'s rule for one record; whether it was busy.
+fn end_busy(r: &mut RunRecord) -> bool {
+    let busy_now = r.state.is_busy();
+    match busy::probe(&r.run_dir) {
+        busy::State::Live => {
+            if busy_now {
+                r.state = RunState::Failed;
+                r.error = Some(STILL_RUNNING.into());
+                r.retrying = false;
             }
-            busy::State::Crashed(claim) => {
-                if busy_now {
-                    interrupt(r);
-                }
-                claim.finish();
+        }
+        busy::State::Crashed(claim) => {
+            if busy_now {
+                interrupt(r);
             }
-            busy::State::Ended => {
-                if busy_now {
-                    interrupt(r);
-                }
+            claim.finish();
+        }
+        busy::State::Ended => {
+            if busy_now {
+                interrupt(r);
             }
         }
     }
-    (loaded, changed)
+    busy_now
 }
 
 /// Why run `r` cannot be removed with its files or retried: a training in another process (or a
@@ -681,13 +699,20 @@ struct Stores {
     runs: Option<PathBuf>,
     tasks: Option<PathBuf>,
     /// This file holds damage that could not be set aside, or another process owns it (a
-    /// guest): this process does not write it ([`task::Loaded::writable`]), and its records live
-    /// in memory.
+    /// guest), or the folder is not there: this process does not write it
+    /// ([`task::Loaded::writable`]), and its records live in memory.
     hold_runs: bool,
     hold_tasks: bool,
+    /// What each file held when this queue last read or wrote it ([`task::mark`]); None: there was no
+    /// file. A save replaces nothing else ([`Inner::save`]).
+    seen_runs: Option<String>,
+    seen_tasks: Option<String>,
+    /// Why the folder cannot be used: it was not there when this queue opened it. Every job and
+    /// removal is refused with it.
+    away: Option<String>,
     /// The folder's owner lock, held for as long as this is the store (None: memory only, a
-    /// guest, or a folder whose lock cannot work, warned).
-    _lock: Option<task::QueueLock>,
+    /// guest, a folder that is not there, or one whose lock cannot work, warned).
+    lock: Option<task::QueueLock>,
     /// Another process's queue owns the folder: its records are read, never written, and every
     /// job and removal is refused ([`guest_refusal`]).
     guest: bool,
@@ -706,6 +731,15 @@ struct Opened {
     tasks_changed: bool,
 }
 
+impl Opened {
+    /// Log that the folder is not there.
+    fn warn_away(&self) {
+        if let Some(why) = &self.stores.away {
+            tracing::warn!("{why}. Until then no job starts and nothing is saved there");
+        }
+    }
+}
+
 impl Stores {
     /// The stores at `runs` and the records they hold. With the folder's lock (tried for
     /// `grace`) this queue is its owner: busy records a crash left are interrupted
@@ -713,7 +747,9 @@ impl Stores {
     /// a guest, with the records as a reader sees them ([`load_bare_records`],
     /// [`task::load_records`]). A lock that cannot work (a read-only folder, a file system
     /// without locks) is warned and the queue owns the folder without it, as before locks.
-    fn open(runs: Option<PathBuf>, grace: Duration) -> Opened {
+    /// A folder that is not there and is no new one ([`super::folder_problem_at`], which gets
+    /// `data_root`) is not made: [`Self::away`].
+    fn open(runs: Option<PathBuf>, grace: Duration, data_root: Option<&Path>) -> Opened {
         let Some(path) = runs else {
             return Opened {
                 stores: Self::default(),
@@ -723,10 +759,28 @@ impl Stores {
                 tasks_changed: false,
             };
         };
+        let dir = folder_of(&path);
+        let problem = || folder_problem(&dir, data_root);
+        if let Some(why) = problem() {
+            return Self::absent(path, why);
+        }
         let lock_file = task::queue_lock_file(&path);
         match task::QueueLock::try_take(&lock_file, grace) {
-            Ok(Some(lock)) => Self::own(path, Some(lock)),
+            Ok(Some(lock)) => {
+                // Asked again now that the folder is there: once seen, it is never made again in the
+                // place of a drive that went.
+                let _ = problem();
+                Self::own(path, Some(lock))
+            }
             Ok(None) => Self::visit(path),
+            Err(e) if !dir.is_dir() => {
+                let why = format!(
+                    "The training folder is not available: {} cannot be made ({e}); check the \
+                     permissions of the folder above it or choose another folder",
+                    dir.display()
+                );
+                Self::absent(path, why)
+            }
             Err(e) => {
                 tracing::warn!(
                     "cannot lock {} ({e}): this queue writes the training folder without the \
@@ -750,9 +804,12 @@ impl Stores {
             stores: Self {
                 hold_runs: !run_records.writable,
                 hold_tasks: !task_records.writable,
+                seen_runs: run_records.seen,
+                seen_tasks: task_records.seen,
+                away: None,
                 runs: Some(runs),
                 tasks: Some(tasks),
-                _lock: lock,
+                lock,
                 guest: false,
             },
             runs: run_records.records,
@@ -773,9 +830,27 @@ impl Stores {
                 hold_tasks: true,
                 runs: Some(runs),
                 tasks: Some(tasks),
-                _lock: None,
                 guest: true,
+                ..Self::default()
             },
+            runs_changed: false,
+            tasks_changed: false,
+        }
+    }
+
+    /// The open of a folder that is not there ([`Self::away`]): nothing is known, nothing is written.
+    fn absent(runs: PathBuf, why: String) -> Opened {
+        Opened {
+            stores: Self {
+                hold_runs: true,
+                hold_tasks: true,
+                tasks: Some(task::tasks_file(&runs)),
+                runs: Some(runs),
+                away: Some(why),
+                ..Self::default()
+            },
+            runs: Vec::new(),
+            tasks: Vec::new(),
             runs_changed: false,
             tasks_changed: false,
         }
@@ -783,19 +858,42 @@ impl Stores {
 
     /// The training folder of a guest ([`Self::guest`]).
     fn guest_dir(&self) -> Option<PathBuf> {
-        self.runs.as_deref().filter(|_| self.guest).map(|p| {
-            p.parent()
-                .map_or_else(|| p.to_path_buf(), Path::to_path_buf)
-        })
+        self.runs.as_deref().filter(|_| self.guest).map(folder_of)
     }
 
-    fn runs_to_write(&self) -> Option<PathBuf> {
-        self.runs.clone().filter(|_| !self.hold_runs)
+    /// `runs.json` and [`Self::seen_runs`], when this queue writes it.
+    fn runs_to_write(&self) -> Option<(PathBuf, Option<String>)> {
+        let path = self.runs.clone().filter(|_| !self.hold_runs)?;
+        Some((path, self.seen_runs.clone()))
     }
 
-    fn tasks_to_write(&self) -> Option<PathBuf> {
-        self.tasks.clone().filter(|_| !self.hold_tasks)
+    /// `tasks.json` and [`Self::seen_tasks`], when this queue writes it.
+    fn tasks_to_write(&self) -> Option<(PathBuf, Option<String>)> {
+        let path = self.tasks.clone().filter(|_| !self.hold_tasks)?;
+        Some((path, self.seen_tasks.clone()))
     }
+
+    /// This queue owns its folder and has neither read nor written a file there: a new folder, or an
+    /// empty mount point whose drive comes later.
+    fn never_filled(&self) -> bool {
+        // A guest and a queue whose folder is not there hold both files.
+        self.runs.is_some()
+            && !(self.hold_runs || self.hold_tasks)
+            && self.seen_runs.is_none()
+            && self.seen_tasks.is_none()
+    }
+}
+
+/// Why the training folder `dir` cannot be used now ([`super::folder_problem_at`]), without the full
+/// stop, as the queue's other refusals.
+fn folder_problem(dir: &Path, data_root: Option<&Path>) -> Option<String> {
+    let why = super::folder_problem_at(dir, data_root)?;
+    Some(why.trim_end_matches('.').to_string())
+}
+
+/// The training folder of its `runs.json`.
+fn folder_of(runs: &Path) -> PathBuf {
+    runs.parent().unwrap_or(runs).to_path_buf()
 }
 
 impl Inner {
@@ -825,6 +923,27 @@ impl Inner {
         self.tasks_changed.notify_all();
     }
 
+    /// Why the folder of the file `path` cannot be used now.
+    fn folder_problem(&self, path: &Path) -> Option<String> {
+        folder_problem(&folder_of(path), self.ledger.data_root())
+    }
+
+    /// [`Self::folder_problem`] of the training folder; None in memory.
+    fn store_problem(&self) -> Option<String> {
+        let runs = self.stores.lock_recover().runs.clone();
+        runs.and_then(|p| self.folder_problem(&p))
+    }
+
+    /// Every job and removal is refused while the folder is not there ([`Stores::away`]) or another
+    /// process owns it.
+    fn refuse_unowned(&self) -> Result<(), String> {
+        let away = self.stores.lock_recover().away.clone();
+        match away {
+            Some(why) => Err(why),
+            None => self.refuse_guest(),
+        }
+    }
+
     /// Refused with [`guest_refusal`] while another process owns the folder.
     fn refuse_guest(&self) -> Result<(), String> {
         match self.stores.lock_recover().guest_dir() {
@@ -841,11 +960,115 @@ impl Inner {
     /// Write the runs (the caller holds `persist_lock`). The path is copied out first: `stores`
     /// is never held while `runs` is taken or the file written (the lock order on [`Inner`]).
     fn write_runs(&self) {
-        let path = self.stores.lock_recover().runs_to_write();
-        if let Some(p) = path {
-            let runs = self.runs.lock_recover().clone();
-            task::save_file(&p, &runs);
+        let to = self.stores.lock_recover().runs_to_write();
+        if let Some((path, seen)) = to {
+            let seen = self.save(
+                &path,
+                seen,
+                &self.runs,
+                |r| (r.id.as_str(), r.created.as_str()),
+                |r| {
+                    end_busy(r);
+                },
+            );
+            self.stores.lock_recover().seen_runs = seen;
         }
+    }
+
+    /// Write `list` to `path` over what this queue read or wrote there last (`seen`), and over nothing
+    /// else: a file with other content is loaded first ([`Self::merge_found`]). Nothing is written
+    /// while that file cannot be read, or while the folder is not there (it would be made in the
+    /// drive's place); the next save tries again. Returns what `path` holds now, as far as this queue
+    /// knows. The caller holds `persist_lock`.
+    fn save<T: Serialize + DeserializeOwned + Clone>(
+        &self,
+        path: &Path,
+        seen: Option<String>,
+        list: &Mutex<Vec<T>>,
+        key: fn(&T) -> (&str, &str),
+        end_busy: fn(&mut T),
+    ) -> Option<String> {
+        match crate::json_aside::read_retrying(path) {
+            Ok(Some(b)) => {
+                if seen.as_deref() != Some(task::mark(&b).as_str())
+                    && !self.merge_found(path, list, key, end_busy)
+                {
+                    return seen;
+                }
+            }
+            Ok(None) => {
+                if let Some(why) = self.folder_problem(path) {
+                    tracing::warn!("{} is not saved for now: {why}", path.display());
+                    return seen;
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    "{} is not saved for now, because what is in it cannot be read ({e}); check that \
+                     no other program holds it",
+                    path.display()
+                );
+                return seen;
+            }
+        }
+        let records = list.lock_recover().clone();
+        task::save_file(path, &records).or(seen)
+    }
+
+    /// `path` holds a file this queue neither read nor wrote: the drive it is on was connected after
+    /// the queue opened the folder, or it was put back. Its records are added to `list` as the owner's
+    /// load gives them (`key`: a record's id and time; of one that is in both, the list's stays), so
+    /// that the save that follows loses none. False when it must not be written over: another process
+    /// owns the folder now, or the file holds damage that could not be set aside.
+    fn merge_found<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+        list: &Mutex<Vec<T>>,
+        key: fn(&T) -> (&str, &str),
+        end_busy: fn(&mut T),
+    ) -> bool {
+        // Taken out first: `stores` is not held over the disk (`persist_lock` keeps others from it).
+        let lock = self.stores.lock_recover().lock.take();
+        let lock = match lock {
+            Some(l) if l.in_place() => Some(l),
+            old => {
+                drop(old);
+                match task::QueueLock::try_take(&task::queue_lock_file(path), Duration::ZERO) {
+                    Ok(None) => {
+                        tracing::error!(
+                            "{} is not saved for now: {}",
+                            path.display(),
+                            guest_refusal(&folder_of(path))
+                        );
+                        return false;
+                    }
+                    Ok(l) => l,
+                    // As in [`Stores::open`]: a folder whose lock cannot work.
+                    Err(_) => None,
+                }
+            }
+        };
+        self.stores.lock_recover().lock = lock;
+        let mut found = task::load_or_move_aside::<T>(path);
+        if !found.writable {
+            return false;
+        }
+        let known = |list: &[T], r: &T| list.iter().any(|x| key(x).0 == key(r).0);
+        {
+            let list = list.lock_recover();
+            found.records.retain(|r| !known(&list, r));
+        }
+        found.records.iter_mut().for_each(end_busy);
+        tracing::warn!(
+            "{} is not the file this training queue saved last (a drive connected since?): {} \
+             record(s) of it are added to the list",
+            path.display(),
+            found.records.len()
+        );
+        let mut list = list.lock_recover();
+        list.extend(found.records);
+        list.sort_by(|a, b| key(a).1.cmp(key(b).1));
+        true
     }
 
     /// [`Self::update`] and [`Self::persist`] as one step: a record that stops being busy is
@@ -916,10 +1139,20 @@ impl Inner {
     /// Write the tasks (the caller holds `persist_lock`; the path copied out first, as in
     /// [`Self::write_runs`]).
     fn write_tasks(&self) {
-        let path = self.stores.lock_recover().tasks_to_write();
-        if let Some(p) = path {
-            let tasks = self.tasks.lock_recover().clone();
-            task::save_records(&p, &tasks);
+        let to = self.stores.lock_recover().tasks_to_write();
+        if let Some((path, seen)) = to {
+            let seen = self.save(
+                &path,
+                seen,
+                &self.tasks,
+                |r| (r.id.as_str(), r.created.as_str()),
+                |r| {
+                    if r.state.is_busy() {
+                        task::interrupt(r);
+                    }
+                },
+            );
+            self.stores.lock_recover().seen_tasks = seen;
         }
     }
 
@@ -1134,7 +1367,12 @@ impl TrainingService {
         store: Option<PathBuf>,
         ledger: Ledger,
     ) -> Arc<Self> {
-        let opened = Stores::open(store, crate::resources::export::train::LOCK_GRACE);
+        let opened = Stores::open(
+            store,
+            crate::resources::export::train::LOCK_GRACE,
+            ledger.data_root(),
+        );
+        opened.warn_away();
         let inner = Arc::new(Inner {
             runner,
             fetcher,
@@ -1177,7 +1415,8 @@ impl TrainingService {
 
     /// [`Self::start`] for a command that must own `store`'s folder (the CLI's `train run`,
     /// `retry-export`, import, auto-label, overlaps and dataset check): when another process's
-    /// queue owns it, the queue is shut down unwritten and the answer is [`owner_refusal`].
+    /// queue owns it, the queue is shut down unwritten and the answer is [`owner_refusal`]; when the
+    /// folder is not there, the answer says so ([`super::folder_problem_at`]).
     pub fn start_owner(
         runner: Arc<dyn CommandRunner>,
         fetcher: Arc<dyn Fetcher>,
@@ -1186,11 +1425,15 @@ impl TrainingService {
         ledger: Ledger,
     ) -> Result<Arc<Self>, String> {
         let svc = Self::start_with(runner, fetcher, hooks, Some(store), ledger);
-        let guest = svc.inner.stores.lock_recover().guest_dir();
-        match guest {
-            Some(dir) => {
+        let refused = {
+            let stores = svc.inner.stores.lock_recover();
+            let guest = stores.guest_dir().map(|dir| owner_refusal(&dir));
+            guest.or_else(|| stores.away.clone())
+        };
+        match refused {
+            Some(why) => {
                 svc.shutdown();
-                Err(owner_refusal(&dir))
+                Err(why)
             }
             None => Ok(svc),
         }
@@ -1206,24 +1449,47 @@ impl TrainingService {
     /// A guest ([`Self::foreign_owner`]) tries once more to own its folder: with the lock it
     /// loads the folder as at start (as the owner: busy records a crash left are interrupted, the
     /// file saved); else it reads the files again, so it shows the owner's records as they stand.
-    /// Nothing for an owner, a memory-only or a stopped queue.
+    /// A queue whose folder was not there looks whether it is, and opens it the same way. So does an
+    /// owner that found an empty folder and has saved nothing: files that are there now came with a
+    /// drive. Nothing for any other owner, a memory-only or a stopped queue.
     pub fn refresh(&self) {
         // An owner's reads never wait for a save (`persist_lock`).
-        if !self.foreign_owner() {
+        let (path, away, never_filled) = {
+            let stores = self.inner.stores.lock_recover();
+            let never_filled = stores.never_filled();
+            match &stores.runs {
+                Some(p) if stores.guest || stores.away.is_some() || never_filled => {
+                    (p.clone(), stores.away.is_some(), never_filled)
+                }
+                _ => return,
+            }
+        };
+        // Asked with no lock held: a dead network drive would stop every page.
+        if away && self.inner.folder_problem(&path).is_some() {
+            return;
+        }
+        if never_filled && !path.is_file() && !task::tasks_file(&path).is_file() {
             return;
         }
         let _order = self.inner.persist_lock.lock_recover();
         let mut runs = self.inner.runs.lock_recover();
         let mut tasks = self.inner.tasks.lock_recover();
         let mut stores = self.inner.stores.lock_recover();
-        if !stores.guest || self.stopped() {
+        if self.stopped() || stores.runs.as_ref() != Some(&path) {
             return;
         }
-        let Some(path) = stores.runs.clone() else {
+        if stores.never_filled() {
+            // Records whose save failed: the next save adds the file's ([`Inner::merge_found`]).
+            if !(runs.is_empty() && tasks.is_empty()) {
+                return;
+            }
+            // Its own lock would make it a guest of itself.
+            stores.lock = None;
+        } else if !stores.guest && stores.away.is_none() {
             return;
-        };
-        let opened = Stores::open(Some(path), Duration::ZERO);
-        let owner = !opened.stores.guest;
+        }
+        let opened = Stores::open(Some(path), Duration::ZERO, self.inner.ledger.data_root());
+        let owner = !opened.stores.guest && opened.stores.away.is_none();
         let save = (opened.runs_changed, opened.tasks_changed);
         (*stores, *runs, *tasks) = (opened.stores, opened.runs, opened.tasks);
         drop((stores, tasks, runs));
@@ -1284,7 +1550,9 @@ impl TrainingService {
 
     /// Keep the runs in `store` (and `tasks.json` beside it) from now on: the records shown
     /// become that folder's (loaded like at start); the old folder's files stay where they are.
-    /// The new folder's lock is taken before the old one is let go. `Ok(false)` when it already
+    /// The new folder's lock is taken before the old one is let go. A folder that is not there becomes
+    /// the store too, and jobs are refused until it is ([`Self::refresh`]): the old folder must not
+    /// get the records of jobs whose files go to the new one. `Ok(false)` when it already
     /// is the store; refused while a run or task is queued or running (its records belong to the
     /// old folder), and when another process's queue owns the new folder (the queue stays where
     /// it is).
@@ -1306,10 +1574,15 @@ impl TrainingService {
                     .into(),
             );
         }
-        let opened = Stores::open(Some(store.to_path_buf()), Duration::ZERO);
+        let opened = Stores::open(
+            Some(store.to_path_buf()),
+            Duration::ZERO,
+            self.inner.ledger.data_root(),
+        );
         if let Some(dir) = opened.stores.guest_dir() {
             return Err(guest_refusal(&dir));
         }
+        opened.warn_away();
         let save = (opened.runs_changed, opened.tasks_changed);
         // The old folder's lock goes with the old stores, after the new one was taken.
         (*stores, *runs, *tasks) = (opened.stores, opened.runs, opened.tasks);
@@ -1320,10 +1593,22 @@ impl TrainingService {
         Ok(true)
     }
 
+    /// Asked before every job and removal, with no lock held that a page waits for: why the training
+    /// folder cannot be used now, a drive that went since included. One that is back is opened first
+    /// ([`Self::refresh`]).
+    fn folder_there(&self) -> Result<(), String> {
+        self.refresh();
+        match self.inner.store_problem() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
     /// Queue a run. Refused while another queued or running run trains the same model name.
     pub fn enqueue(&self, job: TrainJob) -> Result<String, String> {
         let id = job.id.clone();
         let _admit = self.inner.admit.lock_recover();
+        self.folder_there()?;
         {
             let mut runs = self.inner.runs.lock_recover();
             // Under the runs lock: a stop that comes later finds this record and marks it.
@@ -1331,7 +1616,7 @@ impl TrainingService {
                 return Err(STOPPED.into());
             }
             // Under the runs lock too: a store move cannot come between the check and the push.
-            self.inner.refuse_guest()?;
+            self.inner.refuse_unowned()?;
             if runs
                 .iter()
                 .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
@@ -1386,7 +1671,7 @@ impl TrainingService {
         if self.stopped() {
             return Err(STOPPED.into());
         }
-        self.inner.refuse_guest()?;
+        self.inner.refuse_unowned()?;
         if runs
             .iter()
             .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
@@ -1455,6 +1740,7 @@ impl TrainingService {
         if job.export_only.is_none() {
             return Err(format!("the job of run {id} trains, it is no export retry"));
         }
+        self.folder_there()?;
         // Asked before the hash as well as after it: a refusal should not take that long.
         self.retryable(&mut self.inner.runs.lock_recover(), &job)?;
         let (kept, path) = self.kept_checkpoint(&job)?;
@@ -1509,12 +1795,13 @@ impl TrainingService {
     ) -> Result<String, NotQueued> {
         let id = task.id().to_string();
         let _admit = self.inner.admit.lock_recover();
+        self.folder_there().map_err(NotQueued::Failed)?;
         {
             let mut tasks = self.inner.tasks.lock_recover();
             if self.stopped() {
                 return Err(NotQueued::Failed(STOPPED.into()));
             }
-            self.inner.refuse_guest().map_err(NotQueued::Failed)?;
+            self.inner.refuse_unowned().map_err(NotQueued::Failed)?;
             if let Some(why) = refuse(&tasks) {
                 return Err(NotQueued::Refused(why));
             }
@@ -1899,7 +2186,8 @@ impl TrainingService {
     /// a message when the queue is busy (`refuse` is asked only when it is idle) or stopped.
     /// `refuse` must take no lock of this queue. `act` runs with no lock of the queue held but
     /// `admit`: it may use the queue (`set_store`), never enqueue, and may take its time (readers
-    /// of the queue are not held up, only enqueues).
+    /// of the queue are not held up, only enqueues). Not refused while the training folder is not
+    /// there: choosing another folder is one of these actions.
     pub fn while_idle<T>(
         &self,
         refuse: &IdleRule<'_>,
@@ -1953,7 +2241,8 @@ impl TrainingService {
         if self.stopped() {
             return Err(STOPPED.into());
         }
-        self.inner.refuse_guest()?;
+        self.folder_there()?;
+        self.inner.refuse_unowned()?;
         let Some(r) = self.get_bare(id) else {
             return Err(format!("no run {id}"));
         };
@@ -1979,7 +2268,8 @@ impl TrainingService {
         if self.stopped() {
             return Err(STOPPED.into());
         }
-        self.inner.refuse_guest()?;
+        self.folder_there()?;
+        self.inner.refuse_unowned()?;
         {
             let mut tasks = self.inner.tasks.lock_recover();
             if let Some(i) = tasks.iter().position(|r| r.id == id) {
@@ -2143,6 +2433,14 @@ fn worker_loop(inner: &Inner, rx: &Receiver<Msg>) {
             Msg::Job(j) => (j.id.clone(), false, "training run finished"),
             Msg::Task(t) => (t.id().to_string(), true, finished_reason(t.kind())),
         };
+        // Asked again at its turn: the drive can go while a job waits, and the job would make the
+        // folder in its place.
+        if let Some(why) = inner.store_problem() {
+            tracing::warn!(job = %id, "the job was not started: {why}");
+            inner.cancelled.lock_recover().remove(&id);
+            fail_busy(inner, &id, is_task, format!("Not started: {why}"));
+            continue;
+        }
         // A panic anywhere in a job ends that job, never the queue.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
             Msg::Job(j) => run_job(inner, *j),
@@ -2178,7 +2476,11 @@ fn finished_reason(kind: task::TaskKind) -> &'static str {
 /// A job's panic that got past its own catch: its record, still busy, fails.
 fn contain_panic(inner: &Inner, id: &str, is_task: bool, panic: &str) {
     tracing::error!(job = %id, "the training queue caught a panic ({panic}); the job failed and the queue goes on");
-    let error = internal_error(panic, !is_task);
+    fail_busy(inner, id, is_task, internal_error(panic, !is_task));
+}
+
+/// End a job that is still queued or running as failed with `error`.
+fn fail_busy(inner: &Inner, id: &str, is_task: bool, error: String) {
     if is_task {
         inner.update_persist_task(id, |r| {
             if r.state.is_busy() {
@@ -2267,7 +2569,8 @@ fn record_end(
 /// stopped under them) become failed, with the hash of what they left. Hashed on a thread of its
 /// own, so the start (a request's, or the service's) never waits; until a run's turn came, its
 /// retry is refused ([`CHECKING`]). Nothing for a guest. A run another process still trains keeps
-/// its open entry ([`STILL_RUNNING`]), as does one not reached when the queue stops.
+/// its open entry ([`STILL_RUNNING`]), as does one not reached when the queue stops. In a folder that
+/// is not there ([`Stores::away`]) no checkpoint is found, and the entry says so for good.
 fn settle_open(inner: &Arc<Inner>) {
     let folder = {
         let stores = inner.stores.lock_recover();

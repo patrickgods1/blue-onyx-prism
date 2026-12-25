@@ -1929,6 +1929,13 @@ flowchart LR
 - Only the owner uses `task::load_or_move_aside`: a damaged file goes to `.corrupt-<time>`; an unreadable one
   is left alone and not written.
 - Only the owner marks busy records interrupted.
+- **A save replaces only what the queue read or wrote last** (`Inner::save` in `service.rs`, by the file's
+  SHA-256, `task::mark`). Another file at the path came with a drive that was connected after the queue opened
+  the folder (`Inner::merge_found`): its records are loaded as at an open and added to the list, and of a run
+  in both the queue's own record stays. First the queue takes the lock of the folder that is there now, unless
+  its own lock file still is there (`QueueLock::in_place`); when another process has it, nothing is written. A
+  file that cannot be read is left for the next save.
+- Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
 - Runs are never dropped.
@@ -2607,6 +2614,21 @@ flowchart TD
 
 - A queue that finds `.queue.lock` held is a guest: its records are read-only and every job and removal
   is refused. The server's queue retries on each read through `refresh`.
+- **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
+  folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
+  be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
+  - A queue that opens such a folder is *away* (`Stores::away`): it makes nothing, takes no lock, has no
+    records, writes nothing, and refuses every job and removal with the folder's name. `refresh` opens the
+    folder once it is there. The CLI's job commands end with the same sentence.
+  - A folder that goes while the queue owns it is asked for before every job and removal
+    (`TrainingService::folder_there`), and again when a queued job's turn comes (`worker_loop`): that job
+    fails with the folder's name. The records stay in memory and are saved once it is back.
+  - `while_idle` is not refused, because choosing another folder is one of its actions.
+  - An empty mount point passes the rule, so the queue makes its files under the mount. Until it has read or
+    written a record file, `refresh` looks whether one has appeared and opens the folder again. After that the
+    rule for saves holds ([`runs.json` and `tasks.json`](#runsjson-and-tasksjson)).
+  - The Train area's pages say that the folder is not available instead of "nothing yet"
+    (`training::folder_problem`), and the strip gives no other advice (`training_folder_missing`).
 - The CLI's job commands (`start_owner`) refuse while the service owns the folder; `train list` only
   reads.
 - A run holds `<run dir>.busy` (`storage::busy`) for its whole training.
@@ -2654,6 +2676,8 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
   are, and so does a start while the run's `.busy` marker is Live.
+- A start while the training folder is not there finds no checkpoint, so the entry becomes failed without one,
+  for good.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script

@@ -17,7 +17,9 @@
 //! command of another process owns it, the queue is a guest ([`TrainingService::foreign_owner`]):
 //! the page shows that process's records, read afresh at each call, every job and removal is
 //! refused with a message naming the folder, and each call tries the lock again
-//! ([`TrainingService::refresh`]).
+//! ([`TrainingService::refresh`]). While the folder is not there (a drive that is not connected) the
+//! queue refuses the same with the folder's name, writes nothing and looks for it at each call; the
+//! pages say so instead of "nothing yet" ([`crate::training::folder_problem`]).
 //!
 //! The module is split by concern (QA-134): this file holds the process's queue slot and the
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
@@ -286,7 +288,8 @@ impl QueueSlot {
 /// or edited on disk: then at the next queue, import, auto-label or remove): it moves when idle
 /// ([`TrainingService::set_store`]); while a job is queued or running, or while another process
 /// owns the new folder, it stays and moves on a later call. A guest on the right folder tries to
-/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
+/// own it again, and a queue whose folder was not there to open it
+/// ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
 fn sync_store(svc: &TrainingService, want: &std::path::Path) {
     if svc.store().as_deref() != Some(want) {
         if let Err(e) = svc.set_store(want) {
@@ -299,7 +302,7 @@ fn sync_store(svc: &TrainingService, want: &std::path::Path) {
 
 /// The started queue, its records brought up to date first when it is a guest (another process
 /// owns its folder: [`TrainingService::refresh`] reads that process's records, or takes the folder
-/// over once it is free).
+/// over once it is free) or its folder was not there.
 fn started_fresh() -> Option<Arc<TrainingService>> {
     let s = started_queue()?;
     s.refresh();

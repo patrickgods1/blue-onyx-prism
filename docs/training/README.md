@@ -319,7 +319,7 @@ counts and one suggested action: the first rule below that applies.
 **Before the numbered rules**, in this order:
 
 1. A job on the queue.
-2. The folder under review missing.
+2. The folder under review missing, then the training folder missing.
 3. A finished model nobody decided about. A finished model nobody uses is the newest run's model when it
    is not the default, not a night model and not a verifier. It is first *Benchmark it* (`benchmark_model`,
    linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train`

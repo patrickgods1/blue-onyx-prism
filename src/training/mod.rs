@@ -138,6 +138,27 @@ pub fn training_dir(config: &Config) -> PathBuf {
     config.training.dir_in(&config.data_root())
 }
 
+/// Why the training folder of `config` cannot be used now, in plain words naming it; None when it is
+/// there or may be made ([`folder_problem_at`]).
+pub fn folder_problem(config: &Config) -> Option<String> {
+    folder_problem_at(&training_dir(config), Some(&config.data_root()))
+}
+
+/// [`folder_problem`] of the training folder `dir` of the data root `data_root`, by the dataset folder's
+/// rule ([`crate::collect::config::folder_problem`]): the default folder may be made, any other one when
+/// the folder above it is there and this process never saw it. Without a data root (tests) every folder
+/// is the default.
+pub fn folder_problem_at(dir: &Path, data_root: Option<&Path>) -> Option<String> {
+    use crate::collect::config::{Absent, folder_problem};
+    let chosen = data_root.is_some_and(|root| dir != TrainingConfig::default().dir_in(root));
+    let absent = if chosen {
+        Absent::MakeInParent
+    } else {
+        Absent::Make
+    };
+    folder_problem("The training folder", dir, absent)
+}
+
 /// `runs.json` of `config`'s training folder.
 pub fn runs_file(config: &Config) -> PathBuf {
     training_dir(config).join(service::RUNS_FILE)

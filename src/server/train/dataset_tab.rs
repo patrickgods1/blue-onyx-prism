@@ -104,6 +104,9 @@ struct DatasetTabTemplate {
     classes_json: String,
     classes_text: String,
     exports_dir: String,
+    /// Why the training folder is not available ([`crate::training::folder_problem`]): the exports in it
+    /// are then not known.
+    training_missing: Option<String>,
     /// [`crate::training::offered_exports`].
     exports: Vec<ExportRow>,
     /// Export folders under `exports_dir`, and how many of them are past the newest
@@ -190,6 +193,7 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
                 .join("exports")
                 .display()
                 .to_string(),
+            training_missing: crate::training::folder_problem(&config),
             more_exports: found.saturating_sub(crate::training::EXPORTS_LISTED),
             exports_found: found,
             exports,

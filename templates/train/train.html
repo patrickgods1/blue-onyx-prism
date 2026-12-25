@@ -27,7 +27,7 @@
   {% if !available %}<p class="muted">Training is not available on this machine (see above); the saved dataset folders can still be managed.</p>{% endif %}
   <fieldset class="tr-step" id="datasets">
     <legend>Datasets</legend>
-    {% if datasets.is_empty() %}<p class="muted">Nothing to train on yet: <a href="/train/dataset#export">export your reviewed frames</a> on the Dataset tab.</p>{% endif %}
+    {% if datasets.is_empty() %}<p class="muted">{% if training_missing.is_some() %}The exports are not known while the training folder is not available.{% else %}Nothing to train on yet: <a href="/train/dataset#export">export your reviewed frames</a> on the Dataset tab.{% endif %}</p>{% endif %}
     {% for d in datasets %}
     <div class="tr-folder">
       <label class="check" title="{{ d.path }}"><input type="checkbox" name="dataset" value="{{ d.path }}"{% if !d.exists %} disabled{% else if d.saved %} checked{% endif %}> <span>{{ d.when }}{% if let Some(n) = d.frames %} <span class="muted small">{{ n }} frames{% if !d.split.is_empty() %}, {{ d.split }}{% endif %}</span>{% endif %}{% if !d.classes.is_empty() %}<span class="muted small tr-hint">{{ d.classes }}</span>{% endif %}</span>{% if !d.exists %} <span class="error-text small">missing</span>{% endif %}{% if !d.saved %} <span class="muted small">Dataset tab export</span>{% endif %}</label>

@@ -306,6 +306,7 @@ pub(in crate::server) fn summary_of(
             check_covered: covered,
             quick_model: refine::quick_model_ready(&config, state.config.revision()),
             folder_problem,
+            training_missing: crate::training::folder_problem(&config),
             collecting: config.collect.enabled,
             frames_collected: brief.summary.frames,
             counted: t.is_some(),

@@ -125,6 +125,9 @@ pub(crate) struct Summary {
     pub(crate) can_autolabel: bool,
     /// Why the folder under review cannot be used (an unplugged drive), as the page words it.
     pub(crate) folder_problem: Option<String>,
+    /// Why the training folder is not available: the runs, models and exports above are then not known.
+    #[serde(skip)]
+    pub(crate) training_missing: Option<String>,
     /// Frames to review with no label file: their boxes are in sidecars only, so
     /// `boxes_to_review` undercounts while this is above 0.
     pub(crate) unfiled_to_review: u64,
@@ -187,7 +190,8 @@ const CHECK_COVER_NUM: u64 = 3;
 
 const CHECK_COVER_DEN: u64 = 4;
 
-/// The next step of `s`, the first rule that applies: a job in progress, a finished model nobody
+/// The next step of `s`, the first rule that applies: a job in progress, a folder that is not there (the
+/// one under review, the training folder: no advice from counts that are not known), a finished model nobody
 /// decided about, nothing to work on yet, the dataset check's likely fixes to answer, many night / IR
 /// or newly arrived frames no auto-label run has seen ([`autolabel_gap`]), enough new
 /// reviewed frames to export, frames to label and review, a dataset check over the frames reviewed
@@ -213,6 +217,15 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
             why.clone(),
             "/train/review".to_string(),
             "Open Review",
+        );
+    }
+    if let Some(why) = &s.training_missing {
+        return step(
+            "training_folder_missing",
+            TRAIN,
+            why.clone(),
+            "/train/train".to_string(),
+            "Open Train",
         );
     }
     if let Some(m) = &s.unused_model {

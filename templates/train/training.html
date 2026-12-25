@@ -6,6 +6,7 @@
 <div class="tr">
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
+{% if let Some(p) = training_missing %}<p class="warn" id="training-missing">{{ p }} Until then no job starts, and runs, trained models and exports kept there may not be listed.</p>{% endif %}
 {# The tab's jobs in one line (`id="jobs"`; Auto-label's also names a busy overlap check, which Review starts); their rows and controls are on the Jobs tab. #}
 {% if let Some(l) = last %}<p class="muted tr-last" id="jobs"{% if let Some(id) = l.busy %} data-job="{{ id }}"{% endif %}>{{ l.text }} <a href="{{ l.link }}">{{ l.link_text }} &rsaquo;</a></p>{% endif %}
 {% block card %}{% endblock %}

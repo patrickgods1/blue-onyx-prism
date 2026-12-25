@@ -98,6 +98,55 @@ fn with_nothing_it_points_at_collecting_or_importing() {
     assert_eq!((n.key, n.tab), ("wait_frames", IMPORT));
 }
 
+/// N132: with the training folder away the runs, models and exports are not known, so no advice comes
+/// from their counts.
+#[test]
+fn a_missing_training_folder_is_said_before_any_advice_on_runs_and_exports() {
+    let why = "The training folder is not available: /v/t; connect the drive".to_string();
+    let s = Summary {
+        training_missing: Some(why.clone()),
+        ..counted()
+    };
+    let n = next_step(&s);
+    assert_eq!((n.key, n.tab), ("training_folder_missing", TRAIN));
+    assert_eq!(n.text, why);
+    let both = Summary {
+        folder_problem: Some("gone".into()),
+        ..s
+    };
+    assert_eq!(next_step(&both).key, "folder_missing");
+}
+
+/// N132: the Dataset tab does not call the exports of a training folder that is away "none yet", and
+/// the strip is told.
+#[tokio::test]
+async fn the_dataset_tab_says_that_the_training_folder_is_away() {
+    let dir = crate::test_dirs::TempDir::new("train-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        test_state_with(move |c| {
+            c.download_dir = Some(dir.clone());
+            c.collect.dir = Some(dir.join("dataset"));
+            c.training.dir = Some(training);
+        })
+    };
+    let missing = || {
+        let (s, _) = summary_of(&state, Duration::ZERO, Duration::ZERO);
+        s.training_missing
+    };
+    assert!(missing().unwrap().contains("The training folder"));
+    let (s, html) = get_text(&state, "/train/dataset").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("The training folder is not available: "));
+    assert!(!html.contains("No export in"), "not known, not none");
+    std::fs::create_dir_all(&training).unwrap();
+    assert_eq!(missing(), None);
+    let (_, html) = get_text(&state, "/train/dataset").await;
+    assert!(!html.contains("The training folder is not available"));
+    assert!(html.contains("No export in"));
+}
+
 /// An unplugged drive is not an empty dataset: never advice to collect or import.
 #[test]
 fn a_missing_review_folder_is_said_before_any_advice_on_frames() {

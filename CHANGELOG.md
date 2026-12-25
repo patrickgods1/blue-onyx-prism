@@ -351,6 +351,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
   the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
   the dataset folder is no longer counted twice.
+- **The list of training runs is no longer lost when the training folder's drive was not connected.** When the
+  service had started, or a job was started, before the drive was there, it took the list for empty. The next
+  stop or job then wrote that over the real one: the scores, settings and comparisons of every run and the job
+  history were gone (models and run folders stayed). Now the service waits for the drive, starts no job
+  meanwhile and says which folder it misses, on the Train tabs too, which said "No trained model yet". With
+  the drive back the runs show without a restart. A `training.dir` you write into the config file is now made
+  only when the folder above it exists ([Training folder](docs/training/train.md#training-folder)).
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label
