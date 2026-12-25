@@ -672,8 +672,8 @@ fn run_server_inner(
 /// Read between two saves, so what a save applied is in both. Not so for the two writers that save
 /// without applying (the log level, an exported model added to the config): until the disk watch
 /// applies it (about 2 s), the first config has a change that the second lacks
-/// ([`crate::config_merge::restart_fallback`] takes every setting that needs no restart from the
-/// first). An edit of the file is normally in neither: whatever reads it applies it right after.
+/// ([`crate::config_merge::restart_fallback`] takes the log level from the first). An edit of
+/// the file is normally in neither: whatever reads it applies it right after.
 fn saved_and_running(state: &AppState) -> (u64, Config, Arc<Config>) {
     let _one = state.apply_lock.lock_recover();
     let (revision, live) = state.config.snapshot();
