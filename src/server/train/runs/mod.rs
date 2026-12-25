@@ -16,8 +16,11 @@
 //! The queue owns its training folder ([`crate::training::task::QueueLock`]). While a `train`
 //! command of another process owns it, the queue is a guest ([`TrainingService::foreign_owner`]):
 //! the page shows that process's records, read afresh at each call, every job and removal is
-//! refused with a message naming the folder, and each call tries the lock again
-//! ([`TrainingService::refresh`]).
+//! refused with a message naming the folder, so are Cancel, Finish now, Pause and Resume
+//! ([`foreign_jobs`]), and each call tries the lock again ([`TrainingService::refresh`]). While the
+//! folder is not there (a drive that is not connected) the queue refuses the same with the folder's
+//! name, writes nothing and looks for it at each call; the pages say so instead of "nothing yet"
+//! ([`crate::training::folder_problem`]).
 //!
 //! The module is split by concern (QA-134): this file holds the process's queue slot and the
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
@@ -286,7 +289,8 @@ impl QueueSlot {
 /// or edited on disk: then at the next queue, import, auto-label or remove): it moves when idle
 /// ([`TrainingService::set_store`]); while a job is queued or running, or while another process
 /// owns the new folder, it stays and moves on a later call. A guest on the right folder tries to
-/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
+/// own it again, and a queue whose folder was not there to open it
+/// ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
 fn sync_store(svc: &TrainingService, want: &std::path::Path) {
     if svc.store().as_deref() != Some(want) {
         if let Err(e) = svc.set_store(want) {
@@ -299,11 +303,22 @@ fn sync_store(svc: &TrainingService, want: &std::path::Path) {
 
 /// The started queue, its records brought up to date first when it is a guest (another process
 /// owns its folder: [`TrainingService::refresh`] reads that process's records, or takes the folder
-/// over once it is free).
+/// over once it is free) or its folder was not there.
 fn started_fresh() -> Option<Arc<TrainingService>> {
     let s = started_queue()?;
     s.refresh();
     Some(s)
+}
+
+/// Why Cancel, Finish now, Pause and Resume do nothing for the jobs the page shows: they are another
+/// process's. Asked before this process's queue has started too, when the page shows the files.
+fn foreign_jobs(state: &AppState) -> Option<String> {
+    match started_fresh() {
+        Some(s) => s.foreign_jobs(),
+        None => crate::training::service::foreign_jobs_in(&crate::training::runs_file(
+            &state.config_read(),
+        )),
+    }
 }
 
 /// The import and auto-label jobs (the queue's, else `tasks.json` read as a reader:
@@ -321,7 +336,17 @@ pub(in crate::server) fn tasks(state: &AppState) -> Vec<crate::training::task::T
 /// GPU. A `train` command in another process is seen once this process's queue has started on
 /// its folder (the queue is then a guest showing that process's records); before that it is not.
 pub(crate) fn queue_busy() -> bool {
-    started_fresh().is_some_and(|s| s.busy())
+    started_queue().is_some_and(|s| busy_now(&s))
+}
+
+/// [`queue_busy`] of `svc`. Only a guest reads its folder again: the supervisor asks this all the
+/// time, and a queue whose folder is away or new has no job. A `train` command that works in such a folder
+/// is so seen only once a page or a job opened the folder.
+fn busy_now(svc: &TrainingService) -> bool {
+    if svc.foreign_owner() {
+        svc.refresh();
+    }
+    svc.busy()
 }
 
 /// The clock of job `id` ([`TrainingService::timing`]).

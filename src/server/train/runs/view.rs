@@ -61,6 +61,9 @@ pub(in crate::server) struct TrainPage {
     /// "Last import: ..." / "Training run running: ..." ([`last_line`]), on Import, Auto-label
     /// and Train; the Jobs tab holds the jobs themselves.
     last: Option<LastLine>,
+    /// Why the training folder is not available ([`crate::training::folder_problem`]): what is in it is
+    /// then not known, which is not "nothing yet".
+    training_missing: Option<String>,
     /// A run or task is queued or running (the training folder cannot change).
     jobs_busy: bool,
     /// The Jobs or Models tab with a run that may have charts: the training charts' scripts load.
@@ -192,7 +195,8 @@ pub(super) fn tab_view(
 ) -> askama::Result<String> {
     let config = state.config_read().clone();
     let tasks = tasks(state);
-    let page = shared_page(tab, message, error, &all, &tasks);
+    let missing = crate::training::folder_problem(&config);
+    let page = shared_page(tab, message, error, &all, &tasks, missing);
     match tab {
         IMPORT => import_tab(page, &config, &cap(&all)).render(),
         AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
@@ -213,13 +217,15 @@ pub(super) fn tab_view(
     }
 }
 
-/// What every tab shows of the run records `all` and the task records `tasks`.
+/// What every tab shows of the run records `all` and the task records `tasks`; `training_missing`: why
+/// the training folder is not available.
 fn shared_page(
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
     all: &[RunRecord],
     tasks: &[crate::training::task::TaskRecord],
+    training_missing: Option<String>,
 ) -> TrainPage {
     let last = match tab {
         IMPORT => Some(HistoryKind::Task(TaskKind::Import)),
@@ -243,6 +249,7 @@ fn shared_page(
             };
             last_line_with(k, also, all, tasks)
         }),
+        training_missing,
         jobs_busy: tasks.iter().any(|t| t.state.is_busy()) || all.iter().any(|r| r.state.is_busy()),
         // The history's runs and the Models tab's results ([`models_tab::result_items`]).
         charts: (tab == JOBS && !all.is_empty())

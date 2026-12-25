@@ -618,6 +618,8 @@ fn a_check_with_the_closer_look_asks_before_replacing_open_better_boxes() {
 
 #[tokio::test]
 async fn the_route_answers_needs_confirm_and_takes_replace_open() {
+    // A start reaches the process's queue and moves it to this test's folder.
+    let _queue = runs::QUEUE_TEST_LOCK.lock().await;
     let dir = scratch();
     let d = dir.clone();
     let state = test_state_with(move |c| {
@@ -709,6 +711,8 @@ async fn the_preview_route_says_what_a_start_would_replace() {
 
 #[tokio::test]
 async fn the_route_refuses_bad_input_and_few_frames_and_needs_a_sign_in_and_a_same_site_post() {
+    // A start reaches the process's queue and moves it to this test's folder.
+    let _queue = runs::QUEUE_TEST_LOCK.lock().await;
     let dir = scratch();
     let state = state_in(&dir);
     frame_with(&dir.join("dataset"), "patio", "a1", vec![]);
@@ -779,6 +783,8 @@ fn quick_state(f: &check::quick::tests::Fixture) -> Arc<AppState> {
 
 #[tokio::test]
 async fn a_quick_check_lists_the_models_trained_here_previews_and_asks_about_its_frames_only() {
+    // A start reaches the process's queue and moves it to this test's folder.
+    let _queue = runs::QUEUE_TEST_LOCK.lock().await;
     let f = check::quick::tests::fixture("route", false);
     let state = quick_state(&f);
     // GET /v1/refine offers the model, with no frame walk for it.

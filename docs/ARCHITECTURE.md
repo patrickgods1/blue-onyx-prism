@@ -1946,6 +1946,16 @@ flowchart LR
 - Only the owner uses `task::load_or_move_aside`: a damaged file goes to `.corrupt-<time>`; an unreadable one
   is left alone and not written.
 - Only the owner marks busy records interrupted.
+- **A save replaces only what the queue read or wrote last** (`Inner::save` in `service.rs`, by the file's
+  SHA-256, `task::mark`). Another file at the path came with a drive that was connected after the queue opened
+  the folder (`Inner::merge_found`): its records are loaded as at an open and added to the list. Of a record in
+  both, the one that finished later stays (`goes_over`), and always the queue's own while that job waits or
+  runs. First the queue lets its lock go and takes the lock of the folder that is there now. When another
+  process has it, nothing is written: the queue goes on taking jobs, keeps them in memory, and saves once that
+  process is done. A file that cannot be read is left for the next save.
+- An empty list makes no file, and a file with an empty list (a stop of 0.3.0 left them) counts as none
+  (`task::mark`): a queue that has saved nothing goes on looking for the drive's records.
+- Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
 - Runs are never dropped.
@@ -2624,13 +2634,42 @@ flowchart TD
 
 - A queue that finds `.queue.lock` held is a guest: its records are read-only and every job and removal
   is refused. The server's queue retries on each read through `refresh`.
+- Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
+  also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
+  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training.
+- **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
+  folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
+  be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
+  - A queue that opens such a folder is *away* (`Stores::away`): it makes nothing, takes no lock, has no
+    records, writes nothing, and refuses every job and removal with the folder's name. `refresh` opens the
+    folder once it is there. The CLI's job commands end with the same sentence, and settle no ledger entry.
+  - A chosen folder that cannot be made is missing from then on, and not tried again
+    (`training::folder_not_made`).
+  - A folder that goes while the queue owns it is asked for before every job and removal
+    (`TrainingService::folder_there`), and again when a queued job's turn comes (`worker_loop`): that job
+    fails with the folder's name. The records stay in memory and are saved once it is back.
+  - `while_idle` is not refused, because choosing another folder is one of its actions.
+  - An empty mount point passes the rule, so the queue makes its files under the mount. Until it has read or
+    written a record, `refresh` looks whether one has appeared (`task::holds_records`) and opens the folder
+    again. After that the rule for saves holds ([`runs.json` and `tasks.json`](#runsjson-and-tasksjson)).
+  - The Train area's pages, the Storage card and `train list` say that the folder is not available instead of
+    "nothing yet" (`training::folder_problem`), and the strip gives no other advice
+    (`training_folder_missing`).
+  - A review export and `train prepare` that would write into the missing folder are refused. A review export
+    to another folder leaves no note of its scratch folder (`exports-pending/`).
+  - `queue_busy`, which the supervisor asks all the time, reads the folder again only for a guest.
 - The CLI's job commands (`start_owner`) refuse while the service owns the folder; `train list` only
   reads.
 - A run holds `<run dir>.busy` (`storage::busy`) for its whole training.
 - Remove with files, Retry export and the Storage card's Remove export refuse while it is Live
   (`service::run_in_use`).
 - `TrainingService::while_idle` (holds `admit`, which every enqueue takes first) runs remove-env, the
-  training-folder move and SAM 3 Remove with no job queued under them.
+  training-folder move and SAM 3 Remove with no job queued under them. Remove with files holds `admit` too, so
+  no Retry export of the run is queued while its files are deleted.
+- **Runs asked for together are all queued, or none is** (`TrainingService::enqueue_all`, for the Train tab's
+  form and `train run`): a page that says "Not queued" has started nothing. Under one hold of `admit` and of
+  the list, every run is checked against the list and the runs before it (model name, ID) before the first is
+  recorded; then one save. When the queue's thread is gone, all that still wait fail.
 
 ### Protection
 
@@ -2671,6 +2710,8 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
   are, and so does a start while the run's `.busy` marker is Live.
+- A start while the training folder is not there finds no checkpoint, so the entry becomes failed without one,
+  for good.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
@@ -2828,7 +2869,8 @@ exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data"
 - A row inside another row's folder is noted "included in ..." (`note_nested`).
 - A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
   `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
-  models folder in the data folder that was never made is 0 B.
+  models folder that may still be made is 0 B: the training folder by `training::folder_problem`, the models
+  folder anywhere in the data folder.
 - `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
 
 ### Saved-image retention

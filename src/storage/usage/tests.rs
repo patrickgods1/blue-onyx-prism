@@ -754,7 +754,8 @@ fn run_folders_no_record_names_count_together() {
 }
 
 /// The Config page saves a folder in the data folder with its full path. Not made yet, or deleted by
-/// hand, it is empty: no drive is missing.
+/// hand, it is empty: no drive is missing. The training folder's row says what the Train area says
+/// ([`crate::training::folder_problem`]): only the default one is made with the folders above it.
 #[test]
 fn a_full_path_in_the_data_folder_that_was_never_made_is_empty() {
     let root = crate::test_dirs::TempDir::new("usage-never-made");
@@ -763,8 +764,23 @@ fn a_full_path_in_the_data_folder_that_was_never_made_is_empty() {
     c.models_dir = root.join("a/b/models");
     let s = Settings::for_config(&c);
     let r = measure(&s, &[]);
-    for id in ["runs", "models"] {
-        assert_eq!(size_of_row(&r, id), Some(0), "{id}: {}", row(&r, id).note);
+    assert_eq!(
+        size_of_row(&r, "models"),
+        Some(0),
+        "{}",
+        row(&r, "models").note
+    );
+    assert_eq!(size_of_row(&r, "runs"), None);
+    let why = crate::training::folder_problem(&c).unwrap();
+    assert!(
+        row(&r, "runs").note.contains(&why),
+        "{}",
+        row(&r, "runs").note
+    );
+    for dir in [None, Some(root.join("my-runs"))] {
+        c.training.dir = dir;
+        let r = measure(&Settings::for_config(&c), &[]);
+        assert_eq!(size_of_row(&r, "runs"), Some(0), "{}", row(&r, "runs").note);
     }
     put(&root.join("a/b/models/m.onnx"), 7);
     assert_eq!(size_of_row(&measure(&s, &[]), "models"), Some(7));
@@ -812,7 +828,7 @@ fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
     let root = crate::test_dirs::TempDir::new("usage-gone-dirs");
     let mut c = settings_at(&root).config().clone();
     // Not made yet, in the data folder.
-    c.training.dir = Some("new/training".into());
+    c.training.dir = Some("new-training".into());
     c.models_dir = "new/models".into();
     let r = measure(&Settings::for_config(&c), &[]);
     for id in ["runs", "models"] {

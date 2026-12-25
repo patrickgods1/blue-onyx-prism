@@ -360,6 +360,23 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
   the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
   the dataset folder is no longer counted twice.
+- **The list of training runs is no longer lost when the training folder's drive was not connected.** When the
+  service had started, or a job was started, before the drive was there, it took the list for empty. The next stop
+  or job then wrote that over the real one: the scores, settings and comparisons of every run and the job history
+  were gone (models and run folders stayed). Now the service waits for the drive, starts no job meanwhile and says
+  which folder it misses, on the Train tabs too, which said "No trained model yet". With the drive back the runs
+  show without a restart. A review export into the missing folder is refused too. One to another folder no longer
+  adds held-out days to a camera that has too few, because a run on that drive may have trained on them. A
+  `training.dir` you write into the config file is now made only when the folder above it exists; otherwise create
+  the training folder yourself ([Training folder](docs/training/train.md#training-folder)).
+- **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
+  run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
+  it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
+  twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
+  shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
+  another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
+  Ctrl+C in the command cancels all its jobs, and a cancelled training makes no model.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label

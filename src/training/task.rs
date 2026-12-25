@@ -297,6 +297,25 @@ pub struct Loaded<T> {
     /// False when something damaged could not be set aside: it is still only in the file, so
     /// nothing may be saved over that.
     pub writable: bool,
+    /// [`mark`] of the file as it was read; None too when there was none or it could not be read.
+    pub seen: Option<String>,
+}
+
+/// `runs.json` / `tasks.json` without a record, as [`save_file`] writes it: nothing is saved there. A
+/// stop of version 0.3.0 left such files in every folder it opened, an empty mount point too.
+const EMPTY_LIST: &[u8] = b"[]";
+
+/// What tells one content of `runs.json` / `tasks.json` from another (its SHA-256); None for an
+/// [`EMPTY_LIST`]. The queue saves only over what it read or wrote last ([`super::service`]): a time
+/// stamp would not do, since a drive that was taken out and put back can show another one for the
+/// same file.
+pub fn mark(bytes: &[u8]) -> Option<String> {
+    (bytes != EMPTY_LIST).then(|| crate::resources::manager::sha256_hex(bytes))
+}
+
+/// Whether `path` is a file with more than an [`EMPTY_LIST`], by its size: asked at every poll.
+pub fn holds_records(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > EMPTY_LIST.len() as u64)
 }
 
 /// Tag of the asides of `runs.json` / `tasks.json` ([`crate::json_aside`]):
@@ -354,6 +373,7 @@ fn load_checked<T: DeserializeOwned>(
             return Loaded {
                 records: Vec::new(),
                 writable: true,
+                seen: None,
             };
         }
         Err(e) => {
@@ -365,12 +385,20 @@ fn load_checked<T: DeserializeOwned>(
             return Loaded {
                 records: Vec::new(),
                 writable: false,
+                seen: None,
             };
         }
     };
+    let seen = mark(&bytes);
     let list: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
         Ok(l) => l,
-        Err(e) => return move_aside(path, &format!("is damaged ({e})"), rename),
+        Err(e) => {
+            return Loaded {
+                records: Vec::new(),
+                writable: move_aside(path, &format!("is damaged ({e})"), rename),
+                seen,
+            };
+        }
     };
     let mut records = Vec::with_capacity(list.len());
     let mut unread = Vec::new();
@@ -388,7 +416,11 @@ fn load_checked<T: DeserializeOwned>(
         Some(e) => keep_aside(path, &unread, &e),
         None => true,
     };
-    Loaded { records, writable }
+    Loaded {
+        records,
+        writable,
+        seen,
+    }
 }
 
 /// Whether this build reads record `v` by its `format`: none (0.2.0) or at most
@@ -416,11 +448,12 @@ struct Stamped<'a, T> {
 
 /// Set the whole of `path` aside ([`crate::json_aside::move_or_copy_aside`]): renamed, else
 /// copied (Windows: another process has it open), and the original can then be written over.
-fn move_aside<T>(
+/// Returns whether it is safe there.
+fn move_aside(
     path: &Path,
     why: &str,
     rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Loaded<T> {
+) -> bool {
     let set = crate::json_aside::move_or_copy_aside_with(path, ASIDE_TAG, rename);
     match &set {
         Err(e) => tracing::error!(
@@ -442,10 +475,7 @@ fn move_aside<T>(
             }
         ),
     }
-    Loaded {
-        records: Vec::new(),
-        writable: set.is_ok(),
-    }
+    set.is_ok()
 }
 
 /// Copy `unread`, the records of `path` this build cannot read, to a file of their own, unless an
@@ -482,8 +512,9 @@ fn keep_aside(path: &Path, unread: &[serde_json::Value], error: &str) -> bool {
 /// Write `records` to `path` as a JSON list, each stamped with its `format` ([`RECORD_FORMAT`]):
 /// through a temporary file of its own (`.<name>.<uuid>.tmp`, [`crate::fsx::write_atomic_with`]),
 /// on the disk before the rename, so a crash leaves the old file or the new one. The folder is
-/// created when missing. A failure only warns.
-pub fn save_file<T: Serialize>(path: &Path, records: &[T]) {
+/// created when missing. A failure only warns. Returns the SHA-256 of what was written, None when it
+/// failed.
+pub fn save_file<T: Serialize>(path: &Path, records: &[T]) -> Option<String> {
     let stamped: Vec<Stamped<'_, T>> = records
         .iter()
         .map(|record| Stamped {
@@ -499,11 +530,10 @@ pub fn save_file<T: Serialize>(path: &Path, records: &[T]) {
         .map_err(anyhow::Error::from)
         .and_then(|b| {
             crate::fsx::write_atomic_with(path, &b, &opts).map_err(std::io::Error::from)?;
-            Ok(())
+            Ok(crate::resources::manager::sha256_hex(&b))
         });
-    if let Err(e) = r {
-        tracing::warn!("saving {}: {e:#}", path.display());
-    }
+    r.inspect_err(|e| tracing::warn!("saving {}: {e:#}", path.display()))
+        .ok()
 }
 
 /// The owner's load ([`load_or_move_aside`], the caller holds the folder's [`QueueLock`]): busy
@@ -631,8 +661,8 @@ pub fn queue_owned(lock: &Path) -> bool {
 }
 
 /// Save `records` to `path` ([`save_file`]).
-pub fn save_records(path: &Path, records: &[TaskRecord]) {
-    save_file(path, records);
+pub fn save_records(path: &Path, records: &[TaskRecord]) -> Option<String> {
+    save_file(path, records)
 }
 
 /// Overall percent of stage `step` (1-based) of `steps` at `pct` percent, with equal stages.

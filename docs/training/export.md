@@ -305,9 +305,12 @@ The rectangles of an imported file become the frame's complete set of training b
     sidecar is gone or a folder could not be read (or not to its end), and warnings name up to 20 of them.
   - The hidden folder is held busy while it is built: one a kill or crash cut off is removed by the next
     storage sweep (also for an export into a folder of your choice, found through
-    `<training dir>/exports-pending/`).
+    `<training dir>/exports-pending/`; not one made while the training folder was missing).
   - One kept because its final move failed, or left by an older version, is only listed on the Storage card
     ("Unfinished review exports"): it hard-links frames, so it can hold frames retention has since deleted.
+- **The training folder missing** ([its drive is not connected](train.md#training-folder)): an export without a
+  folder of your choice is refused (503); one to another folder is made. That one lists no new held-out day to
+  bring a camera up to its minimum, because nobody can tell which days the runs in the missing folder trained on.
 - **An unavailable folder:** a folder under review that is not there, such as an unplugged drive, is not an
   empty dataset. `/v1/review/next` answers `folder_missing: true`, the routes that need the folder answer 503,
   and the Train strip says so. Nothing is rejected or pruned meanwhile.

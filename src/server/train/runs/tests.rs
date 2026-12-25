@@ -1893,6 +1893,90 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     );
 }
 
+/// N133: while a `train` command of another process trains, the page shows its run as busy, with the
+/// buttons. They answer whose it is, also before this process's queue has started, never that there
+/// is no such run.
+#[tokio::test]
+async fn the_buttons_of_another_processes_run_say_whose_it_is() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    use crate::training::task::{QueueLock, queue_lock_file};
+    let empty_slot =
+        || stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    /// The next test finds no queue left that is a guest of this one's folder.
+    struct AtEnd<F: Fn()>(F);
+    impl<F: Fn()> Drop for AtEnd<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let root = crate::test_dirs::TempDir::new("foreign-run");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    let _at_end = AtEnd(empty_slot);
+    empty_slot();
+    let runs = crate::training::runs_file(&state.config_read());
+    let folder = runs.parent().unwrap();
+    let _owner = QueueLock::try_take(&queue_lock_file(&runs), std::time::Duration::from_secs(10))
+        .unwrap()
+        .expect("the stopped queue let the folder go");
+    let mut rec = record("r1", SceneFilter::ALL_SCENES, None, RunState::Running, None);
+    rec.run_dir = folder.join("r1");
+    std::fs::write(&runs, serde_json::to_vec(&[rec]).unwrap()).unwrap();
+    for started in [false, true] {
+        if started {
+            assert!(service(&Shared::from(state.clone())).foreign_owner());
+        }
+        assert_eq!(
+            started_queue().is_some(),
+            started,
+            "a test uses the queue without QUEUE_TEST_LOCK"
+        );
+        let ctrl_c = "Ctrl+C in that command cancels all of them";
+        // Ctrl+C alone would lose the training that Finish now is to keep.
+        let finish = format!(
+            "While the run trains, create the file {}: the run ends after its current epoch and \
+             makes a model of its best one. {ctrl_c}, and a cancelled training makes no model.",
+            crate::training::job::stop_file(&folder.join("r1")).display()
+        );
+        let ctrl_c = format!("{ctrl_c}.");
+        for (action, not_done, instead) in [
+            ("cancel", "Not cancelled", &ctrl_c),
+            ("finish", "Not finished", &finish),
+            ("pause", "Not paused", &ctrl_c),
+            ("resume", "Not resumed", &ctrl_c),
+        ] {
+            let url = format!("/train/jobs/{action}");
+            let (s, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
+            assert_eq!(s, StatusCode::OK);
+            let html = String::from_utf8(b).unwrap();
+            let why = format!(
+                "{not_done}: another blue-onyx-prism process (a `train` command) is using the \
+                 training folder {}, so this page cannot act on its jobs. {instead}",
+                folder.display()
+            );
+            assert!(html.contains(&why), "{action}, started: {started}: {html}");
+        }
+    }
+}
+
+/// A refused queue form leaves the queue as it was: a started one owns the folder, and `train` commands
+/// are refused from then on. Refused here at the plan: no dataset, or no GPU to train on.
+#[tokio::test]
+async fn a_refused_form_does_not_start_the_queue() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("refused-form");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let form = post_form("/train/train/queue", "model=yolo26n&confirm_large=1", true);
+    let (_, _, b) = call(&state, form).await;
+    let html = String::from_utf8(b).unwrap();
+    assert!(html.contains("Not queued: "), "{html}");
+    assert!(started_queue().is_none());
+}
+
 #[test]
 fn default_names_get_a_suffix_when_taken() {
     let taken = ["day-yolo26n-1", "day-yolo26n-1-2"];
@@ -3451,6 +3535,76 @@ fn the_balance_fieldset_starts_from_training_balance() {
     assert!(page.contains("value=\"6\">"));
     assert!(page.contains("name=\"balance_cap_on\" id=\"train-bal-cap-on\" checked>"));
     assert!(page.contains("value=\"2.5\""));
+}
+
+/// N132: while the training folder is not there, the Train, Trained models and Jobs tabs name it and
+/// none says "nothing yet".
+#[test]
+fn no_tab_says_nothing_yet_while_the_training_folder_is_away() {
+    let dir = crate::test_dirs::TempDir::new("runs-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let page = |tab| {
+        let cap = crate::training::capability::host_for_tests();
+        view_with(&state, tab, None, None, Vec::new(), cap).unwrap()
+    };
+    let nothing = [
+        (TRAIN, "Nothing to train on yet"),
+        (MODELS, "No trained model yet"),
+        (JOBS, "Start with an <a"),
+    ];
+    // By its id: a job of another test, in this process's queue, can have failed with the same words.
+    let said = "id=\"training-missing\"";
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(html.contains(said), "{tab}");
+        assert!(!html.contains(words), "{tab}");
+    }
+    std::fs::create_dir_all(&training).unwrap();
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(!html.contains(said), "{tab}");
+        // The Jobs tab also lists what other tests queued in this process.
+        assert!(tab == JOBS || html.contains(words), "{tab}");
+    }
+}
+
+/// The supervisor asks all the time whether the queue is busy: that never looks for an away folder or
+/// opens it. A page does.
+#[test]
+fn asking_whether_the_queue_is_busy_does_not_open_a_folder_that_came_back() {
+    let dir = crate::test_dirs::TempDir::new("busy-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let slot = QueueSlot::new();
+    let svc = slot.get_or_start(&Shared::from(state));
+    std::fs::create_dir_all(&training).unwrap();
+    let tasks = serde_json::json!([{
+        "id": "old-task", "kind": "import", "title": "import", "state": "done",
+        "created": "2020-10-01T09:00:00Z", "step": 1, "steps": 1, "percent": 100,
+    }]);
+    std::fs::write(
+        training.join(crate::training::task::TASKS_FILE),
+        tasks.to_string(),
+    )
+    .unwrap();
+    assert!(!busy_now(&svc));
+    assert!(svc.tasks().is_empty(), "not opened");
+    svc.refresh();
+    assert_eq!(svc.tasks().len(), 1);
+    slot.stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
 }
 
 /// A task that ends at once, or (`hold`) runs until cancelled.

@@ -3512,6 +3512,8 @@ fn a_finish_request_carries_over_to_the_out_of_memory_retry() {
     );
 }
 
+mod batch;
+mod folder;
 mod retries;
 mod transcript;
 
