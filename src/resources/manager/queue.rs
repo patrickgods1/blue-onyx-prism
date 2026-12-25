@@ -123,6 +123,8 @@ pub struct ManagerOptions {
     pub on_progress: Option<ProgressFn>,
     /// Retry schedule (tests shorten it).
     pub backoff: fn(u32) -> Duration,
+    /// Free bytes on the volume of a folder that may not exist yet, None when unknown (tests set it).
+    pub free_space: fn(&Path) -> Option<u64>,
     /// With `retry`: give up after this many attempts of one job (None = retry forever). The
     /// service uses [`SERVICE_MAX_ATTEMPTS`].
     pub max_attempts: Option<u32>,
@@ -142,6 +144,12 @@ impl ManagerOptions {
             lock_wait: None,
             on_progress: None,
             backoff,
+            // The crate's own tests must not depend on the disk they run on.
+            free_space: if cfg!(test) {
+                |_| None
+            } else {
+                crate::retention::free_bytes
+            },
             max_attempts: None,
             subscribers: Subscribers::default(),
         }

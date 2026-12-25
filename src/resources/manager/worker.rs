@@ -5,6 +5,7 @@
 //! - `http`: the HTTPS-only client, the download of one part to its `.partial`, and which errors are
 //!   retried;
 //! - `hash`: the SHA-256 helpers and the check of a finished download;
+//! - `space`: the free disk space a download and its unpacking need;
 //! - `install`: one job from the download to its place (download, verify, extract, swap in), which
 //!   stops at a model file that is not ours.
 //!
@@ -15,10 +16,12 @@ use super::*;
 mod hash;
 mod http;
 mod install;
+mod space;
 
 pub use hash::*;
 pub use http::*;
 pub(crate) use install::*;
+pub(crate) use space::*;
 
 /// Now, in whole seconds since the Unix epoch (0 before it).
 pub(crate) fn unix_now() -> u64 {

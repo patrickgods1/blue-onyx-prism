@@ -135,14 +135,15 @@ pub(crate) struct GatedRefused {
     pub token: Option<TokenSource>,
 }
 
-/// Retry this error later? Hash and size mismatches, refused URLs, a gated repo's refusal and a file
-/// in the way ([`NotOurs`]) are permanent.
+/// Retry this error later? Hash and size mismatches, refused URLs, a gated repo's refusal, a file
+/// in the way ([`NotOurs`]) and too little disk space ([`NoSpace`]) are permanent.
 pub(super) fn retryable(e: &anyhow::Error) -> bool {
     !(e.downcast_ref::<HashMismatch>().is_some()
         || e.downcast_ref::<SizeMismatch>().is_some()
         || e.downcast_ref::<UrlRefused>().is_some()
         || e.downcast_ref::<GatedRefused>().is_some()
         || e.downcast_ref::<NotOurs>().is_some()
+        || e.downcast_ref::<NoSpace>().is_some()
         || e.chain().any(|c| {
             c.downcast_ref::<reqwest::Error>()
                 .is_some_and(|r| r.is_redirect())
@@ -199,7 +200,7 @@ pub(super) fn open_partial(partial: &Path, append: bool) -> std::io::Result<(std
 
 /// The bytes of an unfinished download at `partial` to go on from. One that cannot be gone on with
 /// (a link, a file with a second name seen by root) counts as none: it is replaced.
-fn resumable(partial: &Path) -> u64 {
+pub(super) fn resumable(partial: &Path) -> u64 {
     match crate::private_dir::nofollow::open_read(partial).and_then(|f| f.metadata()) {
         Ok(m) => m.len(),
         Err(_) => 0,

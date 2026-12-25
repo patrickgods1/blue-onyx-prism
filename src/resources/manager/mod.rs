@@ -8,6 +8,9 @@
 //! 2. Take the cross-process lock `<root>/.downloads.lock` (`File::try_lock`, an OS-level lock
 //!    that is released when the process dies), so the CLI and the service never download at the
 //!    same time. Re-check step 1 once it is held.
+//!    Then refuse a job whose download would leave less than 1 GB free on the volume it goes to
+//!    ([`check_space`]; not retried automatically), and before step 5 one whose unpacked files
+//!    would, on the target's volume.
 //! 3. Stream each part over HTTPS to `<file>.partial` (archives under `<root>/.downloads/`,
 //!    model files next to their destination), resuming with `Range` when the server allows it.
 //! 4. Check the exact size and the pinned SHA-256. A mismatch deletes the file and fails the job

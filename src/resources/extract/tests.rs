@@ -73,6 +73,37 @@ fn zip_extracts_only_wanted_files() {
     assert!(!dest.join("lib").exists());
 }
 
+/// The space an archive is said to need: for a zip exactly what is extracted, not what is packed
+/// or skipped; for a tar.gz a multiple of its size.
+#[test]
+fn unpacked_size_is_what_the_extraction_writes() {
+    let dir = TempDir::new("unpacked-size");
+    let linux = Target {
+        os: "linux",
+        arch: "x86_64",
+    };
+    let zip = dir.join("ort.nupkg");
+    zip_with(
+        &zip,
+        &[
+            ("runtimes/linux-x64/native/libonnxruntime.so", &[1; 5000]),
+            ("runtimes/win-x64/native/onnxruntime.dll", &[2; 9000]),
+        ],
+    );
+    let (kind, layout) = (ArchiveKind::Zip, Layout::NugetOrt);
+    let size = unpacked_size(&zip, kind, layout, Some(Flavor::Cpu), linux).unwrap();
+    let out = dir.join("out");
+    let got = extract_part(&zip, kind, layout, Some(Flavor::Cpu), linux, &out).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(size, 5000);
+    assert_eq!(size, crate::resources::manager::dir_size(&out));
+
+    let tgz = dir.join("uv.tar.gz");
+    tgz_with(&tgz, &[TarEntry::File("uv-x/uv", &[3; 5000], 0o755)]);
+    let size = unpacked_size(&tgz, ArchiveKind::TarGz, Layout::Uv, None, linux).unwrap();
+    assert_eq!(size, 3 * std::fs::metadata(&tgz).unwrap().len());
+}
+
 /// Build a small tar.gz with a library, a symlink to it, a link escaping the directory and
 /// a non-whitelisted file, and extract it with the ORT release layout.
 #[test]
