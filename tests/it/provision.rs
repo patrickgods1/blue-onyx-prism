@@ -281,7 +281,7 @@ fn an_installed_flavor_beside_the_loaded_one_waits_for_a_restart() {
         assert_eq!(o.status(), "restart");
         let how = o.reason.unwrap();
         assert!(how.contains("restart the service or the program"), "{how}");
-        assert!(how.contains("the default model before"), "{how}");
+        assert!(how.contains("set the default model to it"), "{how}");
     }
     // What runs now needs no restart, whatever the next process loads.
     for spec in ["ort:directml:0", "ort:cpu"] {

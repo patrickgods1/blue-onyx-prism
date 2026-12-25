@@ -958,8 +958,8 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
   From then on (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart; until then
   *Restart server* applies it, and the pending changes say so (`config_merge::pending`; ONNX Runtime alike).
-  When the core fails, the error names the library that is held (`libs::diagnostics`), and Home counts it as
-  another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
+  When a library loads but its core fails, the error names it (`libs::diagnostics`). Home counts the loaded one
+  as another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -1157,8 +1157,8 @@ The device spec is the `device` value in the config or a model entry, and `--dev
   (`Selection::apply_measured_order`).
 - NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
-- `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): cards it does not list
-  (`CUDA_VISIBLE_DEVICES`) are not offered. Without an answer from the driver N is the position among the
+- `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): when `CUDA_VISIBLE_DEVICES` hides some
+  of several cards, only the others are offered. Without an answer from the driver N is the position among the
   NVIDIA cards, and with more than one the option names no card.
 - `OrtProbe.version` is the loaded library's version. The resolver's hypothetical probe carries the version
   the plan installs.

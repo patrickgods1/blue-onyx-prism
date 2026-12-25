@@ -1234,12 +1234,9 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
 
-    /// Our OpenVINO can be damaged and still load: a model that waits for its download says so, with
-    /// the link. Where another one is loaded it did not fail for want of ours.
+    /// Ours counts as ours in every spelling of its path, also when its file is gone.
     #[test]
     fn a_damaged_openvino_of_ours_is_not_another_one() {
-        use crate::resources::manager::{Manager, ManagerOptions};
-        use crate::resources::provision::{Block, Provision};
         let dir = crate::test_dirs::TempDir::new("home-openvino");
         let (root, elsewhere) = (dir.join("data"), dir.join("elsewhere"));
         for folder in [root.join("openvino"), elsewhere.clone()] {
@@ -1256,28 +1253,6 @@ mod tests {
         assert!(runs(&elsewhere.join("lib")));
         assert!(another_openvino_runs(&cpu, None, &root));
         assert!(!another_openvino_runs(&[], Some(&elsewhere), &root));
-
-        let state = test_state();
-        let workers = state.registry.workers();
-        let worker = &workers[0];
-        let here = crate::resources::catalog::Platform::current();
-        let openvino = crate::resources::catalog::openvino_runtime(here.os, here.arch).unwrap();
-        let waits = Provision::with_blocks(
-            &Config::default(),
-            Arc::new(Manager::start(ManagerOptions::new(root.clone()))),
-            &worker.name,
-            vec![Block {
-                key: openvino.id.into(),
-                resource: openvino,
-            }],
-        );
-        let why = |lib: &std::path::Path| home_facts(worker, Some(&waits), runs(lib)).why.unwrap();
-        use crate::server::home::Why;
-        assert!(matches!(
-            why(&root.join("openvino/lib")),
-            Why::Download { resources, .. } if resources[0].0 == openvino.id
-        ));
-        assert_eq!(why(&elsewhere.join("lib")), Why::Load);
     }
 
     #[test]

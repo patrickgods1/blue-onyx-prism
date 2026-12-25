@@ -220,6 +220,26 @@ pub fn export_model(config: &Config, res: &'static Resource, allow_large: bool) 
     Ok(())
 }
 
+/// Why `fetch` of what the config needs leaves our OpenVINO out: `OPENVINO_INSTALL_DIR` names one here.
+/// The service may have another environment than this shell (Intel's `setupvars` script sets it).
+fn variable_note(config: &Config, root: &Path, req: &FetchRequest) -> Option<String> {
+    use crate::backend::libs;
+    let for_config = req.for_config || (req.resources.is_empty() && !req.all_for_platform);
+    let ours = root.join(libs::BUNDLED_DIR_NAME);
+    libs::openvino_dir_instead_of(&ours)
+        .filter(|dir| {
+            for_config && config.usable_openvino_dir().is_none() && libs::holds_openvino(dir)
+        })
+        .map(|dir| {
+            format!(
+                "{} names {}, so OpenVINO is not downloaded; if the service does not have this \
+                 variable, unset it and run this again",
+                libs::ENV_INSTALL_DIR,
+                dir.display()
+            )
+        })
+}
+
 /// Run `fetch`: resolve, download with progress bars, mark the wanted ORT flavor active, then run
 /// the model exports that were named.
 pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
@@ -228,7 +248,7 @@ pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
     let installed = resolve::detect_installed(config, &root, None);
     let exports = requested_exports(req, &hw.os, &hw.arch);
     let (jobs, notes) = fetch_jobs(config, hw, &installed, &root, req)?;
-    for n in &notes {
+    for n in notes.iter().chain(&variable_note(config, &root, req)) {
         println!("note: {n}");
     }
     if jobs.is_empty() {
@@ -524,6 +544,41 @@ pub fn check_urls() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only where OpenVINO would be fetched for the config, and only while the variable is why not.
+    #[test]
+    fn a_fetch_says_that_the_variable_keeps_openvino_out() {
+        const VAR: &str = "OPENVINO_INSTALL_DIR";
+        let outside = crate::test_dirs::TempDir::new("fetch-variable");
+        if !crate::test_dirs::in_own_process_with(
+            "resources::commands::tests::a_fetch_says_that_the_variable_keeps_openvino_out",
+            &[(VAR, &outside)],
+        ) {
+            return;
+        }
+        let outside = std::path::PathBuf::from(std::env::var_os(VAR).unwrap());
+        let root = crate::test_dirs::TempDir::new("fetch-root");
+        let mut config = Config::default();
+        let mut req = FetchRequest {
+            for_config: true,
+            resources: Vec::new(),
+            all_for_platform: false,
+            allow_large: false,
+        };
+        // Without OpenVINO in it: `folder_warnings` tells of that.
+        assert_eq!(variable_note(&config, &root, &req), None);
+        crate::test_dirs::put_openvino(&outside);
+        let note = variable_note(&config, &root, &req).unwrap();
+        let names = format!("{VAR} names {}, so", outside.display());
+        assert!(note.starts_with(&names), "{note}");
+        // `openvino_dir` is why ours is not fetched.
+        crate::test_dirs::put_openvino(&outside.join("own"));
+        config.openvino_dir = Some(outside.join("own"));
+        assert_eq!(variable_note(&config, &root, &req), None);
+        config.openvino_dir = None;
+        (req.for_config, req.resources) = (false, vec!["model:IPcam-general".into()]);
+        assert_eq!(variable_note(&config, &root, &req), None);
+    }
 
     /// One canned answer per connection.
     fn answering(head: &'static str) -> String {

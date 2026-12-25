@@ -97,7 +97,29 @@ fn a_held_library_that_does_not_work_is_named() {
     }
 }
 
-/// While the variable names another folder, a download does not help.
+/// A library that is there but does not load is not called missing.
+#[cfg(unix)]
+#[test]
+fn a_library_that_does_not_load_is_not_called_missing() {
+    if !crate::test_dirs::in_own_process(
+        "backend::libs::tests::a_library_that_does_not_load_is_not_called_missing",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("openvino-broken");
+    crate::test_dirs::put_openvino(&dir);
+    prepare_environment(Some(&dir)).unwrap();
+    let text = diagnostics();
+    let lib = dir.join("runtime/lib/intel64").join(openvino_c_file_name());
+    assert!(text.contains(&format!("Found {}", lib.display())), "{text}");
+    assert!(!text.contains("NOT found"), "{text}");
+    // Gone again: the next try has nothing to load.
+    std::fs::remove_dir_all(dir.join("runtime")).unwrap();
+    prepare_environment(Some(&dir)).unwrap();
+    assert!(!diagnostics().contains("Found "));
+}
+
+/// While the variable decides, a download does not help, also when what it names does not load.
 #[test]
 fn a_download_is_not_advised_where_the_variable_decides() {
     let empty = crate::test_dirs::TempDir::new("openvino-variable");
@@ -107,10 +129,16 @@ fn a_download_is_not_advised_where_the_variable_decides() {
     ) {
         return;
     }
-    let text = diagnostics();
-    assert!(text.contains("NOT found"), "{text}");
-    assert!(!text.contains("setup-openvino"), "{text}");
-    assert!(text.contains("correct or unset the variable"), "{text}");
+    let named = std::env::var_os(ENV_INSTALL_DIR).unwrap();
+    for there in [false, true] {
+        if there {
+            crate::test_dirs::put_openvino(std::path::Path::new(&named));
+        }
+        let text = diagnostics();
+        assert_eq!(text.contains("NOT found"), !there, "{text}");
+        assert!(!text.contains("setup-openvino"), "{text}");
+        assert!(text.contains("correct or unset the variable"), "{text}");
+    }
 }
 
 #[test]

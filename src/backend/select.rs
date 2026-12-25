@@ -389,12 +389,12 @@ impl Selection {
         }
     }
 
-    /// Mark `spec` usable after a restart of the process; `how` says what to do. A runnable option
-    /// is left alone, and `auto` is never changed, as for [`Self::offer_download`].
-    pub(crate) fn offer_restart(&mut self, spec: Device, how: String) {
+    /// Mark `spec` usable after a restart of the process, with what to do as its reason. A runnable
+    /// option is left alone, and `auto` is never changed, as for [`Self::offer_download`].
+    pub(crate) fn offer_restart(&mut self, spec: Device) {
         let mut options = self.options.iter_mut();
         if let Some(o) = options.find(|o| o.spec == spec && !o.runnable) {
-            o.reason = Some(how);
+            o.reason = Some(AFTER_RESTART.to_string());
             o.after_restart = true;
         }
     }
@@ -445,6 +445,11 @@ pub fn onnx_path_for(model: &Path) -> Option<PathBuf> {
     let sibling = model.with_extension("onnx");
     sibling.is_file().then_some(sibling)
 }
+
+/// Reason given to options that wait for a restart. The first model that uses ONNX Runtime decides
+/// which flavor the next process loads, so the default model, which comes first, is the sure way.
+const AFTER_RESTART: &str = "installed: set the default model to it, save, then restart the service \
+     or the program; until then that model runs on the CPU";
 
 /// Reason given to ORT options of a model without an `.onnx` file.
 pub const NEEDS_ONNX: &str = "needs ONNX export (no <stem>.onnx next to the model)";

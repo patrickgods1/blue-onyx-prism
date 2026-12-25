@@ -1203,7 +1203,7 @@ fn restart_options(
     hw: &HardwareInfo,
     installed: &Installed,
     has_onnx: bool,
-) -> Vec<(Device, String)> {
+) -> Vec<Device> {
     let Some(loaded) = installed.loaded_flavor().filter(|_| !installed.ort_pinned) else {
         return Vec::new();
     };
@@ -1213,14 +1213,7 @@ fn restart_options(
             let other = |f: Flavor| f != loaded && installed.has(f.resource_id());
             u.missing.is_empty() && u.flavor.is_some_and(other)
         })
-        .map(|(o, _)| {
-            let how = format!(
-                "installed: set a model to it on the Config page, save, then restart the service or \
-                 the program (a process holds one ONNX Runtime, now {loaded}; the first model that \
-                 uses ONNX Runtime decides which, the default model before the others)"
-            );
-            (o.spec, how)
-        })
+        .map(|(o, _)| o.spec)
         .collect()
 }
 
@@ -1288,8 +1281,8 @@ pub fn annotate_selection(
             },
         );
     }
-    for (device, how) in restart_options(config, hw, installed, has_onnx) {
-        sel.offer_restart(device, how);
+    for device in restart_options(config, hw, installed, has_onnx) {
+        sel.offer_restart(device);
     }
 }
 

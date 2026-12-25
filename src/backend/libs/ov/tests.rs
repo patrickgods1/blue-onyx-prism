@@ -72,17 +72,24 @@ fn preload_plan_orders_tbb_then_openvino() {
     assert!(preload_plan(&root).is_empty());
 }
 
-/// After folder A failed halfway, the files of folder B are preloaded, and those of A that failed are
-/// tried again.
+/// A folder that is not there yet is known in another spelling too.
 #[test]
-fn only_what_is_loaded_is_not_preloaded_again() {
-    let file = |f: &str| PathBuf::from(f);
-    let (a, b) = (
-        vec![file("/a/libtbb.so.12"), file("/a/libopenvino.so.2650")],
-        vec![file("/b/libtbb.so.12"), file("/b/libopenvino.so.2650")],
-    );
-    let done = [Path::new("/a/libtbb.so.12")];
-    assert_eq!(still_to_preload(a.clone(), &done), a[1..]);
-    assert_eq!(still_to_preload(b.clone(), &done), b);
-    assert_eq!(still_to_preload(a.clone(), &[]), a);
+fn a_missing_folder_is_the_same_through_a_link() {
+    let dir = crate::test_dirs::TempDir::new("same-folder");
+    let (root, link) = (dir.join("data"), dir.join("link"));
+    std::fs::create_dir_all(&root).unwrap();
+    crate::test_dirs::link_dir(&root, &link);
+    // The second one: the folder above it is missing as well.
+    for name in ["openvino", "new/openvino"] {
+        let (a, b) = (root.join(name), link.join(name));
+        assert!(same_folder(&a, &b), "{name}, missing");
+        assert!(!same_folder(&a, &link.join("other")), "{name}");
+        assert_eq!(
+            same_folder(&a, &link.join("OpenVINO")),
+            cfg!(windows) && name == "openvino"
+        );
+        std::fs::create_dir_all(&a).unwrap();
+        assert!(same_folder(&a, &b), "{name}, there");
+        std::fs::remove_dir(&a).unwrap();
+    }
 }

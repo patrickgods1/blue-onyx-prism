@@ -554,9 +554,11 @@ installed.
    `blue-onyx-prism fetch --resource onnxruntime-cuda`), then
    [restart the service](install.md#controlling-the-service) or the program; **Restart server** is not
    enough.
-4. A reason that starts with `installed: set a model to it` means that the service runs on another ONNX
-   Runtime package, for example DirectML while CUDA is installed too. Set the default model to the device
-   (*Config*, *Models*), save, then restart the service or the program.
+4. A reason that starts with `installed: set the default model to it` means that the service runs on another
+   ONNX Runtime package, for example DirectML while CUDA is installed too. A process holds only one, and the
+   first model that uses ONNX Runtime decides which, the default model before the others. Set the default model
+   to the device (*Config*, *Models*), save, then restart the service or the program. Until then that model runs
+   on the CPU.
 
 ## macOS: OpenVINO offers only the CPU
 

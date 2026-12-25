@@ -288,6 +288,13 @@ fn models_dir(cli: &Cli, dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(cfg.data_path(&cfg.models_dir))
 }
 
+/// A runtime folder that is named but of no use, as the server says at its start.
+fn warn_of_folders(cfg: &Config) {
+    for text in resources::provision::folder_warnings(cfg) {
+        tracing::warn!("{text}");
+    }
+}
+
 /// `list-devices`: hardware, runtimes, the option table, the `auto` pick, and the load plan of each
 /// model (`auto` ordered by `benchmark.json` beside the config when it has results for the
 /// model, as the server does). Works without OpenVINO (its options are shown as not runnable).
@@ -302,9 +309,7 @@ fn list_devices(cli: &Cli, models: &[PathBuf]) -> Result<()> {
     if cli.force_cpu {
         cfg.force_cpu = true;
     }
-    for text in resources::provision::folder_warnings(&cfg) {
-        tracing::warn!("{text}");
-    }
+    warn_of_folders(&cfg);
     let ort_opts: OrtOptions = cfg.ort_options();
     let mut rt = Runtimes::new_with(
         &CoreOptions {
@@ -503,7 +508,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 all_for_platform,
                 allow_large,
             };
-            let done = resources::commands::fetch(&config_with_model(&cli)?, &req);
+            let cfg = config_with_model(&cli)?;
+            warn_of_folders(&cfg);
+            let done = resources::commands::fetch(&cfg, &req);
             say_no_config(&cli);
             done?;
         }
@@ -514,6 +521,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::ListResources { check_urls: false }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
             let cfg = config_with_model(&cli)?;
+            warn_of_folders(&cfg);
             let root = resources::download_root(&cfg);
             let installed = resources::detect_installed(&cfg, &root, None);
             print!(

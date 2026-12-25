@@ -1757,15 +1757,12 @@ mod tests {
     fn a_device_that_waits_for_a_restart_can_be_chosen() {
         let mut snap = snapshot(&["CPU"]);
         let cuda = crate::backend::spec::parse("ort:cuda:0").unwrap();
-        let how = "installed: choose it, then restart".to_string();
-        snap.selection.offer_restart(*cuda.device().unwrap(), how);
+        snap.selection.offer_restart(*cuda.device().unwrap());
         let c = device_choices(&snap, "auto", "0");
         let cuda = c.iter().find(|d| d.value == "ort:cuda:0").unwrap();
         assert!(!cuda.disabled && !cuda.selected);
-        assert_eq!(
-            cuda.label,
-            "ort:cuda:0 \u{2014} installed: choose it, then restart"
-        );
+        let label = "ort:cuda:0 \u{2014} installed: set the default model to it, save, ";
+        assert!(cuda.label.starts_with(label), "{}", cuda.label);
     }
 
     #[test]
