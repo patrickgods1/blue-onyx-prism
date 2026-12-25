@@ -921,7 +921,11 @@ mod tests {
         live.device = "openvino:cpu".into();
         live.models[0].enabled = !live.models[0].enabled;
         live.default_model = Some("only-in-the-edit".into());
-        live.verify.model = "only-in-the-edit".into();
+        live.verify = Some(crate::verify::VerifyConfig {
+            enabled: true,
+            model: "only-in-the-edit".into(),
+            ..Default::default()
+        });
         let want = Config {
             log_level: live.log_level,
             ..running.clone()
