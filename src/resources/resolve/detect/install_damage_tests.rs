@@ -1,5 +1,6 @@
 //! Tests of damaged installs ([`super`]): a lost file or a cut manifest is not installed.
 
+use super::super::Resolution;
 use super::*;
 
 /// An install with one listed file; returns that file.
@@ -10,11 +11,7 @@ fn install(dir: &Path, id: &str) -> PathBuf {
     let manifest = serde_json::json!({
         "id": id, "version": "1", "sha256": [], "files": ["runtime.bin"],
     });
-    std::fs::write(
-        dir.join(super::super::manager::MANIFEST_FILE),
-        manifest.to_string(),
-    )
-    .unwrap();
+    std::fs::write(dir.join(manager::MANIFEST_FILE), manifest.to_string()).unwrap();
     file
 }
 
@@ -38,10 +35,7 @@ fn a_same_version_install_from_the_old_archive_stays_current() {
         ("libonnxruntime.so.1.24.4", "library"),
         ("libonnxruntime_providers_shared.so", "shared"),
         ("licenses/onnxruntime/LICENSE", "MIT"),
-        (
-            super::super::extract::VERSION_FILE,
-            catalog::ONNXRUNTIME_VERSION,
-        ),
+        (extract::VERSION_FILE, catalog::ONNXRUNTIME_VERSION),
         (crate::backend::libs::ORT_FLAVOR_FILE, flavor.as_str()),
     ];
     for (f, text) in files {
@@ -55,17 +49,13 @@ fn a_same_version_install_from_the_old_archive_stays_current() {
         "id": res.id, "version": res.version, "sha256": [OLD_ARCHIVE],
         "files": files.iter().map(|(f, _)| *f).collect::<Vec<_>>(), "sizes": sizes,
     });
-    std::fs::write(
-        dir.join(super::super::manager::MANIFEST_FILE),
-        manifest.to_string(),
-    )
-    .unwrap();
+    std::fs::write(dir.join(manager::MANIFEST_FILE), manifest.to_string()).unwrap();
 
     let found = detect_installed(&config, &root, None);
     assert!(found.resources.contains(res.id));
     assert_eq!(found.installed_version(res.id), Some(res.version));
     assert!(!found.outdated(res));
-    assert!(super::super::manager::is_installed(res, &dir));
+    assert!(manager::is_installed(res, &dir));
 }
 
 /// Antivirus or a user removed a runtime library and left the manifest: it is not installed,
@@ -121,7 +111,7 @@ fn a_truncated_manifest_beside_version_is_not_installed() {
             flavor.as_str(),
         )
         .unwrap();
-        let manifest = dir.join(super::super::manager::MANIFEST_FILE);
+        let manifest = dir.join(manager::MANIFEST_FILE);
         let bytes = std::fs::read(&manifest).unwrap();
         std::fs::write(&manifest, &bytes[..bytes.len() / 2]).unwrap();
     }
@@ -132,7 +122,7 @@ fn a_truncated_manifest_beside_version_is_not_installed() {
     }
     // No manifest at all: the VERSION file (OpenVINO) or the flavor marker (ORT) speaks.
     for (dir, _) in &installs {
-        std::fs::remove_file(dir.join(super::super::manager::MANIFEST_FILE)).unwrap();
+        std::fs::remove_file(dir.join(manager::MANIFEST_FILE)).unwrap();
     }
     let found = detect_installed(&config, &root, None);
     for (_, id) in &installs {
@@ -160,14 +150,14 @@ fn a_damaged_flavor_is_never_marked_active() {
     let ort_root = root.join(crate::backend::libs::ORT_DIR_NAME);
     std::fs::remove_file(&file).unwrap();
     assert_eq!(
-        super::super::manager::apply_ort_activation(&resolution, &root).unwrap(),
+        manager::apply_ort_activation(&resolution, &root).unwrap(),
         None
     );
     assert_eq!(crate::backend::libs::read_active_flavor(&ort_root), None);
     // Intact: marked.
     install(&dir, flavor.resource_id());
     assert_eq!(
-        super::super::manager::apply_ort_activation(&resolution, &root).unwrap(),
+        manager::apply_ort_activation(&resolution, &root).unwrap(),
         Some(flavor)
     );
     assert_eq!(

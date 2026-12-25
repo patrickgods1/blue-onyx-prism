@@ -1319,7 +1319,9 @@ view: [`fetch`](reference/cli.md#blue-onyx-prism-fetch) and
 [`list-resources`](reference/cli.md#blue-onyx-prism-list-resources),
 [`/v1/resources`](reference/http-api.md#routes).
 
-Key files: `src/resources/catalog/`, `src/resources/resolve.rs`, `src/resources/manager/`,
+Key files: `src/resources/catalog/`, `src/resources/resolve.rs` with `resolve/detect.rs` (what is installed),
+`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`, `hash.rs` and
+`install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
 `src/resources/extract/`, `src/resources/provision.rs`, `src/resources/status.rs`,
 `src/resources/commands.rs`, `src/resources/hf_token.rs`.
 
@@ -1334,7 +1336,7 @@ flowchart TD
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
-  sha -->|"model file"| model["Once all are there: a model of the user's own kept under a new name, each file renamed into place, then the model's manifest"]
+  sha -->|"model file"| model["Once all are there and no file that is not ours is in the way: each renamed into place, then the model's manifest"]
   sha -->|"archive"| staging["Extract the whitelist into staging, write .installed.json"]
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
@@ -1356,10 +1358,10 @@ the whole folder is gone, with its manifest, the staged copy is left alone and t
 On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
 catches a process that takes no in-use lock.
 
-Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and is
-refused (409) while any process has the runtime loaded, this one included, also when it loaded but did not start.
-Every start loads what is installed, whichever models are enabled, so for a runtime the server itself holds the
-texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
+Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and
+is refused (409) while any process has the runtime loaded, this one included, also when it loaded but did not
+start. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
+holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
 
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
@@ -1368,42 +1370,37 @@ comes later is not loaded by this generation.
 
 ### The user's own model files
 
-A model somebody trained can have the name of a catalog model, in `models_dir` or in a folder of their own. No
-download overwrites or deletes it; one that takes its place keeps it under a new name. The size decides
-whether something is needed, the hash whether a file may be replaced:
+**A model download never touches a file that is not ours**: it fails before it fetches anything and says which
+file is in the way and what to do (`manager::worker::install::refuse_not_ours`, checked again before the first
+rename; not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
+counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
+a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
+the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is
+served.
 
-- **No need for a file of their own.** An `.onnx` with neither the pinned size nor one that our manifest
-  vouches for is the user's (`manager::is_own_model`). When its class file is missing, it runs as it is, with
-  the COCO-80 names, instead of asking for the download; `ModelPlan::note` says so in the log, in
-  `list-resources` and in `fetch`. In `models_dir` the model's *Resources* row says the same and has no
-  *Download* button, and `actions::download` refuses.
-- **No update for it either.** A model saved over a downloaded one no longer has the size in the manifest, so
-  a changed pin does not count for it. A manifest without sizes (written before 0.3.0) cannot tell: such a
-  model gets no update until its files are deleted and downloaded again (Remove asks the hash).
-- **Every install of a model keeps it.** `manager::worker::place_files` is where all of them end (start with
-  `auto_download`, a device change, *Download*, `fetch`, `download-models`). A file that does not match the
-  pin and does not have the hash our manifest records is renamed to `<stem>-own-<n>.<ext>` beside it, the
-  `.onnx`, its class file and its provenance file under one number. Their class file goes also when the
-  catalog's model has none (D-FINE, RF-DETR), and when it is there without an `.onnx` (a crash can leave it):
-  the catalog's model would otherwise run with the user's names. A class file that was ours is copied. The log
-  names both paths, and *Local models* lists the model. No clean-up knows the name.
-- **As late as possible.** Files move only once every part is downloaded and verified, so a failed or
-  cancelled download moves nothing. The order is: copy the class and provenance files to the new names, rename
-  the `.onnx`, take the user's class and provenance files out of the old place, put the downloads there.
-  Wherever a crash comes, the user's model has its class names, and the next run finishes from the complete
-  `.partial` files without a request; a class or provenance file still in the old place gets the next number.
-  When a file cannot be copied or moved (open on Windows), all go back and the install fails; once a
-  downloaded file is in place none goes back, so that the catalog's model never gets the user's class file.
+The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
+nor one that our manifest records needs no update, and with only its class file missing no download either. It
+runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `list-resources` say so. A
+manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
+deleted and downloaded again.
 
-*Remove* of a config entry and *Delete files…* of a catalog model leave the class file (and *Remove* the
-provenance file) while the `.onnx` or `.xml` of their stem stays in the folder (`actions::model_beside`):
-`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`.
+*Remove* of a config entry and *Delete files…* of a catalog model leave the class file and the provenance file
+while the same model stays in the folder in the other format (`actions::model_beside`): `cam.yaml` names the
+classes of `cam.onnx` and of `cam.xml`.
 
-*Delete files…* of a catalog model deletes only files with the pinned hash or the one our manifest records
-(`actions::is_download`) and empty ones, and then the manifest. When the `.onnx` is the user's own, everything stays, also a class
-file of ours and the config entry; when only the class file is, it stays and the answer names it. The row goes by
-the size (`status::own_by_size`), so it can still offer *Delete files…* for a model of their own that has the
-size of the download; pressing it is refused.
+*Delete files…* of a catalog model asks the same question (`manager::is_ours`) and deletes only files that are
+ours or empty, then the manifest. When the `.onnx` is the user's own, everything stays, also a class file of
+ours and the config entry. When only the class file is theirs, it stays, the answer names it, and it stops the
+next download as above.
+
+D-FINE and RF-DETR models come without a class file but use one of their name
+(`classes::resolve_class_names`), so a `.yaml` there would give the next download the names of a trained
+model. *Delete files…* therefore deletes the provenance file only when no class file stays: beside one it
+stops that download, and the message names both files. A `.yaml` without a provenance file stops nothing; the
+download then logs a warning (`install::warn_of_class_file`).
+
+The *Resources* row goes by the size (`status::own_by_size`), so it can still offer *Delete files…* for a
+model of the user's own that has the size of the download; pressing it is refused.
 
 ### Loading an installed runtime
 
@@ -1509,7 +1506,8 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   data loader workers by `forkserver` instead of `fork`, which no training here has run with.
 - Removing the toolchain, `train-env` or an exported model holds `tools/.train.lock` and
   `tools/.model-export.lock` (`hold_tools`): a running export or training may read the weights.
-- It is refused with `ToolsBusy` while either is held, in any process, so also while another model is exported.
+- It is refused with `ToolsBusy` while either is held, in any process, so also while another model is
+  exported.
 - It never deletes a lock file.
 - A venv whose `pyvenv.cfg` home is gone is not ready (rebuilt).
 

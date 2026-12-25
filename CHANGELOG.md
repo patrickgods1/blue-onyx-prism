@@ -43,14 +43,17 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   catalog model (`IPcam-general.onnx`) was overwritten without a copy when its class file (`.yaml`) was
   missing: at the next start of the service, after a device change, or by a download you started. A model
   saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
-  edited. Now such a model is used as it is, and where a download does take its place, your file is kept
-  beside it as `<name>-own-1.onnx`, with its class names ([Models](docs/guides/models.md#catalog-models)).
+  edited. Now such a download stops before it starts and says which file is in the way and what to do; your
+  model is used as it is ([Models](docs/guides/models.md#catalog-models)). A downloaded model file that is
+  damaged looks the same, so it is no longer repaired by itself: delete it and download again. A missing or
+  empty one still is.
 - **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
   models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
   *Delete files…* of a catalog model did the same.
 - **Delete files… no longer deletes a model of your own under the name of a downloaded one.** It went by the
   file name, so a model you trained and saved as `IPcam-general.onnx` was deleted with the catalog's files. It
-  now stays, and so does a class file you edited; the page says which file is yours.
+  now stays, and so does a class file you edited; the page says which file is yours. A class file that stays
+  stops the next download of that model until you move it away or delete it.
 - **Exported models and runtimes are not removed while a program uses them.** An exported model could be
   deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the CUDA
   libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both are

@@ -84,23 +84,31 @@ primary model.
 [command line reference](../reference/cli.md).
 
 **Your own model under a catalog name.** Give a model you trained a name of its own: a file called
-`IPcam-general.onnx` is taken for the catalog's. If yours has such a name, it is not lost:
+`IPcam-general.onnx` is taken for the catalog's. If yours has such a name, no download replaces it:
 
 - With its class file beside it (`IPcam-general.yaml`), it is used as it is.
 - Without the class file, it is used with the 80 COCO class names, and its row on the *Resources* tab says so.
   Put the class file there if your model has other classes. A file of exactly the catalog's size is taken for
-  the catalog's, and the download runs.
-- When a download does take its place (you ran `fetch --resource`, `fetch --all-for-platform` or
-  `download-models`, or the size is the same), your file is kept beside it as `IPcam-general-own-1.onnx`, and
-  your class file as `IPcam-general-own-1.yaml`. The log or the command says so, and in the models folder the
-  model is listed under *Local models*, where you can add it to the config. A config entry of the old name now
-  runs the catalog's model; remove its `classes:` line if it has one, or it uses the names of that file. An
-  entry of another model whose `classes:` names the moved class file needs the file's new name.
+  a damaged download instead: the model does not load, and the message says what to do.
+- A download of that model stops before it starts and names the file in the way. The same happens when you
+  changed the class file of a downloaded model: it gets no update, and the model you have goes on working.
+  `fetch` and `download-models` still get the other models and end with an error.
+
+To get the catalog's model, rename the files the message lists (`IPcam-general.onnx`, its `.yaml` and its
+`.provenance.json`) to one new name, change `path` in the config entry (and `classes`, if it names the renamed
+file), and download again. If the message is about a damaged download, delete that file instead. If the
+message names only a class file or a `.provenance.json` left without its model, rename or delete what it
+names; to go on using your class file, enter its new name as `classes` of the model.
 
 *Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
-still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded: a
-model of your own under the name of a downloaded one stays with its class file, and so does a class file you
-edited.
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded:
+
+- A model of your own under the name of a downloaded one stays, with its class file.
+- A class file you edited stays. The next download of that model then stops until you move the file away or
+  delete it.
+- D-FINE and RF-DETR models are downloaded without a class file. A `<model>.yaml` beside one stays too. The
+  next download uses the class names in it, or stops when a `<model>.provenance.json` (of a model you trained)
+  is there as well.
 
 ## Adding a model by path
 
@@ -206,9 +214,9 @@ frees it; exported models stay.
   `train` command).
 - It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
 
-**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml` by name, also a model of
-your own under that name. It is refused while an export (also of another model), a training or another job of
-the Train area runs.
+**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml` by name, also a model
+of your own under that name. It is refused while an export (also of another model), a training or another job
+of the Train area runs.
 
 ### What an export does
 

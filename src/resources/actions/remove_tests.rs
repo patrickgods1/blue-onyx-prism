@@ -535,14 +535,111 @@ fn an_empty_file_is_deleted() {
 /// N119: without a manifest, a file with the pinned hash is ours, and no other.
 #[test]
 fn a_download_without_a_manifest_is_known_by_the_pinned_hash() {
-    let res = dfine_m();
     let (root, _c) = setup(Vec::new());
     let dir = root.0.join("models");
-    std::fs::write(dir.join(res.parts[0].file_name), b"x").unwrap();
-    assert!(!is_download(res, &dir, &res.parts[0]).unwrap());
-    let pinned = catalog::Part {
+    let part = catalog::Part {
         sha256: Box::leak(manager::sha256_hex(b"x").into_boxed_str()),
-        ..res.parts[0]
+        size: 1,
+        ..dfine_m().parts[0]
     };
-    assert!(is_download(res, &dir, &pinned).unwrap());
+    let res = Resource {
+        parts: Box::leak(Box::new([part])),
+        ..*dfine_m()
+    };
+    for (data, ours) in [(&b"x"[..], true), (&b"y"[..], false)] {
+        std::fs::write(dir.join(part.file_name), data).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let answer = manager::is_ours(&res, &dir, part.file_name, &stop);
+        assert_eq!(answer.unwrap(), ours);
+    }
+}
+
+/// N113: a class file left by a trained model stays also where the catalog's model has none, and the
+/// answer names it. The provenance file then stays too: it stops the next download, which would
+/// otherwise serve the catalog's model with the names of the trained one.
+#[test]
+fn a_leftover_class_file_keeps_its_provenance_file() {
+    let res = dfine_m();
+    for with_yaml in [true, false] {
+        let (root, c) = setup(Vec::new());
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let [yaml, provenance] =
+            ["yaml", "provenance.json"].map(|e| dir.join(format!("dfine-m.{e}")));
+        std::fs::write(&provenance, b"{}").unwrap();
+        if with_yaml {
+            std::fs::write(&yaml, b"names: [heron]").unwrap();
+        }
+        let msg = remove(None, &c, res.id).unwrap().describe(&[]);
+        assert!(!dir.join(res.parts[0].file_name).exists());
+        assert_eq!(yaml.exists(), with_yaml);
+        assert_eq!(provenance.exists(), with_yaml);
+        let named = msg.contains("dfine-m.yaml is your own file, or a damaged download, and stays");
+        assert_eq!(named, with_yaml, "{msg}");
+    }
+}
+
+/// N113: *Delete files…* of a downloaded model takes the provenance file of a trained one that was there
+/// before along (not from another model of the name): it would stop the next download, which works now.
+#[test]
+fn a_model_can_be_downloaded_after_its_files_were_deleted() {
+    use crate::resources::catalog::{Layout, Part, Provides};
+    use crate::resources::provision::{ProvisionOptions, Provisioner};
+    let part = |file_name, data: &[u8]| Part {
+        url: "http://127.0.0.1:9/none",
+        sha256: Box::leak(manager::sha256_hex(data).into_boxed_str()),
+        size: data.len() as u64,
+        file_name,
+        archive: None,
+        layout: Layout::File,
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        id: "model:own-test",
+        kind: ResourceKind::Model,
+        version: "1",
+        platform: None,
+        parts: Box::leak(Box::new([
+            part("own-test.onnx", b"the catalog's"),
+            part("own-test.yaml", b"names: [person]"),
+        ])),
+        dest: "models",
+        provides: Provides::Model {
+            name: "own-test",
+            family: ModelFamilyKind::Yolo5,
+        },
+        title: "Model own-test",
+        description: "",
+        license: "MIT",
+    }));
+    for xml in [true, false] {
+        let (root, mut c) = setup(Vec::new());
+        c.auto_download = false;
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let provenance = dir.join("own-test.provenance.json");
+        std::fs::write(&provenance, b"{}").unwrap();
+        if xml {
+            std::fs::write(dir.join("own-test.xml"), b"x").unwrap();
+        }
+        let provisioner = std::sync::Arc::new(Provisioner::with_options(ProvisionOptions {
+            extra_models: vec![res],
+            ..Default::default()
+        }));
+        let provision = std::sync::Arc::new(provisioner.prepare(&c, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        remove(Some(&ctx), &c, res.id).unwrap();
+        assert_eq!(provenance.exists(), xml);
+        if !xml {
+            // Complete already, so that nothing is requested.
+            std::fs::write(dir.join("own-test.onnx.partial"), b"the catalog's").unwrap();
+            std::fs::write(dir.join("own-test.yaml.partial"), b"names: [person]").unwrap();
+            let opts = manager::ManagerOptions::new(&root.0);
+            manager::install_all(opts, vec![Job::into_dir(res, dir)]).unwrap();
+        }
+    }
 }

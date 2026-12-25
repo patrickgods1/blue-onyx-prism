@@ -1084,7 +1084,7 @@ fn missing_model_files() {
     assert_eq!(m.error, None);
     assert!(m.device.is_some());
     let note = m.note.as_deref().unwrap();
-    assert!(note.contains("your own file"), "{note}");
+    assert!(note.contains("is not the catalog's file"), "{note}");
     let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &linux, &own);
     assert!(text.contains(note), "{text}");
 

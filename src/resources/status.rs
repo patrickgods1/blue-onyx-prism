@@ -622,7 +622,7 @@ pub(super) fn model_installed(res: &Resource, dir: &Path) -> bool {
 }
 
 /// The user's own model in `dir` that has the name of the catalog model `res` and lacks its class
-/// file, so `res` is not installed ([`model_installed`]) and a download would take its place.
+/// file, so `res` is not installed ([`model_installed`]) and a download of it is refused.
 pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
     let part = res
         .parts

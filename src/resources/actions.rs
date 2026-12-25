@@ -146,10 +146,7 @@ pub fn download(
         return Ok(format!("{} is already installed", res.title));
     }
     if let Some(own) = own_model(res, &target_dir(config, res)) {
-        return Err(ActionError::Conflict(format!(
-            "not downloaded: {} is your own file. Rename it first if you want the catalog's model",
-            own.display()
-        )));
+        return Err(ActionError::Conflict(manager::not_ours_text(&own, false)));
     }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
@@ -511,23 +508,6 @@ pub fn remove_config_entry(config: &mut Config, name: &str) -> Result<EntryRemov
     })
 }
 
-/// Whether the file of `part` in `dir` is one we downloaded: it has the pinned hash, or the one our
-/// manifest of `res` records for it. By hash, because a model trained again and an edited class file can
-/// have the size of the catalog's. An empty file is nobody's work, so it counts as ours.
-fn is_download(res: &Resource, dir: &Path, part: &catalog::Part) -> anyhow::Result<bool> {
-    let file = dir.join(part.file_name);
-    if std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() == 0) {
-        return Ok(true);
-    }
-    let hash = manager::sha256_file(&file)?;
-    let listed = |m: manager::Manifest| {
-        let mut files = m.files.iter().zip(&m.sha256);
-        m.id == res.id && files.any(|(f, h)| f == part.file_name && *h == hash)
-    };
-    Ok(hash == part.sha256
-        || manager::read_manifest(&manager::manifest_path(res, dir)).is_some_and(listed))
-}
-
 /// Exclusive use of the folder `dir` of the runtime `res`; refused while a process has it loaded, this
 /// one included (also when the library then failed to start), and when nobody can tell.
 fn exclusive_use(res: &Resource, dir: &Path) -> Result<manager::ExclusiveUse, ActionError> {
@@ -651,6 +631,7 @@ pub fn remove(
         ResourceKind::Model => {
             // All of them are looked at before the first one goes.
             let mut files = Vec::new();
+            let never = std::sync::atomic::AtomicBool::new(false);
             let there = |p: &&catalog::Part| dir.join(p.file_name).exists();
             for p in res.parts.iter().filter(there) {
                 let f = dir.join(p.file_name);
@@ -660,7 +641,7 @@ pub fn remove(
                     stays = format!("{}; ", class_file_stays(&f, &other));
                     continue;
                 }
-                let ours = is_download(res, &dir, p);
+                let ours = manager::is_ours(res, &dir, p.file_name, &never);
                 if ours.map_err(|e| ActionError::Failed(format!("{e:#}")))? {
                     files.push(f);
                 } else if is_classes_file(&f) {
@@ -676,6 +657,21 @@ pub fn remove(
             }
             for f in files {
                 std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+            }
+            // What a trained model of the name left. Its class file stays, also where the catalog's model
+            // has none (D-FINE, RF-DETR) and would use it; then the provenance file stays too and stops
+            // the next download, which names both. Without a class file it goes, to stop none.
+            let model = dir.join(res.parts[0].file_name);
+            let (yaml, p) = (
+                model.with_extension("yaml"),
+                model.with_extension("provenance.json"),
+            );
+            if model_beside(&p, &p).is_none() {
+                if yaml.symlink_metadata().is_ok() {
+                    stays = format!("{}; ", own_file(&yaml, ", and stays"));
+                } else if p.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
+                }
             }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
@@ -1172,7 +1168,7 @@ mod download_tests {
         assert!(listed().contains("your own file"), "{}", listed());
         let e = download(&ctx, &config, res.id, true).unwrap_err();
         assert_eq!(e.status(), 409);
-        assert!(e.message().contains("Rename it first"), "{e}");
+        assert!(e.message().contains("is not the catalog's file"), "{e}");
         assert!(ctx.provisioner.manager().is_none(), "nothing is queued");
         remove(Some(&ctx), &config, res.id).unwrap_err();
         assert_eq!(std::fs::read(&own).unwrap(), b"trained here");

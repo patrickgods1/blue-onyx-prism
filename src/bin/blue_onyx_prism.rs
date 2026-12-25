@@ -639,21 +639,28 @@ fn cmd_download_models(
     }
     let dir = models_dir(cli, dir)?;
     let root = resources::download_root(&read_config(cli)?);
-    let files = download::download_with_root(name, all, &dir, &root)?;
+    // A model that failed does not keep the others from being listed and added.
+    let (files, end) = download::download_with_root(name, all, &dir, &root)?;
     for f in &files {
         println!("{}", f.display());
     }
-    if add_to_config {
-        let path = config_path(cli);
-        // Under the config lock: a page save of a running service is never undone.
-        // Paths relative to that config's data root, which resolves them (QA-036).
-        let edited = config_file::edit_file(&path, config_file::Missing::Default, |cfg| {
-            let models = download::model_configs(&files, cfg);
-            Ok(download::add_to_config(cfg, models))
-        })?;
-        for o in &edited.value {
-            println!("{}", o.describe(&path));
-        }
+    let mut added = Ok(());
+    if add_to_config && !files.is_empty() {
+        added = add_downloaded(&config_path(cli), &files);
+    }
+    resources::commands::both(end, added)
+}
+
+/// The downloaded model `files` into the config file `path`.
+fn add_downloaded(path: &std::path::Path, files: &[PathBuf]) -> Result<()> {
+    // Under the config lock: a page save of a running service is never undone.
+    // Paths relative to that config's data root, which resolves them (QA-036).
+    let edited = config_file::edit_file(path, config_file::Missing::Default, |cfg| {
+        let models = download::model_configs(files, cfg);
+        Ok(download::add_to_config(cfg, models))
+    })?;
+    for o in &edited.value {
+        println!("{}", o.describe(path));
     }
     Ok(())
 }
