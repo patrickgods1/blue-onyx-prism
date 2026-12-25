@@ -478,9 +478,10 @@ once. Then change the address where it is used:
 - annotated images (`save_image_path`) are no longer saved;
 - logs and caches may fail.
 
-A download or a model export that would leave less than 1 GB free does not start: its row on the *Resources*
-card says how much to free, and in which folder. Then press *Download* (or *Export*) again; until then an
-installed version stays in use. A footage import stops before the disk is full, and says so.
+A download stops before it would leave less than 1 GB free: before it starts or, for an archive, before it is
+unpacked. Its row on the *Resources* card says how much to free, and in which folder. Then press *Download*
+again; what is downloaded already is kept for that. Until then an installed version stays in use. A footage
+import stops before the disk is full, and says so.
 
 **Fix.** First look at what fills the disk, with your system's own tools (Windows: *Settings* > *System* >
 *Storage*). Often it is not this service: Blue Iris's recordings can be the largest part, and Blue Iris has

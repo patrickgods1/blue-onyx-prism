@@ -29,7 +29,11 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     // `./`: above a relative path (a `--dir`) that is not there yet is the current folder.
     let path = Path::new(".").join(path);
     let probe = path.ancestors().find(|p| p.exists())?;
-    fs4::available_space(probe).ok()
+    // Some network and FUSE file systems answer 0 of 0 bytes: that says nothing, not "full".
+    fs4::statvfs(probe)
+        .ok()
+        .filter(|s| s.total_space() > 0)
+        .map(|s| s.available_space())
 }
 
 /// The low-space warning for `free_bytes` under `data_root`, None at or above `min_free_mb`.

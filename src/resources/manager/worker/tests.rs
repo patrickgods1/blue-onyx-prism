@@ -2051,6 +2051,18 @@ fn a_full_disk_does_not_stop_the_adoption_of_a_folder() {
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
 }
 
+/// `one` with its archive twice, under two names.
+fn in_two_archives(one: &'static Resource) -> &'static Resource {
+    let second = Part {
+        file_name: "second.nupkg",
+        ..one.parts[0]
+    };
+    Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([one.parts[0], second])),
+        ..*one
+    }))
+}
+
 /// M4: the files of one download count together, plain files and archives alike: room for the
 /// first one only starts nothing.
 #[test]
@@ -2060,15 +2072,7 @@ fn all_files_of_a_download_are_counted_before_the_first() {
     let archive = runtime_archive(b"library");
     let files = serve(data.clone(), false);
     let archives = serve(archive.clone(), false);
-    let one = runtime_resource(&archives.url, &archive);
-    let second = Part {
-        file_name: "second.nupkg",
-        ..one.parts[0]
-    };
-    let two: &'static Resource = Box::leak(Box::new(Resource {
-        parts: Box::leak(Box::new([one.parts[0], second])),
-        ..*one
-    }));
+    let two = in_two_archives(runtime_resource(&archives.url, &archive));
     let root = tmp("no-space-two");
     for (res, server, first) in [
         (pair_resource(&files.url, &data, YAML), &files, BODY),
@@ -2090,7 +2094,8 @@ fn all_files_of_a_download_are_counted_before_the_first() {
 const UNPACKED: u64 = 1_000_000;
 
 /// M4: room for the download but not for its unpacking: the old version stays whole, no staging
-/// folder is made, and the archive waits for the next try, which needs no request.
+/// folder is made, and the archive waits for the next try, which needs no request and shows that the
+/// archive is being checked.
 #[test]
 fn an_archive_is_not_unpacked_onto_a_full_disk() {
     let old = runtime_archive(b"the old library");
@@ -2110,9 +2115,16 @@ fn an_archive_is_not_unpacked_onto_a_full_disk() {
     )
     .unwrap();
 
+    let verifying = Arc::new(AtomicUsize::new(0));
     let install = |free_space: fn(&Path) -> Option<u64>| {
+        let seen = Arc::clone(&verifying);
         let opts = ManagerOptions {
             free_space,
+            on_progress: Some(Arc::new(move |s: &Status| {
+                if s.state == State::Verifying {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
             ..ManagerOptions::new(root.to_path_buf())
         };
         install_each(opts, vec![Job::new(res, &root)]).0[0]
@@ -2128,6 +2140,8 @@ fn an_archive_is_not_unpacked_onto_a_full_disk() {
     });
     failed_permanently(&state, "not enough disk space");
     failed_permanently(&state, &format!("in {}: ", dir.display()));
+    failed_permanently(&state, "there, then run the command again");
+    assert_eq!(verifying.swap(0, Ordering::SeqCst), 1, "the download");
     assert!(is_installed(before, &dir));
     let library = dir.join("libonnxruntime.so");
     assert_eq!(std::fs::read(&library).unwrap(), b"the old library");
@@ -2144,35 +2158,41 @@ fn an_archive_is_not_unpacked_onto_a_full_disk() {
     });
     assert_eq!(state, State::Installed);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(verifying.load(Ordering::SeqCst), 1, "the archive there");
     assert_eq!(std::fs::metadata(&library).unwrap().len(), UNPACKED);
 }
 
-/// M4: a local archive (`--file`) needs no room in `.downloads`, but room to be unpacked.
+/// M4: local archives (`--file`) need no room in `.downloads`, but room to be unpacked, all of them
+/// together.
 #[test]
-fn a_local_archive_needs_room_to_be_unpacked_only() {
+fn local_archives_need_room_to_be_unpacked_only() {
+    const SMALL: u64 = 1000;
     let root = tmp("no-space-local");
-    let archive = root.join("ort.nupkg");
-    std::fs::write(&archive, runtime_archive(&vec![7u8; UNPACKED as usize])).unwrap();
-    let res = runtime_resource("http://127.0.0.1:9/none", b"");
+    let archives = [("a.nupkg", UNPACKED), ("b.nupkg", SMALL)].map(|(name, size)| {
+        let file = root.join(name);
+        std::fs::write(&file, runtime_archive(&vec![7u8; size as usize])).unwrap();
+        file
+    });
+    let res = in_two_archives(runtime_resource("http://127.0.0.1:9/none", b""));
     let install = |free_space: fn(&Path) -> Option<u64>| {
         let opts = ManagerOptions {
             free_space,
             ..ManagerOptions::new(root.to_path_buf())
         };
         let job = Job {
-            local_archives: Some(vec![archive.clone()]),
+            local_archives: Some(archives.to_vec()),
             ..Job::new(res, &root)
         };
         install_each(opts, vec![job]).0[0].state.clone()
     };
-    let state = install(|_| Some(MIN_FREE + UNPACKED - 1));
+    let state = install(|_| Some(MIN_FREE + UNPACKED + SMALL - 1));
     failed_permanently(&state, "there, then run the command again");
     assert!(!root.join(res.dest).exists());
     let state = install(|d| {
         Some(if d.ends_with(DOWNLOADS_DIR) {
             0
         } else {
-            MIN_FREE + UNPACKED
+            MIN_FREE + UNPACKED + SMALL
         })
     });
     assert_eq!(state, State::Installed);

@@ -57,13 +57,3 @@ pub(crate) fn unfetched_bytes<'a>(parts: impl IntoIterator<Item = &'a Part>, dir
         })
         .sum()
 }
-
-/// The free bytes [`ManagerOptions::new`] asks for. Unknown in the crate's own tests, which must not
-/// depend on the disk they run on: those about space set their own.
-pub(in crate::resources::manager) fn free_on_disk(dir: &Path) -> Option<u64> {
-    if cfg!(test) {
-        None
-    } else {
-        crate::retention::free_bytes(dir)
-    }
-}

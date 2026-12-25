@@ -255,17 +255,6 @@ fn run_stages(
         );
     })?;
 
-    // uv writes the environment, not the download manager, so its space is asked for here. What an
-    // older or unfinished one holds is freed or used again.
-    if !env_ready(p, job.platform, &lock)
-        && let Some(free) = fetcher.free_space(&p.tools)
-        && let Some(estimate) = catalog::toolchain_estimate(os, arch)
-    {
-        let there = manager::dir_size(&p.env).saturating_add(manager::dir_size(&p.uv_cache));
-        let needed = estimate.disk.saturating_sub(there);
-        manager::check_space(&p.tools, needed, Some(free), "export again")?;
-    }
-
     // 1-4. uv, Python, the packages, the Visual C++ runtime
     let msvcp140 = prepare_env(job, &lock, true, runner, fetcher, report, cancel, current)?;
     check(cancel)?;

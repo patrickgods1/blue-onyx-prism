@@ -192,8 +192,24 @@ fn room_to_fetch(
     dir: &Path,
 ) -> Result<()> {
     let needed = unfetched_bytes(missing.iter().copied(), dir);
-    let free = (shared.opts.free_space)(dir);
-    check_space(dir, needed, free, &retry_advice(res))?;
+    check_room(shared, res, dir, needed, (shared.opts.free_space)(dir))
+}
+
+/// [`check_space`] with how to start again: a command that failed is run again, with its own options
+/// (`--dir`, `--file`); the service has its Download button.
+fn check_room(
+    shared: &Shared,
+    res: &Resource,
+    dir: &Path,
+    needed: u64,
+    free: Option<u64>,
+) -> Result<()> {
+    let advice = if shared.opts.retry {
+        retry_advice(res)
+    } else {
+        "run the command again".to_string()
+    };
+    check_space(dir, needed, free, &advice)?;
     Ok(())
 }
 
@@ -220,6 +236,9 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             let mut missing = Vec::new();
             for part in res.parts {
                 let file = downloads.join(part.file_name);
+                if std::fs::metadata(&file).is_ok_and(|m| m.len() == part.size) {
+                    shared.set(job, State::Verifying);
+                }
                 if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
                     missing.push(part);
                 }
@@ -275,12 +294,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
                 target,
             )?);
         }
-        let advice = if local {
-            "run the command again".to_string()
-        } else {
-            retry_advice(res)
-        };
-        check_space(&job.target, unpacked, Some(free), &advice)?;
+        check_room(shared, res, &job.target, unpacked, Some(free))?;
     }
     let result = (|| -> Result<BTreeSet<String>> {
         let mut got = BTreeSet::new();

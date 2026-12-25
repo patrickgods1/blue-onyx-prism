@@ -144,7 +144,12 @@ impl ManagerOptions {
             lock_wait: None,
             on_progress: None,
             backoff,
-            free_space: free_on_disk,
+            // The crate's own tests must not depend on the disk they run on.
+            free_space: if cfg!(test) {
+                |_| None
+            } else {
+                crate::retention::free_bytes
+            },
             max_attempts: None,
             subscribers: Subscribers::default(),
         }
@@ -511,11 +516,6 @@ impl Manager {
             }
         }
         key
-    }
-
-    /// Free bytes on the volume of `dir`, as this manager sees them ([`ManagerOptions::free_space`]).
-    pub(crate) fn free_space(&self, dir: &Path) -> Option<u64> {
-        (self.shared.opts.free_space)(dir)
     }
 
     /// The worker thread still runs (false after [`Self::shutdown`] or when it died).

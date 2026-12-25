@@ -1369,14 +1369,14 @@ comes later is not loaded by this generation.
 `retention::MIN_FREE_MB` that collecting stops at too). The manager asks before the first request, for the
 bytes still missing, on the volume they go to, and again before it unpacks an archive, for its unpacked size,
 on the target's volume (`extract::unpacked_size`: exact for a zip, three times the archive for a tar.gz). A
-refusal (`NoSpace`) is not retried: the error names the folder and what to free, an installed version stays
-in use, and *Download* or the next start tries again. When the free space cannot be read, the download goes
-on. The SAM 3 route asks the same before it queues, and a model export before uv builds its toolchain
-(`catalog::toolchain_estimate`).
+refusal (`NoSpace`) is not retried: the error names the folder and what to free, what is downloaded stays for
+the next try, an installed version stays in use, and *Download* or the next start tries again. When the free
+space cannot be read, the download goes on. The SAM 3 route asks the same before it queues.
 
 A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
 (`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
-Auto-label, overlap checks and dataset checks do not ask before they build that environment.
+Auto-label, overlap checks and dataset checks do not ask before they build that environment, nor does a model
+export before it builds its toolchain.
 
 ### The user's own model files
 
