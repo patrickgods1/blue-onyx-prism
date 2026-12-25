@@ -1607,6 +1607,34 @@ fn agree(dir: &Path, walker: &mut layout::Walker<'_>, rel: &str) -> bool {
     one_off.is_some()
 }
 
+/// A walk asks a day folder that does not answer once, also when only its files cannot be looked at: every
+/// look at a share that went away may take its time-out.
+#[cfg(unix)]
+#[test]
+fn a_day_folder_that_does_not_answer_is_asked_once_per_walk() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = crate::test_dirs::TempDir::new("unseen-once");
+    let dir = tmp.join("data");
+    let day = dir.join("ir/cam/2026-10-22");
+    frame_files(&day, "plain");
+    let (rel, gone) = ("ir/cam/2026-10-22/plain.jpg", "ir/cam/2026-10-22/gone.jpg");
+    for locked in [day.parent().unwrap(), &day] {
+        let mode = |mode: u32| {
+            std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        if std::fs::metadata(day.join("plain.jpg")).is_ok() {
+            // Running as root: permissions do not stop a look.
+            return;
+        }
+        let mut walk = scan::Unseen::new(&dir);
+        assert!(walk.frame(rel), "{}", locked.display());
+        mode(0o755);
+        assert!(walk.frame(gone), "asked again: {}", locked.display());
+        assert!(!scan::Unseen::new(&dir).frame(gone));
+    }
+}
+
 /// N134: with the dataset folder away "not found" does not say that a frame is gone.
 #[test]
 fn a_frame_of_a_folder_that_is_away_is_unseen_and_not_gone() {
