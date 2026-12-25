@@ -213,7 +213,7 @@ fn remove_config_entry_rules() {
 /// what gives that model its class names.
 #[test]
 fn a_removed_entry_leaves_the_class_file_another_model_needs() {
-    for (gone, stays) in [("cam.xml", "cam.onnx"), ("cam.onnx", "Cam.XML")] {
+    for (gone, stays) in [("cam.xml", "cam.onnx"), ("cam.onnx", "cam.xml")] {
         for named in [false, true] {
             let mut m = entry("cam", &format!("models/{gone}"), false);
             m.classes = named.then(|| "models/cam.yaml".into());
@@ -255,5 +255,23 @@ fn a_removed_entry_leaves_the_class_file_another_model_needs() {
         ("cam2.yaml", true),
     ] {
         assert_eq!(dir.join(f).exists(), there, "{f}");
+    }
+}
+
+/// N114: so does the class file of a catalog model whose files are deleted.
+#[test]
+fn a_removed_catalog_model_leaves_the_class_file_of_its_openvino_form() {
+    let res = catalog::model("IPcam-general").unwrap();
+    for xml in [true, false] {
+        let (root, c) = setup(Vec::new());
+        install(&root.0, res);
+        let dir = root.0.join("models");
+        if xml {
+            std::fs::write(dir.join("IPcam-general.xml"), b"x").unwrap();
+        }
+        let msg = remove(None, &c, res.id).unwrap().message;
+        assert!(!dir.join("IPcam-general.onnx").exists(), "{msg}");
+        assert_eq!(dir.join("IPcam-general.yaml").exists(), xml, "{msg}");
+        assert_eq!(msg.contains("IPcam-general.yaml stays"), xml, "{msg}");
     }
 }

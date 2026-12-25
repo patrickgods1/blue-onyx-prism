@@ -6,14 +6,12 @@
 //!
 //! Rules:
 //! - **Models**: an enabled model whose file (or default `<stem>.yaml`) is missing and whose file
-//!   name matches a catalog model needs that model resource. With only the class file missing, that
-//!   holds for a model file we downloaded or one of the pinned size; any other is the user's own
-//!   (a model they trained): nothing is downloaded over it, it is used as it is, and
-//!   [`ModelPlan::note`] says so. A missing file that is not in the
-//!   catalog is reported in [`ModelPlan::error`]. A missing (or outdated) exported model file
-//!   (Ultralytics YOLO, RF-DETR L, DEIMv2) is "needs export" ([`ModelPlan::needs_export`]): it is
-//!   never downloaded or exported automatically (exporting runs downloaded code and needs a
-//!   click, see `super::export`).
+//!   name matches a catalog model needs that model resource; but a model file of the user's own
+//!   ([`Installed::own_models`]) without its class file is used as it is, and [`ModelPlan::note`]
+//!   says so. A missing file that is not in the catalog is reported in [`ModelPlan::error`]. A
+//!   missing (or outdated) exported model file (Ultralytics YOLO, RF-DETR L, DEIMv2) is "needs
+//!   export" ([`ModelPlan::needs_export`]): it is never downloaded or exported automatically
+//!   (exporting runs downloaded code and needs a click, see `super::export`).
 //! - **Runtimes**: each enabled model's device plan is computed with the real `select` /
 //!   `plan` code on a *hypothetical* probe in which every runtime that is installed **or
 //!   downloadable** for this platform is present. The candidates are walked in order and the
@@ -82,8 +80,9 @@ pub struct Installed {
     /// the manifest in that model's folder records. A file without one is absent here, and so is
     /// one the manifest does not describe (`manager::downloaded_version`): the user's own.
     pub model_versions: BTreeMap<PathBuf, String>,
-    /// Size in bytes of the model files that exist, by configured model path.
-    pub model_sizes: BTreeMap<PathBuf, u64>,
+    /// Configured paths with a catalog model's name whose file is the user's own
+    /// (`manager::is_own_model`).
+    pub own_models: BTreeSet<PathBuf>,
     /// ONNX Runtime flavor this process loads (or would load at startup); None = no ORT library.
     pub active_ort: Option<Flavor>,
     /// The library was found through `onnxruntime_dir` / `ORT_DYLIB_PATH`: the active flavor is
@@ -114,7 +113,7 @@ impl Default for Installed {
             versions: BTreeMap::new(),
             staged: BTreeMap::new(),
             model_versions: BTreeMap::new(),
-            model_sizes: BTreeMap::new(),
+            own_models: BTreeSet::new(),
             active_ort: None,
             ort_pinned: false,
             files: BTreeSet::new(),
@@ -167,18 +166,10 @@ impl Installed {
         self
     }
 
-    /// Record the size of the model file at config path `path` (builder).
-    pub fn with_model_size<P: AsRef<Path>>(mut self, path: P, bytes: u64) -> Self {
-        self.model_sizes.insert(path.as_ref().to_path_buf(), bytes);
+    /// Record that the model file at config path `path` is the user's own (builder).
+    pub fn with_own_model<P: AsRef<Path>>(mut self, path: P) -> Self {
+        self.own_models.insert(path.as_ref().to_path_buf());
         self
-    }
-
-    /// The model file at config path `path` is `r`'s: downloaded by us, or of the pinned size.
-    fn is_catalog_file(&self, r: &Resource, path: &Path) -> bool {
-        self.model_versions.contains_key(path)
-            || r.parts
-                .first()
-                .is_some_and(|p| self.model_sizes.get(path) == Some(&p.size))
     }
 
     /// Record that version `version` of resource `id` waits for the next start (builder).
@@ -651,17 +642,17 @@ impl Resolver<'_> {
                     return;
                 }
             }
-        } else if let Some(r) = entry.filter(|r| has_class_file(r))
+        } else if entry.is_some_and(|r| has_class_file(r))
             && m.classes.is_none()
             && !self.installed.has_file(&classes_path(m))
         {
-            if self.installed.is_catalog_file(r, &m.path) {
+            if self.installed.own_models.contains(&m.path) {
+                plan.note = Some(own_model_note(&m.path));
+            } else {
                 model_need = Some(format!(
                     "class file {} is missing",
                     classes_path(m).display()
                 ));
-            } else {
-                plan.note = Some(own_model_note(&m.path));
             }
         }
         // Present, but downloaded from an older pin (the manifest in its folder says so):
@@ -1303,18 +1294,15 @@ fn push_need(list: &mut Vec<Need>, need: Need) {
     }
 }
 
-/// What is said of the model file `path` that has the name of a catalog model, is the user's own and
-/// has no class file beside it.
-fn own_model_note(path: &Path) -> String {
+/// What is said of the user's own model file `path` that has the name of a catalog model and no class
+/// file beside it.
+pub(super) fn own_model_note(path: &Path) -> String {
     let yaml = path.with_extension("yaml");
     format!(
-        "{} is your own file, not the one from the catalog, so nothing is downloaded over it. Its \
-         class file {} is missing: the model is used with the 80 COCO class names. If it has other \
-         classes, put that file there",
+        "{} is your own file, not the one from the catalog; rename it to download that one. Without \
+         {} beside it, or a classes file in its config entry, it is used with the 80 COCO class names",
         path.display(),
-        yaml.file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default()
+        yaml.file_name().unwrap_or_default().to_string_lossy()
     )
 }
 
@@ -1490,9 +1478,6 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
     // Model files, spelled as in the config. An exported model's file from another version (the
     // old RF-DETR large download) does not count: it needs an export.
     for m in config.enabled_models() {
-        if let Ok(meta) = std::fs::metadata(config.data_path(&m.path)) {
-            out.model_sizes.insert(m.path.clone(), meta.len());
-        }
         for p in model_files(m) {
             let abs = config.data_path(&p);
             if abs.is_file() && super::export::pending_export(&abs).is_none() {
@@ -1527,14 +1512,17 @@ fn record_versions(out: &mut Installed, dir: &Path, id: &str) {
 /// saved over the one it describes (`manager::downloaded_version`), records nothing, so it is never
 /// replaced on a guess.
 fn record_model_versions(out: &mut Installed, config: &Config) {
-    use super::manager::downloaded_version;
+    use super::manager::{downloaded_version, is_own_model};
     for m in config.enabled_models() {
         let Some(res) = catalog_model_for(m) else {
             continue;
         };
         let dir = config.data_path(m.path.parent().unwrap_or(Path::new("")));
-        if let Some(v) = downloaded_version(res, &dir, &config.data_path(&m.path)) {
+        let file = config.data_path(&m.path);
+        if let Some(v) = downloaded_version(res, &dir, &file) {
             out.model_versions.insert(m.path.clone(), v);
+        } else if is_own_model(res, &dir, &file) {
+            out.own_models.insert(m.path.clone());
         }
     }
     let models_dir = config.data_path(&config.models_dir);

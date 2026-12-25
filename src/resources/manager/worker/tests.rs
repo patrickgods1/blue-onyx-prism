@@ -1772,6 +1772,10 @@ fn pair_resource(onnx: (&str, &[u8]), yaml: (&str, &[u8])) -> &'static Resource 
     };
     Box::leak(Box::new(Resource {
         parts: Box::leak(Box::new([part(onnx, "pair.onnx"), part(yaml, "pair.yaml")])),
+        provides: Provides::Model {
+            name: "pair",
+            family: ModelFamilyKind::Yolo5,
+        },
         ..*model_resource("", b"", None)
     }))
 }
@@ -1810,10 +1814,6 @@ fn a_download_keeps_the_users_own_files() {
     assert_eq!(read("pair-own-2.onnx"), OWN);
     assert_eq!(read("pair-own-2.yaml"), b"names: [heron]\n");
     assert_eq!(read("pair-own-1.yaml"), b"kept before");
-    assert_eq!(
-        kept_own_files(res, &dir),
-        ["pair-own-1.yaml", "pair-own-2.onnx", "pair-own-2.yaml"].map(|n| dir.join(n))
-    );
     assert_eq!(listed(&dir).len(), 6, "{:?}", listed(&dir));
 }
 
@@ -1885,52 +1885,60 @@ fn an_update_replaces_our_files_and_keeps_an_edit_of_the_same_size() {
     let edited = b"names: [person, fox]\n";
     assert_eq!(edited.len(), old_yaml.len());
     std::fs::write(dir.join("pair.yaml"), edited).unwrap();
+    std::fs::write(dir.join("pair.provenance.json"), b"{}").unwrap();
     assert_eq!(run_once(res, &root), State::Installed);
     assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), data);
     assert_eq!(std::fs::read(dir.join("pair.yaml")).unwrap(), YAML);
-    assert_eq!(kept_own_files(res, &dir), [dir.join("pair-own-1.yaml")]);
+    assert!(!dir.join("pair-own-1.onnx").exists());
+    // No part of the catalog's model, and that one was ours: it stays.
+    assert!(dir.join("pair.provenance.json").exists());
     assert_eq!(std::fs::read(dir.join("pair-own-1.yaml")).unwrap(), edited);
 }
 
-/// N113: when a file cannot be put in place, or the user's cannot be moved, theirs is back where it
-/// was and no empty file is left.
+/// N113: when a file cannot be put in place, or the user's cannot be copied or moved, theirs is back
+/// where it was and no copy is left.
 #[test]
 fn a_download_that_cannot_be_put_in_place_puts_the_users_file_back() {
     let res = pair_resource(("", b"new model"), ("", YAML));
     let parts: Vec<&Part> = res.parts.iter().collect();
     let dir = tmp("own-back");
-    let go = AtomicBool::new(false);
+    let theirs: &[u8] = b"names: [heron]\n";
+    let yaml = dir.join("pair.yaml");
     std::fs::write(dir.join("pair.onnx"), OWN).unwrap();
-    std::fs::write(dir.join("pair.yaml"), YAML).unwrap();
-    // No `.partial` to put in place: the copy of the class file goes too.
-    place_files(res, &dir, &parts[..1], &go).unwrap_err();
-    assert_eq!(listed(&dir), ["pair.onnx", "pair.yaml"]);
-    std::fs::remove_file(dir.join("pair.yaml")).unwrap();
-    place_files(res, &dir, &parts, &go).unwrap_err();
-    assert_eq!(listed(&dir), ["pair.onnx"]);
-    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
-    // Cancelled: nothing moves either.
+    std::fs::write(&yaml, theirs).unwrap();
+    let refused = |stop: bool, rename: Rename<'_>| {
+        let before = listed(&dir);
+        let e = place_files(res, &dir, &parts, &AtomicBool::new(stop), rename).unwrap_err();
+        assert_eq!(listed(&dir), before);
+        assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
+        format!("{e:#}")
+    };
+    // No `.partial` to put in place.
+    let e = refused(false, &rename_waiting);
+    assert!(e.contains("renaming to"), "{e}");
     std::fs::write(dir.join("pair.onnx.partial"), b"new model").unwrap();
     std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
-    let e = place_files(res, &dir, &parts, &AtomicBool::new(true)).unwrap_err();
-    assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
-    assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
-    // The class file's place holds a folder, which cannot take a file's name: the model goes back.
+    let e = refused(true, &rename_waiting);
+    assert!(e.contains("cancelled"), "{e}");
+    // The class file is held by a program: the model goes back.
+    let held = |from: &Path, to: &Path| match from == yaml {
+        true => Err(std::io::Error::other("held")),
+        false => std::fs::rename(from, to),
+    };
+    let e = refused(false, &held);
+    assert!(e.contains("could not be renamed"), "{e}");
+    assert_eq!(std::fs::read(&yaml).unwrap(), theirs);
+    // It cannot be copied (root reads everything).
     #[cfg(unix)]
     {
-        std::fs::create_dir(dir.join("pair.yaml")).unwrap();
-        let e = place_files(res, &dir, &parts, &go).unwrap_err();
-        assert!(format!("{e:#}").contains("could not be renamed"), "{e:#}");
-        assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
-        assert_eq!(
-            listed(&dir),
-            [
-                "pair.onnx",
-                "pair.onnx.partial",
-                "pair.yaml",
-                "pair.yaml.partial"
-            ]
-        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&yaml, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        if std::fs::read(&yaml).is_err() {
+            let e = refused(false, &rename_waiting);
+            assert!(e.contains("copying"), "{e}");
+        }
+        mode(0o644);
     }
 }
 
@@ -1957,7 +1965,7 @@ fn a_half_placed_download_does_not_split_the_users_pair() {
         }
         // The class file's `.partial` is gone, so its rename fails.
         std::fs::write(dir.join("pair.onnx.partial"), b"new model").unwrap();
-        place_files(res, &dir, &parts, &AtomicBool::new(false)).unwrap_err();
+        place_files(res, &dir, &parts, &AtomicBool::new(false), &rename_waiting).unwrap_err();
         let read = |name: &str| std::fs::read(dir.join(name)).ok();
         assert_eq!(read("pair.onnx").unwrap(), b"new model");
         assert_eq!(read("pair-own-1.onnx").unwrap(), OWN);
@@ -1966,34 +1974,113 @@ fn a_half_placed_download_does_not_split_the_users_pair() {
     }
 }
 
-/// N113: a crash after the user's file was moved and before the download took its place. The next
-/// run needs no request, and the clean-up knows neither file.
+/// N113: wherever a crash comes between the renames, the user's model has its class names, also when
+/// the next run fails and rolls back. One that works needs no request and never leaves the user's
+/// class file beside the catalog's model. The clean-up knows none of their files.
 #[test]
 fn a_crash_between_the_renames_loses_nothing() {
     let data = body();
     let server = serve(data.clone(), false);
-    let res = model_resource(&server.url, &data, None);
-    let root = tmp("own-crash");
+    let (pair, single) = (
+        pair_resource((&server.url, &data), (&server.url, YAML)),
+        model_resource(&server.url, &data, None),
+    );
+    let theirs: &[u8] = b"names: [heron]\n";
+    for (res, renames) in [(pair, 5), (single, 4)] {
+        let stem = res.model_name().unwrap();
+        // 0: before the first rename; then right after each; the last run is not cut off.
+        for crash_at in 0..=renames + 1 {
+            let root = tmp("own-crash");
+            let dir = root.join("models");
+            std::fs::create_dir_all(&dir).unwrap();
+            let own = |n: u32, ext: &str| own_name(&dir, stem, ext, n);
+            let home = |ext: &str| dir.join(format!("{stem}.{ext}"));
+            let read = |p: PathBuf| std::fs::read(p).ok();
+            std::fs::write(home("onnx"), OWN).unwrap();
+            std::fs::write(home("yaml"), theirs).unwrap();
+            std::fs::write(home("provenance.json"), b"{}").unwrap();
+            std::fs::write(home("onnx.partial"), &data).unwrap();
+            if res.parts.len() == 2 {
+                std::fs::write(home("yaml.partial"), YAML).unwrap();
+            }
+            let done = std::cell::Cell::new(0);
+            // Unwinding runs no roll-back, as a crash does not.
+            let rename = |from: &Path, to: &Path| {
+                if crash_at > 0 {
+                    std::fs::rename(from, to)?;
+                }
+                done.set(done.get() + 1);
+                if done.get() == crash_at.max(1) {
+                    std::panic::resume_unwind(Box::new("crash"));
+                }
+                Ok(())
+            };
+            let go = AtomicBool::new(false);
+            let parts: Vec<&Part> = res.parts.iter().collect();
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                place_files(res, &dir, &parts, &go, &rename)
+            }));
+            assert_eq!(run.is_err(), crash_at <= renames, "{stem} {crash_at}");
+            let named = || {
+                let model = [home("onnx"), own(1, "onnx")]
+                    .into_iter()
+                    .find(|p| read(p.clone()).as_deref() == Some(OWN))
+                    .unwrap();
+                let names = crate::model::classes::resolve_class_names(&model, None).unwrap();
+                assert_eq!(names, ["heron"], "{stem} {crash_at}");
+            };
+            named();
+            // Nor does the roll-back of a next run that cannot place its download take them.
+            let mut parts = parts;
+            parts.retain(|p| partial_of(&dir, p).exists());
+            if !parts.is_empty() {
+                let held = |from: &Path, to: &Path| match from.extension() {
+                    Some(e) if e == "partial" => Err(std::io::Error::other("held")),
+                    _ => std::fs::rename(from, to),
+                };
+                place_files(res, &dir, &parts, &go, &held).unwrap_err();
+                named();
+            }
+
+            assert_eq!(run_once(res, &root), State::Installed);
+            assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+            let later = SystemTime::now() + Duration::from_secs(60 * 60 * 24 * 365);
+            let (dirs, mut gone) = ([dir.clone()], Vec::new());
+            let clean = super::super::leftovers::clean;
+            assert!(clean(&root, &dirs, later, &mut gone, &|| false));
+            assert_eq!(gone.len(), 0);
+            assert_eq!(read(home("onnx")).unwrap(), data);
+            let ours = (res.parts.len() == 2).then_some(YAML);
+            assert_eq!(read(home("yaml")).as_deref(), ours, "{stem} {crash_at}");
+            assert_eq!(read(home("provenance.json")), None, "{stem} {crash_at}");
+            // Under 2 when the crash came right after the copies: those keep number 1.
+            let n = (1..=2).find(|n| read(own(*n, "onnx")).as_deref() == Some(OWN));
+            let n = n.unwrap();
+            assert_eq!(read(own(n, "yaml")).as_deref(), Some(theirs));
+            assert!(own(n, "provenance.json").is_file());
+        }
+    }
+}
+
+/// Only models are the user's to keep: a damaged benchmark image is replaced, and its folder stays
+/// ours to delete.
+#[test]
+fn a_damaged_benchmark_image_is_replaced() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        kind: ResourceKind::BenchImages,
+        provides: Provides::BenchImages { set: "test" },
+        ..*model_resource(&server.url, &data, None)
+    }));
+    let root = tmp("bench-damaged");
     let dir = root.join("models");
-    std::fs::create_dir_all(&dir).unwrap();
-    let kept = own_name(&dir.join("test-model.onnx"), 1);
-    std::fs::write(&kept, OWN).unwrap();
-    std::fs::write(dir.join("test-model.onnx.partial"), &data).unwrap();
-    let later = SystemTime::now() + Duration::from_secs(60 * 60 * 24 * 365);
     assert_eq!(run_once(res, &root), State::Installed);
-    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
-    let mut gone = Vec::new();
-    let dirs = [dir.clone()];
-    assert!(super::super::leftovers::clean(
-        &root,
-        &dirs,
-        later,
-        &mut gone,
-        &|| false
-    ));
-    assert_eq!(gone.len(), 0);
+    std::fs::write(dir.join("test-model.onnx"), b"damaged").unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
     assert_eq!(std::fs::read(dir.join("test-model.onnx")).unwrap(), data);
-    assert_eq!(std::fs::read(&kept).unwrap(), OWN);
+    assert_eq!(listed(&dir), [MANIFEST_FILE, "test-model.onnx"]);
+    assert!(exclusively_ours(&dir, res.id));
 }
 
 /// N113: a link to the user's model is moved as a link; the model it names is not touched.

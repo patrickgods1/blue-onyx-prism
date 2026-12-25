@@ -321,40 +321,32 @@ pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Opt
         .then_some(m.version)
 }
 
-/// `<stem>-own-<n>.<ext>` beside `path`: the name a file of the user's own gets when a download
-/// takes its place. No clean-up knows it, and in `models_dir` the page lists such a model under
-/// Local models.
-fn own_name(path: &Path, n: u32) -> PathBuf {
-    let mut name = path.file_stem().unwrap_or_default().to_os_string();
-    name.push(format!("-own-{n}"));
-    if let Some(ext) = path.extension() {
-        name.push(".");
-        name.push(ext);
-    }
-    path.with_file_name(name)
+/// Whether `file` in `dir`, under the name of the model `res`, is the user's own: neither of the
+/// pinned size nor downloaded by us ([`downloaded_version`]).
+pub(crate) fn is_own_model(res: &Resource, dir: &Path, file: &Path) -> bool {
+    std::fs::metadata(file)
+        .is_ok_and(|m| m.is_file() && res.parts.first().is_some_and(|p| m.len() != p.size))
+        && downloaded_version(res, dir, file).is_none()
 }
 
-/// The files kept as [`own_name`] number `n` for `res` in `dir`.
-fn own_files(res: &Resource, dir: &Path, n: u32) -> Vec<PathBuf> {
-    res.parts
-        .iter()
-        .map(|p| own_name(&dir.join(p.file_name), n))
-        .filter(|p| std::fs::symlink_metadata(p).is_ok())
-        .collect()
+/// The extensions of the files that belong to a `<stem>.onnx`: its class names, its training run.
+const SIDECARS: [&str; 2] = ["yaml", "provenance.json"];
+
+/// The new name of the user's own `<stem>.<ext>` in `dir` when a download takes its place. No
+/// clean-up knows it.
+fn own_name(dir: &Path, stem: &str, ext: &str, n: u32) -> PathBuf {
+    dir.join(format!("{stem}-own-{n}.{ext}"))
 }
 
-/// The first number no file of `res` in `dir` is kept under.
-fn free_own_number(res: &Resource, dir: &Path) -> u32 {
+/// The first number without an [`own_name`] of `stem` in `dir`.
+fn free_own_number(dir: &Path, stem: &str) -> u32 {
     (1..u32::MAX)
-        .find(|n| own_files(res, dir, *n).is_empty())
+        .find(|n| {
+            ["onnx", SIDECARS[0], SIDECARS[1]]
+                .iter()
+                .all(|ext| own_name(dir, stem, ext, *n).symlink_metadata().is_err())
+        })
         .unwrap_or(u32::MAX)
-}
-
-/// The files of the user's own that downloads of `res` into `dir` made room for, oldest first.
-pub(crate) fn kept_own_files(res: &Resource, dir: &Path) -> Vec<PathBuf> {
-    (1..free_own_number(res, dir))
-        .flat_map(|n| own_files(res, dir, n))
-        .collect()
 }
 
 /// `resource` (this version) is installed in `dir` according to its manifest and every file the

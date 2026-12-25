@@ -405,6 +405,9 @@ fn state_of(res: &Resource, r: &Resolution, installed: &Installed, config: &Conf
     if r.optional.iter().any(|n| n.id() == res.id) {
         return "optional (large, --allow-large)".to_string();
     }
+    if super::status::own_model(res, &super::status::target_dir(config, res)).is_some() {
+        return "your own file".to_string();
+    }
     "available".to_string()
 }
 

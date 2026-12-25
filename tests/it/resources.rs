@@ -1069,35 +1069,23 @@ fn missing_model_files() {
         n.reason
     );
 
-    // Only the class file missing, the model file is the catalog's by its size: the model resource
-    // is still needed.
-    let file = "models/IPcam-general.onnx";
-    let pinned = r.needs[0].resource.parts[0].size;
-    let inst = inst.with_files(&[file]);
-    let sized = |bytes: u64| inst.clone().with_model_size(file, bytes);
+    // Only the class file missing: the model resource is still needed.
+    let inst = inst.with_files(&["models/IPcam-general.onnx"]);
     let linux = HardwareInfo::new("linux", "x86_64", vec![]);
-    let r = needed(&cfg, &linux, &sized(pinned));
+    let r = needed(&cfg, &linux, &inst);
     assert_eq!(ids(&r), ["model:IPcam-general"]);
     assert!(r.needs[0].reason.contains("IPcam-general.yaml"));
     assert_eq!(r.models[0].note, None);
-    // So it is when our manifest vouches for it (an older pin).
-    let r = needed(&cfg, &linux, &sized(7).with_model_version(file, "v0-old"));
-    assert_eq!(ids(&r), ["model:IPcam-general"]);
-    assert_eq!(r.needs[0].blocking_models, ["IPcam-general"]);
-    // Any other file is the user's own (N113): not needed, it runs as it is, and that is said.
-    let r = needed(&cfg, &linux, &sized(pinned + 1));
+    // Unless the model file is the user's own (N113): it runs as it is, and that is said.
+    let own = inst.clone().with_own_model("models/IPcam-general.onnx");
+    let r = needed(&cfg, &linux, &own);
     assert!(r.is_satisfied(), "{:?}", ids(&r));
     let m = r.model("IPcam-general").unwrap();
     assert_eq!(m.error, None);
     assert!(m.device.is_some());
     let note = m.note.as_deref().unwrap();
-    assert!(
-        note.contains("your own file")
-            && note.contains("IPcam-general.yaml")
-            && note.contains("80 COCO class names"),
-        "{note}"
-    );
-    let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &linux, &sized(1));
+    assert!(note.contains("your own file"), "{note}");
+    let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &linux, &own);
     assert!(text.contains(note), "{text}");
 
     // D-FINE / RF-DETR ship no class file: the model alone is enough, and a missing model
@@ -1771,6 +1759,13 @@ fn catalog_model_from_an_older_pin_is_updated() {
     let inst = with_ov(detect_installed(&cfg, &root, None));
     assert_eq!(inst.installed_version(res.id), None);
     assert!(needed(&cfg, &hw, &inst).is_satisfied());
+    // Nor a download when its class file is gone too.
+    let yaml = models.join(res.parts[1].file_name);
+    let names = std::fs::read(&yaml).unwrap();
+    std::fs::remove_file(&yaml).unwrap();
+    let r = needed(&cfg, &hw, &with_ov(detect_installed(&cfg, &root, None)));
+    assert!(r.is_satisfied() && r.models[0].note.is_some());
+    std::fs::write(&yaml, names).unwrap();
     // An update that a crash cut off after the new model came: still one.
     let new = std::fs::File::create(&file).unwrap();
     new.set_len(res.parts[0].size).unwrap();

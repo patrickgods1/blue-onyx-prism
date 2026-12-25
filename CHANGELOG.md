@@ -44,9 +44,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   missing: at the next start of the service, after a device change, or by a download you started. A model
   saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
   edited. Now such a model is used as it is, and where a download does take its place, your file is kept
-  beside it as `<name>-own-1.onnx` ([Models](docs/guides/models.md#catalog-models)).
+  beside it as `<name>-own-1.onnx`, with its class names ([Models](docs/guides/models.md#catalog-models)).
 - **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
   models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
+  *Delete files…* of a catalog model did the same.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says

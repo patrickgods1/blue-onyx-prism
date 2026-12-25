@@ -87,17 +87,19 @@ primary model.
 `IPcam-general.onnx` is taken for the catalog's. If yours has such a name, it is not lost:
 
 - With its class file beside it (`IPcam-general.yaml`), it is used as it is.
-- Without the class file, it is used with the 80 COCO class names, and its row on the *Resources* tab says
-  so. Put the class file there if your model has other classes. A file of exactly the catalog's size is
-  taken for the catalog's, and the download runs.
-- When a download does take its place (you ran `fetch --resource` or `download-models`, or the size is the
-  same), your file is kept beside it as `IPcam-general-own-1.onnx`, and an edited class file as
-  `IPcam-general-own-1.yaml`. The log says so, and in the models folder the model is listed under *Local
-  models*, where you can add it to the config.
+- Without the class file, it is used with the 80 COCO class names, and its row on the *Resources* tab says so.
+  Put the class file there if your model has other classes. A file of exactly the catalog's size is taken for
+  the catalog's, and the download runs.
+- When a download does take its place (you ran `fetch --resource`, `fetch --all-for-platform` or
+  `download-models`, or the size is the same), your file is kept beside it as `IPcam-general-own-1.onnx`, and
+  your class file as `IPcam-general-own-1.yaml`. The log or the command says so, and in the models folder the
+  model is listed under *Local models*, where you can add it to the config. A config entry of the old name now
+  runs the catalog's model; remove its `classes:` line if it has one, or it uses the names of that file. An
+  entry of another model whose `classes:` names the moved class file needs the file's new name.
 
-*Remove and delete files…* keeps `<model>.yaml` while the same model is still there in the other format
-(`.onnx` beside `.xml`). *Delete files…* in a catalog model's *Resources* row deletes the files of its names,
-also a model of your own.
+*Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* otherwise deletes the files of the
+model's names, also a model of your own.
 
 ## Adding a model by path
 

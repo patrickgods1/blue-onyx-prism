@@ -628,11 +628,7 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
         .first()
         .filter(|_| res.kind == ResourceKind::Model)?;
     let file = dir.join(part.file_name);
-    let len = std::fs::metadata(&file).ok().filter(|m| m.is_file())?.len();
-    (!model_installed(res, dir)
-        && len != part.size
-        && manager::downloaded_version(res, dir, &file).is_none())
-    .then_some(file)
+    (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
 pub(super) fn is_installed(res: &Resource, installed: &Installed, config: &Config) -> bool {
@@ -954,22 +950,7 @@ fn download_row(
         ),
         (_, s) => s.as_str().to_string(),
     };
-    let state_text = if let Some(own) = &own {
-        format!(
-            "{} is your own file, not the one from the catalog; rename it to download that one. \
-             Without {} beside it, or a classes file in its config entry, it is used with the 80 \
-             COCO class names",
-            own.display(),
-            own.with_extension("yaml")
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default()
-        )
-    } else if r.kind == ResourceKind::Model && state == RowState::Installed {
-        with_kept_own(state_text, &manager::kept_own_files(r, &dir))
-    } else {
-        state_text
-    };
+    let state_text = own.map_or(state_text, |own| resolve::own_model_note(&own));
     let waits =
         !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
     // Not in an elevated server: it never puts one in place, so there it can still be deleted.
@@ -1025,22 +1006,6 @@ fn download_row(
         pending_bytes: pending.as_ref().map(|(_, b)| *b),
         ..ResourceRow::base(r, config)
     }
-}
-
-/// `state_text` with the user's own files that the download of this model made room for.
-fn with_kept_own(state_text: String, kept: &[PathBuf]) -> String {
-    let names: Vec<_> = kept
-        .iter()
-        .filter_map(|p| p.file_name())
-        .map(|n| n.to_string_lossy())
-        .collect();
-    if names.is_empty() {
-        return state_text;
-    }
-    format!(
-        "{state_text}; your own file that was in its place is kept as {}",
-        names.join(", ")
-    )
 }
 
 /// `state_text` with the downloaded update waiting beside the install (`pending`: folder, bytes)
