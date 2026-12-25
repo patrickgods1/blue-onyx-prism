@@ -361,7 +361,7 @@ counts and one suggested action: the first rule below that applies.
    - It comes before the export rules: only a labeler's box brings a frame the camera's model missed up in
      the Review queue.
    - The counts come from the same background walk as the strip's other counts
-     (`server::train::auto_gap`, after `queue::tally`, kept with it), never from the request.
+     (`server::train::counts::auto_gap`, after `queue::tally`, kept with it), never from the request.
    - The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review.
    - The review step counts the Review list's frames and effort in boxes:
