@@ -42,6 +42,9 @@ fn uptime_format() {
     assert_eq!(format_uptime(Duration::from_secs(90_061)), "1d 1h 1m 1s");
 }
 
+/// Home and Stats rank their rows by the benchmark (`data-best` = the model's place in the
+/// cross-model ranking; `/v1/stats` `best`), unbenchmarked models without one (after the
+/// ranked ones, in config order).
 #[tokio::test]
 async fn home_and_stats_carry_the_benchmark_rank() {
     use crate::benchmark::report::test_support::{graded, model};

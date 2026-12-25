@@ -137,7 +137,7 @@ const ICON_CACHE: &str = "public, max-age=86400";
 /// Content-Type, body. Always embedded, in a debug build too: they are made by
 /// `scripts/gen_icons.py` (`--check` in CI), never edited by hand. The manifest
 /// (`manifest.webmanifest`) lists the `icon-*` ones; `/apple-touch-icon.png` serves the first.
-pub(super) static STATIC_BINARY: &[(&str, &str, &[u8])] = &[
+static STATIC_BINARY: &[(&str, &str, &[u8])] = &[
     (
         "apple-touch-icon.png",
         PNG,

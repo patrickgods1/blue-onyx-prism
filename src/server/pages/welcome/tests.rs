@@ -25,9 +25,6 @@ fn a_damaged_openvino_of_ours_is_not_another_one() {
     assert!(!another_openvino_runs(&[], Some(&elsewhere), &root));
 }
 
-/// Home and Stats rank their rows by the benchmark (`data-best` = the model's place in the
-/// cross-model ranking; `/v1/stats` `best`), unbenchmarked models without one (after the
-/// ranked ones, in config order).
 /// Home suggests collecting while it is off; on a machine that cannot train it says so there.
 #[tokio::test]
 async fn home_says_that_this_machine_cannot_train_before_you_collect() {

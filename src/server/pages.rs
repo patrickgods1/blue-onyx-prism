@@ -27,7 +27,7 @@ pub(super) use stats::{prometheus, stats_json, stats_page};
 pub(super) use test_page::{test_page, test_submit};
 pub(super) use welcome::welcome;
 
-// What only tests outside this folder ask for.
+// What only tests ask for.
 #[cfg(test)]
 pub(super) use static_files::{STATIC_FILES, static_file};
 #[cfg(test)]
