@@ -4,7 +4,7 @@
 //! (`BOP_CUDNN_CONV_ALGO_SEARCH`, `BOP_ORT_SPINNING`, `BOP_ORT_CPU_ARENA`, `BOP_COREML_REWRITE`),
 //! the per-session thread budget and the shape pinning of dynamic inputs (free-dimension
 //! overrides, and RT-DETR refused on CoreML while a dimension stays dynamic). Same feature gate
-//! as `ort.rs`, which holds (with its tests) every call into the `ort` crate and uses these.
+//! as `ort.rs`, which holds every call into the `ort` crate and uses these.
 
 use super::device::DEFAULT_TARGET_SIZES_SHAPE;
 use super::libs::{self, ENV_LIBRARY_PATH};

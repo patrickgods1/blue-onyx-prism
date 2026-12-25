@@ -210,7 +210,7 @@ base install, because tests use `-I`) and runs `scripts/ci/python_self_tests.sh`
 - Everything portable unless it must be `#[cfg(windows)]` (service, event log, DXGI).
 - Copy ideas and API shapes from the [blue-onyx](https://github.com/xnorpx/blue-onyx) reference freely (MIT,
   attributed in `LICENSE`), including its ONNX Runtime usage. Keep all `ort` crate calls in
-  `src/backend/ort.rs` and its tests.
+  `src/backend/ort.rs`.
 - Model weights, `models/`, `cache/`, `openvino/` and `*_config*.json` are git-ignored. Never commit weights
   (YOLO26 is AGPL-3.0).
 - Keep the Blue Iris response shape byte-compatible with CodeProject.AI: `success, message, error,
