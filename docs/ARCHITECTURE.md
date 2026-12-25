@@ -164,7 +164,7 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
 
 ### Runtime, routes and URLs
 
-- The server is axum on a 2-thread tokio runtime (`runner.rs`, `build_runtime`), so one slow handler cannot
+- The server is axum on a 2-thread tokio runtime (`src/runner.rs`, `build_runtime`), so one slow handler cannot
   stall the detection routes ([The HTTP runtime has two
   threads](#the-http-runtime-has-two-threads-and-file-or-cpu-work-runs-on-the-blocking-pool)).
 - fs-heavy handlers (file reads and walks, library probes, page rendering) run in `server::blocking`, tokio's
@@ -524,7 +524,7 @@ file dialog) and must never leave one running after it stops or crashes. Every c
 group (on Windows, a job) and is recorded with enough to recognise it later; a later start kills only the
 recorded orphans it can prove are ours. Stopping the service follows one timeline with fixed bounds.
 
-Key files: `children.rs`, `backend/process.rs`, `command.rs`, `runner.rs` (its "Stopping" doc), `src/fsx.rs`.
+Key files: `children.rs`, `backend/process.rs`, `command.rs`, `src/runner.rs` (its "Stopping" doc), `src/fsx.rs`.
 
 ### Starting a child
 
@@ -2457,7 +2457,7 @@ rights, and a training folder can be prepared or edited by someone else, so noth
   (`TrainingService::wait_settled`).
 - The web queue usually starts at its first use, because it then owns the folder and `train` commands are
   refused. When the ledger has open entries of the configured folder, the service starts it at once instead
-  (`train::runs::begin`, from `runner.rs`, on a thread of its own), so the files are trusted no longer than
+  (`train::runs::begin`, from `src/runner.rs`, on a thread of its own), so the files are trusted no longer than
   until the next start.
 - Only a start does that. A switch of the training folder while the service runs (before the queue's first use
   too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
