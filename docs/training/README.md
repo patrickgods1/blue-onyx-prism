@@ -456,8 +456,8 @@ from the records the queue holds (`runs.json`, `tasks.json`).
 - A finished row keeps its Log, *Retry export* for a failed run with a checkpoint
   ([Retry export](train.md#retry-export)), and a row menu (**...**) with:
   - *Remove from list* (asks first: *Remove run X from the list? Its files stay.*);
-  - for a failed or cancelled run with files, *Remove and delete files* (asks first, naming the size;
-    only those runs' folders are measured, a finished model's files are the Trained models tab's).
+  - for a failed or cancelled run with files, *Remove and delete files* (asks first, naming the size when it
+    is known; only those runs' folders are measured, a finished model's files are the Trained models tab's).
 - A run that made a model links to its row on the Trained models tab.
 - A finished row's Progress is the outcome's first sentence with the rest behind *More*
   (`history::outcome`), without the "done:" the State column already says.

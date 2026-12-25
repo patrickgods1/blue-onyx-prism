@@ -21,6 +21,7 @@ use crate::server::page::Page;
 use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::ledger::Offers;
+use crate::training::retry::sizes::PageSizes;
 use crate::training::service::RunRecord;
 use crate::training::task::TaskKind;
 use askama::Template;
@@ -203,14 +204,26 @@ pub(super) fn tab_view(
         TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
         MODELS => {
             let ranks = crate::server::benchmark::model_ranks(state);
-            let mut tab = models_tab(page, &config, &all, |m| ranks.contains_key(m));
+            let mut tab = models_tab(
+                page,
+                &config,
+                &all,
+                |m| ranks.contains_key(m),
+                &PageSizes::for_page(),
+            );
             tab.current = std::mem::take(&mut tab.current)
                 .with_history(|m| super::super::history_runs(&state.config_path, m));
             tab.render()
         }
         JOBS => JobsTab {
             shared: page,
-            history: history(&all, &tasks, filter, &Offers::of(&config)),
+            history: history(
+                &all,
+                &tasks,
+                filter,
+                &Offers::of(&config),
+                &PageSizes::for_page(),
+            ),
         }
         .render(),
         _ => page.render(),

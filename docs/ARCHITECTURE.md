@@ -2529,7 +2529,8 @@ The Jobs tab is `server/train/jobs.rs`, `runs/history.rs` and `training/eta.rs`:
   `shown=<n>` / `all=1` show more.
 - A finished job is one line (`span.tr-done-head`, ellipsis) until its More opens.
 - `LastLine` / `last_line_with` build the one Last line that Import, Auto-label and Train show.
-- Disk use is measured for failed or cancelled runs only.
+- Disk use is measured for failed or cancelled runs only, as on the Models tab
+  ([Trained models tab](#trained-models-tab)).
 - `JobClock` (`training/eta.rs`) is memory only.
 - The Jobs list is polled on the Jobs tab (riding the history's chain through `TrainArea.ride` while it
   follows a job) and, off it, only by a Last line naming a busy job.
@@ -2558,6 +2559,17 @@ The Models tab shows one row per run:
 - The rows are a fixed-layout table while its box is at least 40rem wide (container query
   `tr-results`), cards below.
 - It never scrolls sideways, so an open Details row is never cut.
+- A row's size (what deleting the run's folder frees) is read from every file of the run, so it is kept
+  (`training/retry/sizes.rs`):
+  - for 10 minutes (`KEEP`), and only while the run has the same state and end;
+  - one view walks folders for about 300 ms (`PAGE_BUDGET`), the newest runs first, but always one. The other
+    rows have no size, and later views measure them. A folder that could not be read whole has none either;
+  - all kept sizes are dropped when a run's folder is deleted (`retry::delete_run_files`), when the Storage
+    card or the daily sweep deletes something (`storage::remove_counted`) and when a run's dataset is
+    prepared, because runs, exports and staging folders share files as hard links. What another process or a
+    person changes shows after the 10 minutes at the latest.
+- *Remove and delete files* shows while the run's folder is there, whether its size is known or not. An
+  unknown size is left out of the button and its question, never shown as 0. The removal measures for itself.
 
 ## Training
 
@@ -2895,7 +2907,8 @@ exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data"
   `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
   models folder that may still be made is 0 B: the training folder by `training::folder_problem`, the models
   folder anywhere in the data folder.
-- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
+- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear and Remove. The runs' rows show
+  the same number, kept for a while ([Trained models tab](#trained-models-tab)).
 
 ### Saved-image retention
 

@@ -6,6 +6,7 @@ use super::TrainPage;
 use super::compare::{CompareCard, ap_text, compare_cards};
 use super::run_row::{RunFiles, warnings_of};
 use crate::training::job::BenchSummary;
+use crate::training::retry::sizes::PageSizes;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::{bench, compare};
 use askama::Template;
@@ -356,12 +357,13 @@ fn scene_name(k: &str) -> &str {
 }
 
 /// The Models tab; `benchmarked` says whether a model (by normalized name) has saved benchmark
-/// results.
+/// results, `sizes` what the runs' files take.
 pub(super) fn models_tab(
     page: TrainPage,
     config: &crate::config::Config,
     all: &[RunRecord],
     benchmarked: impl Fn(&str) -> bool,
+    sizes: &PageSizes<'_>,
 ) -> ModelsTab {
     let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
     let current = crate::training::switch::current_default(config).unwrap_or_default();
@@ -379,6 +381,7 @@ pub(super) fn models_tab(
             &current,
             disabled_default,
             &roles_of(config),
+            sizes,
         )),
         comparisons: compare_cards(all),
         default_model: config
@@ -428,13 +431,14 @@ fn speed_text(b: Option<&BenchSummary>) -> String {
 /// The finished runs of `all` that installed a model, newest first, for [`result_groups`]:
 /// `names` are the configured models, `current` the default model's name, `disabled_default`
 /// the configured default's entry when it is disabled (else empty), `roles` what each serves for
-/// others ([`roles_of`]).
+/// others ([`roles_of`]); `sizes` is asked for the newest run first.
 pub(super) fn result_items(
     all: &[RunRecord],
     names: &[String],
     current: &str,
     disabled_default: &str,
     roles: &BTreeMap<String, Vec<String>>,
+    sizes: &PageSizes<'_>,
 ) -> Vec<GroupItem> {
     all.iter()
         .rev()
@@ -442,7 +446,7 @@ pub(super) fn result_items(
         .filter_map(|r| {
             let o = r.output.as_ref()?;
             let keys = compare::best_keys(r.benchmark.as_ref());
-            let files = RunFiles::of(r);
+            let files = RunFiles::of(r, sizes);
             Some(GroupItem {
                 key: heldout_key(r),
                 benchmarked: r.benchmark.is_some(),

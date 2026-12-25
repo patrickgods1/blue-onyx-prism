@@ -80,7 +80,9 @@ shadow at the edge that has more. Its columns: [The table](#the-table).
 | Buttons | *Use as default* and a row menu (**...**) |
 
 The row menu holds *Remove from list*, which asks *Remove run X from the list? Its files stay.*, and
-*Remove and delete files*.
+*Remove and delete files*, with the space that this frees. Measuring many runs takes a while, so some rows may
+show no size at first; reload the page and more are measured. You can delete a run's files without it. A size
+can be up to 10 minutes old; the message after the removal names what was freed.
 
 A link to a run's row (`/train/models#run-<id>`, the strip's *Make it the default*) opens its Details, marks
 the row and brings its *Use as default* button into view (`train-models.js`).
