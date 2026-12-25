@@ -63,8 +63,8 @@ mod start;
 
 pub use crate::backend::RuntimeInfo;
 pub use crate::model::name::normalize_name;
-pub use plan::{ModelPlan, PlanOutcome, PlanRuntimes, plan_model, plan_models};
-pub use reload::{RELOAD_LOCK_WAIT, Reload};
+pub use plan::{ModelPlan, PlanOutcome, PlanRuntimes, RELOAD_LOCK_WAIT, plan_model, plan_models};
+pub use reload::Reload;
 pub use retire::{FREE_WAIT, RETIRE_JOIN, Stopped};
 use slots::{Slots, WorkerSlot, default_by_name};
 use start::Spawner;
@@ -96,10 +96,8 @@ pub struct LiveApplied {
 struct Served {
     slots: RwLock<Slots>,
     /// The `stop-{name}` helper threads of workers removed by a disable or reload
-    /// ([`retire_worker`]) and the `swap-{name}` threads of replacements; pruned of finished
+    /// (`retire::retire_worker`) and the `swap-{name}` threads of replacements; pruned of finished
     /// ones on each retire, joined by [`ModelRegistry::shutdown`].
-    ///
-    /// [`retire_worker`]: retire::retire_worker
     retiring: Mutex<Vec<JoinHandle<()>>>,
     /// Source of [`Replacement::id`](slots::Replacement::id).
     next_id: AtomicU64,

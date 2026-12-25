@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 use super::plan;
-use super::reload::try_lock_runtimes;
+use super::plan::try_lock_runtimes;
 use super::slots::{Slots, WorkerSlot, default_by_name};
 use super::{
     ModelPlan, ModelRegistry, PlanOutcome, RuntimeInfo, Served, plan_models, validate_names,

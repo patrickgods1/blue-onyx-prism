@@ -10,7 +10,6 @@ use super::start::{SpawnOptions, Spawner, preprocess_threads};
 use super::{
     ModelPlan, ModelRegistry, PlanOutcome, Served, normalize_name, plan, plan_model, validate_names,
 };
-use crate::backend::Runtimes;
 use crate::backend::plan::Better;
 use crate::config::Config;
 use crate::resources::provision::Provision;
@@ -18,9 +17,9 @@ use crate::startup::ModelState;
 use crate::sync::LockExt;
 use crate::worker::{GateWait, LoadGate, MakeRoom, WorkerHandle};
 use anyhow::{Result, bail};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -64,41 +63,6 @@ impl Reload {
             Reload::Stopped { name } => format!("stopping {name}"),
             Reload::Unchanged { name } => format!("{name} unchanged"),
         }
-    }
-}
-
-/// The spec, label and planned devices helpers need the runtimes lock; a reload must not wait
-/// behind a model that is compiling, so it only tries.
-pub(super) fn try_lock_runtimes(
-    rt: &Mutex<Runtimes>,
-) -> Option<std::sync::MutexGuard<'_, Runtimes>> {
-    rt.try_lock_recover()
-}
-
-/// How long a reload waits for the runtimes lock before planning without it (PL-11): a model
-/// compiling on another worker holds the lock for the whole compile (minutes on a first GPU
-/// compile), and the config-save path must not wait for that.
-pub const RELOAD_LOCK_WAIT: Duration = Duration::from_secs(2);
-
-/// [`try_lock_runtimes`], retried for at most `wait` (None: still busy).
-pub(super) fn lock_runtimes_within(
-    rt: &Mutex<Runtimes>,
-    wait: Duration,
-) -> Option<std::sync::MutexGuard<'_, Runtimes>> {
-    try_lock_within(rt, wait)
-}
-
-/// Try to lock `m` for at most `wait`, polling (std has no timed mutex lock).
-fn try_lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<'_, T>> {
-    let deadline = Instant::now() + wait;
-    loop {
-        if let Some(g) = m.try_lock_recover() {
-            return Some(g);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

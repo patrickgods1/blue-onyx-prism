@@ -1,34 +1,10 @@
-//! Tests of the pieces of a reload ([`super`]): the bounded wait for the runtimes lock, the wait
-//! for a replacement, and the texts. Whole reloads are in `registry/reload_tests.rs`.
+//! Tests of the pieces of a reload ([`super`]): the wait for a replacement, and the texts.
+//! Whole reloads are in `registry/reload_tests.rs`.
 
 use super::*;
 use crate::metrics::Metrics;
 use crate::registry::RuntimeInfo;
-
-#[test]
-fn bounded_lock_wait_gives_up_on_a_busy_lock() {
-    let m = Arc::new(Mutex::new(1u32));
-    assert_eq!(
-        try_lock_within(&m, Duration::from_millis(10)).map(|g| *g),
-        Some(1)
-    );
-    // Held for the whole wait (a compiling model): give up after about `wait`.
-    let held = m.lock().unwrap();
-    let t = Instant::now();
-    assert!(try_lock_within(&m, Duration::from_millis(100)).is_none());
-    let waited = t.elapsed();
-    assert!(waited >= Duration::from_millis(100), "{waited:?}");
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
-    drop(held);
-    // Released during the wait: taken.
-    let m2 = m.clone();
-    let g = m.lock().unwrap();
-    let h = std::thread::spawn(move || try_lock_within(&m2, Duration::from_secs(5)).map(|g| *g));
-    std::thread::sleep(Duration::from_millis(50));
-    drop(g);
-    assert_eq!(h.join().unwrap(), Some(1));
-    assert_eq!(RELOAD_LOCK_WAIT, Duration::from_secs(2));
-}
+use std::time::Instant;
 
 /// The `swap-{name}` wait sleeps on the gate: a replacement that stays `Initializing` is
 /// looked at about once per recheck (the old 50 ms poll looked ~10 times in 500 ms), a
