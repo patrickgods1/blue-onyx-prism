@@ -1,20 +1,12 @@
-//! Tests of the OpenVINO side of a load ([`super`]): shapes, inputs, properties, device names and
-//! the compile cache.
+//! Tests of the OpenVINO side of a load ([`super`]): shapes, inputs, device names and the compile
+//! cache. Those of one part's private items are beside it.
 
-/// S2b: an output shape's value count overflows to an error, never a wrapped small number.
-#[test]
-fn shape_len_refuses_an_overflow() {
-    use super::shape_len;
-    assert_eq!(shape_len(&[1, 300, 6]).unwrap(), 1800);
-    assert_eq!(shape_len(&[]).unwrap(), 1);
-    assert_eq!(shape_len(&[4, 0, 9]).unwrap(), 0);
-    assert!(shape_len(&[usize::MAX, 2]).is_err());
-    assert!(shape_len(&[1 << 33, 1 << 33, 1]).is_err());
-    let e = shape_len(&[usize::MAX / 2 + 1, 2]).unwrap_err().to_string();
-    assert!(e.contains("shape"), "{e}");
-}
-
+use super::super::{CoreOptions, LoadRequest};
+use super::compile::{HintProp, hint_properties};
 use super::*;
+use crate::model::PortElem;
+use crate::profile::PerfHint;
+use openvino::RwPropertyKey;
 
 fn image_port(shape: &[i64]) -> PortSpec {
     PortSpec {
@@ -67,17 +59,6 @@ fn image_input_size_rejects_what_cannot_be_served() {
         let e = err(shape);
         assert!(e.contains("not 4-D"), "{shape:?}: {e}");
     }
-}
-
-/// RA-085: a property value is copied without the crate's `unwrap` on non-UTF-8 text.
-#[test]
-fn property_strings_are_copied_lossily() {
-    let s = std::ffi::CString::new(b"Intel(R) UHD \xff 630".to_vec()).unwrap();
-    // SAFETY: a live NUL-terminated string.
-    let copied = unsafe { copy_c_string(s.as_ptr()) }.unwrap();
-    assert_eq!(copied, "Intel(R) UHD \u{fffd} 630");
-    // SAFETY: null is allowed.
-    assert_eq!(unsafe { copy_c_string(std::ptr::null()) }, None);
 }
 
 #[test]
@@ -284,18 +265,6 @@ fn extra_input_lookup() {
 }
 
 #[test]
-fn half_conversion() {
-    assert_eq!(f16_to_f32(0x0000), 0.0);
-    assert_eq!(f16_to_f32(0x3c00), 1.0);
-    assert_eq!(f16_to_f32(0xc000), -2.0);
-    assert_eq!(f16_to_f32(0x3555), 0.333_251_95);
-    assert_eq!(f16_to_f32(0x7bff), 65504.0);
-    assert_eq!(f16_to_f32(0x0001), 5.960_464_5e-8);
-    assert!(f16_to_f32(0x7c00).is_infinite());
-    assert!(f16_to_f32(0x7e00).is_nan());
-}
-
-#[test]
 fn image_input_detection() {
     let p = |n: &str, s: &[i64]| PortSpec {
         name: n.into(),
@@ -347,29 +316,6 @@ fn cache_dir_is_partitioned_by_device_class_and_precision() {
         ov_cache_dir(root, "CPU", ""),
         root.join("openvino-cpu-default")
     );
-}
-
-#[test]
-fn legacy_blobs_are_pruned_and_nothing_else() {
-    assert!(is_legacy_blob("4574847747418676496.blob"));
-    assert!(!is_legacy_blob(".blob") && !is_legacy_blob("model.blob"));
-    assert!(!is_legacy_blob("123.onnx") && !is_legacy_blob("123.blob.tmp"));
-    let root = crate::test_dirs::TempDir::new("ovcache");
-    std::fs::create_dir_all(root.join("openvino-cpu-f32")).unwrap();
-    std::fs::create_dir_all(root.join("coreml")).unwrap();
-    for f in [
-        "123.blob",
-        "openvino-cpu-f32/456.blob",
-        "coreml/m.onnx",
-        "notes.blob",
-    ] {
-        std::fs::write(root.join(f), b"x").unwrap();
-    }
-    prune_legacy_blobs(&root);
-    assert!(!root.join("123.blob").exists());
-    for f in ["openvino-cpu-f32/456.blob", "coreml/m.onnx", "notes.blob"] {
-        assert!(root.join(f).exists(), "{f} removed");
-    }
 }
 
 /// A real compile writes its blob into the model's own subfolder with `model.txt`; the next
