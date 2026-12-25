@@ -5,14 +5,15 @@ use crate::sync::LockExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// A file of this name does not reach the disk: it is full.
+/// A file of this name, also as a `.partial`, does not reach the disk: it is full.
 pub(crate) const DISK_FULL: &str = "disk-full.onnx";
 
 static SEEN: Mutex<Vec<(&'static str, PathBuf)>> = Mutex::new(Vec::new());
 
 pub(super) fn add(what: &'static str, path: &Path) -> std::io::Result<()> {
     SEEN.lock_recover().push((what, path.to_path_buf()));
-    if what == "sync" && path.ends_with(DISK_FULL) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if what == "sync" && name.starts_with(DISK_FULL) {
         return Err(std::io::ErrorKind::StorageFull.into());
     }
     Ok(())

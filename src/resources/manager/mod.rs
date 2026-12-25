@@ -14,7 +14,8 @@
 //! 3. Stream each part over HTTPS to `<file>.partial` (archives under `<root>/.downloads/`,
 //!    model files next to their destination), resuming with `Range` when the server allows it.
 //! 4. Check the exact size and the pinned SHA-256. A mismatch deletes the file and fails the job
-//!    with "hash mismatch" (not retried automatically).
+//!    with "hash mismatch" (not retried automatically). Then the file is written out to the disk
+//!    (`fsx::sync_written`), an archive's files once they are unpacked.
 //! 5. Archives: extract the whitelisted entries ([`super::extract`]) into a staging directory
 //!    next to the target, write the manifest there, then rename it into place (an earlier install
 //!    is replaced as a whole only when the folder is that install alone, [`exclusively_ours`];

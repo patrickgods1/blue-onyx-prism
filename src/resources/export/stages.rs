@@ -255,11 +255,11 @@ fn run_stages(
         );
     })?;
 
-    // Before anything is fetched. Under the lock: another export may be installing these files.
+    // Before anything is fetched. Under the lock: another export may be installing these files. No stage of
+    // the toolchain is to blame for what this finds.
+    *current = None;
     let files = [onnx_name.as_str(), yaml_name.as_str()];
     if let Some(why) = manager::not_ours_in_the_way(res, &p.models, &files, cancel)? {
-        // No stage of the toolchain is to blame.
-        *current = None;
         bail!(why);
     }
 

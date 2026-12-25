@@ -239,7 +239,7 @@ that has to be exported again.
   them, and export again.
 - If only the class file (`.yaml`) is in the way, rename or delete it and export again. To go on using it,
   enter its new name as `classes` of the model.
-- If the file was left by an interrupted export (a power cut), delete it and export again.
+- If the files were left by an interrupted export (a power cut), delete them and export again.
 
 ### Security of exports
 

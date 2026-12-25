@@ -638,10 +638,9 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
 /// 0.3.0, of an export before 0.3.1) cannot tell: there, as for a file of the catalog's size, only the hash
 /// does, which `actions::remove` asks and no page.
 pub(super) fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
-    let file = dir.join(manager::model_file(res)?.0);
-    let manifest = manager::manifest_path(res, dir);
-    let cannot_tell = manager::read_manifest(&manifest).is_some()
-        && manager::install_damage(&manifest, dir).is_none();
+    let (name, _) = manager::model_file(res)?;
+    let file = dir.join(&name);
+    let cannot_tell = manager::only_hash_tells(res, dir, &name);
     (!cannot_tell && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
@@ -1273,7 +1272,7 @@ fn export_row(
             .first()
             .is_some_and(|onnx| configured.contains(onnx));
     } else if !row.busy {
-        // An outdated export, an interrupted one, or files of an earlier version (IR, weights).
+        // An outdated export, an interrupted one, or weights alone.
         let left = export::export_leftovers(r, paths, config.cache_dir_path().as_deref());
         if !left.is_empty() {
             let blocked = remove_blocked(ctx, r, config, None);

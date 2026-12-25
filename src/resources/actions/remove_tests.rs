@@ -536,11 +536,20 @@ fn the_users_own_model_is_not_deleted() {
 /// An older manifest, without sizes, vouches for its files by their hashes.
 #[test]
 fn an_edited_class_file_stays_when_the_model_is_deleted() {
-    let cases = [(true, true), (true, false), (false, false)];
+    // The class file is edited; the manifest has sizes; the class file is there.
+    let cases = [
+        (true, true, true),
+        (true, false, true),
+        (false, false, true),
+        (false, false, false),
+    ];
     let all = with_class_file()
         .into_iter()
         .flat_map(|r| cases.map(|c| (r, c)));
-    for (res, (edited, sizes)) in all {
+    for (res, (edited, sizes, there)) in all {
+        if !there && res.kind == ResourceKind::Model {
+            continue; // a download without its class file is not installed
+        }
         let files = file_names(res);
         let (model, class_file) = (&files[0], &files[1]);
         let file = format!("models/{model}");
@@ -551,6 +560,9 @@ fn an_edited_class_file_stays_when_the_model_is_deleted() {
         let yaml = dir.join(class_file);
         if edited {
             std::fs::write(&yaml, b"y").unwrap();
+        }
+        if !there {
+            std::fs::remove_file(&yaml).unwrap();
         }
         let removed = remove(None, &c, res.id).unwrap();
         assert!(!root.0.join(&file).exists());

@@ -2020,6 +2020,45 @@ fn a_download_is_on_the_disk_before_its_manifest() {
     );
 }
 
+/// M5: a file that cannot be written out is deleted: the next try could take the bytes in the memory for
+/// written ones.
+#[test]
+fn a_download_that_does_not_reach_the_disk_is_deleted() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let one = model_resource(&server.url, &data, None);
+    let part = Part {
+        file_name: crate::fsx::watch::DISK_FULL,
+        ..one.parts[0]
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        parts: Box::leak(Box::new([part])),
+        ..*one
+    }));
+    let root = tmp("not-written");
+    let job = Job::into_dir(res, root.join("models"));
+    let state = &install_each(ManagerOptions::new(root.to_path_buf()), vec![job]).0[0].state;
+    assert!(
+        matches!(state, State::Failed { error, .. } if error.contains("to the disk")),
+        "{state:?}"
+    );
+    assert_eq!(root.join("models").read_dir().unwrap().count(), 0);
+}
+
+/// M5: a cancel is heard before the next file is written out.
+#[test]
+fn a_cancel_stops_the_writing_out_of_a_folder() {
+    let root = tmp("sync-cancel");
+    std::fs::write(root.join("lib.bin"), b"x").unwrap();
+    let stop = AtomicBool::new(true);
+    let e = sync_tree(&root, &stop).unwrap_err();
+    assert!(e.to_string().contains("cancelled"), "{e:#}");
+    assert!(crate::fsx::watch::under(&root).is_empty());
+    stop.store(false, Ordering::Relaxed);
+    sync_tree(&root, &stop).unwrap();
+    assert_eq!(crate::fsx::watch::under(&root), ["sync lib.bin", "folder "]);
+}
+
 /// M5: an unpacked runtime is on the disk, with its manifest, before it takes its place; merged into a
 /// folder with other files, the manifest comes last.
 #[test]

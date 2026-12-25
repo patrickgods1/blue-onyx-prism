@@ -2192,8 +2192,8 @@ fn contents(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 #[test]
 fn an_export_stops_at_a_file_that_is_not_ours() {
     const MODEL: &str = "If you made or changed it, rename these files to one new name and change the \
-        config entry that uses them: yolo26n.onnx, yolo26n.yaml. If it was left by an interrupted \
-        export, delete it and export again.";
+        config entry that uses them: yolo26n.onnx, yolo26n.yaml. If they were left by an \
+        interrupted export, delete them and export again.";
     const CLASSES: &str = " Rename or delete yolo26n.yaml, then export again. To go on using your class \
         file, enter its new name as the classes file of the model.";
     let own = |f: &'static str| move |dir: &Path| std::fs::write(dir.join(f), b"own").unwrap();
@@ -2233,6 +2233,26 @@ fn an_export_stops_at_a_file_that_is_not_ours() {
         assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
         assert_eq!(contents(models), before);
     }
+}
+
+/// A model file that cannot be read stops the export too, and no stage of the toolchain is blamed.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_model_is_no_failure_of_the_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("unreadable");
+    let j = job(&root, MAC);
+    earlier_export(yolo26n(), &j.paths.models, b"old", b"old");
+    let onnx = j.paths.models.join("yolo26n.onnx");
+    std::fs::set_permissions(&onnx, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::File::open(&onnx).is_ok() {
+        return; // root reads everything
+    }
+    let fake = Fake::new();
+    let e = run(&fake, &j).0.unwrap_err();
+    assert_eq!((e.stage, e.cancelled), (None, false));
+    assert!(e.message.contains("yolo26n.onnx"), "{}", e.message);
+    assert!(fake.cmds().is_empty());
 }
 
 /// N118: an export replaces what an older export put there, also with a manifest from before 0.3.1,

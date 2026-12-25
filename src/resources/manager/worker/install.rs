@@ -127,8 +127,12 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
         let file = partial(part.file_name);
         fetch_part(run, part, &file, done, progress)?;
         // Before it gets its name, and the manifest that vouches for it by its size.
-        crate::fsx::sync_written(&file)
-            .with_context(|| format!("writing {} to the disk", file.display()))?;
+        if let Err(e) = crate::fsx::sync_written(&file) {
+            // Not kept for the next try: its sync can succeed without the lost bytes, and its hash reads
+            // them from the memory.
+            let _ = std::fs::remove_file(&file);
+            return Err(e).with_context(|| format!("writing {} to the disk", file.display()));
+        }
         done += part.size;
         progress(done, true);
     }
@@ -330,7 +334,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             },
             files: got.iter().cloned().collect(),
         };
-        sync_tree(&staging)?;
+        sync_tree(&staging, &shared.abort)?;
         write_manifest(&staging.join(MANIFEST_FILE), &manifest, &staging)?;
         Ok(got)
     })();
@@ -363,13 +367,16 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
 }
 
 /// Every file in the staging folder `dir` to the disk, then the folders, the innermost first. Never for a
-/// models folder, which holds gigabytes of the user's.
-fn sync_tree(dir: &Path) -> Result<()> {
+/// models folder, which holds gigabytes of the user's. Gives up before the next file once `stop` is set.
+pub(super) fn sync_tree(dir: &Path, stop: &AtomicBool) -> Result<()> {
     for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let e = e?;
         let (kind, path) = (e.file_type()?, e.path());
+        if stop.load(Ordering::Relaxed) {
+            bail!("cancelled while writing {} to the disk", dir.display());
+        }
         if kind.is_dir() {
-            sync_tree(&path)?;
+            sync_tree(&path, stop)?;
         } else if kind.is_file() {
             crate::fsx::sync_written(&path)
                 .with_context(|| format!("writing {} to the disk", path.display()))?;

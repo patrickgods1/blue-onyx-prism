@@ -204,6 +204,20 @@ pub(crate) fn model_file(res: &Resource) -> Option<(String, Option<u64>)> {
     Some((part.file_name.to_string(), Some(part.size)))
 }
 
+/// Our manifest of the model `res` in `dir`, and the sizes it records.
+fn recorded(res: &Resource, dir: &Path) -> Option<(Manifest, BTreeMap<String, u64>)> {
+    let bytes = std::fs::read(manifest_path(res, dir)).ok()?;
+    let m: Manifest = serde_json::from_slice(&bytes).ok()?;
+    let sizes = serde_json::from_slice::<RecordedSizes>(&bytes).ok()?.sizes;
+    (m.id == res.id).then_some((m, sizes))
+}
+
+/// Whether our manifest of `res` is in `dir` but records no size of its `file` (a download before 0.3.0,
+/// an export before 0.3.1): only the hash then tells whose the file is.
+pub(crate) fn only_hash_tells(res: &Resource, dir: &Path, file: &str) -> bool {
+    recorded(res, dir).is_some_and(|(_, sizes)| !sizes.contains_key(file))
+}
+
 /// The version of the model `res` that `file`, its model file in `dir`, was downloaded or exported as:
 /// our manifest names it and `file` has the size it records, or the pinned one (an update a crash cut
 /// off before it wrote the manifest). None for any other file: it is the user's own, such as a
@@ -213,10 +227,8 @@ pub(crate) fn model_file(res: &Resource) -> Option<(String, Option<u64>)> {
 pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Option<String> {
     let (name, pinned) = model_file(res)?;
     let len = std::fs::metadata(file).ok()?.len();
-    let bytes = std::fs::read(manifest_path(res, dir)).ok()?;
-    let m: Manifest = serde_json::from_slice(&bytes).ok()?;
-    let sizes = serde_json::from_slice::<RecordedSizes>(&bytes).ok()?.sizes;
-    (m.id == res.id && (pinned == Some(len) || sizes.get(&name) == Some(&len))).then_some(m.version)
+    let (m, sizes) = recorded(res, dir)?;
+    (pinned == Some(len) || sizes.get(&name) == Some(&len)).then_some(m.version)
 }
 
 /// Whether `file` in `dir`, under the name of the model `res`, is the user's own: not empty, not of
@@ -326,12 +338,12 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool, how: &str) -> Strin
         String::new()
     };
     let broken = match how {
-        "export" => "was left by an interrupted export",
-        _ => "is a damaged download",
+        "export" => "they were left by an interrupted export, delete them",
+        _ => "it is a damaged download, delete it",
     };
     format!(
         "If you made or changed it, rename these files to one new name and change the config entry \
-         that uses them: {}.{copy} If it {broken}, delete it and {how} again.",
+         that uses them: {}.{copy} If {broken} and {how} again.",
         files.join(", ")
     )
 }
