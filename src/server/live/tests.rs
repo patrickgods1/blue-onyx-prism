@@ -676,10 +676,11 @@ fn threshold_cell_texts() {
 /// can be read again: its answer is kept for [`UNREADABLE_KEPT`] only.
 #[tokio::test]
 async fn results_that_do_not_load_are_named_on_the_config_page() {
-    let state = test_state_with(|c| *c = cfg());
+    let state = test_state();
     let path = crate::benchmark::results_path(&state.config_path);
     let page = async || get_text(&state, "/config").await.1;
-    assert!(page().await.contains("No benchmark results yet."));
+    let html = page().await;
+    assert!(html.contains("No benchmark results yet."), "{html}");
 
     std::fs::write(&path, "{ broken").unwrap();
     let html = page().await;
@@ -697,7 +698,7 @@ async fn results_that_do_not_load_are_named_on_the_config_page() {
 #[test]
 fn results_that_can_be_read_again_are_read_again() {
     use std::os::unix::fs::PermissionsExt;
-    let state = test_state_with(|c| *c = cfg());
+    let state = test_state();
     write_profiled_bench(&state);
     let path = crate::benchmark::results_path(&state.config_path);
     let mode = |m| {
