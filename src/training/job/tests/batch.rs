@@ -23,8 +23,8 @@ fn named(root: &Path, name: &str) -> TrainJob {
 
 /// Name, state and error of every run in `runs.json` itself.
 fn in_file(root: &Path) -> Vec<(String, String, Option<String>)> {
-    let bytes = std::fs::read(root.join("training").join(RUNS_FILE)).unwrap();
-    let runs: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = crate::json_aside::read_retrying(&root.join("training").join(RUNS_FILE)).unwrap();
+    let runs: Vec<serde_json::Value> = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let text = |r: &serde_json::Value, key: &str| r[key].as_str().map(str::to_string);
     runs.iter()
         .map(|r| {

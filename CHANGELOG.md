@@ -363,10 +363,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
   run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
   it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
-  twice also ends before anything is queued; it used to leave a cancelled run in the list.
-- **Cancel, Finish now, Pause and Resume say why they do nothing while a `train` command trains.** The Train
-  area shows the command's run with these buttons, and they answered that there is no such run. Now they say
-  that another process trains it, and that you stop it where you started the command.
+  twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
+  shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
+  another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
+  Ctrl+C in the command cancels all its jobs, and a cancelled training makes no model.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
 - **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label

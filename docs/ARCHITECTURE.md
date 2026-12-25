@@ -2618,7 +2618,8 @@ flowchart TD
 - A queue that finds `.queue.lock` held is a guest: its records are read-only and every job and removal
   is refused. The server's queue retries on each read through `refresh`.
 - Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
-  also before the server's queue has started. They never start it: a started queue owns the folder.
+  also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
+  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training.
 - **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
   folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
   be made, a chosen `training.dir` when the folder above it is there and the process never saw it.

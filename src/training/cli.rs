@@ -84,10 +84,11 @@ pub enum TrainCommand {
     /// comparison group and are benchmarked on the same held-out frames; a table of AP per scene
     /// is printed at the end. With early stopping on (the default) --epochs is a cap: a run
     /// stops once the validation mAP (or --select-metric) has not improved for --patience epochs
-    /// and exports its best checkpoint. A running training can be finished early, keeping the
-    /// best checkpoint, from
-    /// the Train tab (Finish now) or by creating the file `<run dir>/work/stop-request`
-    /// (the run dir is under the training folder, see `train list`). Ctrl-C cancels instead.
+    /// and exports its best checkpoint. To finish a run early while it trains, with a model of its
+    /// best epoch, create the file `<run dir>/work/stop-request` (the run dir is under the
+    /// training folder, see `train list`). Ctrl-C cancels all runs of the command instead: the one
+    /// in training makes no model. With --keep-work its checkpoints stay, but Retry export takes
+    /// only a failed run, not a cancelled one.
     Run(RunArgs),
     /// Import frames from a video, an image folder (Blue Iris clips / alerts), a video URL or
     /// pinned open footage into the dataset folder, queued for review.

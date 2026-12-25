@@ -58,8 +58,10 @@ blue-onyx-prism train remove-env
 ```
 
 `--epochs` and `--patience` default to the family's recommendation ([Starting points and
-convergence](../training/train.md#starting-points-and-convergence)). A running training is finished early, keeping its best
-checkpoint, by creating `<run dir>/work/stop-request` (or Finish now on the page). `--scene` is
+convergence](../training/train.md#starting-points-and-convergence)). To finish a run
+early while it trains, with a model of its best epoch, create the file `<run dir>/work/stop-request` (for a
+run of the service, *Finish now* on the Jobs tab does it). Ctrl-C cancels all runs of the command instead:
+the one in training makes no model, and `--keep-work` only leaves its checkpoints. `--scene` is
 repeatable: several scenes (or models x scenes) run one after another on the same held-out frames and the
 comparison table is printed at the end. `night` alone is night frames only; use `night+ir` for both.
 `--balance` takes axes comma-separated and/or repeated (no flag: `training.balance`, else off); the
@@ -76,16 +78,18 @@ Model labels: `yolo26n`..`yolo26x`, `yolo11n`.., `yolov8n`.., `rfdetr-nano|small
 
 **Beside the service.** A training folder has one writer of `runs.json` and `tasks.json`: the queue
 that holds `<training dir>/.queue.lock` (a zero-byte lock file that stays). The service's queue takes
-it when it starts (the first visit to a Train page or any queue action; with the service when its last
-stop or a crash interrupted a training run) and keeps it while it runs;
+it when it starts and keeps it while it runs. It starts with the first job started on a page, *Retry
+export* or *Remove* (looking at a page does not start it, nor does a refused form of the Train tab), or
+with the service when its last stop or a crash interrupted a training run;
 a `train` command takes it for as long as it runs. So `train run`, `train retry-export`,
 `train import`, `train autolabel`, `train overlaps` and `train refine` refuse while the service's queue
 owns the folder ("the service's training queue owns <dir>; queue it on the Train tab, or stop the
 service and run the command again"), before writing anything. While a command owns it, the Train tab
 shows that command's runs and jobs as the files hold them and refuses to queue or remove ("another
 blue-onyx-prism process (a `train` command) is using the training folder <dir>; wait for it to finish,
-then try again") and to cancel, finish, pause or resume (stop the command itself with Ctrl+C); it takes
-the folder over at the next visit after the command ends. `train list`, `--dry-run` and the pages only
+then try again") and to cancel, finish, pause or resume. *Finish now* then names the file that finishes the
+run early; Ctrl-C in the command cancels all its jobs. A queue that has started takes the folder over at the
+next visit after the command ends. `train list`, `--dry-run` and the pages only
 read: they never write or move the files, and they show a job interrupted only when no queue holds the
 lock (and, for a run, no process holds its busy marker `<training dir>/<run id>.busy`, which a run holds
 while it trains). Remove with files, Retry export and the Storage card's Remove of an export refuse a
@@ -309,7 +313,7 @@ The classes of the datasets with their box counts per scene (day / night / ir)
 
 Train one model or several in a row, export, install, add to the config and benchmark.
 
-Several --scene values (or several --model x --scene) queue one run per scene, share a comparison group and are benchmarked on the same held-out frames; a table of AP per scene is printed at the end. With early stopping on (the default) --epochs is a cap: a run stops once the validation mAP (or --select-metric) has not improved for --patience epochs and exports its best checkpoint. A running training can be finished early, keeping the best checkpoint, from the Train tab (Finish now) or by creating the file `<run dir>/work/stop-request` (the run dir is under the training folder, see `train list`). Ctrl-C cancels instead.
+Several --scene values (or several --model x --scene) queue one run per scene, share a comparison group and are benchmarked on the same held-out frames; a table of AP per scene is printed at the end. With early stopping on (the default) --epochs is a cap: a run stops once the validation mAP (or --select-metric) has not improved for --patience epochs and exports its best checkpoint. To finish a run early while it trains, with a model of its best epoch, create the file `<run dir>/work/stop-request` (the run dir is under the training folder, see `train list`). Ctrl-C cancels all runs of the command instead: the one in training makes no model. With --keep-work its checkpoints stay, but Retry export takes only a failed run, not a cancelled one.
 
 | Option | Meaning |
 |---|---|

@@ -504,12 +504,10 @@ fn in_use(dir: &Path) -> String {
 }
 
 /// Why the jobs shown of the training folder `dir`, which another process's queue owns, cannot be
-/// cancelled, finished early, paused or resumed from here.
+/// cancelled, finished early, paused or resumed from here. What to do instead is the caller's to say:
+/// Ctrl+C there cancels them, and a cancelled training is lost.
 fn foreign_jobs(dir: &Path) -> String {
-    format!(
-        "{}, so its jobs can only be stopped where that command was started (Ctrl+C)",
-        in_use(dir)
-    )
+    format!("{}, so this page cannot act on its jobs", in_use(dir))
 }
 
 /// [`TrainingService::foreign_jobs`] before this process's queue has started: whether another
@@ -2349,7 +2347,7 @@ impl TrainingService {
     /// Forget the finished run `id` and delete its folder ([`super::retry::delete_run_files`]),
     /// in that order of checks: nothing is forgotten when the files cannot go. Refused while a
     /// training in another process holds the folder ([`run_in_use`]), whatever the record says.
-    /// `admit` is held throughout: a retry of the run asked for meanwhile waits, then finds no run.
+    /// `admit` is held throughout: a retry of the run is queued only when the delete failed.
     /// Returns the record.
     pub fn remove_with_files(
         &self,

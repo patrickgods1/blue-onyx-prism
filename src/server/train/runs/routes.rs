@@ -17,8 +17,9 @@ use crate::server::answer::json_fail;
 use crate::server::form::{checked, field};
 use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
+use crate::training::job::stop_file;
 use crate::training::retry;
-use crate::training::service::TrainingService;
+use crate::training::service::{RunRecord, TrainingService};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -228,6 +229,22 @@ pub(in crate::server) async fn queue(
     .await
 }
 
+/// What Ctrl+C does to the jobs of [`foreign_jobs`].
+const CTRL_C: &str = "Ctrl+C in that command cancels all of them";
+
+/// How to finish early the run `id` of [`foreign_jobs`], one of `runs`: only Ctrl+C would lose the
+/// training.
+fn finish_there(runs: &[RunRecord], id: &str) -> String {
+    let file = runs.iter().find(|r| r.id == id).map_or_else(
+        || "<run dir>/work/stop-request".to_string(),
+        |r| stop_file(&r.run_dir).display().to_string(),
+    );
+    format!(
+        "While the run trains, create the file {file}: the run ends after its current epoch and \
+         makes a model of its best one. {CTRL_C}, and a cancelled training makes no model"
+    )
+}
+
 /// `POST /train/jobs/cancel` (`id`).
 pub(in crate::server) async fn cancel(
     State(state): State<Arc<AppState>>,
@@ -239,7 +256,7 @@ pub(in crate::server) async fn cancel(
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let done = match foreign_jobs(&state) {
-            Some(why) => Err(format!("Not cancelled: {why}.")),
+            Some(why) => Err(format!("Not cancelled: {why}. {CTRL_C}.")),
             None if started_queue().is_some_and(|s| s.cancel(&id)) => {
                 Ok(format!("Cancelling run {id}."))
             }
@@ -262,7 +279,7 @@ pub(in crate::server) async fn finish(
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let r = match (foreign_jobs(&state), started_queue()) {
-            (Some(why), _) => Err(why),
+            (Some(why), _) => Err(format!("{why}. {}", finish_there(&records(&state), &id))),
             (None, Some(s)) => s.finish(&id),
             (None, None) => Err(format!("no run {id}")),
         };
@@ -301,8 +318,8 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
         let id = field(&f, "id").unwrap_or_default().to_string();
         let act = |s: Arc<TrainingService>| if pause { s.pause(&id) } else { s.resume(&id) };
         let done = match (foreign_jobs(&state), pause) {
-            (Some(why), true) => Err(format!("Not paused: {why}.")),
-            (Some(why), false) => Err(format!("Not resumed: {why}.")),
+            (Some(why), true) => Err(format!("Not paused: {why}. {CTRL_C}.")),
+            (Some(why), false) => Err(format!("Not resumed: {why}. {CTRL_C}.")),
             (None, _) => match (started_queue().is_some_and(act), pause) {
                 (true, true) => Ok(format!(
                     "Paused {id}: its processes are suspended (models stay loaded and GPU memory \

@@ -403,14 +403,14 @@ from the boxes per class its matching saw):
 A run in its train stage can be stopped after the current epoch, keeping the best checkpoint (it then exports,
 installs and benchmarks as usual):
 
-- the **Finish now** button beside Cancel on the Train tab (loopback / admin, like Cancel; a paused run is
+- the **Finish now** button beside Cancel on the Jobs tab (loopback / admin, like Cancel; a paused run is
   resumed first), or
 - create the file `<run dir>/work/stop-request` (the run dir is `<training dir>/<run id>`, see `train list`).
 
 The trainer checks the file after each epoch; a stale one is removed before training starts. A request made
 during an attempt that then runs out of memory and restarts holds for the restart, which stops after its first
-epoch (the log says "finish requested: the retry stops after its first epoch"). Ctrl-C in the CLI still
-cancels.
+epoch (the log says "finish requested: the retry stops after its first epoch"). Ctrl-C in the CLI
+cancels all runs of the command instead, and the one in training makes no model.
 
 **The `stop` event.** When the rule (or the stop file) ends training the script prints
 `@train {"event":"stop","reason":"converged"|"finish","epoch":N,"best_epoch":B,"best":v,"rising":f,"extensions":n,"anneal_until":U|null}`.

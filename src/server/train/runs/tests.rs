@@ -1932,11 +1932,19 @@ async fn the_buttons_of_another_processes_run_say_whose_it_is() {
             started,
             "a test uses the queue without QUEUE_TEST_LOCK"
         );
-        for (action, not_done) in [
-            ("cancel", "Not cancelled"),
-            ("finish", "Not finished"),
-            ("pause", "Not paused"),
-            ("resume", "Not resumed"),
+        let ctrl_c = "Ctrl+C in that command cancels all of them";
+        // Ctrl+C alone would lose the training that Finish now is to keep.
+        let finish = format!(
+            "While the run trains, create the file {}: the run ends after its current epoch and \
+             makes a model of its best one. {ctrl_c}, and a cancelled training makes no model.",
+            crate::training::job::stop_file(&folder.join("r1")).display()
+        );
+        let ctrl_c = format!("{ctrl_c}.");
+        for (action, not_done, instead) in [
+            ("cancel", "Not cancelled", &ctrl_c),
+            ("finish", "Not finished", &finish),
+            ("pause", "Not paused", &ctrl_c),
+            ("resume", "Not resumed", &ctrl_c),
         ] {
             let url = format!("/train/jobs/{action}");
             let (s, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
@@ -1944,12 +1952,29 @@ async fn the_buttons_of_another_processes_run_say_whose_it_is() {
             let html = String::from_utf8(b).unwrap();
             let why = format!(
                 "{not_done}: another blue-onyx-prism process (a `train` command) is using the \
-                 training folder {}, so its jobs can only be stopped where that command was started",
+                 training folder {}, so this page cannot act on its jobs. {instead}",
                 folder.display()
             );
             assert!(html.contains(&why), "{action}, started: {started}: {html}");
         }
     }
+}
+
+/// A refused queue form leaves the queue as it was: a started one owns the folder, and `train` commands
+/// are refused from then on. Refused here at the plan: no dataset, or no GPU to train on.
+#[tokio::test]
+async fn a_refused_form_does_not_start_the_queue() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("refused-form");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let form = post_form("/train/train/queue", "model=yolo26n&confirm_large=1", true);
+    let (_, _, b) = call(&state, form).await;
+    let html = String::from_utf8(b).unwrap();
+    assert!(html.contains("Not queued: "), "{html}");
+    assert!(started_queue().is_none());
 }
 
 #[test]
