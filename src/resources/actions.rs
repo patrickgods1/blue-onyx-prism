@@ -170,6 +170,7 @@ pub fn download(
     // Downloaded already, to replace a copy that is in use.
     let waits = manager::waits_for_next_start(res, &job.target);
     let target = job.target.clone();
+    ctx.provisioner.forget_lost(res.id);
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
@@ -1021,17 +1022,31 @@ fn describe_outcomes(out: &[crate::download::AddOutcome]) -> String {
 }
 
 /// Download what `config` needs (respecting `allow_large_downloads`): used after the config
-/// page changes a device to a downloadable option. Returns the queued resource titles.
+/// page changes a device to a downloadable option. Returns the queued resource titles. With
+/// `auto_download` off our OpenVINO is left out while one is loaded: the model runs on that. So is
+/// what was lost too often (`Provisioner::may_queue`).
 pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
     let hw = crate::backend::detect::hardware();
     let installed = installed_snapshot(Some(ctx), config);
     let r = resolve::needed(config, hw, &installed);
-    if r.needs.is_empty() {
+    let runs_already = |n: &resolve::Need| {
+        !config.auto_download
+            && ctx.openvino_loaded
+            && n.resource.kind == ResourceKind::OpenVinoRuntime
+    };
+    let needs: Vec<resolve::Need> = r
+        .needs
+        .iter()
+        .filter(|n| !runs_already(n))
+        .cloned()
+        .collect();
+    let mut jobs = manager::jobs_for(&r, &needs, &config.data_root());
+    jobs.retain(|j| ctx.provisioner.may_queue(j));
+    if jobs.is_empty() {
         return Vec::new();
     }
     let manager = ctx.provisioner.manager_for(config);
-    manager::jobs_for(&r, &r.needs, &config.data_root())
-        .into_iter()
+    jobs.into_iter()
         .map(|j| {
             let title = j.resource.describe();
             manager.forget(&j.key());

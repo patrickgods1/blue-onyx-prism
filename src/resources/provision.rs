@@ -19,6 +19,9 @@
 //!   loaded runtime's update is used after the process restarts (`manager::in_use`). Before
 //!   planning, what waits beside any runtime that is not in use is swapped in, when it is the
 //!   catalog's version, and a runtime that a crash left missing mid-swap is put back.
+//! - **An install whose files are gone again** (an antivirus program) is downloaded again, at most
+//!   [`MAX_LOST_INSTALLS`] times in one run; then its models are `Failed` until a person presses
+//!   Download.
 //! - **`auto_download: false`**: nothing is downloaded; blocked models are `Failed` with
 //!   [`Resolution::manual_message`] (the missing resources and the command to run). One that lacks
 //!   only our OpenVINO runs all the same where another one is loaded (`registry::plan`).
@@ -26,20 +29,24 @@
 //!   run early), then the rest.
 
 use super::catalog::{self, Flavor, Resource, ResourceKind};
-use super::manager::{self, Manager, ManagerOptions, State, Subscribers, Subscription};
+use super::manager::{self, Job, Manager, ManagerOptions, State, Subscribers, Subscription};
 use super::resolve::{self, Need, Resolution};
 use crate::backend::spec::{Device, Runtime, Target};
 use crate::cli::shown::{self, ShownCommand};
 use crate::config::Config;
 use crate::sync::LockExt;
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
 /// How long the service waits for another process's download lock before retrying later.
 pub const SERVICE_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// After this many installs of a resource in one run whose files were gone again, the service no
+/// longer downloads it by itself: each install of a runtime restarts the server.
+pub const MAX_LOST_INSTALLS: u32 = 3;
 
 /// Whose resources these are, and test hooks.
 #[derive(Clone, Default)]
@@ -80,7 +87,8 @@ impl std::fmt::Debug for ProvisionOptions {
 
 /// Owns the download manager (and the YOLO26 exporter) across registry generations, and the list
 /// of who hears of its downloads ([`Self::subscribe`]): the manager is made when something is
-/// first downloaded, which can be long after a generation started.
+/// first downloaded, which can be long after a generation started. A generation with another data
+/// root gets a new one ([`Self::start_generation`]).
 ///
 /// The run's stop calls [`Self::stop_for_exit`] explicitly (RA restart-2): the exporter's and the
 /// manager's own `Drop` would only run once the last `Arc` of this provisioner goes, which a
@@ -89,13 +97,68 @@ impl std::fmt::Debug for ProvisionOptions {
 /// jobs fail at once, never a fresh thread that would outlive the stop.
 #[derive(Debug)]
 pub struct Provisioner {
-    manager: std::sync::Mutex<Option<Arc<Manager>>>,
+    manager: ManagerSlot,
     exporter: std::sync::Mutex<Option<Arc<super::export::Exporter>>>,
+    lost: std::sync::Mutex<Lost>,
     /// Who hears of finished downloads ([`Self::subscribe`]).
     subscribers: Subscribers,
     opts: ProvisionOptions,
     /// [`Self::stop_for_exit`] ran.
     stopped: std::sync::atomic::AtomicBool,
+}
+
+/// The download manager of now, shared with the exporter's downloads ([`DownloadsNow`]).
+type ManagerSlot = Arc<std::sync::Mutex<Current>>;
+
+#[derive(Debug, Default)]
+struct Current {
+    manager: Option<Arc<Manager>>,
+    /// The data root it works in, or will: the generation's.
+    root: Option<PathBuf>,
+}
+
+/// The exporter's downloads. It outlives a download manager, so each one asks for that of now.
+struct DownloadsNow(ManagerSlot);
+
+impl super::export::Fetcher for DownloadsNow {
+    fn fetch(
+        &self,
+        res: &'static Resource,
+        dir: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<()> {
+        use super::export::Fetcher as _;
+        let now = self.0.lock_recover().manager.clone();
+        let manager = now.ok_or_else(|| anyhow::anyhow!("there is no download manager"))?;
+        super::export::ManagerFetcher::new(manager).fetch(res, dir, progress, cancel)
+    }
+}
+
+/// Installs of this run whose files were gone again ([`Provisioner::may_queue`]).
+#[derive(Debug, Default)]
+struct Lost {
+    /// By resource id.
+    counts: HashMap<&'static str, u32>,
+    /// Keys of what earlier download managers installed, which the one of now does not know.
+    earlier: HashSet<String>,
+}
+
+/// `res` was installed in `target`, but is not there any more and no copy waits for the next start.
+fn is_gone(res: &Resource, target: &Path) -> bool {
+    !manager::is_installed(res, target) && !manager::waits_for_next_start(res, target)
+}
+
+/// Why `job` is not downloaded any more, for the log and its models.
+fn lost_message(job: &Job) -> String {
+    format!(
+        "{} was installed {MAX_LOST_INSTALLS} times and its files were gone again each time, so it is \
+         not downloaded any more. The usual cause is an antivirus program: look at its log and \
+         exclude the folder {}. Then press Download (Config > Resources), or restart the service \
+         or the program",
+        job.resource.title,
+        job.target.display()
+    )
 }
 
 impl Default for Provisioner {
@@ -142,8 +205,9 @@ impl Provisioner {
 
     pub fn with_options(opts: ProvisionOptions) -> Self {
         Self {
-            manager: std::sync::Mutex::new(None),
+            manager: ManagerSlot::default(),
             exporter: std::sync::Mutex::new(None),
+            lost: std::sync::Mutex::default(),
             subscribers: Subscribers::default(),
             opts,
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -159,6 +223,10 @@ impl Provisioner {
     /// through [`Self::manager_for`].
     pub fn exporter_for(&self, config: &Config) -> Arc<super::export::Exporter> {
         let mut slot = self.exporter.lock_recover();
+        if self.opts.export_hooks.is_none() {
+            // Also for an exporter that is there: the thread of the last one may be gone.
+            self.manager_for(config);
+        }
         if let Some(e) = slot.as_ref() {
             return e.clone();
         }
@@ -169,7 +237,7 @@ impl Provisioner {
             Some((r, f)) => (r.clone(), f.clone()),
             None => (
                 Arc::new(super::export::SystemRunner),
-                Arc::new(super::export::ManagerFetcher::new(self.manager_for(config))),
+                Arc::new(DownloadsNow(self.manager.clone())),
             ),
         };
         let e = Arc::new(super::export::Exporter::start(runner, fetcher));
@@ -194,7 +262,7 @@ impl Provisioner {
 
     /// The manager, once something was queued.
     pub fn manager(&self) -> Option<Arc<Manager>> {
-        self.manager.lock_recover().clone()
+        self.manager.lock_recover().manager.clone()
     }
 
     /// Extra downloadable models (test hook, see [`ProvisionOptions`]).
@@ -203,13 +271,28 @@ impl Provisioner {
     }
 
     /// The download manager, started on first use (also used by the web UI's Download
-    /// buttons).
+    /// buttons), and again when its thread is gone. It works in the data root of the generation, also
+    /// when the file names another one by now; in that of `config` before there is a generation.
     pub fn manager_for(&self, config: &Config) -> Arc<Manager> {
         let mut slot = self.manager.lock_recover();
-        if let Some(m) = slot.as_ref() {
+        // A stopped run gets no new thread.
+        if let Some(m) = &slot.manager
+            && (self.is_stopped() || m.is_alive())
+        {
             return m.clone();
         }
-        let mut mo = ManagerOptions::new(config.data_root());
+        let root = slot.root.get_or_insert_with(|| config.data_root()).clone();
+        let m = self.start_manager(root);
+        let old = slot.manager.replace(m.clone());
+        drop(slot);
+        if let Some(old) = old {
+            self.retire(&old);
+        }
+        m
+    }
+
+    fn start_manager(&self, root: PathBuf) -> Arc<Manager> {
+        let mut mo = ManagerOptions::new(root);
         mo.retry = true;
         mo.max_attempts = Some(
             self.opts
@@ -226,8 +309,99 @@ impl Provisioner {
             // Started after the stop (a late request): its jobs fail at once.
             m.shutdown_by(std::time::Instant::now());
         }
-        *slot = Some(m.clone());
         m
+    }
+
+    /// Stop a download manager that another one took over from.
+    fn retire(&self, old: &Manager) {
+        let mut installed = Vec::new();
+        for s in old.statuses() {
+            if s.state == State::Installed {
+                installed.push(s.key);
+            } else if !s.state.is_final() {
+                // Whoever waits for its next try hears that there is none.
+                old.cancel(&s.key);
+            }
+        }
+        self.lost.lock_recover().earlier.extend(installed);
+        old.shutdown();
+    }
+
+    /// Whether the service may download `job` by itself: no longer once [`MAX_LOST_INSTALLS`]
+    /// installs of its resource in this run were gone again ([`is_gone`]). Asked for a job that is
+    /// needed; an install that is gone is counted here, once: its status is dropped.
+    pub(super) fn may_queue(&self, job: &Job) -> bool {
+        let key = job.key();
+        let manager = self.manager();
+        let status = manager.as_ref().and_then(|m| m.status(&key));
+        let mut lost = self.lost.lock_recover();
+        let installed = match status {
+            Some(s) => {
+                lost.earlier.remove(&key);
+                s.state == State::Installed
+            }
+            None => lost.earlier.contains(&key),
+        };
+        let gone = installed && is_gone(job.resource, &job.target);
+        if gone {
+            lost.earlier.remove(&key);
+            if let Some(m) = &manager {
+                m.forget(&key);
+            }
+        }
+        let count = lost.counts.entry(job.resource.id).or_default();
+        if gone {
+            *count += 1;
+            if *count == MAX_LOST_INSTALLS {
+                warn!("{}", lost_message(job));
+            }
+        }
+        *count < MAX_LOST_INSTALLS
+    }
+
+    /// A person downloads or removes the resource `id`: what was lost of it no longer counts.
+    pub(super) fn forget_lost(&self, id: &str) {
+        let mut lost = self.lost.lock_recover();
+        lost.counts.remove(id);
+        lost.earlier
+            .retain(|key| !key.starts_with(&format!("{id}@")));
+    }
+
+    /// [`Self::prepare`] for a new generation: the only one that moves the downloads to the data root
+    /// of `config`, as `download_dir` applies at a restart. While one still runs in the old root this
+    /// generation goes on with the old manager. One that only waits for its next try does not count (a
+    /// full disk may be why the root was changed) and is cancelled.
+    pub fn start_generation(&self, config: &Config, loaded_ort: Option<Flavor>) -> Provision {
+        self.move_downloads(config.data_root());
+        self.prepare(config, loaded_ort)
+    }
+
+    fn move_downloads(&self, root: PathBuf) {
+        let mut slot = self.manager.lock_recover();
+        if self.is_stopped() || slot.root.as_ref() == Some(&root) {
+            return;
+        }
+        if let Some(old) = &slot.manager {
+            let runs =
+                |s: &manager::Status| !matches!(s.state, State::Installed | State::Failed { .. });
+            if old.is_alive() && old.statuses().iter().any(runs) {
+                info!(
+                    "a download still runs in the old data root; downloads go to {} after the next \
+                     restart",
+                    root.display()
+                );
+                return;
+            }
+            info!("downloads go to {} now", root.display());
+        }
+        // One takes the place of the other: an export that runs asks for it.
+        let old = slot.manager.take();
+        slot.manager = old.is_some().then(|| self.start_manager(root.clone()));
+        slot.root = Some(root);
+        drop(slot);
+        if let Some(old) = old {
+            self.retire(&old);
+        }
     }
 
     /// Plan one generation: what is installed, what the config needs, mark the wanted ONNX
@@ -308,31 +482,52 @@ impl Provisioner {
 
         let mut jobs = Vec::new();
         let mut in_flight: Vec<(&'static str, String)> = Vec::new();
+        let mut refused: HashMap<String, String> = HashMap::new();
         let manager = if resolution.needs.is_empty() {
             self.manager()
         } else if config.auto_download {
-            let list: Vec<String> = resolution
-                .needs
-                .iter()
-                .map(|n| format!("{} ({})", n.resource.describe(), n.reason))
-                .collect();
-            info!("downloading missing resources: {}", list.join("; "));
-            let m = self.manager_for(config);
             let mut ordered: Vec<&Need> = resolution.needs.iter().collect();
             ordered.sort_by_key(|n| priority(n));
             let ordered: Vec<Need> = ordered.into_iter().cloned().collect();
-            for job in manager::jobs_for(&resolution, &ordered, &root) {
-                let key = m.enqueue(job.clone());
-                jobs.push((key, job));
+            let (queue, given_up): (Vec<Job>, Vec<Job>) =
+                manager::jobs_for(&resolution, &ordered, &root)
+                    .into_iter()
+                    .partition(|j| self.may_queue(j));
+            for job in given_up {
+                refused.insert(job.key(), lost_message(&job));
+                jobs.push((job.key(), job));
             }
-            Some(m)
+            if queue.is_empty() {
+                self.manager()
+            } else {
+                let list: Vec<String> = resolution
+                    .needs
+                    .iter()
+                    .filter(|n| queue.iter().any(|j| j.resource.id == n.id()))
+                    .map(|n| format!("{} ({})", n.resource.describe(), n.reason))
+                    .collect();
+                info!("downloading missing resources: {}", list.join("; "));
+                let m = self.manager_for(config);
+                for job in queue {
+                    let key = m.enqueue(job.clone());
+                    jobs.push((key, job));
+                }
+                Some(m)
+            }
         } else {
             // Nothing is queued automatically, but a download started by hand (web UI, `fetch`
-            // in this process) still counts.
+            // in this process) still counts. Not one whose files are gone again.
             if let Some(m) = self.manager() {
                 for st in m.statuses() {
-                    let wanted = resolution.needs.iter().any(|n| n.id() == st.id);
-                    if wanted && !matches!(st.state, State::Failed { retry_at: None, .. }) {
+                    let Some(n) = resolution.needs.iter().find(|n| n.id() == st.id) else {
+                        continue;
+                    };
+                    let counts = match st.state {
+                        State::Installed => !is_gone(n.resource, &st.target),
+                        State::Failed { retry_at, .. } => retry_at.is_some(),
+                        _ => true,
+                    };
+                    if counts {
                         in_flight.push((st.id, st.key.clone()));
                     }
                 }
@@ -349,8 +544,7 @@ impl Provisioner {
             .map(|(k, j)| (j.resource.id, k.clone()))
             .chain(in_flight.iter().map(|(id, k)| (*id, k.clone())))
             .collect();
-        let in_flight: std::collections::HashSet<String> =
-            in_flight.into_iter().map(|(_, k)| k).collect();
+        let in_flight: HashSet<String> = in_flight.into_iter().map(|(_, k)| k).collect();
         let mut blocks: HashMap<String, Vec<Block>> = HashMap::new();
         for n in &resolution.needs {
             let key = keys
@@ -373,6 +567,7 @@ impl Provisioner {
             blocks,
             auto_download: config.auto_download,
             in_flight,
+            refused,
             installed: installed.resources,
             folder_warnings: folder_warnings(config),
         }
@@ -546,7 +741,9 @@ pub struct Provision {
     blocks: HashMap<String, Vec<Block>>,
     pub auto_download: bool,
     /// With `auto_download: false`: keys of downloads started by hand that models may wait for.
-    in_flight: std::collections::HashSet<String>,
+    in_flight: HashSet<String>,
+    /// Keys of what is not downloaded any more ([`Provisioner::may_queue`]), with the reason.
+    refused: HashMap<String, String>,
     /// Ids of the runtimes and libraries that were installed when this plan was made.
     installed: BTreeSet<String>,
     /// What is wrong with the runtime folders the config names ([`folder_warnings`]).
@@ -673,6 +870,13 @@ impl Wait {
         &self.blocks
     }
 
+    /// The wait for all but our OpenVINO; None when that is all it waits for.
+    pub fn without_openvino(mut self) -> Option<Self> {
+        self.blocks
+            .retain(|b| b.resource.kind != ResourceKind::OpenVinoRuntime);
+        (!self.blocks.is_empty()).then_some(self)
+    }
+
     pub fn poll(&self) -> WaitStatus {
         #[cfg(test)]
         if let Some(script) = &self.script {
@@ -775,6 +979,7 @@ impl Provision {
             blocks: HashMap::new(),
             auto_download: config.auto_download,
             in_flight: Default::default(),
+            refused: HashMap::new(),
             installed: BTreeSet::new(),
             folder_warnings: Vec::new(),
         }
@@ -816,22 +1021,30 @@ impl Provision {
         })
     }
 
-    /// `Failed` message for a blocked model when `auto_download` is off: what blocks this model
-    /// (never another model's needs, never an update, which blocks nothing).
+    /// `Failed` message for a blocked model when `auto_download` is off, or no longer downloads what
+    /// blocks it: what blocks this model (never another model's needs, never an update, which blocks
+    /// nothing).
     pub fn manual_failure(&self, model: &str) -> Option<String> {
-        if self.blocks(model).is_empty() || self.downloading_all(model) {
+        let blocks = self.blocks(model);
+        if blocks.is_empty() || self.downloading_all(model) {
             return None;
         }
-        self.resolution.manual_message_for(model)
+        let refused = blocks.iter().find_map(|b| self.refused.get(&b.key));
+        refused
+            .cloned()
+            .or_else(|| self.resolution.manual_message_for(model))
     }
 
-    /// Every resource `model` waits for is being downloaded (always with `auto_download`).
+    /// Every resource `model` waits for is being downloaded (with `auto_download`: all but what was
+    /// lost too often).
     fn downloading_all(&self, model: &str) -> bool {
-        self.auto_download
-            || self
-                .blocks(model)
-                .iter()
-                .all(|b| self.in_flight.contains(&b.key))
+        self.blocks(model).iter().all(|b| {
+            if self.auto_download {
+                !self.refused.contains_key(&b.key)
+            } else {
+                self.in_flight.contains(&b.key)
+            }
+        })
     }
 
     /// Whether `resource`, just installed, warrants a new generation: it is a runtime, this process
@@ -849,6 +1062,9 @@ impl Provision {
     /// A runtime this plan does not list was installed when the plan was made, and was downloaded
     /// again, or landed just before. It counts when it is not loaded and a model is planned on it,
     /// also one that is ready on another device meanwhile.
+    ///
+    /// Our OpenVINO beside one that is loaded never counts: a process keeps the first. No model waits
+    /// for it there (`registry::plan`).
     pub fn restart_for(
         &self,
         resource: &Resource,
@@ -865,6 +1081,9 @@ impl Provision {
                  or the program to use what was installed"
                     .into(),
             );
+        }
+        if resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino {
+            return Err("OpenVINO is loaded already".into());
         }
         let offers = &self.resolution.optional;
         if let Some(offer) = offers.iter().find(|n| n.id() == resource.id) {
@@ -893,9 +1112,7 @@ impl Provision {
                     && m.device
                         .is_some_and(|d| self.runtimes_of(d).contains(&resource.kind))
             };
-            return if resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino {
-                Err("OpenVINO is loaded already".into())
-            } else if self.resolution.models.iter().any(waits) {
+            return if self.resolution.models.iter().any(waits) {
                 Ok(())
             } else {
                 Err("no model waits for it".into())

@@ -299,16 +299,21 @@ fn a_model_waiting_only_for_a_runtime_loads_on_an_interim_device() {
 /// The model file itself downloads: it waits, its classes read later by the worker.
 #[test]
 fn a_model_waiting_for_its_file_keeps_the_wait() {
-    let plan = plan_waiting(&Fake::cpu_only(), true, &[true, false]);
-    assert_eq!(plan.outcome, PlanOutcome::Spawn);
-    assert_eq!(plan.wait.as_ref().unwrap().blocks().len(), 2);
-    assert!(plan.classes.is_empty());
+    // Not for our OpenVINO as well where another one is loaded.
+    for (runtimes, waits_for) in [(Fake::ort_only(), 2), (Fake::cpu_only(), 1)] {
+        let plan = plan_waiting(&runtimes, true, &[true, false]);
+        assert_eq!(plan.outcome, PlanOutcome::Spawn);
+        let wait = plan.wait.as_ref().unwrap();
+        assert_eq!(wait.blocks().len(), waits_for);
+        assert!(wait.blocks().iter().any(|b| !b.is_runtime()));
+        assert!(plan.classes.is_empty());
+    }
 }
 
 /// Only a runtime downloads but the file is not there: nothing to load in the meantime.
 #[test]
 fn a_runtime_wait_without_the_file_keeps_the_wait() {
-    let plan = plan_waiting(&Fake::cpu_only(), false, &[true]);
+    let plan = plan_waiting(&Fake::ort_only(), false, &[true]);
     assert_eq!(plan.outcome, PlanOutcome::Spawn);
     assert!(plan.wait.is_some());
     assert!(plan.classes.is_empty());

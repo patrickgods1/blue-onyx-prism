@@ -173,6 +173,10 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
         return plan;
     }
     let mut wait = provision.and_then(|p| p.wait_for(&name));
+    if runtimes.openvino_loaded() {
+        // No restart loads ours beside it (`Provision::restart_for`): a wait for it would not end.
+        wait = wait.and_then(Wait::without_openvino);
+    }
     if let Some(w) = &wait {
         let only_runtimes = w.blocks().iter().all(|b| b.is_runtime());
         if only_runtimes && path.is_file() {

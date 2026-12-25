@@ -1422,6 +1422,17 @@ these ask for that (`AppState::restart_for_runtime`):
   also one that is ready on another device meanwhile (`Provision::restart_for`). An OpenVINO library that
   opened but failed stays in the process: then only a process restart uses the new copy.
 
+Our OpenVINO beside one that is loaded (the system's) starts no generation either: a process keeps the first. A
+model runs on that one meanwhile, also with `auto_download` off, where a save then queues none
+(`actions::queue_needs`). One whose file is missing too waits for that file only (`registry::plan`,
+`Wait::without_openvino`).
+
+An install whose files are gone again when the next plan is made (an antivirus program) is downloaded again, and
+each one restarts the server. So `Provisioner::may_queue` counts them per resource, across generations and download
+managers. After `MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more, and a model that
+needs it is `Failed` with the reason and what to do. A press on *Download*, or a restart of the service or the
+program, starts the count again. A copy staged for the next process does not count.
+
 A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
 generation could not load it either, would need it again, and would hear at once that it is there. The log, the
 model's state, the Download button's answer and the *Resources* row say what to do
@@ -1442,6 +1453,12 @@ starts no generation while every model is ready; the next one loads it.
   - `auto_download`, default true;
   - `allow_large_downloads`, default false, gates > 500 MB;
   - `download_dir`, default the exe dir.
+- A `download_dir` that changed applies to the downloads with the next generation
+  (`Provisioner::start_generation`), never through a page or a save: a new download manager works in the new root
+  (archives, lock file, Hugging Face token) and the old one is stopped. While a download still runs, that
+  generation goes on with the old one and the next generation moves. One that only waits for its next try is
+  cancelled. A manager whose thread is gone is replaced by the next download, never after the run's stop. The
+  model exporter lives as long as the run, so it asks for the manager of now at each download (`DownloadsNow`).
 - The rows: [The config file](reference/config.md#the-config-file).
 
 ### Resource modules

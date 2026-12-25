@@ -48,6 +48,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
   models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
   *Delete files…* of a catalog model did the same.
+- **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
+  install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
+  gone again it is no longer downloaded, and the model says why and what to do. **Download** (Config >
+  Resources) tries again.
+- **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
+  old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
+  downloads going again after an internal error stopped them.
+- **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
+  device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says
