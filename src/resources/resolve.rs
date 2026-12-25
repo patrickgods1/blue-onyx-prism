@@ -2,7 +2,7 @@
 //!
 //! [`needed`] is pure over plain data: the [`Config`], the detected [`HardwareInfo`] and an
 //! [`Installed`] snapshot. [`detect_installed`] is the small I/O step that builds the snapshot
-//! from the download root (and, in a running service, the live [`RuntimeProbe`]).
+//! from the download root (and, in a running service, the live [`RuntimeProbe`]); it is in `detect`.
 //!
 //! Rules:
 //! - **Models**: an enabled model whose file (or default `<stem>.yaml`) is missing and whose file
@@ -54,6 +54,10 @@ use crate::model::name::same_model_name;
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+mod detect;
+
+pub use detect::*;
 
 /// Command that downloads everything the config needs (for `auto_download: false`), as a person
 /// types it who runs the CLI already; the service shows its whole line ([`Resolution::fetch`]).
@@ -1346,196 +1350,3 @@ fn missing_model_message_for(path: &Path, outdated: bool) -> String {
         )
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Installed-state detection (the only I/O in this module)
-// ---------------------------------------------------------------------------------------------
-
-/// Root that runtime resources install under: `download_dir`, else the exe dir.
-pub fn download_root(config: &Config) -> PathBuf {
-    config.data_root()
-}
-
-/// `dir` holds a completed install of resource `id`: the manager's `.installed.json` names it
-/// and its files are intact, or (installs from before the manager) there is no manifest and a
-/// `VERSION` file is present. A manifest that cannot be read (truncated, damaged) is a damaged
-/// install, never a legacy one: the ONNX Runtime flavors' rule in [`detect_installed`].
-fn installed_in(dir: &Path, id: &str) -> bool {
-    intact_manifest(dir, id).is_some()
-        || (!dir.join(super::manager::MANIFEST_FILE).exists()
-            && dir.join(super::extract::VERSION_FILE).is_file())
-}
-
-/// The manifest of `id` in `dir`, when there is one and the files it lists are intact.
-fn intact_manifest(dir: &Path, id: &str) -> Option<super::manager::Manifest> {
-    let path = dir.join(super::manager::MANIFEST_FILE);
-    super::manager::read_manifest(&path)
-        .filter(|m| m.id == id && super::manager::install_damage(&path, dir).is_none())
-}
-
-/// The `VERSION` marker of an install directory, when present and non-empty.
-fn version_file(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(super::extract::VERSION_FILE))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn dir_non_empty(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
-}
-
-/// Whether a system CUDA install (CUDA 12 runtime, cuBLAS, cuDNN 9 in the CUDA search
-/// directories, `extra` first) makes the `cuda-libs` download unnecessary. Only asked with an
-/// NVIDIA GPU (`nvidia`). A command that loads nothing (`list-resources`, `diagnostics`,
-/// `setup-onnxruntime`; [`crate::backend::load_guard::uses_none`]) looks for the files; any
-/// other process loads them ([`crate::backend::libs::system_cuda_present`], `extra` unused), so
-/// a library that is there but does not load is not counted.
-pub(crate) fn system_cuda(nvidia: bool, extra: &[&Path]) -> bool {
-    if !nvidia {
-        return false;
-    }
-    use crate::backend::load_guard::{Use, uses_none};
-    if uses_none(&[Use::Runtime]) {
-        crate::backend::libs::cuda_core_files_present(extra)
-    } else {
-        crate::backend::libs::system_cuda_present()
-    }
-}
-
-/// Snapshot of what is installed under `root` (see [`download_root`]) for `config`.
-/// `probe` is the live runtime probe of a running service, if any.
-pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe>) -> Installed {
-    let mut out = Installed {
-        probe,
-        ..Installed::default()
-    };
-
-    // OpenVINO: our install, or a user-managed one in `openvino_dir`. The system's never counts: it
-    // may be too old or not load. Where it does load, models run on it while ours is missing
-    // (`registry::plan`).
-    let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
-    let user_ov = config.usable_openvino_dir().is_some();
-    if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
-        out.resources
-            .insert(catalog::OPENVINO_RUNTIME_ID.to_string());
-    }
-    // Its version only for our install: a user-managed one is never updated. Without
-    // a manifest the `VERSION` file speaks for it; unreadable = unknown, never outdated.
-    if !user_ov && out.has(catalog::OPENVINO_RUNTIME_ID) {
-        record_versions(&mut out, &ov_dir, catalog::OPENVINO_RUNTIME_ID);
-    }
-
-    // ONNX Runtime: the library the loader would pick, plus per-flavor installs.
-    let ort_root = root.join(crate::backend::libs::ORT_DIR_NAME);
-    let env = std::env::var_os(crate::backend::libs::ENV_ORT_DYLIB_PATH)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    // A CUDA toolkit already on the library path makes the 1.8 GB download unnecessary.
-    out.system_cuda = system_cuda(
-        crate::backend::detect::hardware().has_vendor(GpuVendor::Nvidia),
-        &[],
-    );
-    let lookup = crate::backend::libs::find_onnxruntime_from(
-        config.onnxruntime_dir.as_deref(),
-        env.as_deref(),
-        &ort_root,
-    );
-    out.ort_pinned = lookup.source != crate::backend::libs::OrtSource::Root;
-    if let Some(lib) = &lookup.library {
-        let flavor = lib
-            .parent()
-            .and_then(crate::backend::libs::read_ort_flavor)
-            .and_then(|f| Flavor::parse(&f))
-            .unwrap_or(Flavor::Cpu);
-        out.active_ort = Some(flavor);
-        out.resources.insert(flavor.resource_id().to_string());
-    }
-    for f in Flavor::ALL {
-        let dir = root.join(f.dest());
-        let manifest = intact_manifest(&dir, f.resource_id());
-        // A marker speaks for an install without a manifest; one with a damaged manifest is
-        // damaged, even when the loader above still found a library in it.
-        let has_manifest = dir.join(super::manager::MANIFEST_FILE).is_file();
-        let by_marker = !has_manifest
-            && crate::backend::libs::read_ort_flavor(&dir).as_deref() == Some(f.as_str());
-        if has_manifest && manifest.is_none() && !out.ort_pinned {
-            out.resources.remove(f.resource_id());
-        }
-        if manifest.is_some() || by_marker {
-            out.resources.insert(f.resource_id().to_string());
-            record_versions(&mut out, &dir, f.resource_id());
-        }
-    }
-    let cuda_dir = root.join(catalog::CUDA_LIBS_DEST);
-    let cuda_manifest = intact_manifest(&cuda_dir, catalog::CUDA_LIBS_ID);
-    let cuda_unlisted =
-        !cuda_dir.join(super::manager::MANIFEST_FILE).is_file() && dir_non_empty(&cuda_dir);
-    if cuda_manifest.is_some() || cuda_unlisted {
-        out.resources.insert(catalog::CUDA_LIBS_ID.to_string());
-        record_versions(&mut out, &cuda_dir, catalog::CUDA_LIBS_ID);
-    }
-
-    // Model files, spelled as in the config. An exported model's file from another version (the
-    // old RF-DETR large download) does not count: it needs an export.
-    for m in config.enabled_models() {
-        for p in model_files(m) {
-            let abs = config.data_path(&p);
-            if abs.is_file() && super::export::pending_export(&abs).is_none() {
-                out.files.insert(p);
-            }
-        }
-    }
-    record_model_versions(&mut out, config);
-    out
-}
-
-/// Versions of the runtime `id` installed in `dir`: the manifest's (else the `VERSION` file's),
-/// and one downloaded for the next start ([`super::manager::staged_version`]).
-fn record_versions(out: &mut Installed, dir: &Path, id: &str) {
-    let version = intact_manifest(dir, id).map(|m| m.version).or_else(|| {
-        (!dir.join(super::manager::MANIFEST_FILE).is_file())
-            .then(|| version_file(dir))
-            .flatten()
-    });
-    if let Some(v) = version {
-        out.versions.insert(id.to_string(), v);
-    }
-    if let Some(v) = super::manager::staged_version(id, dir) {
-        out.staged.insert(id.to_string(), v);
-    }
-}
-
-/// Versions of catalog models from their manifests (`.<model>.installed.json`): per enabled
-/// model, the one in its own folder ([`Installed::model_versions`], what the resolver updates),
-/// and per resource the one in `models_dir` ([`Installed::versions`], for the Resources card and
-/// `list-resources`). A model file without a manifest (placed by hand, or by an older release), or
-/// saved over the one it describes (`manager::downloaded_version`), records nothing, so it is never
-/// replaced on a guess.
-fn record_model_versions(out: &mut Installed, config: &Config) {
-    use super::manager::{downloaded_version, is_own_model};
-    for m in config.enabled_models() {
-        let Some(res) = catalog_model_for(m) else {
-            continue;
-        };
-        let dir = config.data_path(m.path.parent().unwrap_or(Path::new("")));
-        let file = config.data_path(&m.path);
-        if let Some(v) = downloaded_version(res, &dir, &file) {
-            out.model_versions.insert(m.path.clone(), v);
-        } else if is_own_model(res, &dir, &file) {
-            out.own_models.insert(m.path.clone());
-        }
-    }
-    let models_dir = config.data_path(&config.models_dir);
-    for res in catalog::MODELS {
-        if let Some(part) = res.parts.first()
-            && let Some(v) = downloaded_version(res, &models_dir, &models_dir.join(part.file_name))
-        {
-            out.versions.insert(res.id.to_string(), v);
-        }
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod install_damage_tests;

@@ -1338,7 +1338,9 @@ view: [`fetch`](reference/cli.md#blue-onyx-prism-fetch) and
 [`list-resources`](reference/cli.md#blue-onyx-prism-list-resources),
 [`/v1/resources`](reference/http-api.md#routes).
 
-Key files: `src/resources/catalog/`, `src/resources/resolve.rs`, `src/resources/manager/`,
+Key files: `src/resources/catalog/`, `src/resources/resolve.rs` with `resolve/detect.rs` (what is installed),
+`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`, `hash.rs` and
+`install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
 `src/resources/extract/`, `src/resources/provision.rs`, `src/resources/status.rs`,
 `src/resources/commands.rs`, `src/resources/hf_token.rs`.
 
@@ -1383,8 +1385,8 @@ comes later is not loaded by this generation.
 ### The user's own model files
 
 **A model download never touches a file that is not ours**: it fails before it fetches anything and says which
-file is in the way and what to do (`manager::worker::refuse_not_ours`, checked again before the first rename;
-not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
+file is in the way and what to do (`manager::worker::install::refuse_not_ours`, checked again before the first
+rename; not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
 counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
 a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
 the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is

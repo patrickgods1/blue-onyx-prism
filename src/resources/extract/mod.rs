@@ -16,7 +16,7 @@
 //!   whitelisted files in the same directory, and never followed when writing;
 //! - decompressed data is counted while streaming (never trusted from headers), against
 //!   `MAX_ENTRY_BYTES` per file and `MAX_TOTAL_BYTES` per archive;
-//! - every archive is extracted into a staging directory (`super::manager::run_job`) that is
+//! - every archive is extracted into a staging directory (`run_job` in `super::manager`) that is
 //!   renamed into place only after every entry passed and the install was checked
 //!   (`finalize`); a failure removes the staging directory;
 //! - nothing from an archive is executed here. The `uv` binary and the DEIMv2 sources are run
