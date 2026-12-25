@@ -4,6 +4,7 @@
 //! ([`put_in_place`]).
 
 use super::*;
+use std::io::ErrorKind;
 
 /// What every step of one job reads: the worker's state, its HTTP client and runtime, the job.
 struct JobRun<'a> {
@@ -334,7 +335,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             },
             files: got.iter().cloned().collect(),
         };
-        sync_tree(&staging, &shared.abort)?;
+        sync_staging(&staging, &job.target, &shared.abort)?;
         write_manifest(&staging.join(MANIFEST_FILE), &manifest, &staging)?;
         Ok(got)
     })();
@@ -364,6 +365,28 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             .with_context(|| format!("marking {flavor} active in {}", parent.display()))?;
     }
     Ok(())
+}
+
+/// [`sync_tree`] of the unpacked `staging` folder of `target`. A file that is gone or refused here was most
+/// likely taken by a virus scanner.
+pub(super) fn sync_staging(staging: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
+    /// `ERROR_VIRUS_INFECTED` and `ERROR_VIRUS_DELETED`.
+    const VIRUS: [i32; 2] = [225, 226];
+    let taken = |io: &std::io::Error| {
+        let gone = [ErrorKind::NotFound, ErrorKind::PermissionDenied].contains(&io.kind());
+        gone || cfg!(windows) && io.raw_os_error().is_some_and(|c| VIRUS.contains(&c))
+    };
+    sync_tree(staging, stop).map_err(|e| {
+        if !e.chain().filter_map(|c| c.downcast_ref()).any(taken) {
+            return e;
+        }
+        e.context(format!(
+            "an antivirus program may have removed a file: look at its log and exclude the folders {} \
+             and {}",
+            staging.display(),
+            target.display()
+        ))
+    })
 }
 
 /// Every file in the staging folder `dir` to the disk, then the folders, the innermost first. Never for a

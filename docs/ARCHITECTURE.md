@@ -1006,7 +1006,8 @@ and downloads](#resources-and-downloads).
 - A pin bump reaches existing installs: OpenVINO and cuda-libs record their version; the old one stays usable
   until the new one is in.
 - A large update without `allow_large_downloads` is only offered, not downloaded.
-- A catalog model whose manifest names another version is re-downloaded; a model without a manifest stays.
+- A catalog model whose manifest names another version is re-downloaded, except
+  [a file that is not ours](#the-users-own-model-files); a model without a manifest stays.
 - A folder is replaced as a whole only when `manager::exclusively_ours`: our manifest, not `merged`, nothing
   else in it.
 - An install into a folder holding other files (`--dir`, `--dest`) is merged file by file and marked `merged`.

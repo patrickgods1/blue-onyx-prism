@@ -2244,7 +2244,7 @@ fn an_unreadable_model_is_no_failure_of_the_toolchain() {
     let j = job(&root, MAC);
     earlier_export(yolo26n(), &j.paths.models, b"old", b"old");
     let onnx = j.paths.models.join("yolo26n.onnx");
-    std::fs::set_permissions(&onnx, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&onnx, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::File::open(&onnx).is_ok() {
         return; // root reads everything
     }
