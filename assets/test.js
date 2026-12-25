@@ -4,7 +4,7 @@
 
 // The pure part, no DOM (tested in node against the Rust twins, src/server/pages.rs).
 (function () {
-  // `effective_threshold` of src/worker/mod.rs: a request value over 1 is a percentage, over 100
+  // `effective_threshold` of src/worker/live.rs: a request value over 1 is a percentage, over 100
   // it is ignored; never under the 0.01 floor.
   var FLOOR = 0.01;
   function effective(asked, configured) {

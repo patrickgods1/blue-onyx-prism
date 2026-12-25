@@ -256,8 +256,11 @@ preprocessing to the shared prep pool, runs inference, postprocesses on its own 
 order. The registry replaces a model's worker on a config change; the supervisor reloads models that fail
 while serving.
 
-Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`, `run.rs` the run loop with its
-parts in `run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
+Key files: `src/registry.rs` with its parts in `src/registry/` (`plan.rs` what a model runs on, `start.rs` a
+generation's start, `slots.rs` the served models, `reload.rs` replacing one, `retire.rs` stopping workers),
+`src/worker/` (`mod.rs` what goes over a worker's channel, `handle.rs` starting a worker and its
+`WorkerHandle`, `live.rs` `LiveSettings`, `gate.rs` the `LoadGate`, `run.rs` the run loop with its parts in
+`run/`: `load.rs`, `intake.rs`, `slots.rs`, `finish.rs`, `log.rs`; `pipeline.rs`, `watch.rs`,
 `reap.rs`, `save.rs`), `src/prep.rs`, `startup.rs`, `supervisor.rs`.
 
 ### Loading models
@@ -1055,9 +1058,9 @@ flowchart TD
   per-model load candidates: compile + warm-up, falling down the list, CPU last (`try_candidates`).
 - A failure is classified by `LoadFailure` (`backend/plan.rs`): `Memory`, `DeviceLost` or `Other`. Only the
   first two may pass, so only they are kept as the better device to try again (`Better`).
-- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in `src/registry.rs`).
-  This happens only for the first candidate of a replacement loading beside the worker that serves; the old
-  worker is retired and the same candidate tried once more.
+- A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in
+  `src/registry/reload.rs`). This happens only for the first candidate of a replacement loading beside the
+  worker that serves; the old worker is retired and the same candidate tried once more.
 - A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is handed to a
   reaper (`worker/reap.rs`), which frees it once the device answers, and the next candidate is tried.
 - A device that hangs is skipped ([Hung devices](#hung-devices)).
@@ -3586,8 +3589,8 @@ the replacement beside the old worker, which serves until the new one is Ready.
 **Why.** The first GPU start compiles each model, 20-60 s on an iGPU ([Install](guides/install.md)); the old
 worker keeps a healthy reload out of that wait.
 
-**Evidence.** `startup::ModelState`; `Slots::pending` and `finish_replacement` in
-[`registry.rs`](../src/registry.rs); RR-R4 in the [November 2026 release
+**Evidence.** `startup::ModelState`; `Slots::pending` in [`registry/slots.rs`](../src/registry/slots.rs) and
+`finish_replacement` in [`registry/reload.rs`](../src/registry/reload.rs); RR-R4 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review).
 
 ### A verifier that cannot check a box keeps it (fail-open)

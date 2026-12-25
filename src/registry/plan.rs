@@ -1,22 +1,22 @@
 //! Planning the workers of a registry generation: for each enabled model, where it is headed
 //! and whether it can be spawned at all. Pure decisions over the config, the provisioning plan
 //! and what the runtimes offer; no threads are started here (`Spawner::spawn_model`
-//! turns a [`ModelPlan`] into a worker).
+//! turns a [`ModelPlan`] into a worker). A plan made while other models compile asks through the
+//! runtimes lock, which it tries or waits for a bounded time ([`RELOAD_LOCK_WAIT`]).
 
-use super::{
-    LoadedRuntimes, RELOAD_LOCK_WAIT, load_request, lock_runtimes_within, try_lock_runtimes,
-    validate_names,
-};
+use super::{LoadedRuntimes, load_request, validate_names};
 use crate::backend::spec::Device;
 use crate::backend::{DeviceSpec, LoadRequest, Runtimes};
 use crate::config::{Config, ModelConfig};
 use crate::model::classes::resolve_class_names;
 use crate::resources::catalog::ResourceKind;
 use crate::resources::provision::{Block, Provision, Wait};
+use crate::sync::LockExt;
 use crate::worker::LiveSettings;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tracing::info;
 
 /// What the planner asks the runtimes. [`Runtimes`] answers it directly; `LockedRuntimes`
@@ -50,6 +50,41 @@ impl PlanRuntimes for Runtimes {
 
     fn openvino_loaded(&self) -> bool {
         self.openvino().is_some()
+    }
+}
+
+/// The spec, label and planned devices helpers need the runtimes lock; a reload must not wait
+/// behind a model that is compiling, so it only tries.
+pub(super) fn try_lock_runtimes(
+    rt: &Mutex<Runtimes>,
+) -> Option<std::sync::MutexGuard<'_, Runtimes>> {
+    rt.try_lock_recover()
+}
+
+/// How long a reload waits for the runtimes lock before planning without it (PL-11): a model
+/// compiling on another worker holds the lock for the whole compile (minutes on a first GPU
+/// compile), and the config-save path must not wait for that.
+pub const RELOAD_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// [`try_lock_runtimes`], retried for at most `wait` (None: still busy).
+fn lock_runtimes_within(
+    rt: &Mutex<Runtimes>,
+    wait: Duration,
+) -> Option<std::sync::MutexGuard<'_, Runtimes>> {
+    try_lock_within(rt, wait)
+}
+
+/// Try to lock `m` for at most `wait`, polling (std has no timed mutex lock).
+fn try_lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<'_, T>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(g) = m.try_lock_recover() {
+            return Some(g);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
