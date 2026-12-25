@@ -17,9 +17,9 @@
 //! the previous config at once instead of waiting for the `fsync`.
 //!
 //! Lock order: readers take no lock. Writers ([`ConfigStore::update`], [`ConfigStore::adopt`],
-//! [`ConfigStore::restart_failed`], [`ConfigStore::check_disk`]) serialize on `writer`, the store's in-process lock, held across
-//! the external-edit check, the edit, the file write (its `fsync`) and the publish. When a writer
-//! also holds `server::AppState::apply_lock` (`save_config`), that lock is taken first:
+//! [`ConfigStore::restart_failed`], [`ConfigStore::check_disk`]) serialize on `writer`, the store's
+//! in-process lock, held across the external-edit check, the edit, the file write (its `fsync`) and
+//! the publish. When a writer also holds `server::AppState::apply_lock` (`save_config`), that lock is taken first:
 //! `apply_lock` -> `writer`, never the reverse (nothing done under `writer`, an edit closure
 //! included, may take `apply_lock` or call a writer of this store: the mutex is not reentrant).
 //! [`ConfigStore::update`] then takes the config file lock ([`crate::config_file::lock`], an
