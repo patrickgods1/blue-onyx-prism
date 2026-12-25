@@ -230,11 +230,14 @@ One way each, never a local copy in a handler:
 
 - A process-wide in-flight cap answers 503 (`metrics/admission.rs`; counted in `requests_rejected_total`).
   Overload 503s drain the upload, at most `OVERLOAD_DRAINS` at once, so the connection stays usable.
+  Uploads of clients that the gates refuse have slots of their own (`REFUSED_DRAINS`): a host that may not use the
+  detection API cannot take the overload's.
 - Uploads still arriving have:
   - a 10 s deadline for the whole body (`MULTIPART_READ_TIMEOUT`);
   - a per-address read limit (`BODY_READS_PER_PEER`), never a cap on one Blue Iris's total requests: a frame
     queued or being inferred holds no read slot;
-  - a shared byte budget (`server/body_budget.rs`).
+  - a shared byte budget (`server/body_budget.rs`). An upload it refuses is answered 503 `upload_budget`, also
+    when its rest stalls until the deadline.
 - **Fair share.** While two or more clients contend, in-flight and body-read slots are fair-shared
   (`metrics::fair_share_allows`):
   - a client is `metrics::peer_group`: every loopback address is one client, IPv6 is grouped by /64;
@@ -739,8 +742,8 @@ values:
 
 The gate uses no sessions (a damaged `users.json` never affects detection) and takes no in-flight slot.
 
-- A refused upload is drained by `detect::drain_refused`, then answered with a CodeProject.AI-shaped 403, so
-  the client reads the answer rather than a reset connection.
+- A refused upload is drained by `detect::drain_refused` (at most `REFUSED_DRAINS` at once), then answered with
+  a CodeProject.AI-shaped 403, so the client reads the answer rather than a reset connection.
 - Logging: an ERROR once per new peer (5 s throttle), repeats at most once a minute per kind, since a refused
   Blue Iris misses alerts.
 - Home lists the refused peers with their config line; when the list is full the least-refused peer is evicted
@@ -788,7 +791,7 @@ Plain serves `open_routes` only (`server::plain_gate`). On the plain port:
   "AI is offline" in Blue Iris);
 - anything else gets 403 JSON;
 - a request with `Authorization` there is refused uncounted (the API token is for HTTPS only), and an
-  open-path upload is drained by `detect::drain_refused`;
+  open-path upload is drained by `detect::drain_refused`, under the same slots;
 - `guard::legacy_cookie` clears the `bop_admin` cookie of earlier versions;
 - no HSTS (with a self-signed certificate it would make the browser's warning impossible to click through).
 

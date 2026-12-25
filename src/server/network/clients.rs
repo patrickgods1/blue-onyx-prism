@@ -7,9 +7,9 @@
 //!
 //! - [`gate`]: the routes' middleware. A refusal takes no in-flight slot and never reaches the
 //!   handler; its upload is discarded through `detect::drain_refused` (only when the declared
-//!   length is within `DISCARD_LIMIT` and an `OVERLOAD_DRAINS` slot is free, else not read), so
-//!   the client reads the answer rather than a reset. The answer is 403 with the CodeProject.AI
-//!   error shape
+//!   length is within `DISCARD_LIMIT` and a `REFUSED_DRAINS` slot is free, else not read; never
+//!   under the slots of the overload 503), so the client reads the answer rather than a reset. The
+//!   answer is 403 with the CodeProject.AI error shape
 //!   ([`crate::api::VisionDetectionResponse::error`], `command` set), naming the exact entry to
 //!   add. It is never silent, since a refused Blue Iris misses alerts: an ERROR line for each
 //!   newly remembered peer's first refusal ([`NEW_PEER_LOGS`]) and throttled ones for repeats
@@ -213,8 +213,9 @@ pub(crate) async fn gate(
     body.command = command_of(req.uri().path()).to_string();
     let answer = (StatusCode::FORBIDDEN, Json(body)).into_response();
     // The upload is discarded first when S2b's rule allows it (declared length within
-    // `DISCARD_LIMIT`, a free drain slot), so a refused Blue Iris reads the 403 on a connection
-    // that stays usable instead of a reset mid-upload; otherwise the answer goes out at once.
+    // `DISCARD_LIMIT`, a free `REFUSED_DRAINS` slot), so a refused Blue Iris reads the 403 on a
+    // connection that stays usable instead of a reset mid-upload; otherwise the answer goes out
+    // at once.
     crate::server::detect::drain_refused(&state.metrics, req).await;
     answer
 }

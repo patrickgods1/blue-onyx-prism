@@ -134,7 +134,8 @@ fn peer_groups() {
     assert_eq!(g("fd00:1:2:3:4:5:6:7"), "fd00:1:2:3::");
     assert_eq!(g("fe80::1234:5678"), "fe80::");
     assert_eq!(g("2001:db8:0:1::99"), "2001:db8:0:1::");
-    assert_eq!(g("::"), "::", "the drains' key stays unspecified");
+    assert_eq!(g("::"), "::", "the overload drains' key stays unspecified");
+    assert_eq!(g("0.0.0.0"), "0.0.0.0", "and the refused clients' one");
 }
 
 /// S2b (c): addresses that were only refused count as one contender together, so a LAN client
