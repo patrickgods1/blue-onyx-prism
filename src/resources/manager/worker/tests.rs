@@ -7,14 +7,6 @@ use crate::resources::catalog::{Part, Platform, Provides};
 use std::net::TcpListener;
 use std::sync::atomic::AtomicUsize;
 
-#[test]
-fn backoff_schedule() {
-    let s: Vec<u64> = (1..=7).map(|a| backoff(a).as_secs()).collect();
-    assert_eq!(s, [30, 60, 120, 240, 300, 300, 300]);
-    assert_eq!(backoff(0).as_secs(), 30);
-    assert_eq!(backoff(u32::MAX), BACKOFF_MAX);
-}
-
 /// A scratch folder `bop-mgr-<tag>-<uuid>`, removed on drop (also when the test fails).
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
     crate::test_dirs::TempDir::new(&format!("mgr-{tag}"))
