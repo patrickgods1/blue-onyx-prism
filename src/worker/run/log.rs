@@ -1,10 +1,10 @@
 //! What the run loop writes to the log, and its texts: the one "detection done" line per request
-//! ([`DoneLine`], with the threshold's source and the summaries of what was found and suppressed),
-//! the throttled warnings for queue timeouts and bad images, why a night / IR frame stayed on this
-//! model, and the `Failed` text of a model that could not be loaded.
+//! ([`DoneLine`], with the summaries of what was found and suppressed), the throttled warnings for
+//! queue timeouts and bad images, why a night / IR frame stayed on this model, and the `Failed`
+//! text of a model that could not be loaded.
 
+use super::super::millis_u64;
 use super::super::pipeline::InFlight;
-use super::super::{effective_threshold, millis_u64};
 use crate::image_stats::Scene;
 use crate::metrics::{ModelMetrics, RouteFallback};
 use crate::model::filters::SuppressCounts;
@@ -56,22 +56,6 @@ pub(super) fn warn_decode_failure(
         "detection failed: {e:#}"
     );
     Some(held_back)
-}
-
-/// [`effective_threshold`] of `min_confidence` over `configured`, labelled `source` unless the
-/// request's value is what changed it ("request").
-pub(super) fn threshold_with_source(
-    min_confidence: f32,
-    configured: f32,
-    source: &crate::config::ThresholdSource,
-) -> (f32, String) {
-    let threshold = effective_threshold(min_confidence, configured);
-    let label = if threshold == effective_threshold(0.0, configured) {
-        source.label()
-    } else {
-        "request".to_string()
-    };
-    (threshold, label)
 }
 
 /// The one debug line per detection ("detection done"), built in `finish` and written there or,
@@ -192,16 +176,6 @@ impl DoneLine {
             round_trip_ms = self.enqueued.elapsed().as_secs_f64() * 1e3,
             "detection done"
         );
-    }
-}
-
-impl From<super::super::PeerMiss> for RouteFallback {
-    fn from(m: super::super::PeerMiss) -> Self {
-        match m {
-            super::super::PeerMiss::Unknown => RouteFallback::Unknown,
-            super::super::PeerMiss::NotReady => RouteFallback::NotReady,
-            super::super::PeerMiss::QueueFull => RouteFallback::QueueFull,
-        }
     }
 }
 

@@ -1,6 +1,7 @@
-//! From a finished inference to the answer ([`WorkerCtx::finish`]): collect, postprocess at the
-//! request's threshold, the night / IR filters and the static memory, then the reply, and after it
-//! the collector and the image saver. A request with verifier candidates goes to the verify lane
+//! From a finished inference to the answer ([`WorkerCtx::finish`]): the request's threshold and
+//! where it came from, collect (under the stuck watchdog when no completion arrived in time),
+//! postprocess, the night / IR filters and the static memory, then the reply, and after it the
+//! collector and the image saver. A request with verifier candidates goes to the verify lane
 //! instead ([`WorkerCtx::hand_off`]), which is started on first use and, after a failed start,
 //! tried again only after [`VERIFY_SPAWN_BACKOFF`].
 
@@ -8,10 +9,11 @@ use super::super::pipeline::InFlight;
 use super::super::save::{self, After, SaveJob};
 use super::super::verify::{Lane, LaneCtx, Pending};
 use super::super::watch::collect_watched;
-use super::super::{millis_u64, ms};
+use super::super::{effective_threshold, millis_u64, ms};
 use super::intake::may_verify;
-use super::log::{DoneLine, threshold_with_source};
-use super::{Engine, WorkerCtx, outputs_degenerate};
+use super::log::DoneLine;
+use super::slots::outputs_degenerate;
+use super::{Engine, WorkerCtx};
 use crate::api::VisionDetectionResponse;
 use crate::image_stats::Scene;
 use crate::model::PostParams;
@@ -344,26 +346,6 @@ impl WorkerCtx {
         }
     }
 
-    /// The budget this worker's kept frames are charged to: a test's
-    /// ([`super::super::TestFaults::frames`]), else [`super::super::frames::FRAMES`].
-    #[cfg(test)]
-    pub(super) fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
-        self.cfg
-            .faults
-            .frames
-            .unwrap_or(&super::super::frames::FRAMES)
-    }
-
-    /// The budget this worker's kept frames are charged to: [`super::super::frames::FRAMES`].
-    #[cfg(not(test))]
-    #[allow(
-        clippy::unused_self,
-        reason = "the test build reads the worker's faults"
-    )]
-    pub(super) fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
-        &super::super::frames::FRAMES
-    }
-
     /// The image saver of this worker: a test's ([`super::super::TestFaults::saver`]), else None (the
     /// process-wide one).
     #[cfg(test)]
@@ -488,6 +470,22 @@ thread_local! {
 fn request_threshold(device: &str, f: &InFlight) -> (f32, String) {
     let (configured, source) = f.meta.live.threshold_for_scene(device, f.stats.scene());
     threshold_with_source(f.min_confidence(), configured, &source)
+}
+
+/// [`effective_threshold`] of `min_confidence` over `configured`, labelled `source` unless the
+/// request's value is what changed it ("request").
+fn threshold_with_source(
+    min_confidence: f32,
+    configured: f32,
+    source: &crate::config::ThresholdSource,
+) -> (f32, String) {
+    let threshold = effective_threshold(min_confidence, configured);
+    let label = if threshold == effective_threshold(0.0, configured) {
+        source.label()
+    } else {
+        "request".to_string()
+    };
+    (threshold, label)
 }
 
 /// The confidence threshold postprocessing runs at: `threshold`, or `below` under it (never

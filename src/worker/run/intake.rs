@@ -446,3 +446,13 @@ pub(super) fn may_route(meta: &Meta) -> bool {
 pub(super) fn may_verify(meta: &Meta) -> bool {
     !meta.verify_crop && meta.live.verify.is_some()
 }
+
+impl From<super::super::PeerMiss> for RouteFallback {
+    fn from(m: super::super::PeerMiss) -> Self {
+        match m {
+            super::super::PeerMiss::Unknown => RouteFallback::Unknown,
+            super::super::PeerMiss::NotReady => RouteFallback::NotReady,
+            super::super::PeerMiss::QueueFull => RouteFallback::QueueFull,
+        }
+    }
+}

@@ -1,8 +1,36 @@
 //! Tests of the way from an inference to its answer ([`super`]): the threshold a request runs and
-//! postprocesses at, and the backoff of the verify lane's start.
+//! postprocesses at and its source, and the backoff of the verify lane's start.
 
 use super::*;
 use crate::config::ThresholdSource;
+
+/// QA-142: the threshold stage of `finish`. The configured value keeps its source; a
+/// request's `min_confidence` that changes it is "request" (a fraction, or a percentage).
+#[test]
+fn threshold_with_source_names_the_request_only_when_it_changed_the_value() {
+    let t =
+        |min, configured, source: ThresholdSource| threshold_with_source(min, configured, &source);
+    assert_eq!(t(0.0, 0.5, ThresholdSource::Model), (0.5, "model".into()));
+    assert_eq!(
+        t(0.7, 0.5, ThresholdSource::Global),
+        (0.7, "request".into())
+    );
+    assert_eq!(
+        t(40.0, 0.5, ThresholdSource::Global),
+        (0.4, "request".into())
+    );
+    // The same value as configured, or one ignored (over 100), keeps the source.
+    assert_eq!(t(0.5, 0.5, ThresholdSource::Model), (0.5, "model".into()));
+    assert_eq!(
+        t(250.0, 0.5, ThresholdSource::Device("openvino:gpu".into())),
+        (0.5, "profile for openvino:gpu".into())
+    );
+    let floor = crate::model::nms::MIN_CONFIDENCE_FLOOR;
+    assert_eq!(
+        t(0.0, 0.0, ThresholdSource::Global),
+        (floor, "global".into())
+    );
+}
 
 /// A night / IR frame runs at the model's `night_threshold`; a day frame at the fallback.
 #[test]

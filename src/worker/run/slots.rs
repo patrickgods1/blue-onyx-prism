@@ -1,12 +1,14 @@
 //! The inference slots of a loaded model: requests at the head of the pipeline go into free slots
-//! in arrival order, finished ones are answered in that order, and an inference without a
-//! completion is collected under the stuck watchdog. Also the model's health: a dead session, or a
-//! streak of errors or degenerate outputs, marks it broken ([`WorkerCtx::note_health`]).
+//! in arrival order, and finished ones are answered in that order. An inference without a
+//! completion is marked done and overdue ([`WorkerCtx::unstick`]), so that `finish` collects it
+//! under the stuck watchdog. Also the model's health: a dead session ([`session_dead`]) marks it
+//! at once ([`WorkerCtx::mark_if_dead`]), a streak of errors or of degenerate outputs
+//! ([`outputs_degenerate`]) marks it broken ([`WorkerCtx::note_health`]).
 
 use super::super::pipeline::{Done, InFlight, Job, Pipeline, Stage};
 use super::super::watch::StuckWatch;
 use super::intake::may_route;
-use super::{Engine, MAX_CONSECUTIVE_DEGENERATE, MAX_CONSECUTIVE_ERRORS, WorkerCtx, session_dead};
+use super::{Engine, MAX_CONSECUTIVE_DEGENERATE, MAX_CONSECUTIVE_ERRORS, WorkerCtx};
 use crate::prep::Prepared;
 use anyhow::Result;
 use crossbeam_channel::TryRecvError;
@@ -258,3 +260,42 @@ impl WorkerCtx {
         }
     }
 }
+
+/// True when `outs` cannot come from a working inference: no output holds a single finite,
+/// non-zero value (every value is zero, NaN or infinite). A reset GPU hands back unwritten
+/// buffers (zeros) or garbage; a real frame always yields some finite non-zero coordinate or
+/// score. Empty outputs (a `[1,0,6]` end-to-end result) are fine, and so is an occasional
+/// overflowed (f16) logit among normal values.
+pub(crate) fn outputs_degenerate(outs: &[crate::model::NamedOutput]) -> bool {
+    use crate::model::OutputBuf;
+    let mut any_values = false;
+    for o in outs {
+        let normal = match &o.data {
+            OutputBuf::F32(v) => {
+                any_values |= !v.is_empty();
+                v.iter().any(|x| x.is_finite() && *x != 0.0)
+            }
+            OutputBuf::I64(v) => {
+                any_values |= !v.is_empty();
+                v.iter().any(|&x| x != 0)
+            }
+            OutputBuf::I32(v) => {
+                any_values |= !v.is_empty();
+                v.iter().any(|&x| x != 0)
+            }
+        };
+        if normal {
+            return false;
+        }
+    }
+    any_values
+}
+
+/// True when a backend error means the runtime session is gone for good (no later inference
+/// can succeed), so the model takes the same `Failed` path as a stuck inference.
+pub(in crate::worker) fn session_dead(e: &anyhow::Error) -> bool {
+    crate::backend::is_session_dead(e)
+}
+
+#[cfg(test)]
+mod tests;

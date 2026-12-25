@@ -1,37 +1,8 @@
-//! Tests of the run loop's log lines and texts ([`super`]): the threshold's source, the done line,
-//! the summary of the detections, the text of a failed load and the throttled warnings.
+//! Tests of the run loop's log lines and texts ([`super`]): the done line, the summary of the
+//! detections, the text of a failed load and the throttled warnings.
 
 use super::*;
-use crate::config::ThresholdSource;
 use crate::model::filters::SuppressReason;
-
-/// QA-142: the threshold stage of `finish`. The configured value keeps its source; a
-/// request's `min_confidence` that changes it is "request" (a fraction, or a percentage).
-#[test]
-fn threshold_with_source_names_the_request_only_when_it_changed_the_value() {
-    let t =
-        |min, configured, source: ThresholdSource| threshold_with_source(min, configured, &source);
-    assert_eq!(t(0.0, 0.5, ThresholdSource::Model), (0.5, "model".into()));
-    assert_eq!(
-        t(0.7, 0.5, ThresholdSource::Global),
-        (0.7, "request".into())
-    );
-    assert_eq!(
-        t(40.0, 0.5, ThresholdSource::Global),
-        (0.4, "request".into())
-    );
-    // The same value as configured, or one ignored (over 100), keeps the source.
-    assert_eq!(t(0.5, 0.5, ThresholdSource::Model), (0.5, "model".into()));
-    assert_eq!(
-        t(250.0, 0.5, ThresholdSource::Device("openvino:gpu".into())),
-        (0.5, "profile for openvino:gpu".into())
-    );
-    let floor = crate::model::nms::MIN_CONFIDENCE_FLOOR;
-    assert_eq!(
-        t(0.0, 0.0, ThresholdSource::Global),
-        (floor, "global".into())
-    );
-}
 
 /// The done line carries the request's fields and the sum of its stage times.
 #[test]

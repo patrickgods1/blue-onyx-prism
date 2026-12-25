@@ -1,8 +1,8 @@
 //! Loading a model on the worker thread: the wait for its downloads, the walk over the device
-//! candidates (compile under the runtimes lock, then [`warm_up`]) and the state it ends in. A
-//! backend whose warm-up is still running goes to a reaper, never dropped on this thread
-//! ([`Abandoned`]). Also what tells a broken runtime from a working one ([`outputs_degenerate`],
-//! [`session_dead`]).
+//! candidates (compile under the runtimes lock, then [`warm_up`]) and the state it ends in. After a
+//! warm-up that ran out of time ([`WarmupTimeout`]) or was stopped ([`LoadStopped`]) an inference
+//! may still run, so its backend goes to a reaper ([`Abandoned`]); after any other error the
+//! backend is dropped here.
 
 use super::super::watch::{SlowCompile, watch_slow_compile};
 use super::super::{COMPILING_ON, POLL, auto_queue_size, millis_u64};
@@ -451,42 +451,6 @@ pub(crate) fn warm_up(
     }
     while backend.completions().try_recv().is_ok() {}
     Ok((outs, warmup_ms))
-}
-
-/// True when `outs` cannot come from a working inference: no output holds a single finite,
-/// non-zero value (every value is zero, NaN or infinite). A reset GPU hands back unwritten
-/// buffers (zeros) or garbage; a real frame always yields some finite non-zero coordinate or
-/// score. Empty outputs (a `[1,0,6]` end-to-end result) are fine, and so is an occasional
-/// overflowed (f16) logit among normal values.
-pub(crate) fn outputs_degenerate(outs: &[crate::model::NamedOutput]) -> bool {
-    use crate::model::OutputBuf;
-    let mut any_values = false;
-    for o in outs {
-        let normal = match &o.data {
-            OutputBuf::F32(v) => {
-                any_values |= !v.is_empty();
-                v.iter().any(|x| x.is_finite() && *x != 0.0)
-            }
-            OutputBuf::I64(v) => {
-                any_values |= !v.is_empty();
-                v.iter().any(|&x| x != 0)
-            }
-            OutputBuf::I32(v) => {
-                any_values |= !v.is_empty();
-                v.iter().any(|&x| x != 0)
-            }
-        };
-        if normal {
-            return false;
-        }
-    }
-    any_values
-}
-
-/// True when a backend error means the runtime session is gone for good (no later inference
-/// can succeed), so the model takes the same `Failed` path as a stuck inference.
-pub(in crate::worker) fn session_dead(e: &anyhow::Error) -> bool {
-    crate::backend::is_session_dead(e)
 }
 
 #[cfg(test)]

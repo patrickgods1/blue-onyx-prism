@@ -17,11 +17,13 @@
 //! - `log`: the "detection done" line ([`DoneLine`]), the throttled warnings, the failure texts;
 //! - `load`: the wait for downloads, the walk over the device candidates, compile and warm-up;
 //! - `intake`: a work item becomes a request of the pipeline, or goes on to the night model;
-//! - `slots`: requests into free inference slots, replies in order, the model's health;
-//! - `finish`: a finished inference becomes the answer, or goes to the verify lane.
+//! - `slots`: requests into free inference slots, replies in order, the model's health and what
+//!   counts against it;
+//! - `finish`: the threshold of a request; its finished inference becomes the answer, or goes to
+//!   the verify lane.
 //!
 //! This file holds the loop itself, what the parts share ([`WorkerCtx`], [`Engine`],
-//! [`Abandoned`]) and the answers to requests that get no result.
+//! [`Abandoned`], the reapers, the frame budget) and the answers to requests that get no result.
 
 use super::pipeline::{Done, Job, Meta, Pipeline, Stage};
 use super::reap::Reapers;
@@ -54,9 +56,9 @@ mod log;
 mod slots;
 
 use intake::may_route;
-pub(crate) use load::outputs_degenerate;
-pub(super) use load::session_dead;
 pub(super) use log::{DoneLine, VerifyLog};
+#[cfg(test)]
+pub(super) use slots::session_dead;
 
 /// Model state owned by the worker thread after a successful load.
 struct Engine {
@@ -106,7 +108,7 @@ pub(super) struct WorkerCtx {
     pub(super) shutdown: CancellationToken,
     /// Inferences in a row that returned an error (see [`MAX_CONSECUTIVE_ERRORS`]).
     pub(super) consecutive_errors: Cell<u32>,
-    /// Inferences in a row whose outputs were degenerate (see [`outputs_degenerate`]).
+    /// Inferences in a row whose outputs were degenerate (see [`slots::outputs_degenerate`]).
     pub(super) consecutive_degenerate: Cell<u32>,
     /// Static-box memory of this model (kept across live-settings swaps; a reload starts a new
     /// worker and so an empty memory).
@@ -119,7 +121,7 @@ pub(super) struct WorkerCtx {
 /// Inference errors in a row after which the model counts as broken (a reset GPU makes every
 /// later `run` fail with the same CUDA / DirectML error; a single failure is per request).
 pub(crate) const MAX_CONSECUTIVE_ERRORS: u32 = 5;
-/// Inferences in a row with [`outputs_degenerate`] outputs after which the model counts as
+/// Inferences in a row with [`slots::outputs_degenerate`] outputs after which the model counts as
 /// broken (a reset device can hand back unwritten buffers without an error: "no objects"
 /// forever). Camera frames never produce that many all-zero raw outputs in a row.
 pub(crate) const MAX_CONSECUTIVE_DEGENERATE: u32 = 25;
@@ -382,6 +384,23 @@ impl WorkerCtx {
             return r;
         }
         super::reap::reapers()
+    }
+
+    /// The budget this worker's kept frames are charged to: a test's
+    /// ([`super::TestFaults::frames`]), else [`super::frames::FRAMES`].
+    #[cfg(test)]
+    fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
+        self.cfg.faults.frames.unwrap_or(&super::frames::FRAMES)
+    }
+
+    /// The budget this worker's kept frames are charged to: [`super::frames::FRAMES`].
+    #[cfg(not(test))]
+    #[allow(
+        clippy::unused_self,
+        reason = "the test build reads the worker's faults"
+    )]
+    fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
+        &super::frames::FRAMES
     }
 
     /// Shutdown: answer every request still in the pipeline or queued in the channel at once
