@@ -67,8 +67,8 @@ shows. How to use each tab: [Train area](../training/README.md#train-area).
     frames it cannot read and boxes under the size floor);
   - *exports*: the dataset folders the Train tab offers.
 
-  *Files or folders not read* shows last when the count could not read some: the review numbers are then too
-  low by the frames in them.
+  *Files or folders not read* shows after the review numbers when the count could not read some: these numbers
+  may then be too low.
 - **One suggested next action**, where it leads somewhere (`GET /v1/train/summary`).
 
 `/train` opens the most useful tab.

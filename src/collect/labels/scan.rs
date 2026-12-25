@@ -57,6 +57,32 @@ impl Frame {
         })
     }
 
+    /// Whether the frame `rel` of `dir`, which did not resolve, could not be looked at: a share that went
+    /// away, a folder without rights. Not one that is certainly gone ([`layout::frame_gone`]), and not
+    /// one that never resolves: no path of a frame, something else than a regular file (a symlink, a
+    /// folder) as its image, sidecar or label file, a day folder that is none or that a symlink takes
+    /// outside `dir`.
+    pub(super) fn unseen(dir: &Path, rel: &str) -> bool {
+        let Some(r) = layout::parse_rel(rel).filter(|_| rel.ends_with(".jpg")) else {
+            return false;
+        };
+        let day = dir.join(r.day_dir());
+        let no_file = |name: String| {
+            std::fs::symlink_metadata(day.join(name)).is_ok_and(|m| !m.file_type().is_file())
+        };
+        if layout::frame_gone(dir, rel)
+            || no_file(format!("{}.jpg", r.stem))
+            || no_file(format!("{}.json", r.stem))
+            || no_file(format!("{}{LABELS_SUFFIX}", r.stem))
+        {
+            return false;
+        }
+        match (dir.canonicalize(), day.canonicalize()) {
+            (Ok(root), Ok(real)) => real.starts_with(&root) && real.is_dir(),
+            _ => true,
+        }
+    }
+
     /// The sidecar.
     pub fn record(&self) -> Result<Record> {
         let bytes = read_capped(&self.sidecar, MAX_SIDECAR_BYTES)?;

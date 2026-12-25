@@ -365,12 +365,12 @@ night, ir):
 queue filters on). So it holds exactly the frames its link
 `/train/review?status=unreviewed&source=all&scene=<scene>&camera=<camera>&label=person` opens, frames of the
 review queue and the index files nobody opened yet among them (no label file: the sidecar's predictions say
-person). A frame whose sidecar does not read is in no row, only in `unreadable` (a test builds the queue
-per row and compares, frames without a label file included). That build reads every candidate's sidecar
-(synthetic frames of `tests/it/review_walk.rs`, warm: 1.65 s at 50,000 frames on an M1, release build,
-[PRODUCTION_REVIEW](../history/PRODUCTION_REVIEW.md); on Windows, debug build, 20,000 frames: 3.4 s, against
-2.0 s for the label-file walk the table made alone before), kept with the table's other counts. The counts can
-be up to a minute old after a Review save (the card says so).
+person). An unreviewed frame whose sidecar does not read is in no row, only in `unreadable`; a reviewed one is
+in its row all the same (a test builds the queue per row and compares, frames without a label file included).
+That build reads every candidate's sidecar (synthetic frames of `tests/it/review_walk.rs`, warm: 1.65 s at
+50,000 frames on an M1, release build, [PRODUCTION_REVIEW](../history/PRODUCTION_REVIEW.md); on Windows, debug
+build, 20,000 frames: 3.4 s, against 2.0 s for the label-file walk the table made alone before), kept with the
+table's other counts. The counts can be up to a minute old after a Review save (the card says so).
 
 The advice (`RefineFloor.coverageAdvice`, node-tested; each reason is a named constant):
 
@@ -392,7 +392,7 @@ The route answers:
 ```
 
 `unreadable` is the larger of what its two walks could not read, since both meet the same label files and
-folders: the card says *At least N files or folders could not be read ...*.
+folders. The card says *At least N files or folders could not be read, so the counts here may be too low.*
 
 It makes one walk over the label files (`queue::labelled_map_checked`, status any) and one build of the Review
 queue, in `server::blocking`, kept 60 s per folder and class list (at most 4 kept), dropped when a check

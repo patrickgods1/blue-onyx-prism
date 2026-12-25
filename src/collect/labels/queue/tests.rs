@@ -2938,3 +2938,37 @@ fn a_labelled_map_counts_what_it_may_not_read() {
     assert_eq!(got, ["ir/a/2026-10-21/a2.jpg"]);
     assert_eq!(unread, 2);
 }
+
+/// N134: a day folder whose files can be named but not looked at. No frame of it is certainly gone, so the
+/// label walk and the tally count each; a symlinked label file stays out without a word.
+#[cfg(unix)]
+#[test]
+fn frames_that_cannot_be_looked_at_are_counted_as_unread() {
+    use super::super::bulk::test_support::put_frame_at;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::test_dirs::TempDir::new("labelled-unseen");
+    for (camera, stem) in [("a", "a1"), ("a", "a2"), ("b", "b1"), ("b", "b2")] {
+        put_frame_at(&dir, camera, stem, (64, 48), None, vec![]);
+    }
+    let counts = || {
+        let (got, unread) =
+            labelled_map_checked(&dir, &Filters::default(), &|_| true, &|rel, _| {
+                Some(rel.to_string())
+            });
+        let t = tally(&dir);
+        (got.len(), unread, t.frames, t.unreadable)
+    };
+    assert_eq!(counts(), (4, 0, 4, 0));
+    let link = dir.join("ir/b/2026-10-21/b2.labels.json");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.join("ir/a/2026-10-21/a1.labels.json"), &link).unwrap();
+    assert_eq!(counts(), (3, 0, 3, 0), "a link is left out on purpose");
+    let day = dir.join("ir/a/2026-10-21");
+    std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if std::fs::metadata(day.join("a1.jpg")).is_ok() {
+        // Running as root: permissions do not stop a look.
+        return;
+    }
+    // The tally cannot open the day's index either.
+    assert_eq!(counts(), (1, 2, 1, 3));
+}

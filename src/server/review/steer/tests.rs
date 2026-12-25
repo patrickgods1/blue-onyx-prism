@@ -570,3 +570,63 @@ fn a_file_that_could_not_be_read_is_read_again() {
     assert!(recall().is_some());
     assert_eq!(reads.get(), 3);
 }
+
+/// N134: the log tells of a held-out list that cannot be read once, however often it is asked for, and
+/// again when it cannot be read after it could.
+#[cfg(unix)]
+#[test]
+fn a_held_out_list_that_cannot_be_read_is_warned_about_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let dir = crate::test_dirs::TempDir::new("steer-warn");
+    let file = dir.join(crate::collect::labels::heldout::FILE);
+    let mode = |mode: u32| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let write = |dates: &[&str]| {
+        let days: Vec<serde_json::Value> = dates
+            .iter()
+            .map(|d| {
+                serde_json::json!({"camera": "drive", "date": d, "added": "2026-11-01T00:00:00Z",
+                    "reason": "hash"})
+            })
+            .collect();
+        let list = serde_json::json!({"version": 1, "days": days});
+        std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+    };
+    write(&["2026-10-21"]);
+    mode(0o000);
+    if std::fs::read(&file).is_ok() {
+        // Running as root: permissions do not stop a read.
+        return;
+    }
+    let run = || {
+        let cache = Mutex::new(None);
+        for dates in [&["2026-10-21"][..], &["2026-10-21", "2026-10-22"]] {
+            // Another length each time, so a list that was read is looked at again.
+            mode(0o644);
+            write(dates);
+            mode(0o000);
+            for _ in 0..3 {
+                assert!(listed_in(&cache, &dir).is_empty());
+            }
+            mode(0o644);
+            assert_eq!(listed_in(&cache, &dir).len(), dates.len());
+        }
+    };
+    // As in `config_store`'s test of the log: met here first, and with two subscribers.
+    run();
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let logged = crate::logbuf::LogBuffer::new(100);
+    let _here =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    run();
+    let told: Vec<String> = logged
+        .since(0, None, 100)
+        .entries
+        .into_iter()
+        .map(|e| e.message)
+        .filter(|m| m.contains("cannot be read ("))
+        .collect();
+    assert_eq!(told.len(), 2, "one each time it stops reading: {told:?}");
+}

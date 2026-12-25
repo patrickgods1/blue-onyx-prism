@@ -764,14 +764,18 @@ assert.strictEqual(items(Object.assign({}, s, {frames_not_sent: 0})).length, 6);
 const counting = JSON.parse(JSON.stringify(items(Object.assign({}, s, {counted: false}))));
 assert.deepStrictEqual(counting.map(i => i.n), [17491, '…', '…', 1, 16, 16]);
 assert.strictEqual(counting[1].note, '');
-// N134: what the count could not read stands last and leads to the Dataset tab's sentence; nothing
-// about it while the first count runs.
-const last = o => { const l = items(Object.assign({}, s, o)); return JSON.parse(JSON.stringify(l[l.length - 1])); };
-assert.deepStrictEqual(last({unreadable: 3}),
+// N134: what the count could not read stands right after the reviewed frames, before the exports (Review
+// cuts the line off at its end), and leads to the Dataset tab's sentence; nothing about it while the
+// first count runs.
+const next = o => {
+  const l = JSON.parse(JSON.stringify(items(Object.assign({}, s, o))));
+  return l[l.findIndex(i => i.word === 'reviewed') + 1];
+};
+assert.deepStrictEqual(next({unreadable: 3}),
   {tab: 'dataset', href: '/train/dataset#coverage', n: 3, word: 'files or folders not read'});
-assert.strictEqual(last({unreadable: 1}).word, 'file or folder not read');
-assert.strictEqual(last({unreadable: 0}).word, 'models');
-assert.strictEqual(last({unreadable: 3, counted: false}).word, 'models');
+assert.strictEqual(next({unreadable: 1}).word, 'file or folder not read');
+assert.strictEqual(next({unreadable: 0}).word, 'export');
+assert.strictEqual(next({unreadable: 3, counted: false}).word, 'export');
 console.log('ok');
 "##);
 }

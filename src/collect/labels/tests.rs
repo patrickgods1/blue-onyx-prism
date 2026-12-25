@@ -1607,6 +1607,23 @@ fn agree(dir: &Path, walker: &mut layout::Walker<'_>, rel: &str) -> bool {
     one_off.is_some()
 }
 
+/// N134: with the dataset folder away "not found" does not say that a frame is gone.
+#[test]
+fn a_frame_of_a_folder_that_is_away_is_unseen_and_not_gone() {
+    let tmp = crate::test_dirs::TempDir::new("unseen");
+    let (dir, away) = (tmp.join("data"), tmp.join("away"));
+    let rel = "ir/cam/2026-10-22/plain.jpg";
+    frame_files(&dir.join("ir/cam/2026-10-22"), "plain");
+    std::fs::rename(&dir, &away).unwrap();
+    assert!(Frame::resolve(&dir, rel).is_none());
+    assert!(Frame::unseen(&dir, rel));
+    assert!(!Frame::unseen(&dir, "ir/cam/2026-10-22/plain.json"));
+    std::fs::rename(&away, &dir).unwrap();
+    assert!(Frame::resolve(&dir, rel).is_some());
+    std::fs::remove_file(dir.join("ir/cam/2026-10-22/plain.json")).unwrap();
+    assert!(!Frame::unseen(&dir, rel), "its sidecar is gone");
+}
+
 #[test]
 fn a_walker_answers_what_resolve_answers() {
     let tmp = crate::test_dirs::TempDir::unmade("walker");
@@ -1648,6 +1665,10 @@ fn a_walker_answers_what_resolve_answers() {
         "ir/../ir/cam/plain.jpg".to_string(),
     ] {
         assert!(!agree(&dir, &mut walker, &refused), "{refused}");
+        assert!(
+            !Frame::unseen(&dir, &refused),
+            "{refused}: gone or no frame"
+        );
     }
 
     #[cfg(unix)]
@@ -1693,6 +1714,7 @@ fn a_walker_answers_what_resolve_answers() {
             at("ir/cam/2026-10-22", "link-labels"),
         ] {
             assert!(!agree(&dir, &mut walker, &refused), "{refused}");
+            assert!(!Frame::unseen(&dir, &refused), "{refused}: a link");
         }
         let real = dir
             .canonicalize()

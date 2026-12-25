@@ -1995,6 +1995,9 @@ flowchart LR
     `Summary::damaged_lines`, `queue::labelled_map_checked`), and the page says it beside the numbers it makes
     too low: the Train area's strip, the Dataset tab's coverage, and the Findings, Static objects and Coverage
     cards of Refine;
+  - those of the Train area count each frame that could not be looked at as well (`Frame::unseen`): one that
+    did not resolve and is not certainly gone. Symlinks and folders in the place of a frame's files stay out
+    without a word. The review queue's walk and its index leave such a frame out alike, not counted;
   - an export warns and names it (`labels::scan_labels`, `ExportReport::unreadable_folders`);
   - `labels::strays` and the index repair judge no frame whose line may be in the unread file, and the repair
     names each file and folder that kept it from doing so (`Found::unread`);
@@ -2525,7 +2528,8 @@ A changed meaning gets a new JSON key, never an old key repurposed.
 - `benchmark_model` is the only step that leaves the area. The names in `benchmark.json` are cached per
   file stamp (`BENCHMARKED`).
 - `use_model` links to `/train/models#run-<id>`, which opens that run's Details.
-- With `export_unread` no step says how many frames were reviewed since the last export.
+- With `export_unread` no step says how many frames were reviewed since the last export. With nothing else to
+  do, the last step says why (`export_unread`) in the place of "All caught up".
 - GET /train never leaves the area (`entry_link`).
 
 ### Jobs tab

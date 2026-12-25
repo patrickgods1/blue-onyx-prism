@@ -1056,7 +1056,8 @@ fn an_unreadable_export_report_is_not_a_missing_one() {
     assert_eq!(row(), (None, true));
 }
 
-/// N134: with the newest export's report unreadable nothing says how many frames are new since it.
+/// N134: with the newest export's report unreadable nothing says how many frames are new since it, and with
+/// nothing else to do the last step says why; it comes after every other step but "All caught up".
 #[test]
 fn an_unreadable_export_report_gives_no_advice_on_new_frames() {
     let known = Summary {
@@ -1071,12 +1072,34 @@ fn an_unreadable_export_report_gives_no_advice_on_new_frames() {
         export_unread: true,
         ..known
     };
-    assert_eq!(key(&unread), "done");
+    let n = next_step(&unread);
+    assert_eq!(
+        (n.key, n.tab, n.link.as_str()),
+        ("export_unread", DATASET, "/train/dataset#exports")
+    );
+    assert!(n.text.contains("is not known"), "{}", n.text);
     let few = Summary {
         frames_reviewed: 8,
+        collecting: true,
         ..unread.clone()
     };
-    assert_eq!(key(&few), "done");
+    assert_eq!(key(&few), "export_unread");
+    // Nothing reviewed: nothing can be new.
+    let none = Summary {
+        frames_reviewed: 0,
+        ..unread.clone()
+    };
+    assert_eq!(key(&none), "done");
+    let failed = Summary {
+        last_run_failed: true,
+        ..unread.clone()
+    };
+    assert_eq!(key(&failed), "run_failed");
+    let untrained = Summary {
+        runs: 0,
+        ..unread.clone()
+    };
+    assert_eq!(key(&untrained), "train");
     let review = Summary {
         frames_to_review: 5,
         frames_queued: 5,
@@ -1085,10 +1108,34 @@ fn an_unreadable_export_report_gives_no_advice_on_new_frames() {
     assert_eq!(key(&review), "review");
 }
 
-/// N134: the strip's answer and the Dataset tab's Exports card tell an unreadable report from a missing
-/// one.
+/// N134: while something could not be read, the first step does not say that there are no frames.
+#[test]
+fn no_frames_yet_is_not_said_of_what_could_not_be_read() {
+    for collecting in [false, true] {
+        let text = |unreadable| {
+            let n = next_step(&Summary {
+                collecting,
+                unreadable,
+                ..counted()
+            });
+            n.text
+        };
+        let yet = |t: &str| t.contains("No frames yet") || t.contains("have arrived yet");
+        assert!(yet(&text(0)), "{}", text(0));
+        assert!(!yet(&text(2)), "{}", text(2));
+        assert!(
+            text(2).contains("frames in what could be read"),
+            "{}",
+            text(2)
+        );
+    }
+}
+
+/// N134: the strip's answer, the Dataset tab's Exports card and the Train tab's list tell a report without a
+/// frame count from a missing one.
 #[tokio::test]
 async fn an_unreadable_export_report_is_said_on_the_dataset_tab() {
+    const CHIP: &str = "export.json gives no frame count";
     let dir = crate::test_dirs::TempDir::new("export-unread-tab");
     let export = dir.join("training/exports/20261106T064704883Z");
     std::fs::create_dir_all(&export).unwrap();
@@ -1098,17 +1145,22 @@ async fn an_unreadable_export_report_is_said_on_the_dataset_tab() {
         let (s, _) = summary_of(&state, Duration::ZERO, Duration::ZERO);
         let (_, html) = get_text(&state, "/train/dataset").await;
         assert!(html.contains("20261106T064704883Z"), "{html}");
+        let (_, train) = get_text(&state, "/train/train").await;
+        assert!(train.contains("20261106T064704883Z"), "{train}");
         (
             s.exported_frames,
             s.export_unread,
-            html.contains("export.json not readable"),
+            html.contains(CHIP),
+            train.contains(CHIP),
         )
     };
-    assert_eq!(said().await, (0, false, false), "missing");
-    std::fs::write(export.join("export.json"), "{ not json").unwrap();
-    assert_eq!(said().await, (0, true, true));
+    assert_eq!(said().await, (0, false, false, false), "missing");
+    for bytes in ["{ not json", "{}"] {
+        std::fs::write(export.join("export.json"), bytes).unwrap();
+        assert_eq!(said().await, (0, true, true, true), "{bytes}");
+    }
     std::fs::write(export.join("export.json"), r#"{"frames": 26}"#).unwrap();
-    assert_eq!(said().await, (26, false, false));
+    assert_eq!(said().await, (26, false, false, false));
 }
 
 /// N134: files and folders the walk could not read are said on the Dataset tab and in the strip's

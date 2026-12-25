@@ -93,16 +93,18 @@ fn name_passes(rel: &str, f: &Filters, keep: &dyn Fn(&str) -> bool) -> bool {
     })
 }
 
-/// The label file at `path` of frame `rel`, when the frame's files and the bucket, time and class
+/// The label file at `path` of frame `rel` of `dir`, when the frame's files and the bucket, time and class
 /// filters of `f` let it through; an error for a label file, or a sidecar the filters need, that does
-/// not read.
+/// not read, and for a frame that could not be looked at ([`Frame::unseen`]).
 fn read_passing(
     walker: &mut Walker<'_>,
+    dir: &Path,
     f: &Filters,
     rel: &str,
     path: &Path,
 ) -> anyhow::Result<Option<LabelFile>> {
     let Some(frame) = Frame::resolve_in(walker, rel) else {
+        anyhow::ensure!(!Frame::unseen(dir, rel), "{rel} could not be looked at");
         return Ok(None);
     };
     // The buckets a review line or an index line carries and the frame's time: the sidecar's.
@@ -142,7 +144,7 @@ pub fn labelled<'a>(
             if !name_passes(&rel, f, keep) {
                 return None;
             }
-            let l = read_passing(&mut walker, f, &rel, &path).ok()??;
+            let l = read_passing(&mut walker, dir, f, &rel, &path).ok()??;
             Some((rel, l))
         })
 }
@@ -163,7 +165,9 @@ pub fn labelled_map<T: Send>(
 /// [`labelled_map`], and how many files and folders could not be read: the label files (and the sidecars
 /// the filters need) of the frames `f` and `keep` let through by name, and every scene, camera and day
 /// folder that was not listed, or not to its end ([`super::super::LabelScan::unreadable`]), whose
-/// frames nobody knows. A file that is gone is not one of them.
+/// frames nobody knows: such a folder counts whatever `f` and `keep` ask for. So does the label file of a
+/// frame that could not be looked at (`Frame::unseen`), when they let its name through. A frame that is
+/// gone, or whose files are symlinks, is not one of them.
 pub fn labelled_map_checked<T: Send>(
     dir: &Path,
     f: &Filters,
@@ -179,7 +183,7 @@ pub fn labelled_map_checked<T: Send>(
         let mut walker = walker.clone();
         day.iter()
             .filter_map(
-                |(rel, path)| match read_passing(&mut walker, f, rel, path) {
+                |(rel, path)| match read_passing(&mut walker, dir, f, rel, path) {
                     Ok(l) => each(rel, l?).map(Some),
                     Err(_) => Some(None),
                 },

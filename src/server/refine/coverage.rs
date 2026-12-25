@@ -26,9 +26,10 @@
 //! classes are [`VEHICLE_CLASSES`]. A frame of an unknown scene or camera name (not a path the
 //! walkers accept) is in no row.
 //!
-//! `unreadable` is how many files and folders could not be read, whose frames the rows leave out. Both
-//! walks meet the same label files and folders, so it is the larger of their two numbers, never the sum:
-//! no fewer than that many. The page says "at least".
+//! `unreadable` is how many files and folders could not be read. Both walks meet the same label files and
+//! folders, so it is the larger of their two numbers, never the sum: at least that many. The counts may be
+//! too low by their frames, and need not be: a reviewed frame whose sidecar does not read is in its row and
+//! in this number.
 
 use crate::collect::labels::bulk::Wanted;
 use crate::collect::labels::queue::{self, Filters};

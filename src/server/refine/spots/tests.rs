@@ -788,3 +788,32 @@ async fn the_listing_counts_what_could_not_be_read() {
     let (_, v) = json(&state, get("/v1/refine/spots")).await;
     assert_eq!(v["unreadable"], 3, "{v}");
 }
+
+/// N134: the frames of a day folder whose files cannot be looked at are not known to be gone, so the listing
+/// counts them; one whose image was deleted is.
+#[cfg(unix)]
+#[test]
+fn the_listing_counts_frames_that_cannot_be_looked_at() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::test_dirs::TempDir::new("spots-unseen");
+    let review = dir.join("dataset");
+    for (camera, stem) in [
+        ("yard", "c0"),
+        ("yard", "c1"),
+        ("gate", "g0"),
+        ("gate", "g1"),
+    ] {
+        frame(&review, camera, "2026-10-21", stem, vec![]);
+    }
+    let classes = vec!["car".to_string()];
+    let unreadable = || compute(&review, &classes, &[]).unreadable;
+    std::fs::remove_file(review.join("ir/gate/2026-10-21/g1.jpg")).unwrap();
+    assert_eq!(unreadable(), 0, "gone");
+    let day = review.join("ir/yard/2026-10-21");
+    std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o644)).unwrap();
+    if std::fs::metadata(day.join("c0.jpg")).is_ok() {
+        // Running as root: permissions do not stop a look.
+        return;
+    }
+    assert_eq!(unreadable(), 2);
+}

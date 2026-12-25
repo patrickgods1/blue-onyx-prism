@@ -452,9 +452,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The Train area says when files or folders could not be read.** They were left out without a word, so the
   status strip, the Dataset tab and the Findings, Static objects and Coverage cards of Refine showed counts
   that were too low. Now each says how many it could not read. An export whose `export.json` cannot be read is
-  marked, and the strip no longer calls every reviewed frame new since that export. Review's Recommended order
-  uses your held-out days and training results again as soon as their files can be read; before, that took a
-  change of the file or a restart.
+  marked on the Dataset and Train tabs, and the strip no longer calls every reviewed frame new since that
+  export. Review's Recommended order uses your held-out days and training results again as soon as their files
+  can be read; before, that took a change of the file or a restart.
 
 ### Security
 
