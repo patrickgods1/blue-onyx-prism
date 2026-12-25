@@ -400,6 +400,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `/config` or `/config/models` without `Accept: application/json`.
 - **`no` and an empty value switch a setting off in `POST /config`**, as on the other routes. They switched on
   `force_cpu`, `allow_large_downloads` and the other on / off settings of that form.
+- **For scripts: a request whose URL cannot be read gets a JSON answer.** Some routes answered a field given
+  twice, or `/v1/train/switch-preview` without its `id`, in plain text. A detection request with a model name that
+  cannot be read now gets the usual detection response.
 
 ### Security
 

@@ -28,10 +28,14 @@ use crate::api::VisionDetectionResponse;
 use crate::config::DetectionClients;
 use crate::logthrottle::Throttle;
 use crate::server::AppState;
-use crate::server::detect::{Audience, Upload, detect_custom_for, detect_default_for};
+use crate::server::answer::Refused;
+use crate::server::detect::{
+    Audience, Upload, detect_custom_for, detect_default_for, unreadable_model,
+};
+use crate::server::form::Params;
 use crate::sync::LockExt;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -370,10 +374,17 @@ pub(crate) struct TestQuery {
 /// `POST /v1/test/detect[?model=<name>]` (module doc): the detection handlers behind sign-in.
 pub(crate) async fn test_detect(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<TestQuery>,
+    query: Result<Params<TestQuery>, Refused>,
     headers: HeaderMap,
     upload: Upload,
 ) -> Response {
+    let q = match query {
+        Ok(Params(q)) => q,
+        Err(e) => {
+            let (status, message) = e.into_parts();
+            return unreadable_model(status, message);
+        }
+    };
     match q.model.filter(|m| !m.trim().is_empty()) {
         Some(model) => detect_custom_for(Audience::SignedIn, state, model, headers, upload).await,
         None => detect_default_for(Audience::SignedIn, state, headers, upload).await,

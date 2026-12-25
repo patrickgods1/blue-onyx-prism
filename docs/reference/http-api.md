@@ -113,6 +113,12 @@ posts the field that marks their group, and an absent one is then off: `inferenc
 `image_settings` (`save_ref_image`), `download_settings` (`auto_download`, `allow_large_downloads`),
 `night_settings` (`drop_person_on_plant`, `static_suppression`).
 
+`/v1/fs/browse`, `/v1/refine/preview`, `/v1/train`, `/v1/train/jobs` and `/v1/train/switch-preview` take each
+field once: one given twice gets 400 with `{success: false, message}`. `/v1/train/switch-preview` needs its
+`id` (400 without) and adds `error` with the same text to both answers. A model name that
+cannot be read (`model` given twice on `/v1/test/detect`, a name in `/v1/vision/custom/{model}` that is not
+UTF-8) gets 400 with the detection response.
+
 When a detection fails, `message` and `error` hold the same text. The open `/v1/vision/*` routes name the
 model and point to the log, without the reason a model did not load or the runtime's own error;
 `/v1/test/detect` gives the full text. An upload or image that cannot be read is explained on both. A POST
