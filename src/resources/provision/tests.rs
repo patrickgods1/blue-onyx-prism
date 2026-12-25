@@ -345,6 +345,87 @@ fn a_variable_that_wins_over_the_key_is_named() {
     }
 }
 
+/// The OpenVINO package of this machine.
+fn openvino() -> &'static Resource {
+    let here = catalog::Platform::current();
+    catalog::openvino_runtime(here.os, here.arch).unwrap()
+}
+
+/// `OPENVINO_INSTALL_DIR` names an OpenVINO: ours would never be used, so it is not downloaded, and
+/// an old one is not updated.
+#[test]
+fn an_openvino_that_the_variable_names_counts_as_installed() {
+    let outside = crate::test_dirs::TempDir::new("provision-named");
+    crate::test_dirs::put_openvino(&outside);
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::an_openvino_that_the_variable_names_counts_as_installed",
+        &[("OPENVINO_INSTALL_DIR", &outside)],
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("provision-unused");
+    let config = config_on("openvino:cpu", &dir);
+    let plan = Provisioner::new().prepare(&config, None);
+    assert!(plan.installed.contains(openvino().id));
+    assert!(!needs(&config, openvino()));
+    assert_eq!(plan.folder_warnings, Vec::<String>::new());
+    install(&dir, openvino(), "0.1");
+    assert!(!needs(&config, openvino()));
+}
+
+/// It names a folder without OpenVINO: that is said, and ours, which would not be used either, is
+/// neither downloaded nor waited for. It does not count as installed.
+#[test]
+fn a_variable_that_names_a_useless_folder_is_told_and_stops_the_download() {
+    const VAR: &str = "OPENVINO_INSTALL_DIR";
+    let outside = crate::test_dirs::TempDir::new("provision-named-empty");
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::a_variable_that_names_a_useless_folder_is_told_and_stops_the_download",
+        &[(VAR, &outside)],
+    ) {
+        return;
+    }
+    let outside = std::path::PathBuf::from(std::env::var_os(VAR).unwrap());
+    let dir = crate::test_dirs::TempDir::new("provision-not-used");
+    let mut config = config_on("openvino:cpu", &dir);
+    let system = openvino_sys::library::find();
+    let plan = Provisioner::new().prepare(&config, None);
+    assert!(!plan.installed.contains(openvino().id));
+    // Beside an OpenVINO of the system ours stays planned: that one may not load.
+    assert_eq!(needs(&config, openvino()), system.is_some());
+    assert_eq!(plan.blocks("m").is_empty(), system.is_none());
+    for auto_download in [false, true] {
+        config.auto_download = auto_download;
+        let w = folder_warnings(&config);
+        assert_eq!(w.len(), 1, "{w:?}");
+        let set = format!("{VAR} is set to {}, but", outside.display());
+        assert!(w[0].contains(&set), "{w:?}");
+        assert!(w[0].contains("Correct or unset the variable"), "{w:?}");
+    }
+    // Ours is there: `prepare_environment` says that the variable keeps it from use.
+    install(&dir, openvino(), openvino().version);
+    assert_eq!(folder_warnings(&config), Vec::<String>::new());
+}
+
+/// It names the folder the download goes into: that one is downloaded, used and updated.
+#[test]
+fn a_variable_that_names_the_download_folder_changes_nothing() {
+    const VAR: &str = "OPENVINO_INSTALL_DIR";
+    let root = crate::test_dirs::TempDir::new("provision-named-ours");
+    if !crate::test_dirs::in_own_process_with(
+        "resources::provision::tests::a_variable_that_names_the_download_folder_changes_nothing",
+        &[(VAR, &root.join("openvino"))],
+    ) {
+        return;
+    }
+    let ours = std::path::PathBuf::from(std::env::var_os(VAR).unwrap());
+    let config = config_on("openvino:cpu", ours.parent().unwrap());
+    assert!(needs(&config, openvino()));
+    assert_eq!(folder_warnings(&config), Vec::<String>::new());
+    install(ours.parent().unwrap(), openvino(), "0.1");
+    assert!(needs(&config, openvino()), "ours, so it is updated");
+}
+
 /// The system's OpenVINO that this process loaded stays in use when ours is installed later.
 #[test]
 fn a_loaded_system_openvino_is_named_as_in_use() {

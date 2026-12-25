@@ -142,8 +142,9 @@ curl --cacert cert.pem -H "Authorization: Bearer $(blue-onyx-prism admin-token)"
 The API token and HTTPS are described in [Network and accounts](network-and-accounts.md); the route is in
 the [HTTP API reference](../reference/http-api.md#routes).
 
-The Config page has a device dropdown ("Auto - currently: ...", then the runnable options; options that
-cannot run are greyed out with the reason).
+The Config page has a device dropdown ("Auto - currently: ...", then the runnable options, then those that
+first need a download or a restart of the service, as their text says; options that cannot run are greyed out
+with the reason).
 
 ## CoreML notes
 

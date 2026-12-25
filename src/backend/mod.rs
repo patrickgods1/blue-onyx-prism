@@ -236,7 +236,11 @@ impl OvCore {
         libs::prepare_environment(dir).map_err(anyhow::Error::msg)?;
         // Asked before the load: a virus scanner may take the library away because of it.
         let there = libs::openvino_source(dir).is_some();
+        let held = libs::holds_a_library();
         let core = openvino::Core::new().map_err(|e| {
+            if !held {
+                libs::note_loaded();
+            }
             let text = format!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics());
             if there {
                 anyhow::Error::msg(text)

@@ -28,6 +28,7 @@
 use super::catalog::{self, Flavor, Resource, ResourceKind};
 use super::manager::{self, Manager, ManagerOptions, State, Subscribers, Subscription};
 use super::resolve::{self, Need, Resolution};
+use crate::backend::libs::{self, OrtSource};
 use crate::backend::spec::{Device, Runtime, Target};
 use crate::cli::shown::{self, ShownCommand};
 use crate::config::Config;
@@ -257,6 +258,13 @@ impl Provisioner {
             installed.active_ort = loaded_ort;
         }
         let mut resolution = resolve::needed(config, hw, &installed);
+        // Ours would not be used: nothing waits for it, a model says instead why it does not load.
+        // Where the system has one, ours stays planned: that one may not load, and the server starts
+        // without a runtime only where none is there or one is planned.
+        if useless_variable(&root).is_some() && libs::openvino_source(None).is_none() {
+            let openvino = |n: &Need| n.resource.kind == ResourceKind::OpenVinoRuntime;
+            resolution.needs.retain(|n| !openvino(n));
+        }
         resolution.fetch.clone_from(&self.opts.fetch);
         if resolution.ort_activation().is_some() {
             match manager::apply_ort_activation(&resolution, &root) {
@@ -376,11 +384,17 @@ impl Provisioner {
     }
 }
 
-/// What to tell of the keys of `config` that name a runtime folder without the runtime's library:
-/// what is named, what is used instead now and what to do. Nothing of a key that is not set or names
-/// a folder that is used.
+/// The folder `OPENVINO_INSTALL_DIR` names, set outside this process, when OpenVINO is not in it: the
+/// one downloaded into the data root `root` is not used all the same. None when it names that one.
+fn useless_variable(root: &Path) -> Option<std::path::PathBuf> {
+    let ours = root.join(libs::BUNDLED_DIR_NAME);
+    libs::openvino_dir_instead_of(&ours).filter(|dir| !libs::holds_openvino(dir))
+}
+
+/// What to tell of the keys of `config`, and of `OPENVINO_INSTALL_DIR`, that name a runtime folder
+/// without the runtime's library: what is named, what is used instead now and what to do. Nothing of
+/// a key that is not set or names a folder that is used.
 pub fn folder_warnings(config: &Config) -> Vec<String> {
-    use crate::backend::libs::{self, OrtSource};
     let root = config.data_root();
     let mut out = Vec::new();
     if let Some(named) = &config.openvino_dir
@@ -406,6 +420,22 @@ pub fn folder_warnings(config: &Config) -> Vec<String> {
             target: root.join(libs::BUNDLED_DIR_NAME),
             auto_download: config.auto_download,
         }));
+    } else if let Some(dir) = useless_variable(&root)
+        // Else `libs::openvino_dir_override_warning` says which one the variable keeps from use.
+        && config.openvino_dir_effective().or_else(libs::bundled_dir).is_none()
+    {
+        let var = libs::ENV_INSTALL_DIR;
+        let instead = libs::openvino_source(None)
+            .map(|other| format!("{} is used instead. ", other.display()))
+            .unwrap_or_default();
+        out.push(format!(
+            "The environment variable {var} is set to {}, but that is not an OpenVINO install \
+             folder, which contains the folder runtime with {} below it. {instead}While it is set, an \
+             OpenVINO that the server downloads is not used. Correct or unset the variable, then \
+             restart the service or the program.",
+            dir.display(),
+            libs::openvino_c_file_name()
+        ));
     }
     if let Some(named) = &config.onnxruntime_dir
         && cfg!(feature = "onnxruntime")

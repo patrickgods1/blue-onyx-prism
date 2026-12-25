@@ -40,6 +40,9 @@ fn a_folder_chosen_after_the_load_is_not_recorded() {
     ) {
         return;
     }
+    // Found, but nothing is loaded: no library to name.
+    note_loaded();
+    assert_eq!(*LOADED_OPENVINO_C.lock_recover(), None);
     crate::test_dirs::hold_a_library();
     let dir = crate::test_dirs::TempDir::new("openvino-chosen");
     crate::test_dirs::put_openvino(&dir);
@@ -49,6 +52,93 @@ fn a_folder_chosen_after_the_load_is_not_recorded() {
     let found = openvino_sys::library::find();
     assert!(found.is_some());
     assert_eq!(loaded_openvino_c(), found);
+}
+
+/// A library that was loaded before the core failed is named, not called missing, and another one
+/// found now is not taken for it.
+#[cfg(unix)]
+#[test]
+fn a_held_library_that_does_not_work_is_named() {
+    let other = crate::test_dirs::TempDir::new("openvino-other");
+    crate::test_dirs::put_openvino(&other);
+    if !crate::test_dirs::in_own_process_with(
+        "backend::libs::tests::a_held_library_that_does_not_work_is_named",
+        &[("INTEL_OPENVINO_DIR", &other)],
+    ) {
+        return;
+    }
+    let other = openvino_sys::library::find().unwrap();
+    let lib = PathBuf::from("/data/openvino/libopenvino_c.so");
+    // Nothing is held: nothing is recorded, and what is found is named.
+    note_held(&lib);
+    let text = diagnostics();
+    assert!(!text.contains("This process holds"), "{text}");
+    assert!(
+        text.contains(&format!("Found {}", other.display())),
+        "{text}"
+    );
+
+    crate::test_dirs::hold_a_library();
+    let unknown = diagnostics();
+    note_held(&lib);
+    note_held(&other);
+    let known = diagnostics();
+    let named = format!("This process holds {}: ", lib.display());
+    assert!(known.starts_with(&named), "{known}");
+    assert!(unknown.contains("whose path is not known"), "{unknown}");
+    for text in [unknown, known] {
+        assert!(
+            text.contains("only after a restart of the service"),
+            "{text}"
+        );
+        assert!(text.contains("setup-openvino"), "{text}");
+        assert!(!text.contains("NOT found"), "{text}");
+        assert!(!text.contains(&other.display().to_string()), "{text}");
+    }
+}
+
+/// A library that is there but does not load is not called missing.
+#[cfg(unix)]
+#[test]
+fn a_library_that_does_not_load_is_not_called_missing() {
+    if !crate::test_dirs::in_own_process(
+        "backend::libs::tests::a_library_that_does_not_load_is_not_called_missing",
+    ) {
+        return;
+    }
+    let dir = crate::test_dirs::TempDir::new("openvino-broken");
+    crate::test_dirs::put_openvino(&dir);
+    prepare_environment(Some(&dir)).unwrap();
+    let text = diagnostics();
+    let lib = dir.join("runtime/lib/intel64").join(openvino_c_file_name());
+    assert!(text.contains(&format!("Found {}", lib.display())), "{text}");
+    assert!(!text.contains("NOT found"), "{text}");
+    // Gone again: the next try has nothing to load.
+    std::fs::remove_dir_all(dir.join("runtime")).unwrap();
+    prepare_environment(Some(&dir)).unwrap();
+    assert!(!diagnostics().contains("Found "));
+}
+
+/// While the variable decides, a download does not help, also when what it names does not load.
+#[test]
+fn a_download_is_not_advised_where_the_variable_decides() {
+    let empty = crate::test_dirs::TempDir::new("openvino-variable");
+    if !crate::test_dirs::in_own_process_with(
+        "backend::libs::tests::a_download_is_not_advised_where_the_variable_decides",
+        &[(ENV_INSTALL_DIR, &empty)],
+    ) {
+        return;
+    }
+    let named = std::env::var_os(ENV_INSTALL_DIR).unwrap();
+    for there in [false, true] {
+        if there {
+            crate::test_dirs::put_openvino(std::path::Path::new(&named));
+        }
+        let text = diagnostics();
+        assert_eq!(text.contains("NOT found"), !there, "{text}");
+        assert!(!text.contains("to download OpenVINO"), "{text}");
+        assert!(text.contains("correct or unset the variable"), "{text}");
+    }
 }
 
 #[test]

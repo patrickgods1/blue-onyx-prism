@@ -7,16 +7,21 @@ use super::*;
 
 #[test]
 fn install_dir_override_is_explained() {
-    let env = Path::new("/opt/intel/openvino_2024");
+    let env = Path::new("/no-such-folder/openvino_2024");
     let cfg = Path::new("/srv/bop/openvino");
     let w = install_dir_override_warning(env, Some(cfg), None, false).unwrap();
     assert!(
         w.contains("configured OpenVINO folder /srv/bop/openvino is ignored")
-            && w.contains("OPENVINO_INSTALL_DIR is set to /opt/intel/openvino_2024")
+            && w.contains("OPENVINO_INSTALL_DIR is set to /no-such-folder/openvino_2024")
+            && w.contains("although OpenVINO is not there")
             && w.contains("setupvars")
             && w.contains("unset OPENVINO_INSTALL_DIR"),
         "{w}"
     );
+    let there = crate::test_dirs::TempDir::new("override");
+    crate::test_dirs::put_openvino(&there);
+    let w = install_dir_override_warning(&there, Some(cfg), None, false).unwrap();
+    assert!(w.contains("so OpenVINO loads from there"), "{w}");
     let w = install_dir_override_warning(env, None, Some(cfg), false).unwrap();
     assert!(
         w.starts_with("bundled OpenVINO runtime /srv/bop/openvino"),
@@ -65,4 +70,26 @@ fn preload_plan_orders_tbb_then_openvino() {
     // Without openvino_c the dir is not an install dir.
     std::fs::remove_file(lib.join(ovc)).unwrap();
     assert!(preload_plan(&root).is_empty());
+}
+
+/// A folder that is not there yet is known in another spelling too.
+#[test]
+fn a_missing_folder_is_the_same_through_a_link() {
+    let dir = crate::test_dirs::TempDir::new("same-folder");
+    let (root, link) = (dir.join("data"), dir.join("link"));
+    std::fs::create_dir_all(&root).unwrap();
+    crate::test_dirs::link_dir(&root, &link);
+    // The second one: the folder above it is missing as well.
+    for name in ["openvino", "new/openvino"] {
+        let (a, b) = (root.join(name), link.join(name));
+        assert!(same_folder(&a, &b), "{name}, missing");
+        assert!(!same_folder(&a, &link.join("other")), "{name}");
+        assert_eq!(
+            same_folder(&a, &link.join("OpenVINO")),
+            cfg!(windows) && name == "openvino"
+        );
+        std::fs::create_dir_all(&a).unwrap();
+        assert!(same_folder(&a, &b), "{name}, there");
+        std::fs::remove_dir(&a).unwrap();
+    }
 }

@@ -32,7 +32,7 @@ route without one, and on a row naming a route that does not exist.
 | GET, POST | `/login` | the sign-in form; POST `username`, `password`, `next` (a local path): sets the session and device cookies, 303 to `next` (JSON clients get JSON); refusals 401, 408 when the body takes over 10 s to arrive, 429 with `Retry-After`, 503 while hashing is busy |
 | POST | `/logout` | end the session on the server and clear its cookie |
 | GET, POST | `/setup` | the first account, only while none exists: POST `code`, `username`, `password`, `password2`; signs in; 408 when the body takes over 10 s to arrive. Afterwards 303 to `/login` |
-| GET | `/v1/devices` | device options (runnable, downloadable with size, unavailable with reason) and the `auto` pick |
+| GET | `/v1/devices` | device options (runnable, downloadable with size, `after_restart`: installed, but used only after a restart of the service, unavailable; `reason` says why or what to do) and the `auto` pick |
 | GET | `/v1/resources` | downloadable resources for this platform: state (installed, downloading with %, queued, needed, optional, available, failed with error and retry), size, what they provide, which models wait for them |
 | POST | `/v1/resources/download` | form `id` (e.g. `model:ipcam-bird`); large resources also need `confirm_large=1` unless `allow_large_downloads` |
 | POST | `/v1/resources/remove` | form `id`; refused (409) while downloading, while the runtime is loaded ("in use") or while an enabled model uses the files |

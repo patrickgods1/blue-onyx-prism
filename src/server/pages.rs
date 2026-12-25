@@ -286,6 +286,24 @@ fn devices_in_use(reg: &ModelRegistry) -> Vec<String> {
     out
 }
 
+/// Another OpenVINO than the one the server downloads runs: there are `devices`, and the library this
+/// process loaded is not in `<data root>/openvino`. Ours can be damaged and still load; the models
+/// then wait for its download.
+fn another_openvino_runs(
+    devices: &[String],
+    loaded: Option<&std::path::Path>,
+    data_root: &std::path::Path,
+) -> bool {
+    let ours = data_root.join(crate::backend::libs::BUNDLED_DIR_NAME);
+    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let is_ours = loaded.is_some_and(|lib| {
+        // As written too: a file that is gone has no canonical path.
+        let real = canonical(lib).zip(canonical(&ours));
+        lib.starts_with(&ours) || real.is_some_and(|(lib, ours)| lib.starts_with(ours))
+    });
+    !devices.is_empty() && !is_ours
+}
+
 /// What Home's first lines need of a served model: its [`super::status::Kind`]; if it failed, why
 /// ([`super::home::Why`]: from what this generation's provision lists it waiting for, never from
 /// its message); if it is Ready, whether it left a device that hangs. Where another OpenVINO runs
@@ -382,7 +400,11 @@ fn welcome_page(state: &AppState, cap: &crate::training::capability::Capability)
     let ranks = super::benchmark::model_ranks(state);
     let provision = state.resources.as_ref().map(|r| r.provision.clone());
     let workers = reg.workers();
-    let openvino_runs = !reg.runtime_info.available_devices.is_empty();
+    let openvino_runs = another_openvino_runs(
+        &reg.runtime_info.available_devices,
+        crate::backend::libs::loaded_openvino_c().as_deref(),
+        &state.running().data_root(),
+    );
     let facts: Vec<super::home::Facts> = workers
         .iter()
         .map(|w| home_facts(w, provision.as_deref(), openvino_runs))
@@ -1211,6 +1233,27 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::Request;
+
+    /// Ours counts as ours in every spelling of its path, also when its file is gone.
+    #[test]
+    fn a_damaged_openvino_of_ours_is_not_another_one() {
+        let dir = crate::test_dirs::TempDir::new("home-openvino");
+        let (root, elsewhere) = (dir.join("data"), dir.join("elsewhere"));
+        for folder in [root.join("openvino"), elsewhere.clone()] {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("lib"), b"").unwrap();
+        }
+        let linked = dir.join("linked");
+        crate::test_dirs::link_dir(&root, &linked);
+        let cpu = ["CPU".to_string()];
+        let runs = |lib: &std::path::Path| another_openvino_runs(&cpu, Some(lib), &root);
+        assert!(!runs(&root.join("openvino/lib")));
+        assert!(!runs(&linked.join("openvino/lib")), "the same folder");
+        assert!(!runs(&root.join("openvino/gone")));
+        assert!(runs(&elsewhere.join("lib")));
+        assert!(another_openvino_runs(&cpu, None, &root));
+        assert!(!another_openvino_runs(&[], Some(&elsewhere), &root));
+    }
 
     #[test]
     fn uptime_format() {
