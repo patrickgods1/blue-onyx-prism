@@ -383,6 +383,23 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
     )
 }
 
+/// Whether `file` in `dir` is what an earlier install of `res` put there: our manifest lists it with
+/// the hash it has. By hash, because a model trained again or an edited class file can have the same
+/// size.
+fn is_ours(res: &Resource, dir: &Path, file: &str, stop: &AtomicBool) -> Result<bool> {
+    let recorded = read_manifest(&manifest_path(res, dir))
+        .filter(|m| m.id == res.id)
+        .and_then(|m| {
+            let at = m.files.iter().position(|f| f == file)?;
+            m.sha256.into_iter().nth(at)
+        });
+    let path = dir.join(file);
+    match recorded {
+        Some(sha256) if path.is_file() => Ok(sha256_file_until(&path, stop)? == sha256),
+        _ => Ok(false),
+    }
+}
+
 /// `resource` (this version) is installed in `dir` according to its manifest and every file the
 /// manifest lists is intact ([`install_damage`]); for models every file of the catalog must also
 /// still exist.
@@ -472,76 +489,6 @@ impl DownloadLock {
 #[derive(Debug, thiserror::Error)]
 #[error("another process holds the download lock")]
 pub(crate) struct LockBusy;
-
-/// A downloaded file does not match its pinned hash (not retried automatically).
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "hash mismatch for {file}: expected sha256 {expected}, got {actual}; the file was deleted. \
-     The server sent other bytes than the pinned release (a re-uploaded file, a proxy or \
-     antivirus rewriting downloads, or tampering); try again later, and report it if it persists"
-)]
-pub(crate) struct HashMismatch {
-    pub file: String,
-    pub expected: String,
-    pub actual: String,
-}
-
-/// The server offers a file of another size than the pinned one (not retried automatically):
-/// the pin is stale or the URL was swapped; retrying would only download it again.
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "size mismatch for {file}: the server offers {offered} bytes, pinned {expected}. The release \
-     file changed upstream or a proxy serves another file; try again later, and report it if it \
-     persists"
-)]
-pub(crate) struct SizeMismatch {
-    pub file: String,
-    pub expected: u64,
-    /// What the server offered, or `>expected` when the body simply kept coming.
-    pub offered: String,
-}
-
-/// A gated repo refused the download (not retried automatically): only a login or the repo's
-/// owner can change that. The text never holds the token.
-#[derive(Debug, thiserror::Error)]
-#[error("{file}: {}", hf_token::refusal_message(*refusal, gated, *token))]
-pub(crate) struct GatedRefused {
-    pub file: String,
-    pub refusal: Refusal,
-    pub gated: &'static Gated,
-    /// Where the token that was sent came from.
-    pub token: Option<TokenSource>,
-}
-
-/// A file that is not ours is where a model would go (not retried automatically). Holds
-/// [`not_ours_text`].
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct NotOurs(String);
-
-/// Retry this error later? Hash and size mismatches, refused URLs, a gated repo's refusal and a file
-/// in the way ([`NotOurs`]) are permanent.
-fn retryable(e: &anyhow::Error) -> bool {
-    !(e.downcast_ref::<HashMismatch>().is_some()
-        || e.downcast_ref::<SizeMismatch>().is_some()
-        || e.downcast_ref::<UrlRefused>().is_some()
-        || e.downcast_ref::<GatedRefused>().is_some()
-        || e.downcast_ref::<NotOurs>().is_some()
-        || e.chain().any(|c| {
-            c.downcast_ref::<reqwest::Error>()
-                .is_some_and(|r| r.is_redirect())
-        }))
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "refusing to download {0}: only https URLs are allowed; the pinned URL or a redirect left \
-     https (a changed server or an intercepting proxy); update Blue Onyx Prism or report it"
-)]
-struct UrlRefused(String);
-
-/// Most redirect hops followed for one download (GitHub and Hugging Face use one or two).
-pub(crate) const MAX_REDIRECTS: usize = 5;
 
 // ---------------------------------------------------------------------------------------------
 // Jobs, status, events

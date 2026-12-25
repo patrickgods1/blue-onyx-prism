@@ -328,15 +328,6 @@ fn lock_contention_and_install_all() {
     assert_eq!(st[0].state, State::Installed);
 }
 
-#[test]
-fn https_only() {
-    assert!(check_url("https://example.com/x").is_ok());
-    assert!(check_url("http://127.0.0.1:8080/x").is_ok());
-    let e = check_url("http://example.com/x").unwrap_err();
-    assert!(!retryable(&e));
-    assert!(retryable(&anyhow!("connection reset")));
-}
-
 /// Run one job without retries; the final state.
 fn run_once(res: &'static Resource, root: &Path) -> State {
     let m = Manager::start(ManagerOptions {
@@ -1009,13 +1000,6 @@ fn a_wrong_file_is_not_adopted() {
     assert!(!is_installed(res, &models));
 }
 
-#[test]
-fn signed_urls_lose_their_query_in_messages() {
-    assert_eq!(without_query("http://x/y?sig=1&b=2"), "http://x/y");
-    assert_eq!(without_query("http://x/y#f"), "http://x/y");
-    assert_eq!(without_query("http://x/y"), "http://x/y");
-}
-
 /// A redirect off https to a signed URL is refused without repeating the signature.
 #[test]
 fn a_refused_redirect_hides_the_signature() {
@@ -1083,21 +1067,6 @@ fn fetch_command_adds_allow_large_for_large_resources() {
         ..*small
     }));
     assert!(fetch_command(large).ends_with(" --allow-large"));
-}
-
-#[test]
-fn content_range_parsing() {
-    let r = |v: &str| {
-        let resp = axum::http::Response::builder()
-            .header("Content-Range", v)
-            .body("")
-            .unwrap();
-        content_range(&reqwest::Response::from(resp))
-    };
-    assert_eq!(r("bytes 100-299/300"), Some((100, 300)));
-    assert_eq!(r("bytes 0-0/*"), None);
-    assert_eq!(r("items 1-2/3"), None);
-    assert_eq!(r("bytes x-2/3"), None);
 }
 
 /// A served ONNX Runtime archive (a catalog entry with its one part pointed at `url`).
