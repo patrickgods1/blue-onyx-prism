@@ -8,6 +8,7 @@ use crate::backend::select::{RuntimeProbe, select};
 use crate::server::test_util::*;
 
 use crate::config::Config;
+use crate::sync::LockExt;
 
 use axum::http::StatusCode;
 

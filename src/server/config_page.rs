@@ -1,16 +1,17 @@
-//! The config page and its writers (form, models, restart, log level).
+//! The config page and its writers (form, models, restart, log level). The save itself and the
+//! restart are in [`super::save`].
 
 use super::answer::{json_error, json_fail};
-use super::apply::{apply_config_locked, sync_config};
+use super::apply::sync_config;
 use super::devices::{DevicesSnapshot, devices_snapshot, force_cpu_note};
 use super::pages::level_choices;
 use super::resources::{FamilyChoice, family_choices};
+use super::save::{save_config, schedule_restart, what_to_correct};
 use super::{AppState, blocking, form, live, render, wants_html, wants_json};
 use crate::backend::spec::{self, DeviceSpec};
 use crate::config::{Config, LogLevel};
 use crate::config_form::FORM_FIELDS;
 use crate::server::page::Page;
-use crate::sync::LockExt;
 use askama::Template;
 use axum::Json;
 use axum::extract::rejection::{ExtensionRejection, FormRejection, QueryRejection};
@@ -21,11 +22,10 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use tracing::{info, warn};
 
-/// Delay between answering `POST /config/restart` and stopping the server, so the reply gets out.
-pub(super) const RESTART_DELAY: Duration = Duration::from_millis(250);
+// The Train area's runs name it by this path.
+pub(super) use super::form::encode_uri_component;
 
 // ---------------------------------------------------------------------------------------------
 // Config page
@@ -260,27 +260,6 @@ struct BenchHint {
     title: String,
     /// `/benchmark/tune?model=<name>`: the model on the Benchmark's Tune & save step.
     href: String,
-}
-
-/// JavaScript `encodeURIComponent` (the Benchmark page builds its card ids with it).
-pub(super) fn encode_uri_component(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'!'
-            | b'~'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 /// Display text of the global device: "auto (ort:coreml)", "openvino:gpu.1", "Force CPU".
@@ -1129,73 +1108,6 @@ pub(super) async fn config_page(
     .await
 }
 
-/// Apply `edit` to the current config through the config store (one writer for everything:
-/// it bumps the revision and logs the change under `source`), write the file and apply what
-/// can be applied now ([`apply_config`](super::apply::apply_config): live settings, per-model reloads, the log level).
-/// Returns the message for the page ("Applied now: ...", "reloading x on y", "restart to
-/// apply ...").
-pub(super) fn save_config(
-    state: &AppState,
-    source: &str,
-    edit: impl FnOnce(&mut Config) -> anyhow::Result<()>,
-) -> anyhow::Result<String> {
-    // Write and apply under the apply lock: another applier (a page's config sync, the runner
-    // after a restart) could otherwise apply this edit in between, and the message below would
-    // miss what it reloaded ("Saved." without "Loading x on y; stopping z.").
-    let (up, applied) = {
-        let held = state.apply_lock.lock_recover();
-        let up = state.config.update(source, edit)?;
-        // Also applies a change picked up from the file before the edit.
-        (up, apply_config_locked(state, held))
-    };
-    if !up.changed {
-        // Not "the file has these values": it may be one the service does not use.
-        let mut msg = "No changes: the service already uses these values.".to_string();
-        if state.config.file_error().is_some() {
-            msg.push_str(&format!(
-                " The config file {} was left as it is, and the service still cannot use it.",
-                state.config_path.display()
-            ));
-        }
-        return Ok(msg);
-    }
-    info!(path = %state.config_path.display(), revision = up.revision, source, "config saved from the web UI");
-    let mut msg = format!("Saved to {}.", state.config_path.display());
-    if let Some(r) = &up.kept {
-        msg.push_str(&format!(" {}", r.line()));
-    }
-    let live = up.record.as_ref().map(|r| r.live.clone());
-    let live = live.unwrap_or_default();
-    if !live.is_empty() {
-        msg.push_str(&format!(" Applied now: {}.", live.join(", ")));
-    }
-    if let Some(text) = applied.describe() {
-        msg.push(' ');
-        msg.push_str(&text);
-    }
-    let mut pending = crate::config_merge::pending(&state.running(), &state.config_read());
-    if applied.to_load.is_some() {
-        // The server restarts by itself, from the config just saved: that applies these too.
-        pending.global.clear();
-        pending.models.clear();
-    }
-    if pending.restart_needed() {
-        msg.push(' ');
-        msg.push_str(pending.what_to_do());
-    }
-    Ok(msg)
-}
-
-/// The end of a refused save's message: what to correct (`which`: "value"), unless the config file
-/// itself is why nothing was saved; that error says what to do.
-fn what_to_correct(e: &anyhow::Error, which: &str) -> String {
-    if e.is::<crate::config_store::NotSaved>() || e.is::<crate::config_file::LockBusy>() {
-        ".".to_string()
-    } else {
-        format!(". Correct that {which} and save again.")
-    }
-}
-
 /// Validate and save the form, as submitted (last write wins; the change log records what
 /// changed). Changes apply at once where they can ([`apply_config`](super::apply::apply_config): live settings, per-model
 /// reloads, the log level); runtime-level settings on restart. `default_model` and the
@@ -1464,16 +1376,6 @@ fn restart_response(state: &AppState, back: &str) -> Response {
             .into(),
         url,
     )
-}
-
-/// Cancel this generation's restart token after [`RESTART_DELAY`] (so the reply gets out).
-pub(super) fn schedule_restart(state: &AppState) {
-    info!("restart requested from the web UI");
-    let token = state.restart.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(RESTART_DELAY).await;
-        token.cancel();
-    });
 }
 
 /// Restart, showing `message`, then go to `url`.

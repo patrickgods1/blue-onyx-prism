@@ -196,6 +196,7 @@ One way each, never a local copy in a handler:
 - `server/form.rs`:
   - `parse`, `value`, `field`, `all`, `num`, `truthy`, `checked` read a form or query;
   - `field_in` / `checked_in` do the same for maps;
+  - `encode_uri_component` writes a value into a URL's query, as JavaScript's `encodeURIComponent` does;
   - `rejected` / `missing` are the one 400 wording for an unreadable form or query and for a missing field;
   - values are trimmed.
 - `server::wants_html` / `wants_json` read every Accept header, in any case, with parameters ignored, and
@@ -362,7 +363,7 @@ flowchart TD
 ### The config file and its writers
 
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
-- Every UI writer goes through `save_config`; saving is last write wins.
+- Every UI writer goes through `save_config` (`server/save.rs`); saving is last write wins.
 - "File, else default" loading is `Config::load_or_default` (`load_if_there` tells the two apart). A file this
   account may not look for (the service's folder is closed to others) is an error that says how to run the
   command (`cli::shown::if_refused`), never "no file": the command would answer for the default config.

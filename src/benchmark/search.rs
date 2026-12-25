@@ -26,13 +26,15 @@ use super::metrics::{
 use super::report::{BenchmarkResults, ImageInfo, ImageSetInfo, ModelResult};
 use super::roc::{FrameRoc, ROC_POINTS};
 use super::threshold::{GroupPick, Objective, Pick, exact_pick};
-use crate::sync::LockExt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
+
+// The benchmark, its routes and the Train area name them by this path.
+pub(crate) use crate::idle_cache::{CACHE_IDLE, FileStamp, IdleCache, file_stamp};
 
 /// File name of the stored predictions, beside `benchmark.json`.
 pub(crate) const PREDS_FILE: &str = "benchmark-preds.json";
@@ -466,165 +468,9 @@ impl std::fmt::Display for NoRun {
     }
 }
 
-/// (modified, length) of a file; None when it does not exist.
-pub(crate) type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
-
-pub(crate) fn file_stamp(p: &Path) -> FileStamp {
-    std::fs::metadata(p)
-        .ok()
-        .map(|m| (m.modified().ok(), m.len()))
-}
-
 /// The last parsed stored-predictions file: (path, stamp) -> contents (None = no file).
 type PredsCache = IdleCache<(PathBuf, FileStamp), Option<Arc<StoredPreds>>>;
 static PREDS_CACHE: PredsCache = IdleCache::new(CACHE_IDLE);
-
-/// A parsed file nobody asked for in this long is dropped from its cache (M10).
-pub(crate) const CACHE_IDLE: Duration = Duration::from_secs(10 * 60);
-
-/// A cache of at most `cap` entries (one by default, [`IdleCache::new`]) whose entries are each
-/// dropped once nobody read them for the idle time: a thread started with the first entry looks
-/// every tenth of that time (at most a minute) and ends with the last entry, so an idle service
-/// holds neither. Past `cap` the least recently read or put entry goes. Process-wide caches are
-/// `static`s of it.
-pub(crate) struct IdleCache<K, V> {
-    state: Mutex<IdleState<K, V>>,
-    idle: Duration,
-    cap: usize,
-}
-
-struct IdleState<K, V> {
-    /// Key, value and when it was last read or put.
-    entries: std::collections::VecDeque<(K, V, Instant)>,
-    /// The thread that drops idle entries is running.
-    sweeping: bool,
-}
-
-impl<K, V> IdleCache<K, V>
-where
-    K: PartialEq + Send + 'static,
-    V: Clone + Send + 'static,
-{
-    /// A one-entry cache: a put replaces any other entry.
-    pub(crate) const fn new(idle: Duration) -> Self {
-        Self::with_capacity(idle, 1)
-    }
-
-    /// A cache of at most `cap` entries (at least one).
-    pub(crate) const fn with_capacity(idle: Duration, cap: usize) -> Self {
-        Self {
-            state: Mutex::new(IdleState {
-                entries: std::collections::VecDeque::new(),
-                sweeping: false,
-            }),
-            idle,
-            cap: if cap == 0 { 1 } else { cap },
-        }
-    }
-
-    /// The value cached under `key`, now counted as read.
-    pub(crate) fn get(&self, key: &K) -> Option<V> {
-        let mut st = self.state.lock_recover();
-        let (_, v, used) = st.entries.iter_mut().find(|(k, _, _)| k == key)?;
-        *used = Instant::now();
-        Some(v.clone())
-    }
-
-    /// Cache `value` under `key` (replacing that key's entry; past the cap, the least recently
-    /// used other entry goes).
-    pub(crate) fn put(&'static self, key: K, value: V) {
-        let mut st = self.state.lock_recover();
-        self.insert(&mut st, key, value);
-    }
-
-    /// The value under `key`, or `make()`'s, cached. `make` runs under the cache's lock, so
-    /// callers asking at once compute it once.
-    pub(crate) fn get_or_insert_with(&'static self, key: K, make: impl FnOnce() -> V) -> V {
-        let mut st = self.state.lock_recover();
-        if let Some((_, v, used)) = st.entries.iter_mut().find(|(k, _, _)| *k == key) {
-            *used = Instant::now();
-            return v.clone();
-        }
-        let v = make();
-        self.insert(&mut st, key, v.clone());
-        v
-    }
-
-    /// Drop every entry now (the sweeping thread ends at its next look).
-    pub(crate) fn clear(&self) {
-        self.state.lock_recover().entries.clear();
-    }
-
-    fn insert(&'static self, st: &mut IdleState<K, V>, key: K, value: V) {
-        st.entries.retain(|(k, _, _)| *k != key);
-        while st.entries.len() >= self.cap {
-            let oldest = st
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, _, used))| *used)
-                .map(|(i, _)| i);
-            match oldest {
-                Some(i) => drop(st.entries.remove(i)),
-                None => break,
-            }
-        }
-        st.entries.push_back((key, value, Instant::now()));
-        self.start_sweeping(st);
-    }
-
-    /// Start the thread that drops idle entries when none runs (under the lock, so it cannot end
-    /// meanwhile). A thread that cannot start leaves the entries until the next put.
-    fn start_sweeping(&'static self, st: &mut IdleState<K, V>) {
-        if st.sweeping {
-            return;
-        }
-        let every = (self.idle / 10).clamp(Duration::from_millis(1), Duration::from_secs(60));
-        let spawned = std::thread::Builder::new()
-            .name("bop-cache-idle".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(every);
-                    if !self.sweep(Instant::now()) {
-                        break;
-                    }
-                }
-            });
-        st.sweeping = spawned.is_ok();
-    }
-
-    /// Drop the entries not read for the idle time at `now`. False when no entry is left: the
-    /// sweeping thread then ends (marked under the lock, so a put starts a new one).
-    fn sweep(&self, now: Instant) -> bool {
-        let mut st = self.state.lock_recover();
-        st.entries
-            .retain(|(_, _, used)| now.saturating_duration_since(*used) < self.idle);
-        if st.entries.is_empty() {
-            st.sweeping = false;
-            return false;
-        }
-        true
-    }
-
-    /// [`IdleCache::sweep`] as the sweeping thread would run it at `now` (tests elsewhere in the
-    /// crate, with a clock of their own).
-    #[cfg(test)]
-    pub(crate) fn sweep_at(&self, now: Instant) -> bool {
-        self.sweep(now)
-    }
-
-    /// Whether no entry is cached (tests).
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.state.lock_recover().entries.is_empty()
-    }
-
-    /// Entries cached (tests).
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.state.lock_recover().entries.len()
-    }
-}
 
 /// The streaming, lenient reader of the stored-predictions file: the object's `version` and its
 /// `runs`, each run parsed from its own JSON value so a bad one is dropped with its name, as
@@ -2215,107 +2061,6 @@ pub(crate) mod tests {
         assert!(!Arc::ptr_eq(&a, &c));
         assert_eq!(*c, fewer);
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// M10: an entry nobody reads goes after the idle time, a read keeps it, and the thread that
-    /// drops it ends with it.
-    #[test]
-    fn an_idle_cache_entry_is_dropped_and_a_read_keeps_it() {
-        let cache: &'static IdleCache<u32, Arc<String>> =
-            Box::leak(Box::new(IdleCache::new(Duration::from_secs(600))));
-        let v = Arc::new("parsed".to_string());
-        cache.put(1, v.clone());
-        assert_eq!(cache.get(&2), None, "another key");
-        let t0 = Instant::now();
-        assert!(cache.get(&1).is_some());
-        assert!(cache.sweep(t0 + Duration::from_secs(599)), "read just now");
-        assert!(!cache.is_empty());
-        assert!(!cache.sweep(t0 + Duration::from_secs(1200)));
-        assert!(cache.is_empty());
-        assert_eq!(Arc::strong_count(&v), 1, "the cache let go of it");
-        assert_eq!(cache.get(&1), None);
-        // Under the lock: a compute for the same key happens once.
-        let made = std::sync::atomic::AtomicUsize::new(0);
-        let make = || {
-            made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Arc::new("x".to_string())
-        };
-        cache.get_or_insert_with(3, make);
-        cache.get_or_insert_with(3, make);
-        assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 1);
-    }
-
-    /// RA-098: a cache of several entries keeps at most its cap (the least recently used goes),
-    /// drops each idle entry on its own and ends its thread with the last one.
-    #[test]
-    fn a_multi_entry_idle_cache_is_bounded_and_drops_idle_entries() {
-        let cache: &'static IdleCache<u32, Arc<String>> = Box::leak(Box::new(
-            IdleCache::with_capacity(Duration::from_secs(600), 3),
-        ));
-        let vals: Vec<Arc<String>> = (0..5).map(|i| Arc::new(format!("v{i}"))).collect();
-        for (i, v) in vals.iter().enumerate().take(3) {
-            cache.put(i as u32, v.clone());
-        }
-        assert_eq!(cache.len(), 3);
-        // A read keeps 0 the most recent of the first ones: 1 goes when 3 comes in.
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(cache.get(&0).is_some());
-        cache.put(3, vals[3].clone());
-        assert_eq!(cache.len(), 3);
-        assert!(cache.get(&1).is_none(), "the least recently used went");
-        assert_eq!(Arc::strong_count(&vals[1]), 1);
-        // A put under a key already there replaces it, the count stays.
-        cache.put(3, vals[4].clone());
-        assert_eq!(cache.len(), 3);
-        assert_eq!(Arc::strong_count(&vals[3]), 1);
-        // Idle entries go one by one: one left unread for the idle time goes, the others stay.
-        let t0 = Instant::now();
-        let old = t0.checked_sub(Duration::from_secs(700)).unwrap();
-        if let Some(e) = cache
-            .state
-            .lock_recover()
-            .entries
-            .iter_mut()
-            .find(|e| e.0 == 0)
-        {
-            e.2 = old;
-        }
-        assert!(cache.sweep(t0));
-        assert_eq!(cache.len(), 2);
-        assert!(cache.get(&0).is_none());
-        assert_eq!(Arc::strong_count(&vals[0]), 1);
-        // The rest go together once idle; the thread's loop then ends.
-        assert!(!cache.sweep(Instant::now() + Duration::from_secs(600)));
-        assert!(cache.is_empty());
-        assert!(vals.iter().all(|v| Arc::strong_count(v) == 1), "all let go");
-        // Clear empties it at once.
-        cache.put(9, vals[0].clone());
-        cache.clear();
-        assert!(cache.is_empty());
-        assert_eq!(Arc::strong_count(&vals[0]), 1);
-    }
-
-    /// The real thread drops an idle entry and ends; a later put starts another.
-    #[test]
-    fn the_idle_thread_drops_the_entry_on_its_own() {
-        let cache: &'static IdleCache<u32, u32> =
-            Box::leak(Box::new(IdleCache::new(Duration::from_millis(40))));
-        for round in 0..2 {
-            cache.put(round, round);
-            let until = Instant::now() + Duration::from_secs(30);
-            while !cache.is_empty() {
-                assert!(Instant::now() < until, "round {round}: never dropped");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let until = Instant::now() + Duration::from_secs(30);
-            while cache.state.lock_recover().sweeping {
-                assert!(
-                    Instant::now() < until,
-                    "round {round}: the thread never ended"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
     }
 
     /// The streamed read keeps the lenient rules: a bad run is dropped by name, other keys and a
