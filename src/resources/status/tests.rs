@@ -402,12 +402,24 @@ fn a_held_tool_lock_blocks_the_toolchain_and_the_exports() {
     for f in [
         "tools/uv/uv",
         "models/yolo26n.onnx",
+        "models/yolo26n.yaml",
         "tools/export-weights/yolo26s/w.pt",
     ] {
         let f = root.join(f);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, b"x").unwrap();
     }
+    let (dir, res) = (
+        root.join("models"),
+        catalog::export_model("yolo26n").unwrap(),
+    );
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: vec![manager::sha256_hex(b"x"); 2],
+        files: vec!["yolo26n.onnx".into(), "yolo26n.yaml".into()],
+    };
+    manager::write_manifest(&manager::manifest_path(res, &dir), &m, &dir).unwrap();
     let of = |id: &str| rows(None, &c).into_iter().find(|r| r.id == id).unwrap();
     for name in [".train.lock", ".model-export.lock"] {
         let lock = std::fs::File::create(root.join("tools").join(name)).unwrap();

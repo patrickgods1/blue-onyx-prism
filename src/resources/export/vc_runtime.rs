@@ -347,7 +347,7 @@ pub fn place(
         let _ = std::fs::remove_file(&tmp);
         std::fs::copy(&from, &tmp)
             .with_context(|| format!("copying {} to {}", from.display(), tmp.display()))?;
-        if let Err(e) = std::fs::rename(&tmp, &to) {
+        if let Err(e) = crate::fsx::rename_waiting(&tmp, &to) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| {
                 format!(

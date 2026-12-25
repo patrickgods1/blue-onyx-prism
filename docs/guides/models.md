@@ -214,9 +214,10 @@ frees it; exported models stay.
   `train` command).
 - It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
 
-**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml` by name, also a model
-of your own under that name. It is refused while an export (also of another model), a training or another job
-of the Train area runs.
+**Removing an exported model.** *Delete files…* in its row deletes what the export made and the weights it
+downloaded. A model of your own under that name stays, and so do one you exported by hand, an OpenVINO model
+(`.xml`, `.bin`) and a class file you edited. It is refused while an export (also of another model), a
+training or another job of the Train area runs.
 
 ### What an export does
 
@@ -226,6 +227,16 @@ of the Train area runs.
    auto-install off).
 3. It checks the output against the PyTorch model with ONNX Runtime.
 4. It moves `<name>.onnx` + `.yaml` into `models_dir`.
+
+**Your own model under the name of an export.** An export never replaces it. It stops before it downloads
+anything and names the file in the way. The same happens when you edited the class file of an exported model
+that has to be exported again.
+
+- To keep your model, rename the files the message lists to one new name, change the config entry that uses
+  them, and export again.
+- If only the class file (`.yaml`) is in the way, rename or delete it and export again. To go on using it,
+  enter its new name as `classes` of the model.
+- If the file was left by an interrupted export (a power cut), delete it and export again.
 
 ### Security of exports
 

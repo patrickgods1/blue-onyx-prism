@@ -41,18 +41,36 @@ fn dfine_m() -> &'static Resource {
     catalog::model("dfine-m").expect("dfine-m is in the catalog")
 }
 
-/// What a download of `res`, from an older pin, leaves: its files, `x` each, and their manifest.
+/// A download with a class file and, where this platform exports, an export.
+fn with_class_file() -> Vec<&'static Resource> {
+    let download = catalog::model("IPcam-general").unwrap();
+    std::iter::once(download)
+        .chain(find(None, "model:yolo26n"))
+        .collect()
+}
+
+/// The names of the model files of `res`: the model, then its class file.
+fn file_names(res: &Resource) -> Vec<String> {
+    match catalog::export_files(res) {
+        Some((onnx, yaml)) => vec![onnx, yaml],
+        None => res.parts.iter().map(|p| p.file_name.into()).collect(),
+    }
+}
+
+/// What a download or export of `res`, of an older version, leaves: its files, `x` each, and their
+/// manifest.
 fn install(root: &Path, res: &Resource) {
     let dir = root.join("models");
-    for p in res.parts {
-        std::fs::write(dir.join(p.file_name), b"x").unwrap();
+    for f in file_names(res) {
+        std::fs::write(dir.join(f), b"x").unwrap();
     }
     write_manifest(&dir, res, true);
 }
 
-/// The manifest of [`install`]; one from before 0.3.0 has no sizes.
+/// The manifest of [`install`]; an older one has no sizes (a download before 0.3.0, an export before
+/// 0.3.1).
 fn write_manifest(dir: &Path, res: &Resource, sizes: bool) {
-    let names = || res.parts.iter().map(|p| p.file_name.to_string());
+    let names = || file_names(res).into_iter();
     let m = manager::Manifest {
         id: res.id.into(),
         version: "old".into(),
@@ -167,27 +185,29 @@ fn remove_without_config_entries_names_none() {
     );
 }
 
+/// N119: no export writes an OpenVINO IR, so one of its name is the user's own, with its config entry.
 #[test]
-fn leftover_ir_of_an_export_takes_its_entry() {
+fn an_openvino_model_under_the_name_of_an_export_stays() {
     let Some(res) = find(None, "model:yolo26n") else {
         return; // no exports on this platform
     };
-    let (root, mut c) = setup(vec![
+    let (root, c) = setup(vec![
         entry("ipcam", "models/ipcam.onnx", true),
         entry("yolo26n", "models/yolo26n.xml", false),
     ]);
-    // Only the IR of an earlier export is left.
-    for f in ["yolo26n.xml", "yolo26n.bin"] {
-        std::fs::write(root.0.join("models").join(f), b"x").unwrap();
+    let ir = ["yolo26n.xml", "yolo26n.bin"].map(|f| root.0.join("models").join(f));
+    for f in &ir {
+        std::fs::write(f, b"x").unwrap();
     }
+    let e = remove(None, &c, res.id).unwrap_err();
+    assert!(e.message().contains("not installed"), "{e}");
+    install(&root.0, res);
     let removed = remove(None, &c, res.id).unwrap();
-    assert_eq!(removed.config_entries, ["yolo26n"]);
-    assert!(!root.0.join("models/yolo26n.xml").exists());
-    assert_eq!(
-        drop_config_entries(&mut c, &removed.config_entries),
-        ["yolo26n"]
-    );
-    assert_eq!(names(&c), ["ipcam"]);
+    assert!(!root.0.join("models/yolo26n.onnx").exists());
+    assert!(ir.iter().all(|f| f.is_file()));
+    // It uses the class file.
+    assert!(root.0.join("models/yolo26n.yaml").is_file());
+    assert_eq!(removed.config_entries, [""; 0]);
 }
 
 #[test]
@@ -313,10 +333,9 @@ fn an_export_is_not_removed_while_a_tool_lock_is_held() {
     let (root, c) = setup(Vec::new());
     let files =
         ["models/yolo26n.onnx", "tools/export-weights/yolo26n/w.pt"].map(|f| root.0.join(f));
-    for f in &files {
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        std::fs::write(f, b"x").unwrap();
-    }
+    std::fs::create_dir_all(files[1].parent().unwrap()).unwrap();
+    std::fs::write(&files[1], b"x").unwrap();
+    install(&root.0, res);
     for name in [".train.lock", ".model-export.lock"] {
         let held = lock_file(&root.0.join("tools").join(name));
         held.lock().unwrap();
@@ -453,17 +472,23 @@ fn removing_benchmark_images_leaves_nothing() {
     assert_eq!(dir.parent().unwrap().read_dir().unwrap().count(), 0);
 }
 
-/// N119: the user's own model under a catalog name keeps the class file beside it, also ours, and its
-/// config entry. Its size tells the row; for one of the size we downloaded the hash tells Remove.
+/// N119: the user's own model under the name of a download or an export keeps the class file beside it,
+/// also ours, and its config entry. Its size tells the row; for one of the size we put there the hash
+/// tells Remove.
 #[test]
 fn the_users_own_model_is_not_deleted() {
-    let res = catalog::model("IPcam-general").unwrap();
-    let file = format!("models/{}", res.parts[0].file_name);
-    for (own, with_manifest, offered) in [
+    let cases = [
         ("trained here", true, false),
         ("trained here", false, false),
         ("y", true, true),
-    ] {
+    ];
+    let all = with_class_file()
+        .into_iter()
+        .flat_map(|r| cases.map(|c| (r, c)));
+    for (res, (own, with_manifest, offered)) in all {
+        let files = file_names(res);
+        let (model, yaml) = (&files[0], &files[1]);
+        let file = format!("models/{model}");
         let (root, c) = setup(vec![entry("mine", &file, false)]);
         let dir = root.0.join("models");
         install(&root.0, res);
@@ -482,28 +507,30 @@ fn the_users_own_model_is_not_deleted() {
         }
         let e = remove(None, &c, res.id).unwrap_err();
         assert_eq!(e.status(), 409, "{e}");
-        assert!(
-            e.message().contains("IPcam-general.onnx is your own"),
-            "{e}"
-        );
+        assert!(e.message().contains(&format!("{model} is your own")), "{e}");
         assert_eq!(std::fs::read_to_string(root.0.join(&file)).unwrap(), own);
-        assert!(dir.join("IPcam-general.yaml").is_file());
+        assert!(dir.join(yaml).is_file());
         assert_eq!(manifest.is_file(), with_manifest);
     }
 }
 
 /// N119: a class file the user edited stays, and the answer says so; the model and its manifest go.
-/// A manifest from before 0.3.0, without sizes, vouches for its files by their hashes.
+/// An older manifest, without sizes, vouches for its files by their hashes.
 #[test]
 fn an_edited_class_file_stays_when_the_model_is_deleted() {
-    let res = catalog::model("IPcam-general").unwrap();
-    for (edited, sizes) in [(true, true), (true, false), (false, false)] {
-        let file = format!("models/{}", res.parts[0].file_name);
+    let cases = [(true, true), (true, false), (false, false)];
+    let all = with_class_file()
+        .into_iter()
+        .flat_map(|r| cases.map(|c| (r, c)));
+    for (res, (edited, sizes)) in all {
+        let files = file_names(res);
+        let (model, class_file) = (&files[0], &files[1]);
+        let file = format!("models/{model}");
         let (root, c) = setup(vec![entry("cam", &file, false)]);
         let dir = root.0.join("models");
         install(&root.0, res);
         write_manifest(&dir, res, sizes);
-        let yaml = dir.join("IPcam-general.yaml");
+        let yaml = dir.join(class_file);
         if edited {
             std::fs::write(&yaml, b"y").unwrap();
         }
@@ -513,8 +540,12 @@ fn an_edited_class_file_stays_when_the_model_is_deleted() {
         assert_eq!(yaml.exists(), edited);
         let msg = removed.describe(&removed.config_entries);
         assert!(msg.ends_with("and its config entry 'cam'"), "{msg}");
-        let stays = "IPcam-general.yaml is your own file, or a damaged download, and stays";
-        assert_eq!(msg.contains(stays), edited, "{msg}");
+        let how = manager::how(res);
+        let stays = format!("{class_file} is your own file, or a damaged {how}, and stays");
+        assert_eq!(msg.contains(&stays), edited, "{msg}");
+        // The class file that stays is no leftover of an export.
+        let e = remove(None, &c, res.id).unwrap_err();
+        assert!(e.message().contains("not installed"), "{e}");
     }
 }
 

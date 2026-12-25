@@ -1345,6 +1345,14 @@ flowchart TD
   inplace -->|"a model waits for this runtime"| gen["New registry generation loads it"]
 ```
 
+**An install survives a power cut.** Its manifest vouches for its files by their size, so it comes last: every
+file is synced before it gets its name, then the folder, then the manifest is written, synced and renamed into
+place (`manifest::write_manifest`, the one writer, for downloads and exports). An archive is synced in its
+staging folder; merged into a folder with other files, its manifest is moved last (`install::merge_dir`). Only
+our own files are synced, never a whole models folder. A file system that cannot sync is no error, a full disk
+is one (`fsx::sync_written`). On Windows the renames wait up to a second for a scanner that holds a file
+(`fsx::rename_waiting`), except the one that notices a loaded library.
+
 Before every plan the service applies what waits itself (`Provisioner::prepare`): for every runtime of this
 platform in the download root, also one no model uses and one that has lost its library, when the staged copy is
 the catalog's version (`in_use::waits_for_next_start`, `apply_pending`). The in-use lock refuses one that a
@@ -1370,13 +1378,19 @@ comes later is not loaded by this generation.
 
 ### The user's own model files
 
-**A model download never touches a file that is not ours**: it fails before it fetches anything and says which
-file is in the way and what to do (`manager::worker::install::refuse_not_ours`, checked again before the first
-rename; not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
-counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
-a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
-the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is
-served.
+**A model download or export never touches a file that is not ours**: it fails before it fetches or runs
+anything and says which file is in the way and what to do (`manifest::not_ours_in_the_way`, checked again
+before the first rename; not retried). Ours is a file with the hash of the pin or the one our manifest records
+(`manager::is_ours`). A provenance file counts with the `.onnx`, because it tells of a trained model; an empty
+file does not count. Every download of a model ends there (start with `auto_download`, a device change,
+*Download*, `fetch`, `download-models`), and the other downloads and the rest of the command go on. A stopped
+update blocks no model: the old one is served.
+
+An export has no pin: without a manifest its files count as the user's own. A model exported by hand is one,
+and so is what a crash between the files and the manifest left; the message covers both. *Export*, `fetch` and
+an auto-label run that exports its model all end in `export::run_export`, which asks. An edited class file of
+an outdated export stops the new one, and the old one is not loaded (`export::pending_export`) until the
+person renames or deletes that file. Nothing exports by itself, so nothing repeats.
 
 The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
 nor one that our manifest records needs no update, and with only its class file missing no download either. It
@@ -1388,10 +1402,11 @@ deleted and downloaded again.
 while the same model stays in the folder in the other format (`actions::model_beside`): `cam.yaml` names the
 classes of `cam.onnx` and of `cam.xml`.
 
-*Delete files…* of a catalog model asks the same question (`manager::is_ours`) and deletes only files that are
-ours or empty, then the manifest. When the `.onnx` is the user's own, everything stays, also a class file of
-ours and the config entry. When only the class file is theirs, it stays, the answer names it, and it stops the
-next download as above.
+*Delete files…* of a catalog model or an export asks the same question (`manager::is_ours`) and deletes only
+files that are ours or empty, then the manifest, and for an export its weights and work files. An OpenVINO
+model of an export's name always stays: no export writes one. When the `.onnx` is the user's own, everything
+stays, also a class file of ours and the config entry. When only the class file is theirs, it stays, the
+answer names it, and it stops the next download as above.
 
 D-FINE and RF-DETR models come without a class file but use one of their name
 (`classes::resolve_class_names`), so a `.yaml` there would give the next download the names of a trained
@@ -1400,7 +1415,10 @@ stops that download, and the message names both files. A `.yaml` without a prove
 download then logs a warning (`install::warn_of_class_file`).
 
 The *Resources* row goes by the size (`status::own_by_size`), so it can still offer *Delete files…* for a
-model of the user's own that has the size of the download; pressing it is refused.
+model of the user's own that has the size of the download, or that lies over an export made before 0.3.1,
+whose manifest has no sizes; pressing it is refused. The sizes in an export's manifest serve that row only:
+`is_exported` and `pending_export` do not ask them, because a size cannot tell a damaged file from one a
+person put there.
 
 ### Loading an installed runtime
 
@@ -1521,6 +1539,7 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   - MegaDetector v6;
   - the ExDark RF-DETRs.
 - Every export is a static-shape ONNX checked against PyTorch with ONNX Runtime.
+- It never replaces a file that is not ours ([The user's own model files](#the-users-own-model-files)).
 - It is stamped with `COREML_CACHE_KEY`, because ORT's CoreML cache is otherwise keyed by path.
 
 ### Exporter versions and precision

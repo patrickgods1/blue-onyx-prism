@@ -30,7 +30,7 @@
 //! - **Contained**: everything lives under `<data root>/tools/` (see [`Paths`]); "Remove export
 //!   toolchain" deletes it but the zero-byte lock files, and only while no export, training
 //!   setup or training holds `tools/.model-export.lock` or `tools/.train.lock` (`hold_tools`,
-//!   [`ToolsBusy`]; [`remove_export`] takes the same locks). Each export runs in a fresh work directory
+//!   [`ToolsBusy`]; Remove of an export takes the same locks). Each export runs in a fresh work directory
 //!   under `tools/work/`.
 //!
 //! # Trust model of the child processes
@@ -525,14 +525,6 @@ pub(crate) fn lock_held_now(path: &Path) -> std::io::Result<bool> {
     Ok(waited? == crate::fsx::Waited::Stopped)
 }
 
-/// OpenVINO IR of an export of `res` (`<name>.xml`, `<name>.bin`): written into the models
-/// directory by earlier versions and by `scripts/export_model.py` without `--no-openvino`.
-pub fn ir_files(res: &Resource) -> Option<(String, String)> {
-    catalog::export_files(res)?;
-    res.model_name()
-        .map(|n| (format!("{n}.xml"), format!("{n}.bin")))
-}
-
 /// `name` is a CoreML rewrite of the model `stem` (`<stem>-<16 hex>-v<N>.onnx`, any rewriter
 /// version; see `onnx_rewrite::cache_file_name`).
 fn is_coreml_copy_of(name: &str, stem: &str) -> bool {
@@ -552,19 +544,30 @@ fn is_coreml_copy_of(name: &str, stem: &str) -> bool {
         && v.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Everything on disk that belongs to the export of `res` alone and exists: the `.onnx`, `.yaml`,
-/// manifest and IR in the models directory, files an interrupted install set aside, the staging
-/// and work directories, the downloaded weights (current and legacy layout) and the CoreML
-/// rewrites in `cache_dir`. The shared toolchain is not part of it.
+/// Everything on disk that belongs to the export of `res` alone and exists: the `.onnx` and `.yaml` while
+/// our manifest tells of them, the manifest, and the rest (`export_work`). The shared toolchain is not
+/// part of it, and neither is an OpenVINO IR of that name, which nobody but the user puts there.
 pub fn export_leftovers(res: &Resource, paths: &Paths, cache_dir: Option<&Path>) -> Vec<PathBuf> {
+    let models = &paths.models;
+    let mut files = Vec::new();
+    if let (Some((onnx, yaml)), Some(_)) = (catalog::export_files(res), manifest(res, models)) {
+        files = vec![models.join(onnx), models.join(yaml)];
+    }
+    files.push(manager::manifest_path(res, models));
+    files.retain(|p| std::fs::symlink_metadata(p).is_ok());
+    files.extend(export_work(res, paths, cache_dir));
+    files
+}
+
+/// What the export of `res` left beside its model files and exists: files an interrupted install set
+/// aside, the staging and work directories, the downloaded weights (current and legacy layout) and the
+/// CoreML rewrites in `cache_dir`.
+fn export_work(res: &Resource, paths: &Paths, cache_dir: Option<&Path>) -> Vec<PathBuf> {
     let (Some((onnx, yaml)), Some(name)) = (catalog::export_files(res), res.model_name()) else {
         return Vec::new();
     };
     let models = &paths.models;
     let mut files = vec![
-        models.join(&onnx),
-        models.join(&yaml),
-        manager::manifest_path(res, models),
         paths.staging(name),
         paths.weights_of(name),
         paths.work.join(name),
@@ -573,10 +576,6 @@ pub fn export_leftovers(res: &Resource, paths: &Paths, cache_dir: Option<&Path>)
             .join("yolo26-weights")
             .join(format!("{name}.pt")),
     ];
-    if let Some((xml, bin)) = ir_files(res) {
-        files.push(models.join(xml));
-        files.push(models.join(bin));
-    }
     // `.<file>.old-<pid>` from `InstallTx::put` and the manifest's `.json.tmp`.
     let aside = [format!(".{onnx}.old-"), format!(".{yaml}.old-")];
     let tmp = manager::manifest_path(res, models).with_extension("json.tmp");
@@ -603,16 +602,16 @@ pub fn export_leftovers(res: &Resource, paths: &Paths, cache_dir: Option<&Path>)
     files
 }
 
-/// Delete everything of the export of `res` ([`export_leftovers`]), then the per-model parent
-/// directories that are left empty. Holds both tool locks (`hold_tools`), because a running export or
-/// training may read the weights: refused with [`ToolsBusy`] while one is held, also by the export of
-/// another model. Without a `tools` folder nobody can hold one, and the model files still go.
-pub fn remove_export(res: &Resource, paths: &Paths, cache_dir: Option<&Path>) -> Result<()> {
-    if catalog::export_files(res).is_none() {
-        bail!("{} is not exportable", res.id);
-    }
-    let _held = hold_tools(paths)?;
-    for p in export_leftovers(res, paths, cache_dir) {
+/// Delete what the export of `res` left beside its model files ([`export_work`]), then the per-model
+/// parent directories that are left empty. Which of the model files go is for the caller to say
+/// (`actions::remove`), which also holds both tool locks (`hold_tools`), because a running export or
+/// training may read the weights.
+pub(crate) fn remove_export_work(
+    res: &Resource,
+    paths: &Paths,
+    cache_dir: Option<&Path>,
+) -> Result<()> {
+    for p in export_work(res, paths, cache_dir) {
         manager::remove_any(&p)?;
     }
     // Only when nothing else is in there.

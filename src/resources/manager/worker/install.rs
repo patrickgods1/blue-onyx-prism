@@ -123,7 +123,11 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
     warn_of_damage(res, &job.target);
     for part in &missing {
-        fetch_part(run, part, &partial(part.file_name), done, progress)?;
+        let file = partial(part.file_name);
+        fetch_part(run, part, &file, done, progress)?;
+        // Before it gets its name, and the manifest that vouches for it by its size.
+        crate::fsx::sync_written(&file)
+            .with_context(|| format!("writing {} to the disk", file.display()))?;
         done += part.size;
         progress(done, true);
     }
@@ -131,7 +135,7 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
     for part in &missing {
         let dest = job.target.join(part.file_name);
-        std::fs::rename(partial(part.file_name), &dest)
+        crate::fsx::rename_waiting(&partial(part.file_name), &dest)
             .with_context(|| format!("renaming to {}", dest.display()))?;
         warn_of_class_file(res, &dest);
     }
@@ -161,20 +165,15 @@ fn warn_of_class_file(res: &Resource, file: &Path) {
     }
 }
 
-/// Something other than an empty file is at `path`: also a folder, or a link to nothing.
-fn in_the_way(path: &Path) -> bool {
-    path.symlink_metadata()
-        .is_ok_and(|m| !m.is_file() || m.len() > 0)
-}
-
 /// A file that is not ours is where a model would go (not retried automatically). Holds
 /// [`not_ours_text`].
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(super) struct NotOurs(String);
 
-/// [`NotOurs`] when one of `parts` of the model `res` would replace a file that we did not put there.
-/// A provenance file counts with the `.onnx`: it tells of a model trained here.
+/// [`NotOurs`] when one of `parts` of the downloaded model `res` would replace a file that we did not put
+/// there ([`not_ours_in_the_way`]). The weights of an export lie in a folder of ours: a damaged one is
+/// replaced.
 fn refuse_not_ours(
     res: &Resource,
     dir: &Path,
@@ -184,18 +183,11 @@ fn refuse_not_ours(
     if res.kind != ResourceKind::Model {
         return Ok(());
     }
-    let class_file = parts.iter().any(|p| p.file_name.ends_with(".yaml"));
-    for part in parts {
-        let file = dir.join(part.file_name);
-        if in_the_way(&file) && !is_ours(res, dir, part.file_name, stop)? {
-            return Err(anyhow!(NotOurs(not_ours_text(&file, class_file))));
-        }
-        let provenance = file.with_extension("provenance.json");
-        if part.file_name.ends_with(".onnx") && in_the_way(&provenance) {
-            return Err(anyhow!(NotOurs(not_ours_text(&provenance, class_file))));
-        }
+    let files: Vec<&str> = parts.iter().map(|p| p.file_name).collect();
+    match not_ours_in_the_way(res, dir, &files, stop)? {
+        Some(why) => Err(anyhow!(NotOurs(why))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Archives: download (or take local ones), extract into staging, swap into place.
@@ -226,7 +218,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
                 if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
                     let partial = downloads.join(format!("{}.partial", part.file_name));
                     fetch_part(run, part, &partial, done, progress)?;
-                    std::fs::rename(&partial, &file)
+                    crate::fsx::rename_waiting(&partial, &file)
                         .with_context(|| format!("renaming to {}", file.display()))?;
                 }
                 done += part.size;
@@ -278,6 +270,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             },
             files: got.iter().cloned().collect(),
         };
+        sync_tree(&staging)?;
         write_manifest(&staging.join(MANIFEST_FILE), &manifest, &staging)?;
         Ok(got)
     })();
@@ -306,6 +299,23 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
         crate::backend::libs::write_active_flavor(parent, flavor.as_str())
             .with_context(|| format!("marking {flavor} active in {}", parent.display()))?;
     }
+    Ok(())
+}
+
+/// Every file in the staging folder `dir` to the disk, then the folders, the innermost first. Never for a
+/// models folder, which holds gigabytes of the user's.
+fn sync_tree(dir: &Path) -> Result<()> {
+    for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let e = e?;
+        let (kind, path) = (e.file_type()?, e.path());
+        if kind.is_dir() {
+            sync_tree(&path)?;
+        } else if kind.is_file() {
+            crate::fsx::sync_written(&path)
+                .with_context(|| format!("writing {} to the disk", path.display()))?;
+        }
+    }
+    crate::fsx::sync_dir(dir);
     Ok(())
 }
 
@@ -396,7 +406,7 @@ pub(in crate::resources::manager) fn put_files(
         ))
     };
     if std::fs::symlink_metadata(target).is_err() {
-        return std::fs::rename(staging, target).map_err(in_use_hint);
+        return move_in(staging, target).map_err(in_use_hint);
     }
     if super::super::exclusively_ours(target, id) {
         return swap_owned(staging, target);
@@ -430,9 +440,10 @@ fn swap_owned(from: &Path, target: &Path) -> Result<()> {
     };
     let old = sibling(target, &format!("old-{}", std::process::id()))?;
     remove_any(&old)?;
+    // No wait: on Windows this refusal is how a loaded library is noticed.
     std::fs::rename(target, &old).map_err(in_use_hint)?;
-    if let Err(e) = std::fs::rename(from, target) {
-        let _ = std::fs::rename(&old, target);
+    if let Err(e) = move_in(from, target) {
+        let _ = crate::fsx::rename_waiting(&old, target);
         return Err(in_use_hint(e));
     }
     if let Err(e) = remove_any(&old) {
@@ -444,10 +455,24 @@ fn swap_owned(from: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Rename the finished folder `from` to `to`, on the disk before what it replaces (the previous install,
+/// the archives) is deleted.
+pub(in crate::resources::manager) fn move_in(from: &Path, to: &Path) -> std::io::Result<()> {
+    crate::fsx::rename_waiting(from, to)?;
+    if let Some(parent) = to.parent() {
+        crate::fsx::sync_dir(parent);
+    }
+    Ok(())
+}
+
 fn merge_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
-    for e in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
-        let e = e?;
+    let mut entries = std::fs::read_dir(from)
+        .and_then(|rd| rd.collect::<std::io::Result<Vec<_>>>())
+        .with_context(|| format!("reading {}", from.display()))?;
+    // The manifest last: it vouches for the others.
+    entries.sort_by_key(|e| e.file_name() == MANIFEST_FILE);
+    for e in entries {
         let src = e.path();
         let dst = to.join(e.file_name());
         let ty = e.file_type()?;
@@ -457,8 +482,13 @@ fn merge_dir(from: &Path, to: &Path) -> Result<()> {
             if std::fs::symlink_metadata(&dst).is_ok() {
                 remove_any(&dst)?;
             }
-            std::fs::rename(&src, &dst).with_context(|| format!("moving {}", dst.display()))?;
+            if e.file_name() == MANIFEST_FILE {
+                crate::fsx::sync_dir(to);
+            }
+            crate::fsx::rename_waiting(&src, &dst)
+                .with_context(|| format!("moving {}", dst.display()))?;
         }
     }
+    crate::fsx::sync_dir(to);
     Ok(())
 }

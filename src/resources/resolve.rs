@@ -1307,7 +1307,7 @@ pub(super) fn own_model_note(path: &Path) -> String {
          classes file in its config entry, it is used with the 80 COCO class names. {}",
         path.display(),
         yaml.file_name().unwrap_or_default().to_string_lossy(),
-        super::manager::not_ours_advice(path, false)
+        super::manager::not_ours_advice(path, false, "download")
     )
 }
 

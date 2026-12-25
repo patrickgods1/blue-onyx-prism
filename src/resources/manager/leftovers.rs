@@ -332,7 +332,7 @@ fn restore(old: &Path, target: &Path, out: &mut Vec<Removed>) {
         .filter(|(_, m)| previous.as_ref().is_none_or(|p| p.id == m.id))
         .min_by_key(|(_, m)| current_version(&m.id) != Some(m.version.as_str()));
     if let Some((dir, m)) = update {
-        match std::fs::rename(&dir, target) {
+        match crate::fsx::rename_waiting(&dir, target) {
             Ok(()) => {
                 tracing::warn!(
                     "{} {} was being swapped in when the process stopped; finished the swap \
@@ -366,7 +366,7 @@ fn restore(old: &Path, target: &Path, out: &mut Vec<Removed>) {
         );
         return;
     };
-    match std::fs::rename(old, target) {
+    match crate::fsx::rename_waiting(old, target) {
         Ok(()) => tracing::warn!(
             "{} was missing after an update that a crash cut off; restored {} {} from {}",
             target.display(),

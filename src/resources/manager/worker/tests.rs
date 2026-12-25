@@ -1961,8 +1961,8 @@ fn a_refused_model_does_not_stop_the_others() {
     assert_eq!(std::fs::read(dir.join("pair.onnx")).unwrap(), OWN);
 }
 
-/// An empty file (a power cut) is nobody's model, and a damaged benchmark image is no model: both are
-/// replaced.
+/// An empty file (a power cut) is nobody's model, and a damaged benchmark image is no model, nor are the
+/// weights of an export, which lie in a folder of ours: all are replaced.
 #[test]
 fn an_empty_model_and_a_damaged_image_are_replaced() {
     let data = body();
@@ -1973,7 +1973,15 @@ fn an_empty_model_and_a_damaged_image_are_replaced() {
         provides: Provides::BenchImages { set: "test" },
         ..*model
     }));
-    for (res, bytes) in [(model, &b""[..]), (image, &b"damaged"[..])] {
+    let weights: &'static Resource = Box::leak(Box::new(Resource {
+        kind: ResourceKind::ExportModel,
+        ..*model
+    }));
+    for (res, bytes) in [
+        (model, &b""[..]),
+        (image, &b"damaged"[..]),
+        (weights, &b"damaged"[..]),
+    ] {
         let root = tmp("replaced");
         let dir = root.join("models");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1982,5 +1990,80 @@ fn an_empty_model_and_a_damaged_image_are_replaced() {
         assert_eq!(is_own_model(model, &dir, &file), !bytes.is_empty());
         assert_eq!(run_once(res, &root), State::Installed);
         assert_eq!(std::fs::read(&file).unwrap(), data);
+    }
+}
+
+/// M5: a downloaded file is on the disk before it gets its name, the names before the manifest, which
+/// comes last.
+#[test]
+fn a_download_is_on_the_disk_before_its_manifest() {
+    let data = body();
+    let server = serve(data.clone(), false);
+    let res = pair_resource(&server.url, &data, YAML);
+    let root = tmp("durable");
+    let dir = root.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pair.yaml.partial"), YAML).unwrap();
+    assert_eq!(run_once(res, &root), State::Installed);
+    assert_eq!(
+        crate::fsx::watch::under(&dir),
+        [
+            "sync pair.onnx.partial",
+            "sync pair.yaml.partial",
+            "rename pair.onnx",
+            "rename pair.yaml",
+            "folder ",
+            "sync .pair.installed.json.tmp",
+            "rename .pair.installed.json",
+            "folder ",
+        ]
+    );
+}
+
+/// M5: an unpacked runtime is on the disk, with its manifest, before it takes its place; merged into a
+/// folder with other files, the manifest comes last.
+#[test]
+fn an_unpacked_runtime_is_on_the_disk_before_it_takes_its_place() {
+    let archive = runtime_archive(b"lib");
+    let server = serve(archive.clone(), false);
+    let res = runtime_resource(&server.url, &archive);
+    for merged in [false, true] {
+        let root = tmp("durable-archive");
+        let target = root.join("runtime");
+        if merged {
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(target.join("own.txt"), b"own").unwrap();
+        }
+        install_all(
+            ManagerOptions::new(root.to_path_buf()),
+            vec![Job::into_dir(res, target.clone())],
+        )
+        .unwrap();
+        let files = read_manifest(&target.join(MANIFEST_FILE)).unwrap().files;
+        let seen = crate::fsx::watch::under(&root);
+        let at = |what: &str| {
+            let at = seen.iter().position(|s| s == what);
+            at.unwrap_or_else(|| panic!("no {what}: {seen:?}"))
+        };
+        let last = |what: &str| seen.iter().rposition(|s| s == what).unwrap();
+        let written = at("rename .runtime.staging/.installed.json");
+        let placed = if merged {
+            at("rename runtime/.installed.json")
+        } else {
+            at("rename runtime")
+        };
+        assert!(!files.is_empty());
+        for f in &files {
+            assert!(at(&format!("sync .runtime.staging/{f}")) < written);
+            if merged {
+                assert!(at(&format!("rename runtime/{f}")) < at("folder runtime"));
+            }
+        }
+        assert!(written < placed);
+        if merged {
+            assert!(at("folder runtime") < placed && placed < last("folder runtime"));
+        } else {
+            assert!(placed < last("folder "));
+        }
     }
 }

@@ -615,7 +615,8 @@ pub(crate) fn write_entry(
     if out.symlink_metadata().is_ok() {
         std::fs::remove_file(&out).with_context(|| format!("replacing {}", out.display()))?;
     }
-    std::fs::rename(&tmp, &out).with_context(|| format!("renaming to {}", out.display()))?;
+    crate::fsx::rename_waiting(&tmp, &out)
+        .with_context(|| format!("renaming to {}", out.display()))?;
     Ok(n)
 }
 

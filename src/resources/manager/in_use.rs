@@ -35,7 +35,7 @@
 //! that moment, and a load that starts within it applies a staged update at the next start
 //! instead, so [`before_load`] does not retry the exclusive lock.
 
-use super::worker::{put_files, put_in_place, remove_any};
+use super::worker::{move_in, put_files, put_in_place, remove_any};
 use super::*;
 use std::fs::{File, TryLockError};
 
@@ -208,7 +208,7 @@ fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed>
     }
     drop(exclusive);
     remove_any(&pending)?;
-    std::fs::rename(staging, &pending)
+    move_in(staging, &pending)
         .with_context(|| format!("moving {} to {}", staging.display(), pending.display()))?;
     tracing::info!(
         "{} {} downloaded; {} is in use by a running process, so the new version replaces it the \

@@ -158,7 +158,7 @@ fn set_aside_and_temps(models: &Path, out: &mut Vec<Removed>, stop: &dyn Fn() ->
                     out,
                 );
             } else {
-                match std::fs::rename(&path, &target) {
+                match crate::fsx::rename_waiting(&path, &target) {
                     Ok(()) => tracing::warn!(
                         "{} was missing after an export's install that a crash cut off; restored \
                          it from {}",

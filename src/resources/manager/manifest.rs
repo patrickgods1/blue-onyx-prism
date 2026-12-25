@@ -1,7 +1,8 @@
 //! The manifest of an install (`.installed.json`): written with the sizes of its files, read back, and
 //! what it answers: whether an install is whole ([`is_installed`], [`install_damage`]), whether a
-//! folder is ours alone ([`exclusively_ours`]) and whether a model file is ours or the user's own
-//! ([`is_own_model`], [`is_ours`]), with what is said of one that is not ([`not_ours_text`]).
+//! folder is ours alone ([`exclusively_ours`]) and whether a model file, downloaded or exported, is ours
+//! or the user's own ([`is_own_model`], [`is_ours`]), with what is said of one that is not
+//! ([`not_ours_in_the_way`], [`not_ours_text`]).
 
 use super::*;
 
@@ -68,8 +69,10 @@ struct RecordedSizes {
     sizes: BTreeMap<String, u64>,
 }
 
-/// Write `m` for the files as they are in `dir`, with their sizes.
-pub(super) fn write_manifest(path: &Path, m: &Manifest, dir: &Path) -> Result<()> {
+/// Write `m` for the files as they are in `dir`, with their sizes: the last step of every install, a
+/// download's and an export's. The caller has synced the files; their names in `dir` are synced here
+/// before the manifest is written, so that after a power cut it never vouches for what is not there.
+pub(crate) fn write_manifest(path: &Path, m: &Manifest, dir: &Path) -> Result<()> {
     write_manifest_as(path, m, dir, false)
 }
 
@@ -139,7 +142,7 @@ pub fn exclusively_ours(dir: &Path, id: &str) -> bool {
     })
 }
 
-/// [`write_manifest`] with the merge flag.
+/// [`write_manifest`] with the merge flag. It fails only when the manifest is not in place.
 pub(super) fn write_manifest_as(path: &Path, m: &Manifest, dir: &Path, merged: bool) -> Result<()> {
     let sizes = m
         .files
@@ -156,10 +159,17 @@ pub(super) fn write_manifest_as(path: &Path, m: &Manifest, dir: &Path, merged: b
     };
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(&written)?;
+    crate::fsx::sync_dir(dir);
     crate::private_dir::nofollow::create_new(&tmp)
         .and_then(|mut f| f.write_all(&bytes))
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        .and_then(|()| crate::fsx::sync_written(&tmp))
+        .and_then(|()| crate::fsx::rename_waiting(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .with_context(|| format!("writing {}", path.display()))?;
+    crate::fsx::sync_dir(dir);
+    Ok(())
 }
 
 /// What is wrong with the install of the manifest at `manifest` in `dir`: the first listed file
@@ -184,41 +194,96 @@ pub fn install_damage(manifest: &Path, dir: &Path) -> Option<String> {
     })
 }
 
-/// The version of the model `res` that `file`, its model file in `dir`, was downloaded as: our
-/// manifest names it and `file` has the size it records, or the pinned one (an update a crash cut
-/// off before it wrote the manifest). None for any other file: it is the user's own, such as a
-/// model they trained and saved under that name. So is one whose manifest has no sizes (written
-/// before 0.3.0): nothing tells the two apart without hashing. Two `stat`s and a small read.
-pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Option<String> {
+/// The name of the model file of `res` and its pinned size. An export has none: its parts are the
+/// weights it is made from.
+fn model_file(res: &Resource) -> Option<(String, Option<u64>)> {
+    if res.kind == ResourceKind::ExportModel {
+        return super::super::catalog::export_files(res).map(|(onnx, _)| (onnx, None));
+    }
     let part = res.parts.first()?;
+    Some((part.file_name.to_string(), Some(part.size)))
+}
+
+/// The version of the model `res` that `file`, its model file in `dir`, was downloaded or exported as:
+/// our manifest names it and `file` has the size it records, or the pinned one (an update a crash cut
+/// off before it wrote the manifest). None for any other file: it is the user's own, such as a
+/// model they trained and saved under that name. So is one whose manifest has no sizes (of a download
+/// before 0.3.0, of an export before 0.3.1): nothing tells the two apart without hashing. Two `stat`s
+/// and a small read.
+pub(crate) fn downloaded_version(res: &Resource, dir: &Path, file: &Path) -> Option<String> {
+    let (name, pinned) = model_file(res)?;
     let len = std::fs::metadata(file).ok()?.len();
     let bytes = std::fs::read(manifest_path(res, dir)).ok()?;
     let m: Manifest = serde_json::from_slice(&bytes).ok()?;
     let sizes = serde_json::from_slice::<RecordedSizes>(&bytes).ok()?.sizes;
-    (m.id == res.id && (len == part.size || sizes.get(part.file_name) == Some(&len)))
-        .then_some(m.version)
+    (m.id == res.id && (pinned == Some(len) || sizes.get(&name) == Some(&len))).then_some(m.version)
 }
 
 /// Whether `file` in `dir`, under the name of the model `res`, is the user's own: not empty, not of
-/// the pinned size and not downloaded by us ([`downloaded_version`]). A cut download looks the same.
+/// the pinned size and neither downloaded nor exported by us ([`downloaded_version`]). A cut download
+/// looks the same.
 pub(crate) fn is_own_model(res: &Resource, dir: &Path, file: &Path) -> bool {
     std::fs::metadata(file).is_ok_and(|m| {
-        m.is_file() && m.len() > 0 && res.parts.first().is_some_and(|p| m.len() != p.size)
+        m.is_file()
+            && m.len() > 0
+            && model_file(res).is_some_and(|(_, pinned)| pinned != Some(m.len()))
     }) && downloaded_version(res, dir, file).is_none()
 }
 
-/// What is said when `file` keeps a model from being downloaded. `class_file`: the download brings a
-/// class file too.
-pub(crate) fn not_ours_text(file: &Path, class_file: bool) -> String {
+/// How the files of a model get here, as the texts about them say it: "download" or "export", both the
+/// noun and the verb.
+pub(crate) fn how(res: &Resource) -> &'static str {
+    match res.kind {
+        ResourceKind::ExportModel => "export",
+        _ => "download",
+    }
+}
+
+/// Something other than an empty file is at `path`: also a folder, or a link to nothing.
+fn in_the_way(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| !m.is_file() || m.len() > 0)
+}
+
+/// What is said when a download or an export of the model `res` would replace, with one of `files` in
+/// `dir`, a file that we did not put there ([`is_ours`]); None when nothing is in the way. A provenance
+/// file counts with the `.onnx`: it tells of a model trained here.
+pub(crate) fn not_ours_in_the_way(
+    res: &Resource,
+    dir: &Path,
+    files: &[&str],
+    stop: &AtomicBool,
+) -> Result<Option<String>> {
+    let class_file = files.iter().any(|f| f.ends_with(".yaml"));
+    for name in files {
+        let file = dir.join(name);
+        if in_the_way(&file) && !is_ours(res, dir, name, stop)? {
+            return Ok(Some(not_ours_text(&file, class_file, how(res))));
+        }
+        let provenance = file.with_extension("provenance.json");
+        if name.ends_with(".onnx") && in_the_way(&provenance) {
+            return Ok(Some(not_ours_text(&provenance, class_file, how(res))));
+        }
+    }
+    Ok(None)
+}
+
+/// What is said when `file` keeps a model from being downloaded or exported (`how`: [`how`]).
+/// `class_file`: a class file comes too.
+pub(crate) fn not_ours_text(file: &Path, class_file: bool, how: &str) -> String {
+    let not = match how {
+        "export" => "was not exported here, or was changed since",
+        _ => "is not the catalog's file",
+    };
     format!(
-        "{} is not the catalog's file, so the download stopped. {}",
+        "{} {not}, so the {how} stopped. {}",
         file.display(),
-        not_ours_advice(file, class_file)
+        not_ours_advice(file, class_file, how)
     )
 }
 
 /// What to do about `file` ([`not_ours_text`]): it and the files of its name that belong to it.
-pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
+pub(crate) fn not_ours_advice(file: &Path, class_file: bool, how: &str) -> String {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let stem = name
         .strip_suffix(".provenance.json")
@@ -229,7 +294,9 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
             .symlink_metadata()
             .is_ok()
     };
-    if !there(&"onnx") && !there(&"xml") {
+    // The model beside a class file is ours: an earlier export, which has to be made again to be used.
+    let only_classes = how == "export" && name.ends_with(".yaml");
+    if (only_classes || !there(&"onnx")) && !there(&"xml") {
         // What a deleted model left. The class file counts also when the download brings none: the new
         // model would use it.
         let mut left = vec![format!("{stem}.yaml"), format!("{stem}.provenance.json")];
@@ -240,7 +307,7 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
             ""
         };
         let left = left.join(" and ");
-        return format!("Rename or delete {left}, then download again.{class_file}");
+        return format!("Rename or delete {left}, then {how} again.{class_file}");
     }
     // An OpenVINO model of the name uses the class file too.
     let (exts, copy): (&[&str], bool) = match (there(&"xml"), class_file) {
@@ -258,17 +325,21 @@ pub(crate) fn not_ours_advice(file: &Path, class_file: bool) -> String {
     } else {
         String::new()
     };
+    let broken = match how {
+        "export" => "was left by an interrupted export",
+        _ => "is a damaged download",
+    };
     format!(
         "If you made or changed it, rename these files to one new name and change the config entry \
-         that uses them: {}.{copy} If it is a damaged download, delete it and download again.",
+         that uses them: {}.{copy} If it {broken}, delete it and {how} again.",
         files.join(", ")
     )
 }
 
-/// Whether `file` in `dir` is one we downloaded for `res`, so that a download may replace it and Remove
-/// delete it: it has the hash our manifest lists for it, or the pinned one. By hash, because a model
-/// trained again or an edited class file can have the same size. An empty file is nobody's work and
-/// counts as ours.
+/// Whether `file` in `dir` is one we downloaded or exported for `res`, so that the next one may replace it
+/// and Remove delete it: it has the hash our manifest lists for it, or the pinned one (an export has
+/// none, so without our manifest it is not ours). By hash, because a model trained again or an edited
+/// class file can have the same size. An empty file is nobody's work and counts as ours.
 pub(crate) fn is_ours(res: &Resource, dir: &Path, file: &str, stop: &AtomicBool) -> Result<bool> {
     let recorded = read_manifest(&manifest_path(res, dir))
         .filter(|m| m.id == res.id)

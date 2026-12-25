@@ -22,13 +22,14 @@
 //! - **Export** (Ultralytics YOLO, RF-DETR L, DEIMv2; [`super::actions::export`]): queues a
 //!   user-confirmed export on the [`super::export`] exporter (the toolchain download needs
 //!   `confirm_large` unless `allow_large_downloads`); **Cancel** stops it. Remove deletes
-//!   everything of that one export (`export::export_leftovers`: files, IR of earlier versions,
-//!   weights, work files, CoreML rewrites), also when only leftovers are on disk; removing `tool:uv` removes the whole export toolchain (including the DEIMv2
-//!   source, which has no row of its own). Both removals are refused while an export runs, and
+//!   everything of that one export (`export::export_leftovers`: files, weights, work files, CoreML
+//!   rewrites) but not a model or class file that is the user's own, also when only leftovers are on
+//!   disk; removing `tool:uv` removes the whole export toolchain (including the DEIMv2 source, which has
+//!   no row of its own). Both removals are refused while an export runs, and
 //!   while a training, import, auto-label or environment setup (this service's queue or a
 //!   command in another process) holds `tools/.train.lock` or `tools/.model-export.lock`
 //!   (`export::tools_in_use`, a look at the locks; the removal takes both,
-//!   `export::remove_export`, `export::remove_toolchain`).
+//!   `export::hold_tools`).
 //!
 //! Rows carry a `group` ([`group_of`]) so the UI shows Runtimes, GPU libraries and Models
 //! (by family) as separate tables ([`grouped`]).
@@ -632,27 +633,26 @@ pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
     (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
-/// The model file in `dir` under the name of the catalog model `res`, when its size says that it is
-/// the user's own. A manifest without sizes (written before 0.3.0) cannot tell: there, as for a file of
-/// the catalog's size, only the hash does, which `actions::remove` asks and no page.
-fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
-    let part = res
-        .parts
-        .first()
-        .filter(|_| res.kind == ResourceKind::Model)?;
-    let file = dir.join(part.file_name);
+/// The model file under the name of the catalog model or export `res`, when its size says
+/// that it is the user's own, or no manifest tells of an export. A manifest without sizes (of a download
+/// before 0.3.0, of an export before 0.3.1) cannot tell: there, as for a file of the catalog's size, only
+/// the hash does, which `actions::remove` asks and no page.
+fn own_by_size(res: &Resource, config: &Config) -> Option<PathBuf> {
+    let dir = &target_dir(config, res);
+    let file = model_paths(res, config).into_iter().next()?;
     let manifest = manager::manifest_path(res, dir);
     let cannot_tell = manager::read_manifest(&manifest).is_some()
         && manager::install_damage(&manifest, dir).is_none();
     (!cannot_tell && manager::is_own_model(res, dir, &file)).then_some(file)
 }
 
-/// What the row of a catalog model, and Remove (`stays`: ", and stays"), say of a file under its name
-/// that we did not download.
-pub(super) fn own_file(file: &Path, stays: &str) -> String {
+/// What the row of a catalog model or export `res`, and Remove (`stays`: ", and stays"), say of a file
+/// under its name that we neither downloaded nor exported.
+pub(super) fn own_file(res: &Resource, file: &Path, stays: &str) -> String {
     format!(
-        "{} is your own file, or a damaged download{stays}; delete it by hand if you do not need it",
-        file.display()
+        "{} is your own file, or a damaged {}{stays}; delete it by hand if you do not need it",
+        file.display(),
+        manager::how(res)
     )
 }
 
@@ -722,17 +722,13 @@ pub(super) fn pending_update(res: &Resource, config: &Config) -> Option<(PathBuf
     Some((p, bytes))
 }
 
-/// Config models (enabled or not) whose file is part of `res` (for an export also its IR, which
-/// Remove deletes too), as `(name, enabled)` in config order. Compared while the files exist
-/// ([`same_file`] also matches another spelling of the same file).
+/// Config models (enabled or not) whose file is part of `res`, as `(name, enabled)` in config order.
+/// Compared while the files exist ([`same_file`] also matches another spelling of the same file).
 pub(super) fn config_entries_using(res: &Resource, config: &Config) -> Vec<(String, bool)> {
     if !res.kind.is_model() {
         return Vec::new();
     }
-    let mut files = model_paths(res, config);
-    if let Some((xml, _)) = export::ir_files(res) {
-        files.push(target_dir(config, res).join(xml));
-    }
+    let files = model_paths(res, config);
     config
         .models
         .iter()
@@ -790,8 +786,8 @@ pub(super) fn remove_blocked(
             return Some("being exported; cancel it first".into());
         }
         ResourceKind::Model | ResourceKind::ExportModel => {
-            if let Some(own) = own_by_size(res, &target_dir(config, res)) {
-                return Some(own_file(&own, ""));
+            if let Some(own) = own_by_size(res, config) {
+                return Some(own_file(res, &own, ""));
             }
             let users = models_using(res, config);
             if !users.is_empty() {

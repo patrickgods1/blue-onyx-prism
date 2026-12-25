@@ -146,7 +146,9 @@ pub fn download(
         return Ok(format!("{} is already installed", res.title));
     }
     if let Some(own) = own_model(res, &target_dir(config, res)) {
-        return Err(ActionError::Conflict(manager::not_ours_text(&own, false)));
+        return Err(ActionError::Conflict(manager::not_ours_text(
+            &own, false, "download",
+        )));
     }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
@@ -568,7 +570,8 @@ pub fn remove(
         ResourceKind::Tool => export::toolchain_state(&paths, platform).present,
         // Also an outdated export or what an earlier export left behind.
         ResourceKind::ExportModel => {
-            !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
+            is_installed(res, &installed, config)
+                || !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
         }
         // A runtime's downloaded update counts too, also without the install it was meant for.
         _ => {
@@ -603,13 +606,6 @@ pub fn remove(
     let fail =
         |e: std::io::Error, p: &Path| ActionError::Failed(format!("removing {}: {e}", p.display()));
     match res.kind {
-        ResourceKind::ExportModel => {
-            export::remove_export(res, &paths, cache_dir.as_deref())
-                .map_err(|e| tools_error(res, e))?;
-            if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
-                e.forget(res.id);
-            }
-        }
         ResourceKind::Tool => {
             export::remove_toolchain(&paths).map_err(|e| tools_error(res, e))?;
             // The manager remembers the uv and weights downloads as installed.
@@ -628,33 +624,42 @@ pub fn remove(
                 paths.tools.display()
             )));
         }
-        ResourceKind::Model => {
-            let Some(model) = res.parts.first().map(|p| dir.join(p.file_name)) else {
+        ResourceKind::Model | ResourceKind::ExportModel => {
+            // A running export or training, also of another model, may read the weights. Without a `tools`
+            // folder nobody can.
+            let exported = res.kind == ResourceKind::ExportModel;
+            let held = exported.then(|| export::hold_tools(&paths)).transpose();
+            let _held = held.map_err(|e| tools_error(res, e))?;
+            let listed = model_paths(res, config);
+            let Some(model) = listed.first().cloned() else {
                 return Err(ActionError::Failed(format!("{} has no files", res.title)));
             };
             // All of them are looked at before the first one goes.
             let mut files = Vec::new();
             let never = std::sync::atomic::AtomicBool::new(false);
-            let there = |p: &&catalog::Part| dir.join(p.file_name).exists();
-            for p in res.parts.iter().filter(there) {
-                let f = dir.join(p.file_name);
+            for f in listed.into_iter().filter(|f| f.exists()) {
+                let name = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 if is_classes_file(&f)
                     && let Some(other) = model_beside(&f, &model)
                 {
                     stays = format!("{}; ", class_file_stays(&f, &other));
                     continue;
                 }
-                let ours = manager::is_ours(res, &dir, p.file_name, &never);
+                let ours = manager::is_ours(res, &dir, &name, &never);
                 if ours.map_err(|e| ActionError::Failed(format!("{e:#}")))? {
                     files.push(f);
                 } else if is_classes_file(&f) {
-                    stays = format!("{}; ", own_file(&f, ", and stays"));
+                    stays = format!("{}; ", own_file(res, &f, ", and stays"));
                 } else {
                     // The model itself: it keeps its class file, whoever that is from.
                     return Err(ActionError::Conflict(format!(
                         "cannot remove {}: {}",
                         res.title,
-                        own_file(&f, ", and stays")
+                        own_file(res, &f, ", and stays")
                     )));
                 }
             }
@@ -670,13 +675,20 @@ pub fn remove(
             );
             if model_beside(&p, &p).is_none() {
                 if yaml.symlink_metadata().is_ok() {
-                    stays = format!("{}; ", own_file(&yaml, ", and stays"));
+                    stays = format!("{}; ", own_file(res, &yaml, ", and stays"));
                 } else if p.symlink_metadata().is_ok() {
                     std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
                 }
             }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
+            if exported {
+                export::remove_export_work(res, &paths, cache_dir.as_deref())
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
+                    e.forget(res.id);
+                }
+            }
         }
         _ => {
             // Until the deletion has ended, so that nobody loads what is half gone. The lock file lies
