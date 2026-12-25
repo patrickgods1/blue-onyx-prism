@@ -401,8 +401,12 @@ fn the_cache_does_not_keep_a_failed_read() {
         during = cache.get();
         mode(0o600);
     }
+    #[cfg(windows)]
+    let root = false;
     // Root reads everything.
-    if !cfg!(unix) || crate::command::euid() != Some(0) {
+    #[cfg(unix)]
+    let root = crate::command::euid() == Some(0);
+    if !root {
         assert!(matches!(&*during, Snapshot::Broken(m) if m.contains("could not read")));
     }
     let after = cache.get();
