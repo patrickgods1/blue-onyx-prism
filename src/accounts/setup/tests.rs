@@ -2,20 +2,13 @@
 //! only.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::time::Duration;
 
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_setup_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("setup"))
 }
 
 const PW: &str = "correct horse battery staple violet";
@@ -171,7 +164,7 @@ fn of_concurrent_setups_exactly_one_wins() {
     let results: Vec<bool> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..8)
             .map(|i| {
-                let root = d.0.clone();
+                let root = d.0.to_path_buf();
                 let code = code.reveal().to_string();
                 s.spawn(move || {
                     // A semaphore of its own per thread, so all of them hash at once.

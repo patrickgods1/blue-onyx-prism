@@ -301,12 +301,7 @@ pub(super) fn post_form(uri: &str, body: &str, accept_html: bool) -> Request<Bod
 }
 
 pub(super) fn urlencode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    form::encode_uri_component(s)
 }
 
 pub(super) fn multipart(fields: &[(&str, &[u8])]) -> Request<Body> {

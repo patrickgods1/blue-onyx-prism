@@ -136,9 +136,7 @@ async fn refuses_a_folder_outside_the_roots() {
     let (st, dir) = rooted();
     let (results, _) = crate::benchmark::search::tests::fixture();
     results.save(&results_path(&st.config_path)).unwrap();
-    let outside =
-        std::env::temp_dir().join(format!("bo_bench_out_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = crate::test_dirs::TempDir::new("bench-out");
     let (s, v) = call(
         &st,
         post("/v1/benchmark/report", &format!("dir={}", enc(&outside))),
@@ -151,6 +149,5 @@ async fn refuses_a_folder_outside_the_roots() {
         "{m}"
     );
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -4,6 +4,7 @@
 use super::*;
 use crate::collect::labels::bulk::test_support::put_frame_at;
 use crate::collect::labels::{BoxState, Frame, LabelBox, Source};
+use crate::server::refine::tests::{scratch, state_of};
 use crate::server::test_util::{call, test_state_with};
 use crate::training::refine::judge::BoxFact;
 use crate::training::refine::report::{Mode, ModelInfo};
@@ -11,26 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use std::path::PathBuf;
 
-fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_cover_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn state_in(dir: &Path) -> Arc<AppState> {
-    let dir = dir.to_path_buf();
-    test_state_with(move |c| {
-        c.download_dir = Some(dir.clone());
-        c.collect.dir = Some(dir.join("dataset"));
-        c.training.dir = Some(dir.join("training"));
-        c.collect.classes = vec![
-            "person".into(),
-            "car".into(),
-            "truck".into(),
-            "dog".into(),
-            "bicycle".into(),
-        ];
-    })
+    state_of(dir, &["person", "car", "truck", "dog", "bicycle"])
 }
 
 async fn json(state: &Arc<AppState>, req: Request<Body>) -> (StatusCode, serde_json::Value) {

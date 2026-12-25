@@ -2,20 +2,12 @@
 //! failure budget, the caps and the saved file.
 
 use super::*;
-use std::path::PathBuf;
+use crate::test_dirs::TempDir;
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_devices_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("devices"))
 }
 
 const T: u64 = 1_700_000_000;

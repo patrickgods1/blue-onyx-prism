@@ -825,9 +825,8 @@ mod tests {
     /// 503 that says so, and the export leaves nothing behind.
     #[tokio::test]
     async fn an_export_or_import_during_a_stop_answers_503_and_leaves_nothing() {
-        let root = std::env::temp_dir().join(format!("bop-files-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (d, r) = (root.join("dataset"), root.clone());
+        let root = crate::test_dirs::TempDir::new("files");
+        let (d, r) = (root.join("dataset"), root.to_path_buf());
         let state = test_state_with(move |c| {
             c.download_dir = Some(r);
             c.collect.dir = Some(d);
@@ -881,6 +880,5 @@ mod tests {
         assert!(m.contains("after 0 of 1 files"), "{m}");
         assert!(m.contains("Import the folder again"), "{m}");
         assert_eq!(frame.labels().unwrap().unwrap(), reviewed, "untouched");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

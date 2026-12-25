@@ -302,15 +302,13 @@ fn only_a_busy_autolabel_run_with_sam3_blocks_remove() {
 
 #[test]
 fn files_there_and_partials_need_no_space() {
-    let dir = std::env::temp_dir().join(format!("bop-sam3-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("sam3");
     let res = fixture("https://example.invalid");
     let all = CONFIG.len() as u64 + WEIGHTS.len() as u64;
     assert_eq!(missing_bytes(res, &dir), all);
     std::fs::write(dir.join("config.json"), CONFIG).unwrap();
     std::fs::write(dir.join("model.safetensors.partial"), &WEIGHTS[..4]).unwrap();
     assert_eq!(missing_bytes(res, &dir), WEIGHTS.len() as u64 - 4);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Too little space is answered at once (507) and nothing is queued: with room for the files but

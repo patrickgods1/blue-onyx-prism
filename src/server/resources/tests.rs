@@ -307,7 +307,8 @@ async fn add_model_by_path() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("inference_model.onnx"), b"x").unwrap();
     std::fs::write(dir.join("classes.yaml"), b"names:\n- a\n").unwrap();
-    let enc = |p: &std::path::Path| p.to_string_lossy().replace('\\', "%5C").replace('/', "%2F");
+    let enc =
+        |p: &std::path::Path| crate::server::form::encode_uri_component(&p.display().to_string());
 
     let (_, html) = get_text(&state, "/config").await;
     assert!(html.contains("action=\"/v1/models/add"), "{html}");
@@ -422,7 +423,7 @@ async fn class_file_rules_of_add_model_by_path() {
 /// A server whose exporter uses the fake toolchain (no network, no Python). The config has an
 /// enabled `other.onnx` and a `yolo26s` entry whose file is not exported yet.
 fn export_state(fake: Arc<crate::resources::export::fake::Fake>) -> (Arc<AppState>, PathBuf) {
-    let root = std::env::temp_dir().join(format!("bop-srv-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::of_this_test("srv-export");
     std::fs::create_dir_all(root.join("models")).unwrap();
     let config = Config {
         download_dir: Some(root.clone()),

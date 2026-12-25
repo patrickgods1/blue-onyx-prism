@@ -173,8 +173,8 @@ fn the_settings_form_sets_the_dedup_rule() {
 async fn the_page_selects_the_configured_dedup_rule() {
     use crate::collect::config::DedupMode;
     for mode in [DedupMode::Both, DedupMode::Dhash] {
-        let dir = std::env::temp_dir().join(format!("bop-ds-{}", uuid::Uuid::new_v4()));
-        let d = dir.clone();
+        let dir = crate::test_dirs::TempDir::unmade("ds");
+        let d = dir.to_path_buf();
         let state = test_state_with(move |c| {
             c.collect.dir = Some(d);
             c.collect.dedup_mode = mode;
@@ -193,7 +193,6 @@ async fn the_page_selects_the_configured_dedup_rule() {
             page.contains(&format!("<option value=\"{other}\">")),
             "{mode:?}"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -381,8 +380,13 @@ fn settings_form_toggles_and_numbers() {
     assert!(e.to_string().contains("positive rate"), "{e}");
 }
 
+/// A dataset folder nobody made yet, in a folder that is there.
+fn folder_to_come() -> std::path::PathBuf {
+    crate::test_dirs::of_this_test("ds").join("dataset")
+}
+
 fn dataset_state() -> (Arc<AppState>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("bop-ds-{}", uuid::Uuid::new_v4()));
+    let dir = folder_to_come();
     let d = dir.clone();
     let state = test_state_with(move |c| {
         c.collect.dir = Some(d);
@@ -392,8 +396,7 @@ fn dataset_state() -> (Arc<AppState>, std::path::PathBuf) {
 
 /// [`dataset_state`] with collection on, on `dir` or a new folder.
 fn collecting_state(dir: Option<std::path::PathBuf>) -> (Arc<AppState>, std::path::PathBuf) {
-    let dir = dir
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("bop-ds-{}", uuid::Uuid::new_v4())));
+    let dir = dir.unwrap_or_else(folder_to_come);
     let d = dir.clone();
     let state = test_state_with(move |c| {
         c.collect.enabled = true;
@@ -796,11 +799,10 @@ async fn settings_form_checks_the_dataset_folder() {
     assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*new));
     // S1 review: a folder outside the browsable roots is fine too (a headless Linux server
     // moving the dataset to `/srv/x`): only the folder rules apply, not the browser's roots.
-    let outside = std::env::temp_dir().join(format!("bop-ds-out-{}", uuid::Uuid::new_v4()));
+    let outside = crate::test_dirs::TempDir::unmade("ds-out");
     let (_, _, page) = call(&state, post("/train/collect/settings", &form(&outside))).await;
     let page = String::from_utf8_lossy(&page);
     assert!(page.contains("Saved to"), "{page}");
     assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*outside));
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&outside);
 }

@@ -701,8 +701,7 @@ fn a_finished_model_comes_before_more_work() {
         std::path::Path::new("/no/such/config.json"),
         "m"
     ));
-    let dir = std::env::temp_dir().join(format!("bop-bench-names-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench-names");
     let cfg = dir.join("blue_onyx_prism_config.json");
     std::fs::write(
         crate::benchmark::results_path(&cfg),
@@ -716,7 +715,6 @@ fn a_finished_model_comes_before_more_work() {
         !benchmarked(&cfg, "custom-yolo26s"),
         "a damaged file: no results"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -724,8 +722,7 @@ fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
     static CACHE: BenchmarkedCache =
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
     let reads = || BENCHMARK_READS.with(|n| n.get());
-    let dir = std::env::temp_dir().join(format!("bop-bench-reads-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench-reads");
     let cfg = dir.join("blue_onyx_prism_config.json");
     let results = crate::benchmark::results_path(&cfg);
     std::fs::write(&results, r#"{"models": [{"model": "a"}]}"#).unwrap();
@@ -745,7 +742,6 @@ fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
     assert!(!benchmarked_in(&CACHE, &cfg, "a"));
     assert!(!benchmarked_in(&CACHE, &cfg, "a"));
     assert_eq!(reads(), before + 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -753,8 +749,7 @@ fn history_runs_are_counted_per_model_and_read_again_only_when_the_file_changes(
     static CACHE: HistoryRunsCache =
         crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
     let reads = || HISTORY_READS.with(|n| n.get());
-    let dir = std::env::temp_dir().join(format!("bop-hist-runs-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("hist-runs");
     let cfg = dir.join("blue_onyx_prism_config.json");
     let history = crate::benchmark::history::history_path(&crate::benchmark::results_path(&cfg));
     assert_eq!(
@@ -816,7 +811,6 @@ fn history_runs_are_counted_per_model_and_read_again_only_when_the_file_changes(
     )
     .unwrap();
     assert_eq!(history_runs_in(&CACHE, &cfg, "b"), None, "a newer format");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1233,11 +1227,9 @@ const PAGES: [(&str, &str); 9] = [
     ("/train/jobs", "jobs"),
 ];
 
-/// A folder of its own for a test (under the system's temp folder).
+/// A folder of its own for a test, removed when the test ends.
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_area_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dirs::of_this_test("train-area")
 }
 
 /// A state whose dataset, training and download folders are `dir`'s.

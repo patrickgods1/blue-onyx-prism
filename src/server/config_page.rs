@@ -26,9 +26,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{info, warn};
 
-// The Train area's runs name it by this path.
-pub(super) use super::form::encode_uri_component;
-
 // ---------------------------------------------------------------------------------------------
 // Config page
 
@@ -501,7 +498,10 @@ fn model_choices(
                         run.threshold,
                         configured.clone(),
                     ),
-                    href: format!("/benchmark/tune?model={}", encode_uri_component(&r.model)),
+                    href: format!(
+                        "/benchmark/tune?model={}",
+                        form::encode_uri_component(&r.model)
+                    ),
                 }
             });
             let mut devices = model_device_choices(snap, m.device.as_deref(), &global);

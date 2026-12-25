@@ -172,9 +172,7 @@ async fn settings_add_folder_only_inside_the_browsable_folders() {
     // saved.
     #[cfg(unix)]
     {
-        let outside =
-            std::env::temp_dir().join(format!("bo_bench_out_{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&outside).unwrap();
+        let outside = crate::test_dirs::TempDir::new("bench-out");
         let before = dirs(&st);
         let (s, v) = call(
             &st,
@@ -201,7 +199,6 @@ async fn settings_add_folder_only_inside_the_browsable_folders() {
         let m = v["message"].as_str().unwrap();
         assert!(m.contains("outside the browsable folders"), "{m}");
         assert!(!st.benchmark.is_running());
-        let _ = std::fs::remove_dir_all(&outside);
     }
     let _ = std::fs::remove_dir_all(&root);
 }

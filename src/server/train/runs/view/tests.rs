@@ -71,8 +71,7 @@ fn run_rows_and_result_items_read_the_records() {
     // Only a run that made a model links its Models row.
     assert!(run_row(&all[0]).done && !run_row(&all[2]).done && !f.done);
     // Disk use is measured for a failed or cancelled run only (Remove and delete files).
-    let dir = std::env::temp_dir().join(format!("bop-run-files-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("run-files");
     std::fs::write(dir.join("weights.bin"), vec![0u8; 4096]).unwrap();
     for (st, measured) in [
         (RunState::Failed, true),
@@ -81,12 +80,12 @@ fn run_rows_and_result_items_read_the_records() {
     ] {
         let mut r = all[1].clone();
         r.state = st;
-        r.run_dir = dir.clone();
+        r.run_dir = dir.to_path_buf();
         let files = run_row(&r).files;
         assert_eq!(!files.size.is_empty(), measured, "{st:?}");
         assert_eq!(files.there, measured, "{st:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir);
     let names = vec!["mine".to_string(), "other".to_string()];
     let mut roles = BTreeMap::new();
     roles.insert("mine".to_string(), vec!["night model of other".to_string()]);

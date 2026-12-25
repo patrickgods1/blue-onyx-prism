@@ -41,8 +41,7 @@ fn model_ranks_key_follows_the_running_device_and_threshold() {
 }
 
 pub(super) fn state() -> Arc<AppState> {
-    let dir = std::env::temp_dir().join(format!("bo_bench_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::of_this_test("bench");
     let metrics = Metrics::new("0.0.0");
     let mm = Arc::new(ModelMetrics::new("ipcam-general", "CPU", ""));
     let workers = vec![WorkerHandle::failed(
@@ -134,16 +133,7 @@ pub(super) fn profile_results(
 
 /// `pairs` urlencoded (the `undo` list of an apply answer posted back).
 pub(super) fn form_body(pairs: &serde_json::Value) -> String {
-    let enc = |s: &str| {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
+    let enc = crate::server::form::encode_uri_component;
     pairs
         .as_array()
         .unwrap()

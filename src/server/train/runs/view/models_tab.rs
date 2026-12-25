@@ -232,7 +232,7 @@ impl CurrentDefault {
             bench_href: if benchmarked(&crate::model::name::normalize_name(&name)) {
                 format!(
                     "/benchmark/compare?model={}",
-                    crate::server::config_page::encode_uri_component(&name)
+                    crate::server::form::encode_uri_component(&name)
                 )
             } else {
                 String::new()
@@ -255,7 +255,7 @@ impl CurrentDefault {
         if let Some((key, runs)) = history(&self.name) {
             self.history_href = format!(
                 "/benchmark/history?model={}",
-                crate::server::config_page::encode_uri_component(&key)
+                crate::server::form::encode_uri_component(&key)
             );
             self.history_runs = if runs == 1 {
                 "1 earlier run".to_string()
@@ -273,7 +273,7 @@ pub(in crate::server::train::runs) fn compare_href(b: Option<&BenchSummary>) -> 
     match b.and_then(|b| b.datasets.first()) {
         Some(set) => format!(
             "/benchmark/compare?set={}",
-            crate::server::config_page::encode_uri_component(set)
+            crate::server::form::encode_uri_component(set)
         ),
         None => "/benchmark/compare".to_string(),
     }

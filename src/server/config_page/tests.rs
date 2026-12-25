@@ -973,19 +973,18 @@ async fn loglevel_and_restart() {
 #[test]
 fn models_json_paths_must_stay_inside_the_roots() {
     use super::super::browse::allowed_or_missing_inside_roots as allowed;
-    let root = std::env::temp_dir().join(format!("bop-cfg-roots-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("cfg-roots");
     // Not canonicalized: a Windows verbatim (`\\?\`) path is refused as typed input.
     std::fs::create_dir_all(root.join("models")).unwrap();
-    let outside = std::env::temp_dir().join(format!("bop-cfg-out-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&outside).unwrap();
-    let outside = outside.canonicalize().unwrap();
+    let out = crate::test_dirs::TempDir::new("cfg-out");
+    let outside = out.canonicalize().unwrap();
     let model = |name: &str, path: PathBuf| crate::config::ModelConfig {
         name: Some(name.into()),
         path,
         ..Default::default()
     };
     let before = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         models: vec![model("old", outside.join("old.onnx"))],
         ..Default::default()
     };
@@ -1036,8 +1035,6 @@ fn models_json_paths_must_stay_inside_the_roots() {
             .iter()
             .all(|p| p.starts_with(&root.display().to_string()))
     );
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// Models JSON: a new `classes` must be a `.yaml` / `.yml` file outside the data root's

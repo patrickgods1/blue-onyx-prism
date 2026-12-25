@@ -1,20 +1,13 @@
 //! The accounts store: fail-closed loading, the account operations and the lock.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::time::Duration;
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_accounts_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("accounts"))
 }
 
 const PW: &str = "correct horse battery staple violet";

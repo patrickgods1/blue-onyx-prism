@@ -139,8 +139,7 @@ mod tests {
 
     #[test]
     fn a_held_lock_makes_the_next_wait_then_fail_closed() {
-        let dir = std::env::temp_dir().join(format!("bo_authlock_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dirs::TempDir::new("authlock");
         let held = lock(&dir).unwrap();
         let started = Instant::now();
         let e = format!(
@@ -155,7 +154,6 @@ mod tests {
         let again = lock_within(&dir, Duration::from_millis(100)).unwrap();
         drop(again);
         assert!(dir.join(LOCK_FILE).is_file());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The lock file is never opened through a link: what it names is neither made nor changed.
