@@ -23,7 +23,7 @@ switch them off on the Config page. To keep one, set `force_cpu` or `save_ref_im
 it off and on again on the Config page, with a save each time. The retired
 `--allow-remote-admin` is accepted and ignored with a warning. Relative paths in the file resolve
 against the executable directory. The Windows service reads `blue_onyx_prism_config_service.json`
-(created with debug logging on first start).
+(created on first start).
 
 A file edited while the service runs is read within 2 s. One it cannot use (not valid JSON, a value out of
 range, a later `format`) or cannot read changes nothing: the service keeps its settings, every page says so,

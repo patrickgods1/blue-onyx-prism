@@ -17,7 +17,7 @@
 //! the previous config at once instead of waiting for the `fsync`.
 //!
 //! Lock order: readers take no lock. Writers ([`ConfigStore::update`], [`ConfigStore::adopt`],
-//! [`ConfigStore::check_disk`]) serialize on `writer`, the store's in-process lock, held across
+//! [`ConfigStore::restart_failed`], [`ConfigStore::check_disk`]) serialize on `writer`, the store's in-process lock, held across
 //! the external-edit check, the edit, the file write (its `fsync`) and the publish. When a writer
 //! also holds `server::AppState::apply_lock` (`save_config`), that lock is taken first:
 //! `apply_lock` -> `writer`, never the reverse (nothing done under `writer`, an edit closure
@@ -903,6 +903,15 @@ impl ConfigStore {
             record,
             kept,
         })
+    }
+
+    /// A restart failed with `config`, and the previous one loads again: until [`Self::adopt`] says how
+    /// that went, a check does not take the file over for holding it. None: it was not to blame after
+    /// all, so the next check looks at the file.
+    pub(crate) fn restart_failed(&self, config: Option<&Config>) {
+        let mut w = self.writer.lock_recover();
+        w.failed = config.cloned().map(Box::new);
+        w.look_again = true;
     }
 
     /// Start a new registry generation, with the config a restart brought, if any (the reloaded file,

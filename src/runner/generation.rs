@@ -4,9 +4,8 @@
 
 #[cfg(test)]
 use super::runtime_tests;
-use super::stop;
 use super::watcher::spawn_watcher;
-use crate::cli::LogReloadHandle;
+use super::{OsProcess, stop};
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::registry::{ModelRegistry, NoRuntime};
@@ -14,8 +13,8 @@ use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
 use anyhow::Result;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -172,12 +171,9 @@ pub(super) struct Process {
     /// The HTTPS listener's settings at process start (`https_port`, `tls_cert_path`,
     /// `tls_key_path`): like the port, a change is pending until the process restarts.
     https: (u16, Option<PathBuf>, Option<PathBuf>),
-    /// `log_path` and `log_format` at process start: the log file is opened once.
-    log_file: (Option<PathBuf>, crate::config::LogFormat),
-    /// `openvino_dir` and `onnxruntime_dir` of the generation from which on the process is tied to
-    /// that folder (empty: not yet), so they stay ([`Process::in_force`]).
-    openvino_dir: OnceLock<Option<PathBuf>>,
-    onnxruntime_dir: OnceLock<Option<PathBuf>>,
+    /// What an earlier run of the same OS process may have fixed already: the log file and the
+    /// runtime folders.
+    pub(super) os: OsProcess,
     /// What every generation's [`AppState`] shares ([`server::ProcessParts`]): the run's start,
     /// the config path, the log handle, the process-lifetime metrics (counters and histograms
     /// survive generation restarts), the live config store (revision, change log; a restart that
@@ -198,7 +194,7 @@ impl Process {
         config: &Config,
         typed: [bool; 2],
         config_path: PathBuf,
-        log: LogReloadHandle,
+        os: OsProcess,
         provisioner: Arc<Provisioner>,
         started: Instant,
         bound_port: u16,
@@ -221,15 +217,12 @@ impl Process {
                 config.tls_cert_path.clone(),
                 config.tls_key_path.clone(),
             ),
-            log_file: (config.log_path.clone(), config.log_format),
-            openvino_dir: OnceLock::new(),
-            onnxruntime_dir: OnceLock::new(),
             parts: server::ProcessParts {
                 metrics: Arc::new(Metrics::new(crate::VERSION)),
                 config: config_store,
                 config_path,
                 started,
-                log_reload: Some(log),
+                log_reload: Some(os.log.clone()),
                 benchmark,
                 side_jobs: Arc::default(),
                 admin_failures: Arc::new(std::sync::Mutex::new(
@@ -240,6 +233,7 @@ impl Process {
                 network: server::network_state(),
             },
             provisioner,
+            os,
         }
     }
 
@@ -369,25 +363,14 @@ impl Process {
             running.tls_cert_path,
             running.tls_key_path,
         ) = self.https.clone();
-        (running.log_path, running.log_format) = self.log_file.clone();
-        let keep = |tied: bool, first: &OnceLock<Option<PathBuf>>, dir: &mut Option<PathBuf>| {
-            if tied {
-                first.get_or_init(|| dir.clone());
-            }
-            if let Some(kept) = first.get() {
-                dir.clone_from(kept);
-            }
-        };
-        keep(
-            openvino_fixed,
-            &self.openvino_dir,
-            &mut running.openvino_dir,
-        );
-        keep(
-            ort_held,
-            &self.onnxruntime_dir,
-            &mut running.onnxruntime_dir,
-        );
+        (running.log_path, running.log_format) = self.os.log.opened().clone();
+        self.os.note(Some(config), openvino_fixed, ort_held);
+        if let Some(kept) = self.os.openvino_dir.get() {
+            running.openvino_dir.clone_from(kept);
+        }
+        if let Some(kept) = self.os.onnxruntime_dir.get() {
+            running.onnxruntime_dir.clone_from(kept);
+        }
         running
     }
 

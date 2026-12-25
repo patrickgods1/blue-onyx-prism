@@ -4,6 +4,7 @@
 use super::super::{RUNTIME_SHUTDOWN_GRACE, build_runtime, run_server_notifying};
 use super::*;
 use crate::config::ModelConfig;
+use crate::sync::LockExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +33,8 @@ fn watchdog_connects_to_loopback_for_an_unspecified_bind() {
 /// is not called.
 #[test]
 fn a_port_in_use_is_a_typed_bind_failure() {
+    // The run sets the zone of its config.
+    let _zone = crate::clock::TEST_LOCK.lock_recover();
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
     let config = Config {

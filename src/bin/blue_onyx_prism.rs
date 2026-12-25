@@ -693,13 +693,9 @@ fn serve(cli: &Cli) -> Result<()> {
     // A relative `log_path` from the file resolves against the exe dir, as in the service
     // (CO-10; a `--log-path` typed on the command line is already absolute). A log dir that
     // cannot be created falls back to stdout with a warning (CO-11).
-    let log_path = config
-        .log_path
-        .as_deref()
-        .map(blue_onyx_prism::resolve_path);
     let log = cli::init_logging_opts(
         config.log_level,
-        log_path.as_deref(),
+        config.log_path.as_deref(),
         config.log_format,
         None,
     )?;

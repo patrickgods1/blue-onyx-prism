@@ -168,7 +168,7 @@ impl Service {
             &config,
             [false; 2],
             dir.join("config.json"),
-            LogReloadHandle::detached(LogLevel::Info),
+            LogReloadHandle::detached(LogLevel::Info).into(),
             Arc::new(provisioner()),
             Instant::now(),
             config.port,
@@ -1522,6 +1522,103 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
             assert_eq!(user.file()["openvino_dir"], folder);
         });
     }
+}
+
+/// N120: a page asks while the previous config loads again. The server does not take the file over that
+/// the restart failed with, unless that config was not to blame: no runtime loads for the previous one
+/// either.
+#[test]
+fn a_poll_during_a_failed_restart_leaves_the_file_out() {
+    if !alone_without_openvino("a_poll_during_a_failed_restart_leaves_the_file_out") {
+        return;
+    }
+    for to_blame in [true, false] {
+        let dir = TempDir::new("runner-poll-in-restart");
+        let config = waiting_for_openvino(&dir);
+        install(&dir, openvino());
+        let broken = dir.join("broken");
+        crate::test_dirs::put_openvino(&broken);
+        let on_start = move |n, p: &Process, _: &Config, _| match n {
+            2 => Start::Real,
+            3 => {
+                // What the poll does with the file.
+                assert!(p.parts.config.check_disk().is_none(), "blame: {to_blame}");
+                if to_blame { WORKING } else { FAKE_START }
+            }
+            _ => WORKING,
+        };
+        run_loop(config, &dir, on_start, move |user| {
+            user.save(|c| c.request_timeout_secs = 7);
+            user.restarts_after(|| {
+                user.edit_by_hand(|file| file["openvino_dir"] = broken.to_str().unwrap().into());
+                user.press_restart();
+            });
+            assert_eq!(user.starts(), 3, "blame: {to_blame}");
+            let expected = (!to_blame).then_some(broken);
+            wait_until("the right config in use", || {
+                user.ask(reqwest::Method::GET, "/v1/config");
+                user.store.snapshot().1.openvino_dir == expected
+            });
+        });
+    }
+}
+
+/// N110: a run takes the log level and the time zone of its config, whatever the log had before: a run
+/// of the service may follow one whose level was changed on the Logs page. Also a run that fails.
+#[test]
+fn a_run_sets_the_level_and_the_zone_of_its_config() {
+    if !alone("a_run_sets_the_level_and_the_zone_of_its_config") {
+        return;
+    }
+    let log = LogReloadHandle::detached(LogLevel::Info);
+    log.set_level(LogLevel::Debug).unwrap();
+    let config = Config {
+        models: Vec::new(),
+        timezone: "Asia/Tokyo".parse().unwrap(),
+        ..Config::default()
+    };
+    let zone = config.timezone;
+    let rt = build_runtime().unwrap();
+    let path = PathBuf::from("/x/cfg.json");
+    let stop = CancellationToken::new();
+    run_server_with(&rt, config, path, log.clone(), stop, provisioner()).unwrap_err();
+    assert_eq!((log.level(), crate::clock::zone()), (LogLevel::Info, zone));
+}
+
+/// N39: the first run of the service fails after it loaded a library. The next one, with another
+/// `openvino_dir`, still has the first folder.
+#[test]
+fn a_run_that_fails_leaves_its_folder_to_the_next() {
+    if !alone("a_run_that_fails_leaves_its_folder_to_the_next") {
+        return;
+    }
+    let dir = TempDir::new("runner-folder-of-failed-run");
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (http, https) = (free(), free());
+    let mut config = config_in(&dir);
+    config.auto_download = false;
+    config.bind_address = [127, 0, 0, 1].into();
+    config.port = http.local_addr().unwrap().port();
+    config.https_port = https.local_addr().unwrap().port();
+    config.openvino_dir = Some("openvino-first".into());
+    // Two models of one name: no registry starts.
+    config.models.push(config.models[0].clone());
+    let edited = Config {
+        openvino_dir: Some("openvino-elsewhere".into()),
+        ..config.clone()
+    };
+    crate::test_dirs::hold_a_library();
+    let os = OsProcess::from(LogReloadHandle::detached(LogLevel::Info));
+    let rt = build_runtime().unwrap();
+    drop((http, https));
+    let path = dir.join("config.json");
+    let stop = CancellationToken::new();
+    let ended = run_server_with(&rt, config, path, os.clone(), stop, provisioner());
+    let e = format!("{:#}", ended.unwrap_err());
+    assert!(e.contains("duplicate model name"), "{e}");
+    os.note_folders(Some(&edited));
+    assert_eq!(os.openvino_dir.get(), Some(&Some("openvino-first".into())));
+    rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
 }
 
 /// *Restart server* keeps the config that runs when the file cannot be read: the one with every

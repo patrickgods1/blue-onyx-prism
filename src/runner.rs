@@ -68,11 +68,11 @@ use crate::server::{self, AppState};
 use crate::sync::LockExt;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 /// Error for a config without models (the server has nothing to serve). The binaries give
 /// such a config the default model first (`cli::seed_default_model`), so this only fires for
@@ -182,6 +182,49 @@ impl From<Config> for StartConfig {
     }
 }
 
+/// What belongs to the OS process, whatever run it is in: made once, beside the log. The Windows
+/// service hands a copy to every run of its loop, so what only a new process applies stays pending
+/// there too.
+#[derive(Debug, Clone)]
+pub struct OsProcess {
+    log: LogReloadHandle,
+    /// `openvino_dir` and `onnxruntime_dir` of the config from which on the process is tied to
+    /// that folder (empty: not yet), so they stay ([`Process::in_force`]).
+    openvino_dir: Arc<OnceLock<Option<PathBuf>>>,
+    onnxruntime_dir: Arc<OnceLock<Option<PathBuf>>>,
+}
+
+impl From<LogReloadHandle> for OsProcess {
+    fn from(log: LogReloadHandle) -> Self {
+        Self {
+            log,
+            openvino_dir: Arc::default(),
+            onnxruntime_dir: Arc::default(),
+        }
+    }
+}
+
+impl OsProcess {
+    /// Where the process is tied to a runtime's folder by now and none is noted, note the one of
+    /// `config` (None: no config was read, so the default folder).
+    pub fn note_folders(&self, config: Option<&Config>) {
+        let openvino_fixed = crate::backend::libs::openvino_folder_fixed();
+        let ort_held = crate::backend::held_onnxruntime().is_some();
+        self.note(config, openvino_fixed, ort_held);
+    }
+
+    fn note(&self, config: Option<&Config>, openvino_fixed: bool, ort_held: bool) {
+        if openvino_fixed {
+            self.openvino_dir
+                .get_or_init(|| config.and_then(|c| c.openvino_dir.clone()));
+        }
+        if ort_held {
+            self.onnxruntime_dir
+                .get_or_init(|| config.and_then(|c| c.onnxruntime_dir.clone()));
+        }
+    }
+}
+
 /// Build the tokio runtime the server runs on: two worker threads (handlers are short; the point
 /// is that one slow handler cannot stall the detection routes) plus the blocking pool that
 /// `server::blocking` work runs on.
@@ -200,11 +243,11 @@ pub fn run_server_on(
     rt: &tokio::runtime::Runtime,
     config: impl Into<StartConfig>,
     config_path: PathBuf,
-    log: LogReloadHandle,
+    os: impl Into<OsProcess>,
     shutdown: CancellationToken,
 ) -> Result<()> {
     let provisioner = provisioner_for(&config_path);
-    run_server_with(rt, config, config_path, log, shutdown, provisioner)
+    run_server_with(rt, config, config_path, os, shutdown, provisioner)
 }
 
 /// How long shutdown waits for the HTTP side to let go of the last generation's state after
@@ -338,12 +381,12 @@ pub fn run_server_with(
     rt: &tokio::runtime::Runtime,
     config: impl Into<StartConfig>,
     config_path: PathBuf,
-    log: LogReloadHandle,
+    os: impl Into<OsProcess>,
     shutdown: CancellationToken,
     provisioner: Provisioner,
 ) -> Result<()> {
-    let start = config.into();
-    run_server_inner(rt, start, config_path, log, shutdown, provisioner, None)
+    let (start, os) = (config.into(), os.into());
+    run_server_inner(rt, start, config_path, os, shutdown, provisioner, None)
 }
 
 /// [`run_server_on`] that calls `on_bound` with the port once the HTTP listener is bound (the
@@ -352,7 +395,7 @@ pub fn run_server_notifying(
     rt: &tokio::runtime::Runtime,
     config: Config,
     config_path: PathBuf,
-    log: LogReloadHandle,
+    os: impl Into<OsProcess>,
     shutdown: CancellationToken,
     on_bound: Box<dyn FnOnce(u16) + Send>,
 ) -> Result<()> {
@@ -361,7 +404,7 @@ pub fn run_server_notifying(
         rt,
         config.into(),
         config_path,
-        log,
+        os.into(),
         shutdown,
         provisioner,
         Some(on_bound),
@@ -377,7 +420,7 @@ fn run_server_inner(
     rt: &tokio::runtime::Runtime,
     start: StartConfig,
     config_path: PathBuf,
-    log: LogReloadHandle,
+    os: OsProcess,
     shutdown: CancellationToken,
     provisioner: Provisioner,
     on_bound: Option<Box<dyn FnOnce(u16) + Send>>,
@@ -386,6 +429,12 @@ fn run_server_inner(
     // started now, waited for only when the router's state is made.
     server::start_network();
     let StartConfig { mut config, typed } = start;
+    // A later run of the service goes on with the log of the one before. Before anything can fail:
+    // a level set to look into a failing start counts.
+    crate::clock::change(config.timezone);
+    if let Err(e) = os.log.set_level(config.log_level) {
+        warn!("{e:#}");
+    }
     let provisioner = Arc::new(provisioner);
     ensure_models(&config, &config_path)?;
     let started = Instant::now();
@@ -399,7 +448,7 @@ fn run_server_inner(
         &config,
         typed,
         config_path,
-        log,
+        os,
         provisioner,
         started,
         listeners.port(),
@@ -483,10 +532,21 @@ fn run_server_inner(
                         let failed = std::mem::replace(&mut config, prev);
                         // Nobody asked a restart for a runtime to change the config, so the saved one
                         // stays: the apply below brings what it can to the generation.
-                        adopt = (!for_runtime).then(|| Restarted::Restored(Box::new(failed)));
+                        adopt = (!for_runtime).then(|| {
+                            // Said now: a page that asks while the previous config loads makes the
+                            // server read the file.
+                            if failed != config {
+                                process.parts.config.restart_failed(Some(&failed));
+                            }
+                            Restarted::Restored(Box::new(failed))
+                        });
                         continue;
                     }
-                    None => return run.finish(Err(e), &timeline),
+                    None => {
+                        // A library it loaded stays, also in the run the service starts next.
+                        process.os.note_folders(Some(&config));
+                        return run.finish(Err(e), &timeline);
+                    }
                 },
             };
         let Built {
@@ -499,7 +559,9 @@ fn run_server_inner(
             && current.registry.loaded_runtimes() == LoadedRuntimes::default()
         {
             // No runtime for the previous config either: the new one was not to blame, and stays.
-            adopt = None;
+            if adopt.take().is_some() {
+                process.parts.config.restart_failed(None);
+            }
         }
         // The store's generation (and adopted config) changes together with the swap, so pages
         // waiting for the restart see the new generation's models.
@@ -520,6 +582,16 @@ fn run_server_inner(
             // One started during the wait runs on the generation that is leaving.
             process.stop_benchmark();
         }
+        if restarted {
+            process
+                .parts
+                .config
+                .adopt(adopt.map(|how| (config.clone(), how)), based_on);
+            // A config saved while this generation was built went to the previous one: apply it
+            // here too before serving, so a model switched off meanwhile never answers again. The
+            // log level and the time zone of the adopted config apply here as well.
+            server::apply_config(&current.state);
+        }
         // Applies the config file when it is edited on disk, with no page open. Not before the
         // store has adopted this generation's config: a sync would apply the old one to it.
         current.disk_watch = {
@@ -534,16 +606,6 @@ fn run_server_inner(
                 },
             )
         };
-        if restarted {
-            process
-                .parts
-                .config
-                .adopt(adopt.map(|how| (config.clone(), how)), based_on);
-            // A config saved while this generation was built went to the previous one: apply it
-            // here too before serving, so a model switched off meanwhile never answers again. The
-            // log level and the time zone of the adopted config apply here as well.
-            server::apply_config(&current.state);
-        }
         first = false;
         adopt = None;
         if let Err(e) = run.serve(current.state.clone()) {

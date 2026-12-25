@@ -395,7 +395,9 @@ flowchart TD
   between a save's last look at the file and its rename.
 - After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
   adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
-  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.
+  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either. The
+  runner says so as soon as the build fails (`ConfigStore::restart_failed`): a page can ask before the previous
+  config has loaded again.
 - After a save the next check reads the file once, so an edit right after the write is seen as one.
 - A save writes the one-off flags of the bytes last taken, never this run's or those of a refused file, and one
   that is off in memory is off in the file.
@@ -431,16 +433,20 @@ flowchart TD
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
   restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
-  `runner::generation::Process::in_force`). The *Restart server* buttons show only when that applies one of
-  them (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model
-  entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
+  `runner::generation::Process::in_force`). The Windows service starts its server several times in one process
+  (control code 131, a retry after a failed start): the ports are bound anew each time, but the log file and the
+  runtime folders stay, so `runner::OsProcess` holds those and goes from run to run. The *Restart server*
+  buttons show only when that applies one of them (`Pending::server_restart_helps`). A key read live must be in
+  `config_merge::live_global` (a model entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for
+  a restart. The test
   `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
   [reference/config.md](reference/config.md).
 - **The log level and the time zone follow the store.** `LogReloadHandle::follow` sets both, and holds the
   level's lock from the read of the store to the set, so of two callers the one with the older config never has
   the last word. Every `apply_config` calls it (a save, an edit on disk, the runner after
   `ConfigStore::adopt`), and so does the Logs page's route after its save. The reload of the file for a restart
-  (`Process::reload_config`) sets neither, so zone and level are always those of the settings in use.
+  (`Process::reload_config`) sets neither, so zone and level are always those of the settings in use. A run
+  starts with those of its config, compared with the log's own level, not with the last one of the file.
 - **Generations.** *Restart server* (`POST /config/restart`) cancels the generation token: the runner reloads
   the config file and builds the next generation while the old one serves, swaps it into `Shared` once none of
   the models the old one serves is still loading there (at most `TAKEOVER_WAIT`; a model that failed there

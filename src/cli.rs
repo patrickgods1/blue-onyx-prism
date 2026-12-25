@@ -1298,6 +1298,8 @@ pub struct LogReloadHandle {
     handle: FilterHandle,
     /// The level the filter currently has (for the "changed from X to Y" line).
     level: Arc<std::sync::Mutex<LogLevel>>,
+    /// See [`Self::opened`].
+    opened: (Option<PathBuf>, LogFormat),
     /// The in-memory ring behind the web UI's Logs page.
     buffer: crate::logbuf::LogBuffer,
     /// Keeps the filter layer of a [`Self::detached`] handle alive (reloads need it).
@@ -1375,6 +1377,12 @@ impl LogReloadHandle {
         *self.level.lock_recover()
     }
 
+    /// `log_path` and `log_format` that logging was set up with, as the config spells them: the log
+    /// file is opened once per process.
+    pub(crate) fn opened(&self) -> &(Option<PathBuf>, LogFormat) {
+        &self.opened
+    }
+
     /// The recent log events (the Logs page).
     pub fn buffer(&self) -> &crate::logbuf::LogBuffer {
         &self.buffer
@@ -1388,6 +1396,7 @@ impl LogReloadHandle {
         Self {
             handle,
             level: Arc::new(std::sync::Mutex::new(level)),
+            opened: Default::default(),
             buffer,
             _detached: Some(Arc::new(layer)),
         }
@@ -1849,7 +1858,8 @@ pub(crate) mod log_files {
 /// process-wide zone ([`crate::clock`]): set it from the config before this call
 /// ([`crate::clock::set`]); [`crate::clock::change`] applies a later one to the next event.
 ///
-/// A `log_path` that cannot be created or opened does not stop the program (CO-11): logging
+/// `log_path` is the config's: a relative one is resolved here ([`crate::resolve_path`]).
+/// One that cannot be created or opened does not stop the program (CO-11): logging
 /// falls back to stdout with a warning. Messages kept by [`crate::logbuf::early`] before this
 /// call are logged right after it.
 pub fn init_logging_opts(
@@ -1865,9 +1875,10 @@ pub fn init_logging_opts(
         .with(filter)
         .with(extra)
         .with(buffer.clone());
-    let appender = match log_path.map(|dir| (dir, file_appender(dir, format))) {
-        Some((_, Ok(a))) => Some(a),
-        Some((dir, Err(e))) => {
+    let dir = log_path.map(crate::resolve_path);
+    let appender = match dir.map(|dir| (file_appender(&dir, format), dir)) {
+        Some((Ok(a), _)) => Some(a),
+        Some((Err(e), dir)) => {
             crate::logbuf::early(
                 tracing::Level::WARN,
                 format!(
@@ -1917,6 +1928,7 @@ pub fn init_logging_opts(
     Ok(LogReloadHandle {
         handle,
         level: Arc::new(std::sync::Mutex::new(level)),
+        opened: (log_path.map(Path::to_path_buf), format),
         buffer,
         _detached: None,
     })
@@ -3230,6 +3242,23 @@ mod tests {
         assert!(text.ends_with("line 4\n"), "{text:?}");
         assert!(LOG_GUARD.lock().unwrap().is_none());
         flush_logs();
+    }
+
+    /// N39: the handle has `log_path` as the config spells it, or a relative one would wait for a
+    /// process restart for ever.
+    #[test]
+    fn the_log_handle_knows_what_was_opened() {
+        if !crate::test_dirs::in_own_process("cli::tests::the_log_handle_knows_what_was_opened") {
+            return;
+        }
+        let relative = PathBuf::from(format!("log-test-{}", uuid::Uuid::new_v4()));
+        let log = init_logging_opts(LogLevel::Info, Some(&relative), LogFormat::Json, None);
+        let dir = crate::resolve_path(&relative);
+        let made = dir.is_dir();
+        flush_logs();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(made);
+        assert_eq!(*log.unwrap().opened(), (Some(relative), LogFormat::Json));
     }
 
     #[test]
