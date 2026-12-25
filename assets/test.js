@@ -2,7 +2,7 @@
 // Client-side flow: preview, drag-drop / paste, submit to the API with fetch and draw the boxes
 // on a canvas. Without JavaScript the form posts to /test and the server draws the image.
 
-// The pure part, no DOM (tested in node against the Rust twins, src/server/pages.rs).
+// The pure part, no DOM (tested in node against the Rust twins, src/server/pages/test_page.rs).
 (function () {
   // `effective_threshold` of src/worker/live.rs: a request value over 1 is a percentage, over 100
   // it is ignored; never under the 0.01 floor.
@@ -12,7 +12,7 @@
     return isFinite(t) && t >= FLOOR ? t : FLOOR;
   }
   function fmtT(t) { return t.toFixed(3).replace(/0$/, ""); }
-  // Twin of `no_objects_line` (src/server/pages.rs): what an answer with no predictions says,
+  // Twin of `no_objects_line` (src/server/pages/test_page.rs): what an answer with no predictions says,
   // [sentence, hint], for the Threshold field's text and the model's thresholds `m`
   // ({t, night?}, the select's data-thresholds entry; none = unknown model).
   function noneLine(askedText, m) {

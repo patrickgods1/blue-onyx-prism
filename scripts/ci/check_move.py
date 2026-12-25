@@ -17,7 +17,8 @@ commit it was made from:
 - tests.txt, tests-openvino-only.txt: the last part of every test's name (a move changes the modules before
   it), whether it is ignored, and the full name, which is only printed. Two tests with one name are two lines.
 - served.txt: each file served under /static/ and the root icons, with its type and SHA-256, written by the unit
-  test `served_files_snapshot` (src/server/pages/tests.rs). Linux only: the tables have no entry for one system.
+  test `served_files_snapshot` (src/server/pages/static_files/tests.rs). Linux only: the tables have no
+  entry for one system.
 - archive.txt, deb.txt, rpm.txt, pkg.txt, msi.txt: paths, modes and owners where the format has them, and the
   install scripts of deb, rpm and pkg; of the MSI the files only. No sizes or dates: they differ between two
   builds of one commit.
