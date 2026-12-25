@@ -64,7 +64,6 @@ pub use scratch::{
     write_export_record,
 };
 pub use settings::Settings;
-pub(super) use temps::try_export_lock;
 pub use temps::{
     LINK_PROBE_PREFIX, TEMP_MIN_AGE, UV_CACHE_MIN_AGE, UvCacheKept, is_leftover_temp,
     is_link_probe, remove_uv_cache, sweep_caches, sweep_link_probes, sweep_temp_files,

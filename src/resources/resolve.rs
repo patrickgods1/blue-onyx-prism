@@ -854,10 +854,13 @@ impl Resolver<'_> {
         self.installed.has(catalog::CUDA_LIBS_ID) || self.installed.system_cuda
     }
 
-    /// Real status of `target` from the live probe, when `flavor` is the loaded one.
+    /// Real status of `target` from the live probe, when `flavor` is the loaded one. The active one
+    /// can be another already, for the next process; it only stands in for an unknown one.
     fn live_status(&self, flavor: Flavor, target: Target) -> Option<Option<String>> {
         let ort = self.installed.live_ort()?;
-        (self.installed.active_flavor() == Some(flavor)).then(|| ort.ep_error(target))
+        let loaded = self.installed.loaded_flavor();
+        let loaded = loaded.or_else(|| self.installed.active_flavor());
+        (loaded == Some(flavor)).then(|| ort.ep_error(target))
     }
 
     /// A probe in which every runtime that is installed or downloadable is present, plus the
@@ -1204,6 +1207,47 @@ pub fn downloadable_options(
     installed: &Installed,
     has_onnx: bool,
 ) -> Vec<Downloadable> {
+    let options = provisionable_options(config, hw, installed, has_onnx).into_iter();
+    options
+        .filter(|(_, u)| !u.missing.is_empty())
+        .map(|(o, u)| Downloadable {
+            device: o.spec,
+            label: o.label,
+            resources: u.missing,
+        })
+        .collect()
+}
+
+/// The devices whose ONNX Runtime flavor is installed with all it needs, while this process holds
+/// another flavor. Only a restart of the process helps, and only once a model is set to the device:
+/// that decides which flavor the next process loads ([`Resolution::ort_activation`]). None where the
+/// library is the user's (`ort_pinned`): that one is loaded again. Pure.
+fn restart_options(
+    config: &Config,
+    hw: &HardwareInfo,
+    installed: &Installed,
+    has_onnx: bool,
+) -> Vec<Device> {
+    let Some(loaded) = installed.loaded_flavor().filter(|_| !installed.ort_pinned) else {
+        return Vec::new();
+    };
+    let options = provisionable_options(config, hw, installed, has_onnx).into_iter();
+    options
+        .filter(|(_, u)| {
+            let other = |f: Flavor| f != loaded && installed.has(f.resource_id());
+            u.missing.is_empty() && u.flavor.is_some_and(other)
+        })
+        .map(|(o, _)| o.spec)
+        .collect()
+}
+
+/// The device options that run with what is installed or can be downloaded, and what each uses.
+fn provisionable_options(
+    config: &Config,
+    hw: &HardwareInfo,
+    installed: &Installed,
+    has_onnx: bool,
+) -> Vec<(select::DeviceOption, Usable)> {
     let r = Resolver {
         config,
         hw,
@@ -1234,17 +1278,14 @@ pub fn downloadable_options(
         .iter()
         .filter(|o| o.runnable)
         .filter_map(|o| match r.check(o.spec, &sel) {
-            Check::Ok(u) if !u.missing.is_empty() => Some(Downloadable {
-                device: o.spec,
-                label: o.label.clone(),
-                resources: u.missing,
-            }),
+            Check::Ok(u) => Some((o.clone(), u)),
             _ => None,
         })
         .collect()
 }
 
-/// Add the downloadable options to `sel` (see [`downloadable_options`]); `auto` is unchanged.
+/// Add to `sel` the downloadable options ([`downloadable_options`]) and those that only a restart of
+/// the process makes usable (`restart_options`); `auto` is unchanged.
 pub fn annotate_selection(
     sel: &mut Selection,
     config: &Config,
@@ -1263,6 +1304,9 @@ pub fn annotate_selection(
                 summary: d.summary(),
             },
         );
+    }
+    for device in restart_options(config, hw, installed, has_onnx) {
+        sel.offer_restart(device);
     }
 }
 
@@ -1307,7 +1351,7 @@ pub(super) fn own_model_note(path: &Path) -> String {
          classes file in its config entry, it is used with the 80 COCO class names. {}",
         path.display(),
         yaml.file_name().unwrap_or_default().to_string_lossy(),
-        super::manager::not_ours_advice(path, false)
+        super::manager::not_ours_advice(path, false, "download")
     )
 }
 

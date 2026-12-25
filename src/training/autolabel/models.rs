@@ -58,7 +58,7 @@ pub struct ModelOption {
     pub in_config: bool,
     /// Loaded for serving (config entries only).
     pub enabled: bool,
-    /// Its family (`auto` = detected from the outputs at load).
+    /// Its family (`auto` = detected at load).
     pub family: String,
     /// Number of classes (None: not known before it is downloaded).
     pub classes: Option<usize>,
@@ -152,7 +152,7 @@ fn local_option(l: &LocalModel, classes: Option<&[String]>, device: &str) -> Mod
         installed: true,
         in_config: false,
         enabled: false,
-        family: ModelFamilyKind::Auto.to_string(),
+        family: l.family.to_string(),
         classes: classes.map(<[String]>::len),
         coco: classes.is_some_and(all_coco),
         size_bytes: l.size,
@@ -160,8 +160,13 @@ fn local_option(l: &LocalModel, classes: Option<&[String]>, device: &str) -> Mod
         large: false,
         license: String::new(),
         note: format!(
-            "{}; added to the config disabled, family auto (detected from its outputs)",
-            l.note
+            "{}; added to the config disabled, family auto ({} when it loads)",
+            l.note,
+            if l.family == "auto" {
+                "detected"
+            } else {
+                l.family
+            }
         ),
         device: device.to_string(),
         confirm_license: false,
@@ -769,6 +774,8 @@ mod tests {
         let models = t.0.join("models");
         std::fs::write(models.join("mine.onnx"), b"x").unwrap();
         std::fs::write(models.join("mine.yaml"), "names: [person, motorbike]\n").unwrap();
+        std::fs::write(models.join("night.onnx"), b"x").unwrap();
+        std::fs::write(models.join("night.yaml"), "names: [cat]\nfamily: rfdetr\n").unwrap();
         c.models.push(ModelConfig {
             name: Some("off".into()),
             path: models.join("gone.onnx"),
@@ -787,6 +794,10 @@ mod tests {
         assert_eq!(local.id, "local:mine.onnx");
         assert_eq!((local.classes, local.coco), (Some(2), true));
         assert_eq!(local.family, "auto");
+        assert!(local.note.contains("auto (detected when"), "{local:?}");
+        let trained = v.iter().find(|o| o.id == "local:night.onnx").unwrap();
+        assert_eq!(trained.family, "rfdetr");
+        assert!(trained.note.contains("auto (rfdetr when"), "{trained:?}");
         // The seeded IPcam-general is in the config: not offered again from the catalog.
         assert!(
             !v.iter()

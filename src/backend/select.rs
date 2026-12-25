@@ -289,8 +289,9 @@ impl RuntimeProbe {
     }
 }
 
-/// One selectable device. Three states: runnable; downloadable (not runnable, but `download`
-/// says what to fetch to make it so); unavailable (not runnable, `reason` says why).
+/// One selectable device. Four states: runnable; downloadable (not runnable, but `download`
+/// says what to fetch to make it so); used after a restart of the process (not runnable now,
+/// `after_restart`, `reason` says what to do); unavailable (not runnable, `reason` says why).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceOption {
     #[serde(serialize_with = "ser_display")]
@@ -302,6 +303,8 @@ pub struct DeviceOption {
     pub reason: Option<String>,
     /// Not runnable now, but downloading these resources makes it runnable.
     pub download: Option<DownloadOffer>,
+    /// Not runnable now, but installed: this process holds another ONNX Runtime flavor.
+    pub after_restart: bool,
 }
 
 /// What a "downloadable" device option needs (from `resources::resolve::downloadable_options`).
@@ -323,12 +326,14 @@ impl DeviceOption {
         !self.runnable && self.download.is_some()
     }
 
-    /// "ok", "download" or "no".
+    /// "ok", "download", "restart" or "no".
     pub fn status(&self) -> &'static str {
         if self.runnable {
             "ok"
         } else if self.download.is_some() {
             "download"
+        } else if self.after_restart {
+            "restart"
         } else {
             "no"
         }
@@ -379,7 +384,18 @@ impl Selection {
                 runnable: false,
                 reason: Some("not installed".to_string()),
                 download: Some(offer),
+                after_restart: false,
             }),
+        }
+    }
+
+    /// Mark `spec` usable after a restart of the process, with what to do as its reason. A runnable
+    /// option is left alone, and `auto` is never changed, as for [`Self::offer_download`].
+    pub(crate) fn offer_restart(&mut self, spec: Device) {
+        let mut options = self.options.iter_mut();
+        if let Some(o) = options.find(|o| o.spec == spec && !o.runnable) {
+            o.reason = Some(AFTER_RESTART.to_string());
+            o.after_restart = true;
         }
     }
 
@@ -430,6 +446,11 @@ pub fn onnx_path_for(model: &Path) -> Option<PathBuf> {
     sibling.is_file().then_some(sibling)
 }
 
+/// Reason given to options that wait for a restart. The first model that uses ONNX Runtime decides
+/// which flavor the next process loads, so the default model, which comes first, is the sure way.
+const AFTER_RESTART: &str = "installed: set the default model to it, save, then restart the service \
+     or the program; until then that model runs on the CPU";
+
 /// Reason given to ORT options of a model without an `.onnx` file.
 pub const NEEDS_ONNX: &str = "needs ONNX export (no <stem>.onnx next to the model)";
 
@@ -478,6 +499,7 @@ impl Builder<'_> {
             runnable: reason.is_none(),
             reason,
             download: None,
+            after_restart: false,
         });
     }
 
@@ -575,7 +597,12 @@ impl Builder<'_> {
                 if target == Target::TensorRt {
                     reason = reason.or_else(|| ort_tensorrt_unsupported(g));
                 }
-                self.push_ort_unless(target, Some(*ordinal), gpu_label(target, g), reason);
+                let label = if cuda_card_known(hw, g) {
+                    gpu_label(target, g)
+                } else {
+                    format!("ONNX Runtime {} (GPU {ordinal})", target.display_name())
+                };
+                self.push_ort_unless(target, Some(*ordinal), label, reason);
             }
         }
     }
@@ -825,13 +852,14 @@ impl<'a> GpuRanking<'a> {
     }
 }
 
-/// The NVIDIA GPUs with their CUDA ordinals (what `ort:cuda:N` means), in ordinal order. The
-/// driver's ordinals when it reported every NVIDIA GPU ([`GpuAdapter::cuda`]); otherwise the
-/// position among the NVIDIA adapters in platform order (exact with one NVIDIA GPU).
+/// The NVIDIA GPUs with their CUDA ordinals (what `ort:cuda:N` means), in ordinal order. When the
+/// driver reported any ([`GpuAdapter::cuda`]), only those: CUDA cannot use one it does not list
+/// (`CUDA_VISIBLE_DEVICES`). Otherwise the position among the NVIDIA adapters in platform order,
+/// which is a guess with more than one ([`cuda_card_known`]).
 pub(crate) fn cuda_ordinals(hw: &HardwareInfo) -> Vec<(u32, &GpuAdapter)> {
     let mut nvidia: Vec<&GpuAdapter> = hw.gpus_of(GpuVendor::Nvidia).collect();
     nvidia.sort_by_key(|g| g.index);
-    if nvidia.iter().all(|g| g.cuda.is_some()) {
+    if nvidia.iter().any(|g| g.cuda.is_some()) {
         let mut v: Vec<(u32, &GpuAdapter)> = nvidia
             .into_iter()
             .filter_map(|g| Some((g.cuda?.ordinal, g)))
@@ -841,6 +869,11 @@ pub(crate) fn cuda_ordinals(hw: &HardwareInfo) -> Vec<(u32, &GpuAdapter)> {
     } else {
         (0u32..).zip(nvidia).collect()
     }
+}
+
+/// `g` is surely the card that has its ordinal of [`cuda_ordinals`], so it may be named.
+pub(crate) fn cuda_card_known(hw: &HardwareInfo, g: &GpuAdapter) -> bool {
+    g.cuda.is_some() || hw.gpus_of(GpuVendor::Nvidia).count() == 1
 }
 
 /// Why the ONNX Runtime CUDA provider cannot run on NVIDIA GPU `g`: the CUDA build (`build`: the

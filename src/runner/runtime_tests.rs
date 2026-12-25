@@ -7,13 +7,13 @@
 //! finds the job done and reports it like any other. The other tests send that report themselves.
 
 use super::*;
-use crate::config::ModelConfig;
+use crate::config::{LogLevel, ModelConfig};
 use crate::registry::ModelRegistry;
 use crate::resources::actions;
 use crate::resources::catalog::{self, Flavor, Platform, Resource};
 use crate::resources::manager::{self, DownloadLock, Event, Manifest, Subscription};
 use crate::resources::provision::tests::plan_with;
-use crate::resources::provision::{Provision, ProvisionOptions};
+use crate::resources::provision::{MAX_LOST_INSTALLS, Provision, ProvisionOptions};
 use crate::startup::ModelState;
 use crate::sync::LockExt;
 use crate::test_dirs::TempDir;
@@ -164,14 +164,17 @@ impl Service {
         let mut config = config_in(&dir);
         install_the_rest(&config, &dir);
         edit(&mut config);
-        let process = Process::new(
+        let mut process = Process::new(
             &config,
+            [false; 2],
             dir.join("config.json"),
-            LogReloadHandle::detached(crate::config::LogLevel::Info),
+            LogReloadHandle::detached(LogLevel::Info).into(),
             Arc::new(provisioner()),
             Instant::now(),
             config.port,
         );
+        // Else every config change here would set the time zone of the whole test process.
+        process.parts.log_reload = None;
         Self {
             process,
             shutdown: CancellationToken::new(),
@@ -447,6 +450,75 @@ fn a_runtime_fetched_before_a_model_needs_it_is_loaded_once() {
     }
     assert!(g.stays());
     g.retire();
+}
+
+/// Something deletes the files of OpenVINO after every install (an antivirus program). Each install
+/// restarts the server, so the service gives up after a few, and says so, until a person presses
+/// Download.
+#[test]
+fn a_runtime_that_is_deleted_after_every_install_is_given_up() {
+    let mut s = Service::new(|c| c.models[0].enabled = true);
+    let install_and_lose = |s: &mut Service, g: Built| {
+        s.finish_download();
+        assert!(g.restarts_for_runtime());
+        g.retire();
+        s.downloads = Some(DownloadLock::try_acquire(&s.dir).unwrap().unwrap());
+        std::fs::remove_dir_all(s.dir.join(openvino().dest)).unwrap();
+    };
+    for round in ["by itself", "after a press"] {
+        for n in 0..MAX_LOST_INSTALLS {
+            let g = s.start();
+            if n == 0 && round == "after a press" {
+                // Given up, and nothing is queued: the model says why, Home offers the download.
+                let m = g.next.registry.by_name("m").unwrap();
+                let ModelState::Failed(why) = m.state.get() else {
+                    panic!("{}", m.state.describe());
+                };
+                assert!(
+                    why.contains("3 times") && why.contains("antivirus"),
+                    "{why}"
+                );
+                assert!(why.contains("press Download"), "{why}");
+                drop(m);
+                let manager = s.process.provisioner.manager().unwrap();
+                assert!(manager.statuses().iter().all(|j| j.id != openvino().id));
+                let plan = &g.next.state.resources.as_ref().unwrap().provision;
+                assert!(plan.blocks("m").iter().all(|b| !plan.block_installed(b)));
+                assert!(g.stays());
+                // Neither a save nor a change of device starts it again.
+                for enabled in [false, true] {
+                    s.save(|m| m.enabled = enabled);
+                    let applied = server::apply_config(&g.next.state);
+                    assert!(applied.queued.is_empty(), "{applied:?}");
+                }
+                assert!(manager.statuses().iter().all(|j| j.id != openvino().id));
+                g.press_download();
+            }
+            install_and_lose(&mut s, g);
+        }
+    }
+}
+
+/// A `download_dir` written into the file applies to the downloads with the next generation.
+#[test]
+fn a_new_download_dir_moves_the_downloads_at_a_restart() {
+    // Dropped after the download thread has stopped.
+    let other = TempDir::new("runner-new-root");
+    let s = Service::new(|_| ());
+    let g = s.start();
+    let works_in = |root: &Path| {
+        let live = s.process.parts.config.snapshot().1;
+        let manager = s.process.provisioner.manager_for(&live);
+        format!("{manager:?}").contains(&format!("{root:?}"))
+    };
+    assert!(works_in(&s.dir));
+    edit_by_hand(&s, |c| c.download_dir = Some(other.to_path_buf()));
+    server::apply_config(&g.next.state);
+    assert!(works_in(&s.dir), "before the restart");
+    let next = s.start();
+    g.retire();
+    assert!(works_in(&other));
+    next.retire();
 }
 
 /// Between `queue_needs` and `prepare` of a config change: the event finds a plan that knows
@@ -872,6 +944,14 @@ impl User {
         serde_json::from_slice(&text).unwrap()
     }
 
+    /// Edit the config file by hand.
+    fn edit_by_hand(&self, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut file = self.file();
+        edit(&mut file);
+        let text = serde_json::to_vec(&file).unwrap();
+        std::fs::write(self.dir.join("config.json"), text).unwrap();
+    }
+
     /// Wait for the generation that serves after `act`, and a little for one too many.
     fn restarts_after(&self, act: impl FnOnce()) {
         let before = self.store.generation();
@@ -929,7 +1009,7 @@ impl User {
 
 /// [`run`] for a loop that ends because `user` returned.
 fn run_loop(
-    config: Config,
+    config: impl Into<StartConfig>,
     dir: &Path,
     on_start: impl Fn(usize, &Process, &Config, NoRuntime) -> Start + 'static,
     user: impl FnOnce(&User) + Send + 'static,
@@ -940,11 +1020,12 @@ fn run_loop(
 /// Run the whole loop on two free ports until `user`, on a thread of its own, returns, or until it
 /// ends by itself. `on_start` is told the number of each start.
 fn run(
-    mut config: Config,
+    config: impl Into<StartConfig>,
     dir: &Path,
     on_start: impl Fn(usize, &Process, &Config, NoRuntime) -> Start + 'static,
     user: impl FnOnce(&User) + Send + 'static,
 ) -> Result<()> {
+    let StartConfig { mut config, typed } = config.into();
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = starts.clone();
     let (tx, parts) = std::sync::mpsc::channel();
@@ -984,7 +1065,7 @@ fn run(
     drop((http, https));
     let ended = run_server_with(
         &rt,
-        config,
+        StartConfig { config, typed },
         dir.join("config.json"),
         log,
         shutdown,
@@ -1318,11 +1399,10 @@ fn a_restart_where_nothing_runs_applies_the_new_config() {
             home.contains("openvino_dir names")
         };
         assert!(warns());
-        let mut file = user.file();
-        file.as_object_mut().unwrap().remove("openvino_dir");
-        file["intra_threads"] = 3.into();
-        let text = serde_json::to_vec(&file).unwrap();
-        std::fs::write(user.dir.join("config.json"), text).unwrap();
+        user.edit_by_hand(|file| {
+            file.as_object_mut().unwrap().remove("openvino_dir");
+            file["intra_threads"] = 3.into();
+        });
         user.restarts_after(|| user.press_restart());
         assert_eq!(user.starts(), 2);
         let runs = user.store.snapshot().1;
@@ -1336,6 +1416,9 @@ fn a_restart_where_nothing_runs_applies_the_new_config() {
 /// model runs with a useless `openvino_dir`, and once the key was removed as the warning says.
 #[test]
 fn a_model_runs_on_a_loaded_openvino_that_is_not_ours() {
+    if !alone("a_model_runs_on_a_loaded_openvino_that_is_not_ours") {
+        return;
+    }
     let dir = TempDir::new("runner-loaded-elsewhere");
     let mut config = waiting_for_openvino(&dir);
     config.auto_download = false;
@@ -1351,20 +1434,81 @@ fn a_model_runs_on_a_loaded_openvino_that_is_not_ours() {
             assert!(!home.contains("missing"), "{when}: {home}");
         };
         runs("a useless folder");
-        let mut file = user.file();
-        file.as_object_mut().unwrap().remove("openvino_dir");
-        let text = serde_json::to_vec(&file).unwrap();
-        std::fs::write(user.dir.join("config.json"), text).unwrap();
+        user.edit_by_hand(|file| {
+            file.as_object_mut().unwrap().remove("openvino_dir");
+        });
         user.restarts_after(|| user.press_restart());
         assert_eq!(user.store.snapshot().1.openvino_dir, None);
         runs("no key");
     });
 }
 
+/// With `auto_download` off, a model that is switched on beside such an OpenVINO runs on it: ours is
+/// not downloaded, and the answer to the save does not speak of it.
+#[test]
+fn a_model_switched_on_beside_a_loaded_openvino_downloads_none() {
+    for auto_download in [false, true] {
+        let s = Service::new(|c| c.auto_download = auto_download);
+        FAKE.set(Some(Box::new(|_, _, _| WORKING)));
+        let g = s.start();
+        s.save(|m| m.enabled = true);
+        let applied = server::apply_config(&g.next.state);
+        assert_eq!(applied.queued.is_empty(), !auto_download, "{applied:?}");
+        assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+        let m = g.next.registry.by_name("m").unwrap();
+        wait_until("ready", || m.state.is_ready());
+        drop(m);
+        if auto_download {
+            // It could not be loaded beside the other one.
+            s.install_by_hand();
+            s.tell_installed(openvino());
+        }
+        assert!(g.stays(), "auto_download {auto_download}");
+        g.retire();
+    }
+}
+
+/// The model's file is missing too. It waits for that one, not for our OpenVINO, which is downloaded as
+/// well but which no restart of this process could load.
+#[test]
+fn a_model_that_waits_beside_a_loaded_openvino_loads_without_a_restart() {
+    let mut s = on_openvino(true, |c| c.models = vec![default_entry(c)]);
+    FAKE.set(Some(Box::new(|_, _, _| WORKING)));
+    let g = s.start();
+    let m = g.next.registry.by_name("IPcam-general").unwrap();
+    wait_until("waiting", || {
+        matches!(m.state.detail_kind(), Some((_, true)))
+    });
+    // Both are in place before the downloads go on, so nothing is fetched.
+    let told = s.process.provisioner.subscribe();
+    let model = catalog::model("IPcam-general").unwrap();
+    put_default_model(&s.dir);
+    let manifest = Manifest {
+        id: model.id.into(),
+        version: model.version.into(),
+        sha256: Vec::new(),
+        files: Vec::new(),
+    };
+    let path = manager::manifest_path(model, &s.dir.join("models"));
+    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    s.install_by_hand();
+    let jobs = s.process.provisioner.manager().unwrap().statuses();
+    let both = |id| id == model.id || id == openvino().id;
+    assert!(jobs.iter().all(|j| both(j.id)), "{jobs:?}");
+    s.finish_job(&told);
+    wait_until("ready", || m.state.is_ready());
+    drop(m);
+    assert!(g.stays());
+    g.retire();
+}
+
 /// Such a model that fails for another reason shows that one on Home, not the download it can do
 /// without.
 #[test]
 fn a_model_that_failed_on_a_loaded_openvino_shows_its_own_cause() {
+    if !alone("a_model_that_failed_on_a_loaded_openvino_shows_its_own_cause") {
+        return;
+    }
     let dir = TempDir::new("runner-own-cause");
     let mut config = waiting_for_openvino(&dir);
     config.models[0].classes = Some(dir.join("gone.yaml"));
@@ -1442,7 +1586,9 @@ fn a_refused_runtime_ends_the_first_start() {
 
 /// *Restart server*, or a restart for a runtime, with an `openvino_dir` in the file whose library
 /// does not load: the config that ran before serves again, on its own runtime and with what was
-/// saved since it started. A useless `onnxruntime_dir`, which both name, changes nothing about that.
+/// saved since it started, a log level set right before the restart included. A useless
+/// `onnxruntime_dir`, which both name, changes nothing about that. The flags of the command line stay
+/// on all the while, and the refused file stays out although it lacks them.
 #[test]
 fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
     if !alone_without_openvino(
@@ -1454,6 +1600,8 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
         let dir = TempDir::new("runner-bad-config");
         let mut config = waiting_for_openvino(&dir);
         config.onnxruntime_dir = Some(dir.join("gone"));
+        let typed = [true, true];
+        config.add_one_off_flags(typed);
         if by_hand {
             install(&dir, openvino());
         }
@@ -1467,22 +1615,28 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
                 _ => NoRuntime::GoesOn,
             };
             assert_eq!(no_runtime, expected, "start {n}");
+            assert_eq!(c.one_off_flags(), [true, true], "start {n}");
             assert_eq!(c.openvino_dir.as_ref(), (n == 2).then_some(&bad));
             if n == 3 {
                 assert_eq!(c.request_timeout_secs, 7, "by hand: {by_hand}");
             }
-            if n == 2 { Start::Real } else { WORKING }
+            match n {
+                2 => Start::Real,
+                // OpenVINO is what it waits for.
+                1 if !by_hand => Start::Fake(LoadedRuntimes {
+                    openvino: false,
+                    ort: Some(Flavor::Cpu),
+                }),
+                _ => WORKING,
+            }
         };
-        run_loop(config, &dir, on_start, move |user| {
+        run_loop(StartConfig { config, typed }, &dir, on_start, move |user| {
             save_four(user);
-            // As an editor writes it.
-            let mut file = user.file();
-            file["openvino_dir"] = broken.to_str().unwrap().into();
-            let text = serde_json::to_vec(&file).unwrap();
-            std::fs::write(user.dir.join("config.json"), text).unwrap();
+            user.edit_by_hand(|file| file["openvino_dir"] = broken.to_str().unwrap().into());
             // The server has read it.
             user.ask(reqwest::Method::GET, "/v1/config");
             user.restarts_after(|| {
+                user.ask(reqwest::Method::POST, "/v1/logs/level?level=debug");
                 if by_hand {
                     user.press_restart();
                 } else {
@@ -1493,13 +1647,114 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
             // After a restart for a runtime the folder still waits for *Restart server*.
             let kept = (!by_hand).then_some(broken);
             assert_eq!(user.store.snapshot().1.openvino_dir, kept);
-            assert_eq!(user.store.snapshot().1.request_timeout_secs, 7);
+            let now = user.store.snapshot().1;
+            assert_eq!(now.request_timeout_secs, 7);
+            assert_eq!(now.one_off_flags(), [true, true], "by hand: {by_hand}");
+            assert_eq!(now.log_level, LogLevel::Debug, "by hand: {by_hand}");
+            assert_eq!(user.log.level(), LogLevel::Debug);
             user.save(|c| c.save_image_max_age_days = 9);
             has_the_four(user);
             let folder = kept.map_or(serde_json::Value::Null, |k| k.to_str().unwrap().into());
             assert_eq!(user.file()["openvino_dir"], folder);
         });
     }
+}
+
+/// N120: a page asks while the previous config loads again. The server does not take the file over that
+/// the restart failed with, unless that config was not to blame: no runtime loads for the previous one
+/// either.
+#[test]
+fn a_poll_during_a_failed_restart_leaves_the_file_out() {
+    if !alone_without_openvino("a_poll_during_a_failed_restart_leaves_the_file_out") {
+        return;
+    }
+    for to_blame in [true, false] {
+        let dir = TempDir::new("runner-poll-in-restart");
+        let config = waiting_for_openvino(&dir);
+        install(&dir, openvino());
+        let broken = dir.join("broken");
+        crate::test_dirs::put_openvino(&broken);
+        let on_start = move |n, p: &Process, _: &Config, _| match n {
+            2 => Start::Real,
+            3 => {
+                // What the poll does with the file.
+                assert!(p.parts.config.check_disk().is_none(), "blame: {to_blame}");
+                if to_blame { WORKING } else { FAKE_START }
+            }
+            _ => WORKING,
+        };
+        run_loop(config, &dir, on_start, move |user| {
+            user.save(|c| c.request_timeout_secs = 7);
+            user.restarts_after(|| {
+                user.edit_by_hand(|file| file["openvino_dir"] = broken.to_str().unwrap().into());
+                user.press_restart();
+            });
+            assert_eq!(user.starts(), 3, "blame: {to_blame}");
+            let expected = (!to_blame).then_some(broken);
+            wait_until("the right config in use", || {
+                user.ask(reqwest::Method::GET, "/v1/config");
+                user.store.snapshot().1.openvino_dir == expected
+            });
+        });
+    }
+}
+
+/// N110: a run takes the log level and the time zone of its config, whatever the log had before: a run
+/// of the service may follow one whose level was changed on the Logs page. Also a run that fails.
+#[test]
+fn a_run_sets_the_level_and_the_zone_of_its_config() {
+    if !alone("a_run_sets_the_level_and_the_zone_of_its_config") {
+        return;
+    }
+    let log = LogReloadHandle::detached(LogLevel::Info);
+    log.set_level(LogLevel::Debug).unwrap();
+    let config = Config {
+        models: Vec::new(),
+        timezone: "Asia/Tokyo".parse().unwrap(),
+        ..Config::default()
+    };
+    let zone = config.timezone;
+    let rt = build_runtime().unwrap();
+    let path = PathBuf::from("/x/cfg.json");
+    let stop = CancellationToken::new();
+    run_server_with(&rt, config, path, log.clone(), stop, provisioner()).unwrap_err();
+    assert_eq!((log.level(), crate::clock::zone()), (LogLevel::Info, zone));
+}
+
+/// N39: the first run of the service fails after it loaded a library. The next one, with another
+/// `openvino_dir`, still has the first folder.
+#[test]
+fn a_run_that_fails_leaves_its_folder_to_the_next() {
+    if !alone("a_run_that_fails_leaves_its_folder_to_the_next") {
+        return;
+    }
+    let dir = TempDir::new("runner-folder-of-failed-run");
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (http, https) = (free(), free());
+    let mut config = config_in(&dir);
+    config.auto_download = false;
+    config.bind_address = [127, 0, 0, 1].into();
+    config.port = http.local_addr().unwrap().port();
+    config.https_port = https.local_addr().unwrap().port();
+    config.openvino_dir = Some("openvino-first".into());
+    // Two models of one name: no registry starts.
+    config.models.push(config.models[0].clone());
+    let edited = Config {
+        openvino_dir: Some("openvino-elsewhere".into()),
+        ..config.clone()
+    };
+    crate::test_dirs::hold_a_library();
+    let os = OsProcess::from(LogReloadHandle::detached(LogLevel::Info));
+    let rt = build_runtime().unwrap();
+    drop((http, https));
+    let path = dir.join("config.json");
+    let stop = CancellationToken::new();
+    let ended = run_server_with(&rt, config, path, os.clone(), stop, provisioner());
+    let e = format!("{:#}", ended.unwrap_err());
+    assert!(e.contains("duplicate model name"), "{e}");
+    os.note_folders(Some(&edited));
+    assert_eq!(os.openvino_dir.get(), Some(&Some("openvino-first".into())));
+    rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
 }
 
 /// *Restart server* keeps the config that runs when the file cannot be read: the one with every
@@ -1527,15 +1782,75 @@ fn a_restart_with_a_damaged_config_file_keeps_what_was_saved() {
     );
 }
 
-/// The log level of a file edited by hand applies with *Restart server*, also after the server has
-/// read the file (which applies the settings that need no restart, but not this one).
+/// `--log-level` wins at the start and is written to the file, so that it stays with *Restart
+/// server*; a level written into the file later wins from then on.
 #[test]
-fn a_log_level_edited_by_hand_applies_with_a_restart() {
-    use crate::config::LogLevel;
-    if !alone("a_log_level_edited_by_hand_applies_with_a_restart") {
+fn a_typed_log_level_counts_until_the_file_is_edited() {
+    if !alone("a_typed_log_level_counts_until_the_file_is_edited") {
         return;
     }
-    let dir = TempDir::new("runner-log-level");
+    let dir = TempDir::new("runner-typed-level");
+    install(&dir, openvino());
+    waiting_for_openvino(&dir)
+        .save(&dir.join("config.json"))
+        .unwrap();
+    let cli = crate::cli::Cli {
+        config: Some(dir.join("config.json")),
+        log_level: Some(LogLevel::Warn),
+        ..Default::default()
+    };
+    let (config, _) = crate::cli::resolve_config(&cli).unwrap();
+    assert_eq!(config.log_level, LogLevel::Warn);
+    run_loop(
+        config,
+        &dir,
+        |_, _, _, _| WORKING,
+        |user| {
+            assert_eq!(user.log.level(), LogLevel::Warn);
+            assert_eq!(user.file()["log_level"], "warn");
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.log.level(), LogLevel::Warn);
+            user.edit_by_hand(|file| file["log_level"] = "debug".into());
+            wait_until("applied", || user.log.level() == LogLevel::Debug);
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.log.level(), LogLevel::Debug);
+        },
+    );
+}
+
+/// N109: reading the file for a restart applies nothing yet, since the generation may not start and
+/// the previous config come back.
+#[test]
+fn a_reloaded_file_changes_neither_the_log_nor_the_zone() {
+    if !alone("a_reloaded_file_changes_neither_the_log_nor_the_zone") {
+        return;
+    }
+    let mut s = Service::new(|_| ());
+    let log = LogReloadHandle::detached(LogLevel::Info);
+    s.process.parts.log_reload = Some(log.clone());
+    let running = s.process.parts.config.snapshot().1;
+    let tokyo = "Asia/Tokyo".parse().unwrap();
+    assert_ne!(crate::clock::zone(), tokyo);
+    let edited = Config {
+        log_level: LogLevel::Debug,
+        timezone: tokyo,
+        ..running.clone()
+    };
+    edited.save(&s.dir.join("config.json")).unwrap();
+    let next = s.process.reload_config(&running);
+    assert_eq!((next.log_level, next.timezone), (LogLevel::Debug, tokyo));
+    assert_eq!(log.level(), running.log_level);
+    assert_eq!(crate::clock::zone(), running.timezone);
+}
+
+/// The time zone of the file a restart reads applies with it, and so does the log level, also when the
+/// server had not read the file before.
+#[test]
+fn a_restart_applies_the_zone_and_the_level_of_the_file() {
+    if !alone("a_restart_applies_the_zone_and_the_level_of_the_file") {
+        return;
+    }
+    let dir = TempDir::new("runner-zone");
     let config = waiting_for_openvino(&dir);
     install(&dir, openvino());
     run_loop(
@@ -1544,20 +1859,104 @@ fn a_log_level_edited_by_hand_applies_with_a_restart() {
         |_, _, _, _| WORKING,
         |user| {
             user.save(|c| c.request_timeout_secs = 7);
-            let mut file = user.file();
-            file["log_level"] = "debug".into();
-            let text = serde_json::to_vec(&file).unwrap();
-            std::fs::write(user.dir.join("config.json"), text).unwrap();
-            // A request skips the look at the file while another one is at it.
-            wait_until("read", || {
-                user.ask(reqwest::Method::GET, "/v1/config");
-                user.store.snapshot().1.log_level == LogLevel::Debug
+            // One at a time: neither may take the other along.
+            user.restarts_after(|| {
+                user.edit_by_hand(|file| file["timezone"] = "Asia/Tokyo".into());
+                user.press_restart();
             });
-            assert_eq!(user.log.level(), LogLevel::Info);
-            user.restarts_after(|| user.press_restart());
+            assert_eq!(crate::clock::zone(), "Asia/Tokyo".parse().unwrap());
+            user.restarts_after(|| {
+                user.edit_by_hand(|file| file["log_level"] = "debug".into());
+                user.press_restart();
+            });
             assert_eq!(user.log.level(), LogLevel::Debug);
         },
     );
+}
+
+/// N46: a level set on the Logs page while the server restarts. The restart has read the file from
+/// before the save, and does not bring its level back.
+#[test]
+fn a_restart_does_not_undo_the_logs_page() {
+    if !alone("a_restart_does_not_undo_the_logs_page") {
+        return;
+    }
+    let dir = TempDir::new("runner-logs-page");
+    let config = waiting_for_openvino(&dir);
+    install(&dir, openvino());
+    run_loop(
+        config,
+        &dir,
+        |_, _, _, _| WORKING,
+        |user| {
+            user.save(|c| c.request_timeout_secs = 7);
+            let (saving, at_the_write) = std::sync::mpsc::channel();
+            let (go_on, wait) = std::sync::mpsc::channel::<()>();
+            let wait = std::sync::Mutex::new(wait);
+            user.store.set_write_hook(Some(Arc::new(move || {
+                saving.send(()).unwrap();
+                wait.lock_recover().recv_timeout(SOON).unwrap();
+            })));
+            user.restarts_after(|| {
+                std::thread::scope(|s| {
+                    s.spawn(|| user.ask(reqwest::Method::POST, "/v1/logs/level?level=debug"));
+                    at_the_write.recv_timeout(SOON).unwrap();
+                    user.press_restart();
+                    // It has read the file: what follows is the new registry.
+                    wait_until("building", || user.starts() == 2);
+                    go_on.send(()).unwrap();
+                });
+            });
+            assert_eq!(user.store.read().log_level, LogLevel::Debug);
+            assert_eq!(user.log.level(), LogLevel::Debug);
+        },
+    );
+}
+
+/// S4: the flags of the command line stay on through an edit of the file by hand and *Restart
+/// server*, no page asks for a restart because of them, and the file never gets them.
+#[test]
+fn typed_flags_stay_on_through_an_edit_and_a_restart() {
+    if !alone("typed_flags_stay_on_through_an_edit_and_a_restart") {
+        return;
+    }
+    let dir = TempDir::new("runner-typed-flags");
+    let mut config = waiting_for_openvino(&dir);
+    install(&dir, openvino());
+    let typed = [true, true];
+    config.add_one_off_flags(typed);
+    let on_start = |n, _: &Process, c: &Config, _| {
+        assert_eq!(c.one_off_flags(), [true, true], "start {n}");
+        WORKING
+    };
+    run_loop(StartConfig { config, typed }, &dir, on_start, |user| {
+        user.save(|c| c.request_timeout_secs = 7);
+        let in_the_file = || {
+            let file = user.file();
+            assert_eq!(
+                (&file["force_cpu"], &file["save_ref_image"]),
+                (&false.into(), &false.into())
+            );
+        };
+        in_the_file();
+        user.edit_by_hand(|file| file["request_timeout_secs"] = 8.into());
+        let now = || -> serde_json::Value {
+            serde_json::from_str(&user.ask(reqwest::Method::GET, "/v1/config")).unwrap()
+        };
+        wait_until("read", || {
+            now();
+            user.store.read().request_timeout_secs == 8
+        });
+        assert_eq!(user.store.read().one_off_flags(), [true, true]);
+        assert_eq!(now()["restartNeeded"], false);
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(user.starts(), 2);
+        assert_eq!(user.store.read().one_off_flags(), [true, true]);
+        assert_eq!(now()["restartNeeded"], false);
+        in_the_file();
+        user.save(|c| c.request_timeout_secs = 9);
+        in_the_file();
+    });
 }
 
 /// The names of the models in `config`.

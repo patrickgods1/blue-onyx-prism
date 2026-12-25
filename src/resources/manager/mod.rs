@@ -8,10 +8,14 @@
 //! 2. Take the cross-process lock `<root>/.downloads.lock` (`File::try_lock`, an OS-level lock
 //!    that is released when the process dies), so the CLI and the service never download at the
 //!    same time. Re-check step 1 once it is held.
+//!    Then refuse a job whose download would leave less than 1 GB free on the volume it goes to
+//!    ([`check_space`]; not retried automatically), and before step 5 one whose unpacked files
+//!    would, on the target's volume.
 //! 3. Stream each part over HTTPS to `<file>.partial` (archives under `<root>/.downloads/`,
 //!    model files next to their destination), resuming with `Range` when the server allows it.
 //! 4. Check the exact size and the pinned SHA-256. A mismatch deletes the file and fails the job
-//!    with "hash mismatch" (not retried automatically).
+//!    with "hash mismatch" (not retried automatically). Then the file is written out to the disk
+//!    (`fsx::sync_written`), an archive's files once they are unpacked.
 //! 5. Archives: extract the whitelisted entries ([`super::extract`]) into a staging directory
 //!    next to the target, write the manifest there, then rename it into place (an earlier install
 //!    is replaced as a whole only when the folder is that install alone, [`exclusively_ours`];
@@ -114,12 +118,16 @@ mod progress;
 mod queue;
 mod worker;
 
+pub(crate) use in_use::{
+    ExclusiveUse, apply_pending, lock_path, next_start, to_use, waits_for_next_start,
+};
 #[cfg(test)]
 pub(crate) use in_use::{Placed, place};
-pub(crate) use in_use::{apply_pending, next_start, to_use, waits_for_next_start};
 pub use in_use::{before_load, pending_dir, staged_version};
 pub use job::*;
-pub(crate) use leftovers::{recover_missing, runtime_targets, set_aside_name, sweep_stale};
+pub(crate) use leftovers::{
+    recover_missing, runtime_targets, set_aside_name, set_aside_path, sweep_stale,
+};
 pub(crate) use lock::*;
 pub use manifest::*;
 pub use progress::*;

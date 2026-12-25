@@ -554,12 +554,18 @@ pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
 }
 
 /// What a restart that fails goes back to: `running`, what the leaving generation runs (every
-/// change it applied is in it), with the settings of `saved` that wait for the next process
-/// ([`PROCESS_GLOBALS`]). No restart of the server applies those, so none of them made it fail, and
-/// taking them back would lose them. Not so the runtime folders: one whose library does not load
-/// makes it fail.
-pub fn restart_fallback(running: &Config, saved: &Config) -> Config {
-    overlay(running, saved, |k| {
+/// change it applied is in it), with two kinds of settings that did not make the restart fail, and
+/// that taking back would lose:
+/// - the log level of `live`, the config in memory when the restart began: the Logs page saves it
+///   without applying the config, so it may not be in `running` yet. Nothing else of `live`: it can
+///   hold an edit of the file that nobody applied, and a `verify` that names a model only that edit
+///   has would make every later save fail;
+/// - those of `next`, the config it failed with, that wait for the next process
+///   ([`PROCESS_GLOBALS`]). Not so the runtime folders: one whose library does not load makes it
+///   fail.
+pub fn restart_fallback(running: &Config, live: &Config, next: &Config) -> Config {
+    let running = overlay(running, live, |k| k == "log_level");
+    overlay(&running, next, |k| {
         PROCESS_GLOBALS.contains(&k) && !RUNTIME_FOLDERS.contains(&k)
     })
 }
@@ -902,7 +908,29 @@ mod tests {
             https_port: 4322,
             ..running.clone()
         };
-        assert_eq!(restart_fallback(&running, &saved), want);
+        assert_eq!(restart_fallback(&running, &running, &saved), want);
+    }
+
+    /// A setting that needs no restart and was saved right before one that fails, not applied yet,
+    /// stays. The rest of that config may be why the restart fails.
+    #[test]
+    fn a_failed_restart_keeps_the_log_level_just_saved_and_no_unapplied_edit() {
+        let running = cfg();
+        let mut live = running.clone();
+        live.log_level = crate::config::LogLevel::Debug;
+        live.device = "openvino:cpu".into();
+        live.models[0].enabled = !live.models[0].enabled;
+        live.default_model = Some("only-in-the-edit".into());
+        live.verify = Some(crate::verify::VerifyConfig {
+            enabled: true,
+            model: "only-in-the-edit".into(),
+            ..Default::default()
+        });
+        let want = Config {
+            log_level: live.log_level,
+            ..running.clone()
+        };
+        assert_eq!(restart_fallback(&running, &live, &live), want);
     }
 
     #[test]

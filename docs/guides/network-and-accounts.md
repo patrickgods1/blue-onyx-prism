@@ -223,7 +223,7 @@ folder), made at the first start.
 
 - `blue-onyx-prism admin-token [--rotate] [--config <file>]` prints it (stdout holds nothing else);
   `--rotate`, or *Rotate token* on the Config page's Accounts tab in a browser on the server itself,
-  replaces it at once.
+  replaces it at once. With `bind_address` set to one network address only the command does.
 - Send it as `Authorization: Bearer <token>` to the HTTPS port; it opens every page and API a signed-in
   account does.
 - Wrong tokens are limited per address, five a minute (counted apart from passwords, so a misconfigured

@@ -17,6 +17,7 @@ use crate::model::ModelFamilyKind;
 use crate::startup::ModelState;
 use crate::supervisor::Status;
 use crate::sync::LockExt;
+use crate::test_dirs::TempDir;
 use crate::worker::{TestFaults, WorkItem};
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -166,7 +167,7 @@ struct Fixture {
     shutdown: CancellationToken,
     /// Its own: a hang one fixture plays never sends another's models to the CPU.
     reapers: &'static crate::worker::Reapers,
-    dir: PathBuf,
+    dir: TempDir,
 }
 
 /// The config of models `names`, whose files exist in `dir`.
@@ -203,8 +204,7 @@ impl Fixture {
         previous: Option<Weak<ModelRegistry>>,
         prepare: impl FnOnce(&Loads),
     ) -> Self {
-        let dir = std::env::temp_dir().join(format!("bop_reload_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("reload");
         let config = config_of(&dir, names);
         let loads = Loads::default();
         prepare(&loads);
@@ -293,7 +293,6 @@ impl Fixture {
     fn stop(self) {
         self.shutdown.cancel();
         self.reg.shutdown();
-        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 

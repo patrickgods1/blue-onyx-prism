@@ -165,7 +165,7 @@ Add a custom model file (or the directory holding it) to the config's models lis
 |---|---|
 | `--path <PATH>` | A `.onnx` / `.xml` file, or the directory holding one. |
 | `--name <NAME>` | Name in `/v1/vision/custom/{name}` (default: the file name without extension). |
-| `--family <FAMILY>` | Model family (fine-tuned RF-DETR needs `rfdetr`). Default: `auto`. Values: `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr`. |
+| `--family <FAMILY>` | Model family (`auto` does not know a fine-tuned RF-DETR from elsewhere: `rfdetr`). Default: `auto`. Values: `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr`. |
 | `--classes <CLASSES>` | YAML with the class names (default: `\<model>.yaml` beside it, then COCO-80). |
 
 ### `blue-onyx-prism list-models`

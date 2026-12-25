@@ -1639,12 +1639,19 @@ pub(super) async fn rotate(
     headers: HeaderMap,
 ) -> Response {
     if !super::direct_local(peer.ok().map(|c| c.0), &headers) {
+        // Bound to one address of this machine, the service never sees a loopback client.
+        let bind = state.running().bind_address;
+        let page = if crate::local_url::local_ip(bind).is_loopback() {
+            "open the Config page there (https://localhost:<https port>/config), or "
+        } else {
+            ""
+        };
         return guard::forbidden(
             &headers,
-            "The API token can only be rotated from the server itself: open the Config page \
-             there (https://localhost:<https port>/config), or run `blue-onyx-prism admin-token \
-             --rotate`."
-                .to_string(),
+            format!(
+                "The API token can only be rotated from the server itself: {page}run \
+                 `blue-onyx-prism admin-token --rotate`."
+            ),
         );
     }
     blocking(move || {

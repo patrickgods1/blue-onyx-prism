@@ -700,8 +700,8 @@ page's), with progress on the task and cancel.
   rules, through `save_config` in the service, the config file in the CLI), so it is never loaded for
   serving and the next run finds it as a config model.
 - Nothing is downloaded outside a run the user started.
-- A local model has family `auto` (detected from its outputs when it loads); when that fails the run
-  says to set the family on the Config page (Models card).
+- A local model has family `auto` ([detected](../guides/models.md#adding-a-model-by-path) when it loads); when
+  that fails the run says to set the family on the Config page (Models card).
 
 ### Device and pre-accept
 

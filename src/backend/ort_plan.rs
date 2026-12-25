@@ -4,10 +4,10 @@
 //! (`BOP_CUDNN_CONV_ALGO_SEARCH`, `BOP_ORT_SPINNING`, `BOP_ORT_CPU_ARENA`, `BOP_COREML_REWRITE`),
 //! the per-session thread budget and the shape pinning of dynamic inputs (free-dimension
 //! overrides, and RT-DETR refused on CoreML while a dimension stays dynamic). Same feature gate
-//! as `ort.rs`, which holds every call into the `ort` crate and uses these.
+//! as `ort.rs`, which holds (with its tests) every call into the `ort` crate and uses these.
 
 use super::device::DEFAULT_TARGET_SIZES_SHAPE;
-use super::libs;
+use super::libs::{self, ENV_LIBRARY_PATH};
 use super::spec::Target;
 use crate::model::PortSpec;
 use crate::sync::LockExt;
@@ -121,15 +121,6 @@ fn any_loadable(names: &[&str], dirs: &[&Path]) -> bool {
         })
 }
 
-/// The directory `LD_LIBRARY_PATH`-style variable [`libs::cuda_search_dirs_here`] reads (the same
-/// name as `libs`' private `ENV_LIBRARY_PATH`).
-#[cfg(target_os = "windows")]
-const LIBRARY_PATH_VAR: &str = "PATH";
-#[cfg(target_os = "macos")]
-const LIBRARY_PATH_VAR: &str = "DYLD_LIBRARY_PATH";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const LIBRARY_PATH_VAR: &str = "LD_LIBRARY_PATH";
-
 /// The first of `names` that exists as a file in `dirs` (the ONNX Runtime dir, `cuda-libs`)
 /// or the system CUDA directories, without loading it: the same search, and in an elevated run
 /// the same `PATH` it started with and the same skipped folders, as [`libs::probe_cuda_library`]
@@ -202,7 +193,7 @@ pub(super) fn preload_for_session(target: Target, dirs: &[&Path]) -> Result<()> 
     }
     bail!(
         "{} needs {} which could not be loaded ({}); reinstall TensorRT 10 or add its \
-         directory to {LIBRARY_PATH_VAR}",
+         directory to {ENV_LIBRARY_PATH}",
         target.display_name(),
         names.join(" / "),
         errors.join("; ")

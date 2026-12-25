@@ -753,8 +753,13 @@ impl<'a> Bench<'a> {
         let info = backend.info();
         let dev = info.device.clone();
         let (in_w, in_h) = info.input_size;
-        let family =
-            crate::model::make_family(job.family, &info.inputs, &info.outputs, job.classes.len())?;
+        let family = crate::model::make_family(
+            &info.path,
+            job.family,
+            &info.inputs,
+            &info.outputs,
+            job.classes.len(),
+        )?;
         let loaded_on = loaded_spec(&dev).to_string();
         let (threshold, threshold_source) = self.served_threshold(job, &loaded_on);
         let night_threshold = job
@@ -927,8 +932,13 @@ impl<'a> Bench<'a> {
             verifier,
         } = n;
         let info = backend.info();
-        let family =
-            crate::model::make_family(job.family, &info.inputs, &info.outputs, job.classes.len())?;
+        let family = crate::model::make_family(
+            &info.path,
+            job.family,
+            &info.inputs,
+            &info.outputs,
+            job.classes.len(),
+        )?;
         let threshold = match variant.served.as_ref().and_then(|s| s.night_threshold) {
             Some(t) => t,
             None => self.served_threshold(job, loaded_spec(&info.device)).0,
@@ -1449,6 +1459,7 @@ impl<'j> Verifier<'j> {
         let info = backend.info();
         let (in_w, in_h) = info.input_size;
         let family = crate::model::make_family(
+            &info.path,
             v.job.family,
             &info.inputs,
             &info.outputs,

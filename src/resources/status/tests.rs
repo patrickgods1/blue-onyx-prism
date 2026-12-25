@@ -191,9 +191,9 @@ fn a_waiting_repair_is_not_offered_for_deletion() {
 /// `pending_update`: only a runtime's `.pending` whose manifest names it, with its size.
 #[test]
 fn pending_update_is_ours_only() {
-    let root = std::env::temp_dir().join(format!("bop-status-pend-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("status-pend");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Default::default()
     };
     let res = catalog::all()
@@ -220,7 +220,6 @@ fn pending_update_is_ours_only() {
     assert!(ours(res, &c), "a pending of ours makes it ours to remove");
     let model = catalog::model("dfine-m").unwrap();
     assert_eq!(pending_update(model, &c), None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// QA-025: Remove deletes a runtime's whole folder, so only a folder that is our install
@@ -383,4 +382,60 @@ fn export_note_states_the_toolchain_cost_once() {
     );
     assert!(export_note_text(false, None).contains("once (large)"));
     assert!(export_note_text(true, None).starts_with("Export toolchain installed"));
+}
+
+/// N1: while an export or a training runs, in any process, neither the toolchain nor an exported model
+/// is offered for deletion, and the row says why.
+#[test]
+fn a_held_tool_lock_blocks_the_toolchain_and_the_exports() {
+    let here = Platform::current();
+    if export::unsupported_reason(here.os, here.arch).is_some() {
+        return;
+    }
+    let root = crate::test_dirs::TempDir::new("status-tool-locks");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    // Of yolo26s only the weights are left.
+    for f in [
+        "tools/uv/uv",
+        "models/yolo26n.onnx",
+        "models/yolo26n.yaml",
+        "tools/export-weights/yolo26s/w.pt",
+    ] {
+        let f = root.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    let (dir, res) = (
+        root.join("models"),
+        catalog::export_model("yolo26n").unwrap(),
+    );
+    let m = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: vec![manager::sha256_hex(b"x"); 2],
+        files: vec!["yolo26n.onnx".into(), "yolo26n.yaml".into()],
+    };
+    manager::write_manifest(&manager::manifest_path(res, &dir), &m, &dir).unwrap();
+    let of = |id: &str| rows(None, &c).into_iter().find(|r| r.id == id).unwrap();
+    for name in [".train.lock", ".model-export.lock"] {
+        let lock = std::fs::File::create(root.join("tools").join(name)).unwrap();
+        lock.lock().unwrap();
+        for id in ["tool:uv", "model:yolo26n"] {
+            let r = of(id);
+            assert!(!r.removable, "{r:?}");
+            assert!(r.remove_blocked.unwrap().contains("Train area"));
+        }
+        let left = of("model:yolo26s").state_text;
+        assert!(left.ends_with("on disk"), "no button to name: {left}");
+        lock.unlock().unwrap();
+        for id in ["tool:uv", "model:yolo26n"] {
+            let r = of(id);
+            assert!(r.removable, "{r:?}");
+        }
+        let left = of("model:yolo26s").state_text;
+        assert!(left.ends_with("(Delete files… deletes them)"), "{left}");
+    }
 }

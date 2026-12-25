@@ -69,11 +69,14 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         ..Installed::default()
     };
 
-    // OpenVINO: our install, or a user-managed one in `openvino_dir`. The system's never counts: it
-    // may be too old or not load. Where it does load, models run on it while ours is missing
+    // OpenVINO: our install, or a user-managed one in `openvino_dir` or in the folder that
+    // `OPENVINO_INSTALL_DIR` names, which wins over ours. The system's never counts: it may be too
+    // old or not load. Where it does load, models run on it while ours is missing
     // (`registry::plan`).
     let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
-    let user_ov = config.usable_openvino_dir().is_some();
+    let user_ov = config.usable_openvino_dir().is_some()
+        || crate::backend::libs::openvino_dir_instead_of(&ov_dir)
+            .is_some_and(|dir| crate::backend::libs::holds_openvino(&dir));
     if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
         out.resources
             .insert(catalog::OPENVINO_RUNTIME_ID.to_string());

@@ -5,6 +5,7 @@
 //! - `http`: the HTTPS-only client, the download of one part to its `.partial`, and which errors are
 //!   retried;
 //! - `hash`: the SHA-256 helpers and the check of a finished download;
+//! - `space`: the free disk space a download and its unpacking need;
 //! - `install`: one job from the download to its place (download, verify, extract, swap in), which
 //!   stops at a model file that is not ours.
 //!
@@ -15,10 +16,12 @@ use super::*;
 mod hash;
 mod http;
 mod install;
+mod space;
 
 pub use hash::*;
 pub use http::*;
 pub(crate) use install::*;
+pub(crate) use space::*;
 
 /// Now, in whole seconds since the Unix epoch (0 before it).
 pub(crate) fn unix_now() -> u64 {
@@ -118,21 +121,33 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
             }
         }
         let result = run_job(shared, &client, &rt, &job);
-        let cancelled = {
-            let mut cancels = shared.cancels.lock_recover();
-            cancels.running = None;
-            cancels.keys.contains(&key)
-        };
-        if cancelled && result.is_err() && !shared.stop.load(Ordering::Relaxed) {
+        // One lock until its state says so: a download asked for meanwhile is either `again` or finds this
+        // one ended.
+        let mut cancels = shared.cancels.lock_recover();
+        cancels.running = None;
+        let again = cancels.again.take();
+        if cancels.keys.contains(&key) && result.is_err() && !shared.stop.load(Ordering::Relaxed) {
+            let asked_again = again.is_some();
+            if let Some(again) = again {
+                // Never shown as failed: whoever asked again waits for this one.
+                cancels.keys.remove(&key);
+                shared.set(&again, State::Queued);
+                queue.push_back((again, 0));
+            } else {
+                shared.set(
+                    &job,
+                    State::Failed {
+                        error: CANCELLED.to_string(),
+                        retry_at: None,
+                        attempts,
+                    },
+                );
+            }
+            drop(cancels);
             tracing::info!("download of {} stopped: cancelled", job.resource.id);
-            shared.set(
-                &job,
-                State::Failed {
-                    error: CANCELLED.to_string(),
-                    retry_at: None,
-                    attempts,
-                },
-            );
+            if asked_again {
+                continue;
+            }
             shared.emit(Event::Failed {
                 key,
                 id: job.resource.id,
@@ -144,6 +159,7 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
         match result {
             Ok(()) => {
                 shared.set(&job, State::Installed);
+                drop(cancels);
                 shared.emit(Event::Installed {
                     key: job.key(),
                     id: job.resource.id,
@@ -164,22 +180,13 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                 let retry = shared.opts.retry && retryable && !exhausted;
                 if shared.opts.retry && retryable && exhausted {
                     error = format!(
-                        "{error} (gave up after {attempts} attempts; check the network \
-                         connection, proxy and firewall, then {})",
+                        "{error} (gave up after {attempts} attempts; {}{})",
+                        network_advice(&e),
                         retry_advice(job.resource)
                     );
                 }
                 let delay = (shared.opts.backoff)(attempts);
                 let retry_at = retry.then(|| SystemTime::now() + delay);
-                tracing::warn!(
-                    "download of {} failed (attempt {attempts}): {error}{}",
-                    job.resource.id,
-                    if retry {
-                        format!("; retrying in {} s", delay.as_secs())
-                    } else {
-                        String::new()
-                    }
-                );
                 shared.set(
                     &job,
                     State::Failed {
@@ -190,6 +197,16 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
                         }),
                         attempts,
                     },
+                );
+                drop(cancels);
+                tracing::warn!(
+                    "download of {} failed (attempt {attempts}): {error}{}",
+                    job.resource.id,
+                    if retry {
+                        format!("; retrying in {} s", delay.as_secs())
+                    } else {
+                        String::new()
+                    }
                 );
                 shared.emit(Event::Failed {
                     key: job.key(),
@@ -205,17 +222,27 @@ pub(super) fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
     }
 }
 
+/// What to check before trying again: nothing on the network when a file operation here failed.
+fn network_advice(e: &anyhow::Error) -> &'static str {
+    let network = e.chain().any(|c| c.is::<reqwest::Error>());
+    if !network && e.chain().any(|c| c.is::<std::io::Error>()) {
+        ""
+    } else {
+        "check the network connection, proxy and firewall, then "
+    }
+}
+
 /// How to start a download again by hand. Only what [`crate::resources::catalog::find`] resolves
 /// has a Download button and a `fetch` command; the training pins (`autolabel:*`, `train-base:*`)
-/// come back with the job that needs them.
+/// come back with the job that needs them, and so do the weights and the tools of an export.
 fn retry_advice(res: &Resource) -> String {
     let here = crate::resources::catalog::Platform::current();
     match crate::resources::catalog::find(res.id, here.os, here.arch) {
-        Some(_) => format!(
+        Some(r) if !matches!(r.kind, ResourceKind::ExportModel | ResourceKind::Tool) => format!(
             "press Download on the Config page or run `{}`",
             fetch_command(res)
         ),
-        None => "start again what asked for this download".to_string(),
+        _ => "start again what asked for this download".to_string(),
     }
 }
 

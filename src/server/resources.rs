@@ -1129,9 +1129,6 @@ mod tests {
         // yolo26s is used by an enabled model: Remove is refused. yolo26n can go.
         let (s, b) = post_action(&state, "/v1/resources/remove", "id=model%3Ayolo26s").await;
         assert_eq!(s, StatusCode::CONFLICT, "{b}");
-        // OpenVINO IR of an earlier version beside it goes too (it would show up as a local model).
-        std::fs::write(root.join("models/yolo26n.xml"), b"x").unwrap();
-        std::fs::write(root.join("models/yolo26n.bin"), b"x").unwrap();
         let (s, b) = post_action(&state, "/v1/resources/remove", "id=model%3Ayolo26n").await;
         assert_eq!(s, StatusCode::OK, "{b}");
         assert!(
@@ -1157,7 +1154,7 @@ mod tests {
                 .any(|m| m.effective_name() == "yolo26s"),
             "the enabled one stays"
         );
-        for f in ["yolo26n.onnx", "yolo26n.yaml", "yolo26n.xml", "yolo26n.bin"] {
+        for f in ["yolo26n.onnx", "yolo26n.yaml"] {
             assert!(!root.join("models").join(f).exists(), "{f}");
         }
         assert!(!root.join("models/.yolo26n.installed.json").exists());

@@ -2,6 +2,7 @@
 //! process has them. Whole generations are in `runner/runtime_tests.rs`.
 
 use super::*;
+use crate::cli::LogReloadHandle;
 
 #[test]
 fn takeover_waits_only_for_models_the_old_generation_serves() {
@@ -27,8 +28,9 @@ fn a_server_restart_keeps_what_only_a_process_restart_applies() {
     let process = || {
         Process::new(
             &start,
+            [false; 2],
             dir.join("config.json"),
-            LogReloadHandle::detached(crate::config::LogLevel::Info),
+            LogReloadHandle::detached(crate::config::LogLevel::Info).into(),
             Arc::new(Provisioner::new()),
             Instant::now(),
             start.port,
@@ -87,6 +89,43 @@ fn a_server_restart_keeps_what_only_a_process_restart_applies() {
     assert_eq!(back.onnxruntime_dir, edited.onnxruntime_dir);
 }
 
+/// N39: a second run in the same OS process (the Windows service) binds the ports anew, but the log
+/// file and the runtime folders are those of the first, so a change of them still waits for a new
+/// process.
+#[test]
+fn a_second_run_keeps_what_the_os_process_opened() {
+    use crate::config_merge::pending_when;
+    let dir = crate::test_dirs::TempDir::new("runner-second-run");
+    let start = Config {
+        download_dir: Some(dir.to_path_buf()),
+        ..Config::default()
+    };
+    let os = OsProcess::from(LogReloadHandle::detached(crate::config::LogLevel::Info));
+    let waits = |config: &Config| {
+        let run = Process::new(
+            config,
+            [false; 2],
+            dir.join("config.json"),
+            os.clone(),
+            Arc::new(Provisioner::new()),
+            Instant::now(),
+            config.port,
+        );
+        pending_when(&run.in_force(config, true, true), config, |_| true).process
+    };
+    assert_eq!(waits(&start), [""; 0]);
+    let edited = Config {
+        port: start.port + 100,
+        log_path: Some("logs-elsewhere".into()),
+        log_format: crate::config::LogFormat::Json,
+        openvino_dir: Some("openvino-elsewhere".into()),
+        onnxruntime_dir: Some("onnxruntime-elsewhere".into()),
+        ..start.clone()
+    };
+    let waiting = waits(&edited);
+    assert_eq!(waiting.len(), 4, "all but the port: {waiting:?}");
+}
+
 /// A library that was loaded stays for the life of the process, also when no OpenVINO core
 /// came of it (too old, say): a changed `openvino_dir` then waits for a process restart.
 #[test]
@@ -105,8 +144,9 @@ fn a_library_without_a_core_keeps_its_folder() {
     };
     let process = Process::new(
         &start,
+        [false; 2],
         dir.join("config.json"),
-        LogReloadHandle::detached(crate::config::LogLevel::Info),
+        LogReloadHandle::detached(crate::config::LogLevel::Info).into(),
         Arc::new(Provisioner::new()),
         Instant::now(),
         start.port,

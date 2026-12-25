@@ -229,7 +229,14 @@ pub(crate) fn prepare_train_env(
     report: &mut dyn FnMut(Progress<'_>),
     cancel: &AtomicBool,
 ) -> Result<Option<vc_runtime::FileVersion>, ExportError> {
-    let mut current = None;
+    let mut cx = StageCtx {
+        job,
+        runner,
+        fetcher,
+        report,
+        cancel,
+        stage: None,
+    };
     let (os, arch) = (job.platform.os, job.platform.arch);
     let result = (|| -> Result<Option<vc_runtime::FileVersion>> {
         let lock = train_lock(os, arch, lane).ok_or_else(|| {
@@ -241,12 +248,7 @@ pub(crate) fn prepare_train_env(
         })?;
         std::fs::create_dir_all(&job.paths.tools)
             .with_context(|| format!("creating {}", job.paths.tools.display()))?;
-        current = Some(Stage::Uv);
-        report(Progress::Stage {
-            stage: Stage::Uv,
-            percent: None,
-            detail: "checking the toolchain",
-        });
+        cx.enter(Stage::Uv, None, "checking the toolchain");
         let _lock = ExportLock::acquire(
             &job.paths.lock_file(),
             cancel,
@@ -255,19 +257,10 @@ pub(crate) fn prepare_train_env(
                 tracing::info!("a model export is running; the training setup waits for it");
             },
         )?;
-        prepare_env(
-            job,
-            &lock,
-            false,
-            runner,
-            fetcher,
-            report,
-            cancel,
-            &mut current,
-        )
+        prepare_env(&mut cx, &lock, false)
     })();
     // The child failures are explained inside `prepare_env`, with `job.task` (QA-084).
-    result.map_err(|e| ExportError::from_run(&e, current, cancel))
+    result.map_err(|e| ExportError::from_run(&e, cx.stage, cancel))
 }
 
 /// How long [`TrainLock::try_acquire`] retries a lock that looks held.
@@ -281,8 +274,15 @@ pub(crate) const TRAIN_ENV_DIR: &str = "train-env";
 /// Exclusive cross-process training lock; released on drop.
 #[derive(Debug)]
 pub struct TrainLock {
-    _file: std::fs::File,
+    file: std::fs::File,
     path: PathBuf,
+}
+
+impl Drop for TrainLock {
+    /// Unlocked, not only closed, as the export's lock (`ExportLock`).
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl TrainLock {
@@ -329,7 +329,7 @@ impl TrainLock {
             || true,
         )?;
         Ok(matches!(waited, crate::fsx::Waited::Held).then(|| Self {
-            _file: file,
+            file,
             path: path.to_path_buf(),
         }))
     }

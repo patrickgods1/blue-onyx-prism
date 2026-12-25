@@ -146,6 +146,10 @@ fn full_name_follows_cuda_ordinals() {
         "Intel(R) UHD Graphics 630"
     );
     assert_eq!(gpu_full_name(&hw, Target::Cpu, 0), "");
+    // Two cards the driver says nothing of: which one is device 0 is not known.
+    let cards = vec![nvidia("A", 0, None), nvidia("B", 1, None)];
+    let hw = HardwareInfo::new("linux", "x86_64", cards);
+    assert_eq!(gpu_full_name(&hw, Target::Cuda, 0), "");
 }
 
 /// An `OrtBackend` whose slots run `run` instead of a session.

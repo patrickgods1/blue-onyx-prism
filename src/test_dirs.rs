@@ -1,6 +1,6 @@
 //! Test-only scratch folders: [`TempDir`] is a fresh folder under the OS temp dir that is removed
 //! on drop, also when the test panics (keep them with `BOP_KEEP_TEST_DIRS=1`, as `tests/common`'s
-//! `temp_dir` does), so no test leaves a folder behind.
+//! `temp_dir` does), so no test leaves a folder behind. [`of_this_test`] is one without a guard.
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +22,20 @@ impl TempDir {
     pub(crate) fn unmade(tag: &str) -> Self {
         Self(std::env::temp_dir().join(format!("bop-{tag}-{}", uuid::Uuid::new_v4())))
     }
+}
+
+thread_local! {
+    /// The folders of [`of_this_test`].
+    static OF_THIS_TEST: std::cell::RefCell<Vec<TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A new folder ([`TempDir::new`]) that goes when this thread, and so the test, ends: for a helper whose
+/// callers keep no guard.
+pub(crate) fn of_this_test(tag: &str) -> PathBuf {
+    let dir = TempDir::new(tag);
+    let path = dir.to_path_buf();
+    OF_THIS_TEST.with_borrow_mut(|dirs| dirs.push(dir));
+    path
 }
 
 impl std::ops::Deref for TempDir {
@@ -207,6 +221,20 @@ mod tests {
             d.to_path_buf()
         };
         assert!(!path.exists());
+    }
+
+    /// One without a guard stays until its thread ends.
+    #[test]
+    fn the_end_of_the_thread_removes_its_folders() {
+        if kept() {
+            return;
+        }
+        let test = std::thread::spawn(|| {
+            let d = of_this_test("thread");
+            assert!(d.is_dir());
+            d
+        });
+        assert!(!test.join().unwrap().exists());
     }
 
     /// Also when a test ended before it gave its folders their rights back; a folder behind a link

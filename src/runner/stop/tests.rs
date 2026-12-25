@@ -2,6 +2,7 @@
 //! orphan sweep, and the service-manager stop budgets read from the repository's deploy files.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A fake target: every call is recorded with its time; the step-1 hooks sleep.
@@ -273,18 +274,16 @@ fn a_forced_exit_kills_only_own_children_that_still_match() {
 #[cfg(unix)]
 #[test]
 fn kill_own_in_ends_a_recorded_child() {
-    let root = std::env::temp_dir().join(format!("bop_stop_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TempDir::new("stop");
     let mut cmd = std::process::Command::new("sleep");
     cmd.arg("30");
     crate::backend::process::prepare(&mut cmd);
     let mut child = cmd.spawn().unwrap();
-    let recorded = Registry::new(&root).record("test", child.id()).unwrap();
-    assert_eq!(kill_own_in(std::slice::from_ref(&root)), 1);
+    let recorded = Registry::new(&*root).record("test", child.id()).unwrap();
+    assert_eq!(kill_own_in(&[root.to_path_buf()]), 1);
     let status = child.wait().unwrap();
     assert!(!status.success(), "{status:?}");
     drop(recorded);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The orphan sweep runs once per data root and process: a second call does not sweep again.
@@ -292,8 +291,7 @@ fn kill_own_in_ends_a_recorded_child() {
 /// Windows CI runs elevated.
 #[test]
 fn the_orphan_sweep_runs_once_per_data_root() {
-    let root = std::env::temp_dir().join(format!("bop_sweep_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TempDir::new("sweep");
     // A stale entry: its owner and the child are gone (start times nobody has).
     let stale = || {
         let file = serde_json::json!({
@@ -310,15 +308,14 @@ fn the_orphan_sweep_runs_once_per_data_root() {
     };
     stale();
     sweep();
-    assert!(Registry::new(&root).entries().unwrap().is_empty());
+    assert!(Registry::new(&*root).entries().unwrap().is_empty());
     stale();
     sweep();
     assert_eq!(
-        Registry::new(&root).entries().unwrap().len(),
+        Registry::new(&*root).entries().unwrap().len(),
         1,
         "swept once"
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The repository file `rel` (deploy files, scripts, sources).

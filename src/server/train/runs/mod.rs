@@ -5,7 +5,7 @@
 //! "Use as default / night model / verify model" actions (written with [`save_config`]).
 //!
 //! The queue ([`TrainingService`]) is one per process at a time, started on first use. It acts on
-//! the run (`runner`'s one `run_server` call) that started it: its downloads go through that run's
+//! the run (one call of `runner`'s `run_server_on`) that started it: its downloads go through that run's
 //! download manager, looked up per download, and its [`Hooks`] add a finished model to the config
 //! through [`save_config`] (the `add-model` code) and benchmark it on its held-out frames with the
 //! generation's benchmark runner, both on the generation current at that moment. When the run

@@ -491,7 +491,7 @@ fn is_export_staging(name: &str) -> bool {
 /// ([`crate::resources::export::sweep_leftovers`]): the staging folders of `models` whose export
 /// crashed (busy marker unlocked), or that have no marker while the export lock is free, and
 /// the folders of `tools/export-work` while the export lock is free. Looked at without waiting:
-/// the export lock is tried once, only when something needs it.
+/// the export lock is looked at once, only when something needs it.
 fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     let dirs_in = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -517,7 +517,11 @@ fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     }
     let work = dirs_in(&paths.work, &|_| true);
     if (!unmarked.is_empty() || !work.is_empty())
-        && matches!(sweep::try_export_lock(paths, Duration::ZERO), Ok(Some(_)))
+        && paths.tools.is_dir()
+        && matches!(
+            crate::resources::export::lock_held_now(&paths.lock_file()),
+            Ok(false)
+        )
     {
         out.extend(unmarked);
         out.extend(work);

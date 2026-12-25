@@ -653,6 +653,57 @@ fn rfdetr_and_transformers_runs_pass_their_weights() {
     }
 }
 
+/// N75: the class file, one of the two files a person copies to another machine, says what the
+/// service cannot see in the outputs: the real `train_model.py` names family and size in it, after
+/// a training and with `--export-only`. Its training, export and PyTorch are replaced, so this
+/// needs only Python.
+#[test]
+fn the_script_names_the_family_in_its_class_file() {
+    use crate::training::progress::test_python;
+    let Some(python) = test_python::python3("train_model.py class file") else {
+        return;
+    };
+    let t = tmp("script-class-file");
+    for f in ["classes.txt", "train.txt", "valid.txt"] {
+        std::fs::write(t.0.join(f), "cat\n").unwrap();
+    }
+    let code = r#"
+import importlib.util, sys
+from pathlib import Path
+script, data, more = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
+spec = importlib.util.spec_from_file_location("train_model", script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+def export(a, *_):
+    yaml = a.out_dir / f"{a.name}.yaml"
+    yaml.write_text("NAMES:\n  - cat\n", encoding="utf-8")
+    return {"onnx": "x", "yaml": yaml, "family": "rfdetr", "names": ["cat"]}
+m.train_rfdetr = m.export_only = export
+m.pick_device = lambda *_: "cpu"
+m.device_info = dict
+m.watch_parent = lambda: None
+m.load_export_module = lambda _: None
+sys.argv = [script, "--trainer", "rfdetr", "--family", "rfdetr", "--size", "nano", "--name", "night", "--weights", "w",
+            "--data", str(data), "--out-dir", str(data), "--work", str(data / "work"), "--export-script", "e", *more]
+sys.exit(m.main())
+"#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/train_model.py");
+    let data = t.0.to_str().unwrap();
+    for more in [&[][..], &["--export-only", data][..]] {
+        let args = [&["-I", "-c", code, script, data][..], more].concat();
+        test_python::run(python, &args, "");
+        let text = std::fs::read_to_string(t.0.join("night.yaml")).unwrap();
+        // By line: Python ends them with CR LF on Windows.
+        let lines: Vec<&str> = text.lines().collect();
+        let want = ["NAMES:", "  - cat", "family: rfdetr", "size: nano"];
+        assert_eq!(lines, want, "{more:?}");
+        // The reader of 0.3.0 is this one: it takes the names and ignores the rest.
+        let names = crate::model::classes::parse_class_names(&text).unwrap();
+        assert_eq!(names, ["cat"]);
+        assert!(crate::model::record::trained_rfdetr(&t.0.join("night.onnx")).0);
+    }
+}
+
 #[test]
 fn a_failed_comparison_is_a_note_and_a_failed_benchmark_skips_it() {
     let t = tmp("baseline-note");

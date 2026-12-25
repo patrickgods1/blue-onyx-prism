@@ -4,9 +4,8 @@
 
 #[cfg(test)]
 use super::runtime_tests;
-use super::stop;
 use super::watcher::spawn_watcher;
-use crate::cli::LogReloadHandle;
+use super::{OsProcess, stop};
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::registry::{ModelRegistry, NoRuntime};
@@ -14,8 +13,8 @@ use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
 use anyhow::Result;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -164,7 +163,6 @@ pub(super) struct Built {
 
 /// What lives for the whole run (every generation shares it).
 pub(super) struct Process {
-    log: LogReloadHandle,
     pub(super) provisioner: Arc<Provisioner>,
     /// The address bound at process start (a changed port or address shows as pending until
     /// the process restarts).
@@ -173,12 +171,9 @@ pub(super) struct Process {
     /// The HTTPS listener's settings at process start (`https_port`, `tls_cert_path`,
     /// `tls_key_path`): like the port, a change is pending until the process restarts.
     https: (u16, Option<PathBuf>, Option<PathBuf>),
-    /// `log_path` and `log_format` at process start: the log file is opened once.
-    log_file: (Option<PathBuf>, crate::config::LogFormat),
-    /// `openvino_dir` and `onnxruntime_dir` of the generation from which on the process is tied to
-    /// that folder (empty: not yet), so they stay ([`Process::in_force`]).
-    openvino_dir: OnceLock<Option<PathBuf>>,
-    onnxruntime_dir: OnceLock<Option<PathBuf>>,
+    /// What an earlier run of the same OS process may have fixed already: the log file and the
+    /// runtime folders.
+    pub(super) os: OsProcess,
     /// What every generation's [`AppState`] shares ([`server::ProcessParts`]): the run's start,
     /// the config path, the log handle, the process-lifetime metrics (counters and histograms
     /// survive generation restarts), the live config store (revision, change log; a restart that
@@ -191,20 +186,23 @@ pub(super) struct Process {
 }
 
 impl Process {
-    /// What the run shares, for `config` and the listener bound at `bound_port`: the config
-    /// store, the benchmark runner, the sign-in state (accounts loaded from `config`'s data root,
-    /// read here) and the metrics. `started` is the run's start.
+    /// What the run shares, for `config` with the one-off flags `typed` on the command line
+    /// ([`super::StartConfig`]) and the listener bound at `bound_port`: the config store, the
+    /// benchmark runner, the sign-in state (accounts loaded from `config`'s data root, read here) and
+    /// the metrics. `started` is the run's start.
     pub(super) fn new(
         config: &Config,
+        typed: [bool; 2],
         config_path: PathBuf,
-        log: LogReloadHandle,
+        os: OsProcess,
         provisioner: Arc<Provisioner>,
         started: Instant,
         bound_port: u16,
     ) -> Self {
-        let config_store = Arc::new(crate::config_store::ConfigStore::new(
+        let config_store = Arc::new(crate::config_store::ConfigStore::with_typed(
             config.clone(),
             config_path.clone(),
+            typed,
         ));
         let benchmark = crate::benchmark::service::BenchmarkService::new();
         let auth = Arc::new(crate::accounts::Auth::load(
@@ -219,15 +217,12 @@ impl Process {
                 config.tls_cert_path.clone(),
                 config.tls_key_path.clone(),
             ),
-            log_file: (config.log_path.clone(), config.log_format),
-            openvino_dir: OnceLock::new(),
-            onnxruntime_dir: OnceLock::new(),
             parts: server::ProcessParts {
                 metrics: Arc::new(Metrics::new(crate::VERSION)),
                 config: config_store,
                 config_path,
                 started,
-                log_reload: Some(log.clone()),
+                log_reload: Some(os.log.clone()),
                 benchmark,
                 side_jobs: Arc::default(),
                 admin_failures: Arc::new(std::sync::Mutex::new(
@@ -237,8 +232,8 @@ impl Process {
                 auth,
                 network: server::network_state(),
             },
-            log,
             provisioner,
+            os,
         }
     }
 
@@ -291,7 +286,7 @@ impl Process {
         let workers = shutdown.child_token();
         // Before the plan is made: a download that ends right after it is heard of.
         let events = self.provisioner.subscribe();
-        let provision = Arc::new(self.provisioner.prepare(config, loaded_ort));
+        let provision = Arc::new(self.provisioner.start_generation(config, loaded_ort));
         for text in &provision.folder_warnings {
             warn!("{text}");
         }
@@ -368,25 +363,14 @@ impl Process {
             running.tls_cert_path,
             running.tls_key_path,
         ) = self.https.clone();
-        (running.log_path, running.log_format) = self.log_file.clone();
-        let keep = |tied: bool, first: &OnceLock<Option<PathBuf>>, dir: &mut Option<PathBuf>| {
-            if tied {
-                first.get_or_init(|| dir.clone());
-            }
-            if let Some(kept) = first.get() {
-                dir.clone_from(kept);
-            }
-        };
-        keep(
-            openvino_fixed,
-            &self.openvino_dir,
-            &mut running.openvino_dir,
-        );
-        keep(
-            ort_held,
-            &self.onnxruntime_dir,
-            &mut running.onnxruntime_dir,
-        );
+        (running.log_path, running.log_format) = self.os.log.opened().clone();
+        self.os.note(Some(config), openvino_fixed, ort_held);
+        if let Some(kept) = self.os.openvino_dir.get() {
+            running.openvino_dir.clone_from(kept);
+        }
+        if let Some(kept) = self.os.onnxruntime_dir.get() {
+            running.onnxruntime_dir.clone_from(kept);
+        }
         running
     }
 
@@ -436,10 +420,11 @@ impl Process {
         }
     }
 
-    /// The config of the next generation after `POST /config/restart`: the config file again, or
-    /// `current` when it cannot be used. Without any model it gets the default one, in memory only, as
-    /// wherever the store reads the file. Applies a changed log level and warns about the settings that
-    /// wait for a process restart.
+    /// The config of the next generation after `POST /config/restart`: the config file again with the
+    /// flags of the command line ([`crate::config_store::ConfigStore::typed_flags`]), or `current` when
+    /// it cannot be used. Without any model it gets the default one, in memory only, as wherever the
+    /// store reads the file. Warns about the settings that wait for a process restart. Nothing is
+    /// applied here, the log level and the time zone included: the generation may not start.
     pub(super) fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
         let mut next = match Config::load(&self.parts.config_path) {
@@ -450,16 +435,7 @@ impl Process {
             }
         };
         next.seed_default_model();
-        // Not the running config's: the disk watch may have read the file already, and it leaves the
-        // level to this. So does a restart that failed.
-        if next.log_level != self.log.level()
-            && let Err(e) = self.log.set_level(next.log_level)
-        {
-            warn!("{e:#}");
-        }
-        if next.timezone != current.timezone {
-            crate::clock::change(next.timezone);
-        }
+        next.add_one_off_flags(self.parts.config.typed_flags());
         // A runtime folder counts once this process is tied to one: `false` records none here.
         let running = self.in_force(&next, false, false);
         let waiting = crate::config_merge::pending(&running, &next).process;

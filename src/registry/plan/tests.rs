@@ -267,6 +267,19 @@ impl PlanRuntimes for Busy {
 /// QA-151: the plan of model `m` (file `file`, written when `present`) waiting for
 /// `kinds` (true: a runtime, false: a model file) on a manager that never runs them.
 fn plan_waiting<R: PlanRuntimes>(runtimes: &R, present: bool, kinds: &[bool]) -> ModelPlan {
+    plan_blocked(runtimes, present, kinds, |p| {
+        assert!(p.wait_for("m").is_some());
+        p
+    })
+}
+
+/// The same with the provision as `edit` leaves it.
+fn plan_blocked<R: PlanRuntimes>(
+    runtimes: &R,
+    present: bool,
+    kinds: &[bool],
+    edit: impl FnOnce(Provision) -> Provision,
+) -> ModelPlan {
     use crate::resources::manager::{Manager, ManagerOptions};
     let dir = temp_dir();
     let file = dir.join("m.onnx");
@@ -275,8 +288,7 @@ fn plan_waiting<R: PlanRuntimes>(runtimes: &R, present: bool, kinds: &[bool]) ->
     }
     let config = config_with(vec![entry(file)]);
     let manager = std::sync::Arc::new(Manager::start(ManagerOptions::new(dir.join("downloads"))));
-    let provision = Provision::with_blocks(&config, manager, "m", blocks(kinds));
-    assert!(provision.wait_for("m").is_some());
+    let provision = edit(Provision::with_blocks(&config, manager, "m", blocks(kinds)));
     let mut plans = plan_models(
         &config,
         runtimes,
@@ -300,19 +312,52 @@ fn a_model_waiting_only_for_a_runtime_loads_on_an_interim_device() {
 /// The model file itself downloads: it waits, its classes read later by the worker.
 #[test]
 fn a_model_waiting_for_its_file_keeps_the_wait() {
-    let plan = plan_waiting(&Fake::cpu_only(), true, &[true, false]);
-    assert_eq!(plan.outcome, PlanOutcome::Spawn);
-    assert_eq!(plan.wait.as_ref().unwrap().blocks().len(), 2);
-    assert!(plan.classes.is_empty());
+    // Not for our OpenVINO as well where another one is loaded.
+    for (runtimes, waits_for) in [(Fake::ort_only(), 2), (Fake::cpu_only(), 1)] {
+        let plan = plan_waiting(&runtimes, true, &[true, false]);
+        assert_eq!(plan.outcome, PlanOutcome::Spawn);
+        let wait = plan.wait.as_ref().unwrap();
+        assert_eq!(wait.blocks().len(), waits_for);
+        assert!(wait.blocks().iter().any(|b| !b.is_runtime()));
+        assert!(plan.classes.is_empty());
+    }
 }
 
 /// Only a runtime downloads but the file is not there: nothing to load in the meantime.
 #[test]
 fn a_runtime_wait_without_the_file_keeps_the_wait() {
-    let plan = plan_waiting(&Fake::cpu_only(), false, &[true]);
+    let plan = plan_waiting(&Fake::ort_only(), false, &[true]);
     assert_eq!(plan.outcome, PlanOutcome::Spawn);
     assert!(plan.wait.is_some());
     assert!(plan.classes.is_empty());
+}
+
+/// A runtime that is no longer downloaded: the model serves on what there is. It fails with the reason
+/// where nothing runs it, and where its file is missing.
+#[test]
+fn a_model_whose_runtime_was_given_up_serves_on_a_fallback() {
+    let (ort, none) = (Fake::ort_only(), Fake::new(None, &[]));
+    let cases: [(&Fake, bool, &[bool], bool); 4] = [
+        (&ort, true, &[true], true),
+        (&none, true, &[true], false),
+        (&ort, false, &[true], false),
+        (&ort, true, &[true, false], false),
+    ];
+    for (runtimes, present, kinds, serves) in cases {
+        let plan = plan_blocked(runtimes, present, kinds, |p| p.given_up("deleted"));
+        let what = format!("present {present}, {kinds:?}");
+        if serves {
+            assert_eq!(plan.outcome, PlanOutcome::Spawn, "{what}");
+            assert!(plan.wait.is_none() && !plan.classes.is_empty(), "{what}");
+            assert_eq!(plan.planned.unwrap().0.to_string(), "ort:cpu");
+        } else {
+            assert_eq!(
+                plan.outcome,
+                PlanOutcome::Failed("deleted".into()),
+                "{what}"
+            );
+        }
+    }
 }
 
 /// Runtimes busy compiling another model (no answer within the reload's wait): it waits.
@@ -368,6 +413,11 @@ fn plan_by_hand<R: PlanRuntimes>(
 /// downloads ours.
 #[test]
 fn a_model_runs_where_another_openvino_is_loaded() {
+    if !crate::test_dirs::in_own_process(
+        "registry::plan::tests::a_model_runs_where_another_openvino_is_loaded",
+    ) {
+        return;
+    }
     let cpu = Fake::cpu_only();
     let cuda = Fake::new(Some(&["CPU"]), &[Target::Cuda, Target::Cpu]);
     for named in [None, Some("gone")] {
@@ -392,6 +442,11 @@ fn a_model_runs_where_another_openvino_is_loaded() {
 /// missing.
 #[test]
 fn a_model_that_nothing_runs_says_what_is_missing() {
+    if !crate::test_dirs::in_own_process(
+        "registry::plan::tests::a_model_that_nothing_runs_says_what_is_missing",
+    ) {
+        return;
+    }
     let ort = Fake::ort_only();
     for (runtimes, device, present) in [
         (&ort, "openvino:cpu", true),

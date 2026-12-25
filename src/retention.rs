@@ -31,7 +31,7 @@
 //! `index.jsonl` rewritten as soon as that day's frames are gone, so a stop (or a kill) mid-prune
 //! leaves no index line naming a deleted frame outside the day in hand. The storage sweep gets the
 //! sweeper's cancel token and checks it between items, the saved-image prune between two
-//! deletions. [`join_within`] is the bounded join of a stopping thread.
+//! deletions. [`crate::sync::join_within`] is the bounded join of a stopping thread.
 //!
 //! Held locks: a dataset pass ends at the first dataset lock another process keeps
 //! ([`PruneReport::busy`]), instead of deleting without it or waiting again for each frame or day.
@@ -49,7 +49,7 @@
 //! - `dataset`: the walk of the dataset folder, its day cache ([`DayCache`]), its size
 //!   ([`DatasetUsage`]), and the prune with its crash repair ([`prune_dataset`]);
 //! - `sweeper`: the background thread and its ticks ([`spawn_sweeper`]), the free-space check
-//!   ([`MIN_FREE_MB`], [`free_bytes`]) and the bounded join ([`join_within`]).
+//!   ([`MIN_FREE_MB`], [`free_bytes`]).
 //!
 //! This file holds what the prunes share: the decision ([`plan_prune`]) and the report
 //! ([`PruneReport`]).
@@ -66,7 +66,7 @@ pub(crate) use saved_images::refused_folder;
 pub use saved_images::{ANNOTATED_SUFFIX, prune_saved_images, saved_images};
 pub use sweeper::{
     FIRST_SWEEP_DELAY, FREE_SPACE_WARN_INTERVAL, MIN_FREE_MB, SWEEP_INTERVAL, SweeperConfig,
-    free_bytes, free_space_warning, join_within, low_space_message, spawn_sweeper,
+    free_bytes, free_space_warning, low_space_message, spawn_sweeper,
 };
 
 use std::path::PathBuf;

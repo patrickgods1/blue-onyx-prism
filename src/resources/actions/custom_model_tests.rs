@@ -101,7 +101,8 @@ fn remove_entry_deletes_owned_files() {
     touch(&cat);
     c.models.push(entry("cat", &cat, false));
     let r = remove_config_entry(&mut c, "cat").unwrap();
-    assert!(r.files.is_empty() && r.kept.unwrap().contains("catalog model"));
+    // Not the catalog's size: the user's own, which *Resources* does not remove either.
+    assert!(r.files.is_empty() && r.kept.unwrap().contains("is your own file"));
     assert!(cat.exists());
 }
 

@@ -1532,6 +1532,10 @@ fn outdated_openvino_is_updated_after_a_restart() {
 fn openvino_versions_on_disk() {
     use blue_onyx_prism::resources::manager::{MANIFEST_FILE, Manifest, pending_dir};
     use blue_onyx_prism::resources::resolve::detect_installed;
+    // Where this shell names an OpenVINO, that one is what counts.
+    if std::env::var_os("OPENVINO_INSTALL_DIR").is_some() {
+        return;
+    }
     let root = crate::common::temp_dir("ov-update");
     let ov = root.join("openvino");
     let hw = win(vec![intel_igpu(0)]);
@@ -2216,4 +2220,13 @@ fn fetch_routes_yolo26_to_the_exporter() {
         ResourceKind::ExportModel | ResourceKind::Tool
     )));
     assert!(requested_exports(&req, "windows", "x86_64").is_empty());
+}
+
+/// The manager asks the real disk. The crate's own tests cannot see it: there the default is
+/// "unknown".
+#[test]
+fn the_download_manager_knows_the_free_disk_space() {
+    let root = std::env::temp_dir();
+    let opts = blue_onyx_prism::resources::manager::ManagerOptions::new(&root);
+    assert!((opts.free_space)(&root).is_some());
 }

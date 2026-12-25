@@ -288,6 +288,13 @@ fn models_dir(cli: &Cli, dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(cfg.data_path(&cfg.models_dir))
 }
 
+/// A runtime folder that is named but of no use, as the server says at its start.
+fn warn_of_folders(cfg: &Config) {
+    for text in resources::provision::folder_warnings(cfg) {
+        tracing::warn!("{text}");
+    }
+}
+
 /// `list-devices`: hardware, runtimes, the option table, the `auto` pick, and the load plan of each
 /// model (`auto` ordered by `benchmark.json` beside the config when it has results for the
 /// model, as the server does). Works without OpenVINO (its options are shown as not runnable).
@@ -302,9 +309,7 @@ fn list_devices(cli: &Cli, models: &[PathBuf]) -> Result<()> {
     if cli.force_cpu {
         cfg.force_cpu = true;
     }
-    for text in resources::provision::folder_warnings(&cfg) {
-        tracing::warn!("{text}");
-    }
+    warn_of_folders(&cfg);
     let ort_opts: OrtOptions = cfg.ort_options();
     let mut rt = Runtimes::new_with(
         &CoreOptions {
@@ -503,7 +508,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 all_for_platform,
                 allow_large,
             };
-            let done = resources::commands::fetch(&config_with_model(&cli)?, &req);
+            let cfg = config_with_model(&cli)?;
+            warn_of_folders(&cfg);
+            let done = resources::commands::fetch(&cfg, &req);
             say_no_config(&cli);
             done?;
         }
@@ -514,6 +521,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::ListResources { check_urls: false }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
             let cfg = config_with_model(&cli)?;
+            warn_of_folders(&cfg);
             let root = resources::download_root(&cfg);
             let installed = resources::detect_installed(&cfg, &root, None);
             print!(
@@ -644,19 +652,25 @@ fn cmd_download_models(
     for f in &files {
         println!("{}", f.display());
     }
+    let mut added = Ok(());
     if add_to_config && !files.is_empty() {
-        let path = config_path(cli);
-        // Under the config lock: a page save of a running service is never undone.
-        // Paths relative to that config's data root, which resolves them (QA-036).
-        let edited = config_file::edit_file(&path, config_file::Missing::Default, |cfg| {
-            let models = download::model_configs(&files, cfg);
-            Ok(download::add_to_config(cfg, models))
-        })?;
-        for o in &edited.value {
-            println!("{}", o.describe(&path));
-        }
+        added = add_downloaded(&config_path(cli), &files);
     }
-    end
+    resources::commands::both(end, added)
+}
+
+/// The downloaded model `files` into the config file `path`.
+fn add_downloaded(path: &std::path::Path, files: &[PathBuf]) -> Result<()> {
+    // Under the config lock: a page save of a running service is never undone.
+    // Paths relative to that config's data root, which resolves them (QA-036).
+    let edited = config_file::edit_file(path, config_file::Missing::Default, |cfg| {
+        let models = download::model_configs(files, cfg);
+        Ok(download::add_to_config(cfg, models))
+    })?;
+    for o in &edited.value {
+        println!("{}", o.describe(path));
+    }
+    Ok(())
 }
 
 /// `add-model`: a custom model file or folder added to the config file.
@@ -694,13 +708,9 @@ fn serve(cli: &Cli) -> Result<()> {
     // A relative `log_path` from the file resolves against the exe dir, as in the service
     // (CO-10; a `--log-path` typed on the command line is already absolute). A log dir that
     // cannot be created falls back to stdout with a warning (CO-11).
-    let log_path = config
-        .log_path
-        .as_deref()
-        .map(blue_onyx_prism::resolve_path);
     let log = cli::init_logging_opts(
         config.log_level,
-        log_path.as_deref(),
+        config.log_path.as_deref(),
         config.log_format,
         None,
     )?;
@@ -750,7 +760,11 @@ fn serve(cli: &Cli) -> Result<()> {
             std::process::exit(130);
         });
     }
-    let result = runner::run_server_on(&rt, config, config_path, log, shutdown);
+    let start = runner::StartConfig {
+        config,
+        typed: cli.one_off_flags(),
+    };
+    let result = runner::run_server_on(&rt, start, config_path, log, shutdown);
     // Blocking tasks (file browsing, a cancelled benchmark or export step) get a bounded
     // grace period instead of holding the process.
     rt.shutdown_timeout(runner::RUNTIME_SHUTDOWN_GRACE);

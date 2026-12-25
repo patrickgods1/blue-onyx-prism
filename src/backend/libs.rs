@@ -2,8 +2,9 @@
 //!
 //! `openvino-finder` searches `OPENVINO_INSTALL_DIR`, `INTEL_OPENVINO_DIR`, then the OS library
 //! path (`PATH` / `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`) and `/opt/intel/openvino*`. It never
-//! looks in the executable directory, so we point `OPENVINO_INSTALL_DIR` at `<exe_dir>/openvino`
-//! (archive layout: `runtime/{bin|lib}/<arch>/Release`) when that folder exists.
+//! looks in the executable directory. The folder used is `openvino_dir`, else `openvino` in the data
+//! root (archive layout: `runtime/{bin|lib}/<arch>/Release`), when it has the library: on Windows we
+//! point `OPENVINO_INSTALL_DIR` at it, on Unix we load `openvino_c` from it by path.
 //!
 //! On Windows `openvino_c.dll` is opened by absolute path, which does not make the loader search
 //! that DLL's directory for its own dependencies (`openvino.dll`, `tbb12.dll`, plugins), so the
@@ -90,26 +91,26 @@ pub(crate) use onnxruntime::{
 };
 #[cfg(test)]
 pub(crate) use onnxruntime::{ORT_FLAVOR_FILE, default_onnxruntime_dir, pick_ort_library};
-#[cfg(all(test, unix))]
-use ov::LOADED_OPENVINO_C;
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 pub(crate) use ov::core_set_property_variadic;
 pub(crate) use ov::{
-    BUNDLED_DIR_NAME, ENV_INSTALL_DIR, diagnostics, holds_openvino, note_loaded,
-    openvino_c_file_name, openvino_dir_from_outside, openvino_dir_override_warning,
-    openvino_source,
+    BUNDLED_DIR_NAME, ENV_INSTALL_DIR, diagnostics, holds_a_library, holds_openvino, note_loaded,
+    openvino_c_file_name, openvino_dir_from_outside, openvino_dir_instead_of,
+    openvino_dir_override_warning, openvino_source,
 };
+#[cfg(all(test, unix))]
+use ov::{LOADED_OPENVINO_C, note_held};
 pub use ov::{
     bundled_dir, loaded_openvino_c, openvino_folder_fixed, openvino_install_dir,
     prepare_environment,
 };
 
 #[cfg(target_os = "windows")]
-const ENV_LIBRARY_PATH: &str = "PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "PATH";
 #[cfg(target_os = "macos")]
-const ENV_LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const ENV_LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
+pub(super) const ENV_LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 
 /// What `prepare_environment` decided, for `diagnostics()`.
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());

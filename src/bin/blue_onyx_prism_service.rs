@@ -482,7 +482,7 @@ mod service {
     use blue_onyx_prism::config::{Config, LogFormat, LogLevel};
     use blue_onyx_prism::panic::ExitSignal;
     use blue_onyx_prism::sync::LockExt;
-    use blue_onyx_prism::{resolve_path, runner, system_info};
+    use blue_onyx_prism::{runner, system_info};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::process::ExitCode;
@@ -689,11 +689,7 @@ mod service {
             Ok((c, _)) => {
                 // Log lines, file names and pages follow the config's zone from the first line.
                 blue_onyx_prism::clock::set(c.timezone);
-                (
-                    c.log_level,
-                    c.log_path.as_deref().map(resolve_path),
-                    c.log_format,
-                )
+                (c.log_level, c.log_path.clone(), c.log_format)
             }
             Err(_) => (LogLevel::Info, None, LogFormat::Text),
         };
@@ -937,8 +933,10 @@ mod service {
                 return ServerExit::Unexpected;
             }
         };
+        let process = runner::OsProcess::from(log);
+        // `run_service` may have tied it to a folder already, and the first run may not get far.
+        process.note_folders(first.as_ref().ok().map(|(config, _)| config));
         let mut loaded = Some(first);
-        let mut active_level: Option<LogLevel> = None;
         let mut last_error: Option<String> = None;
         let mut retry = runner::BindRetry::new(runner::BIND_GIVE_UP);
         let mut exit = ServerExit::Stopped;
@@ -950,13 +948,6 @@ mod service {
 
             let result = match loaded.take().unwrap_or_else(|| load_config(&config_path)) {
                 Ok((config, path)) => {
-                    if active_level.is_some_and(|l| l != config.log_level)
-                        && let Err(e) = log.set_level(config.log_level)
-                    {
-                        warn!("{e:#}");
-                    }
-                    blue_onyx_prism::clock::change(config.timezone);
-                    active_level = Some(config.log_level);
                     let on_bound = {
                         let (bound, events) = (bound.clone(), events.clone());
                         Box::new(move |_port: u16| {
@@ -968,7 +959,7 @@ mod service {
                         &rt,
                         config,
                         path,
-                        log.clone(),
+                        process.clone(),
                         attempt.clone(),
                         on_bound,
                     )

@@ -1,8 +1,8 @@
 //! ONNX Runtime backend (Cargo feature `onnxruntime`), built on the `ort` 2.x crate with
 //! `load-dynamic`: the ONNX Runtime shared library is opened at startup from config
 //! `onnxruntime_dir`, `ORT_DYLIB_PATH` or `<exe_dir>/onnxruntime` (see
-//! `libs::find_onnxruntime`), never linked. Every call into the `ort` crate lives in this file;
-//! its crate-free rules (dependency checks, environment switches, shape pinning) are in
+//! `libs::find_onnxruntime`), never linked. Every call into the `ort` crate lives in this file
+//! and its tests; its crate-free rules (dependency checks, environment switches, shape pinning) are in
 //! [`super::ort_plan`].
 //!
 //! - [`OrtRuntime::new`] loads the library once per process (a process can hold only one ONNX
@@ -60,7 +60,9 @@ use super::ort_plan::{
     fixed_shape, log_cpu_arena_off, missing_deps_reason_with, nvidia_deps, ort_spinning_enabled,
     preload_for_session, session_threads, unsupported_on,
 };
-use super::select::{EpStatus, NEEDS_ONNX, OrtProbe, cuda_ordinals, onnx_path_for};
+use super::select::{
+    EpStatus, NEEDS_ONNX, OrtProbe, cuda_card_known, cuda_ordinals, onnx_path_for,
+};
 use super::spec::{Runtime, Target};
 use super::vram;
 use super::{
@@ -1710,12 +1712,12 @@ const JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// GPU name for `target` at device `index`: CUDA/TensorRT index = CUDA ordinal (the driver's
 /// order, [`cuda_ordinals`], not the platform order), DirectML index = DXGI adapter index.
-/// Empty for other targets or an unknown index.
+/// Empty for other targets, an unknown index and a card that is only a guess ([`cuda_card_known`]).
 fn gpu_full_name(hw: &HardwareInfo, target: Target, index: u32) -> String {
     match target {
         Target::Cuda | Target::TensorRt => cuda_ordinals(hw)
             .into_iter()
-            .find(|(o, _)| *o == index)
+            .find(|(o, g)| *o == index && cuda_card_known(hw, g))
             .map(|(_, g)| g.name.clone())
             .unwrap_or_default(),
         Target::DirectMl => hw

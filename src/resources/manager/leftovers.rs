@@ -53,8 +53,21 @@ pub(super) fn staging_stem(name: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// `.<stem>.old-<pid>` (non-empty stem, all-digit pid): something an install set aside before
-/// renaming its replacement in (`swap_owned` folders, the export's `InstallTx` files).
+/// `<parent>/.<name>.<what>` beside `target` (same volume, so renames are atomic; nothing is
+/// created). None when `target` has no file name.
+pub(super) fn sibling(target: &Path, what: &str) -> Option<PathBuf> {
+    let name = target.file_name()?.to_string_lossy();
+    Some(target.with_file_name(format!(".{name}.{what}")))
+}
+
+/// `<parent>/.<name>.old-<pid>`: where this process sets `target` aside before it renames the
+/// replacement in ([`set_aside_name`] reads the name).
+pub(crate) fn set_aside_path(target: &Path) -> Option<PathBuf> {
+    sibling(target, &format!("old-{}", std::process::id()))
+}
+
+/// `.<stem>.old-<pid>` (non-empty stem, all-digit pid): something an install set aside
+/// ([`set_aside_path`]: `swap_owned` folders, the export's `InstallTx` files).
 pub(crate) fn set_aside_name(name: &str) -> Option<(&str, u32)> {
     let (stem, pid) = name.strip_prefix('.')?.rsplit_once(".old-")?;
     if stem.is_empty() || pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
@@ -325,14 +338,14 @@ fn settle_set_aside(old: &Path, stem: &str, pid: u32, out: &mut Vec<Removed>) {
 fn restore(old: &Path, target: &Path, out: &mut Vec<Removed>) {
     let previous = intact(old);
     let current_version = |id: &str| resources().find(|r| r.id == id).map(|r| r.version);
-    let update = [pending_dir(target), sibling_of(target, "staging")]
+    let update = [pending_dir(target), sibling(target, "staging")]
         .into_iter()
         .flatten()
         .filter_map(|d| intact(&d).map(|m| (d, m)))
         .filter(|(_, m)| previous.as_ref().is_none_or(|p| p.id == m.id))
         .min_by_key(|(_, m)| current_version(&m.id) != Some(m.version.as_str()));
     if let Some((dir, m)) = update {
-        match std::fs::rename(&dir, target) {
+        match crate::fsx::rename_waiting(&dir, target) {
             Ok(()) => {
                 tracing::warn!(
                     "{} {} was being swapped in when the process stopped; finished the swap \
@@ -366,7 +379,7 @@ fn restore(old: &Path, target: &Path, out: &mut Vec<Removed>) {
         );
         return;
     };
-    match std::fs::rename(old, target) {
+    match crate::fsx::rename_waiting(old, target) {
         Ok(()) => tracing::warn!(
             "{} was missing after an update that a crash cut off; restored {} {} from {}",
             target.display(),
@@ -381,12 +394,6 @@ fn restore(old: &Path, target: &Path, out: &mut Vec<Removed>) {
             old.display()
         ),
     }
-}
-
-/// `<parent>/.<name>.<what>` beside `target` (nothing created).
-fn sibling_of(target: &Path, what: &str) -> Option<PathBuf> {
-    let name = target.file_name()?.to_str()?;
-    Some(target.with_file_name(format!(".{name}.{what}")))
 }
 
 /// Restore a runtime install that is missing after a swap a crash cut between its two renames

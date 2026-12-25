@@ -1,6 +1,6 @@
 //! The sweeper: the background thread that prunes the saved images, asks the collector to prune the
-//! dataset and runs the storage sweep ([`spawn_sweeper`]), the free-space check with its warning
-//! ([`free_space_warning`]), and the bounded join of a stopping thread ([`join_within`]).
+//! dataset and runs the storage sweep ([`spawn_sweeper`]), and the free-space check with its warning
+//! ([`free_space_warning`]).
 
 use super::{BYTES_PER_MB, prune_saved_images, refused_folder};
 use std::path::{Path, PathBuf};
@@ -26,8 +26,14 @@ pub fn free_space_warning(data_root: &Path, min_free_mb: u64) -> Option<String> 
 /// Bytes available to this process on the file system holding `path`, None when unknown. The path
 /// may not exist yet: the nearest existing ancestor is asked.
 pub fn free_bytes(path: &Path) -> Option<u64> {
+    // `./`: above a relative path (a `--dir`) that is not there yet is the current folder.
+    let path = Path::new(".").join(path);
     let probe = path.ancestors().find(|p| p.exists())?;
-    fs4::available_space(probe).ok()
+    // Some network and FUSE file systems answer 0 of 0 bytes: that says nothing, not "full".
+    fs4::statvfs(probe)
+        .ok()
+        .filter(|s| s.total_space() > 0)
+        .map(|s| s.available_space())
 }
 
 /// The low-space warning for `free_bytes` under `data_root`, None at or above `min_free_mb`.
@@ -121,7 +127,7 @@ fn sweep(
 /// once per interval. The thread runs below normal priority
 /// ([`crate::backend::priority::lower_this_thread`]). Once `shutdown` is cancelled the thread
 /// ends within one item of the storage sweep or one saved-image prune; join it with
-/// [`join_within`].
+/// [`crate::sync::join_within`].
 #[allow(
     clippy::expect_used,
     reason = "the OS can create one more thread; without it the sweeper cannot exist, and it \
@@ -148,26 +154,6 @@ pub fn spawn_sweeper(
             }
         })
         .expect("spawning the retention thread (OS thread limit or out of memory)")
-}
-
-/// Join `handle` if its thread ends by `deadline` (polled every 10 ms; std has no timed join).
-/// Err(handle) when it is still running then: the caller warns and leaves it (detached when the
-/// handle drops). A thread that panicked counts as ended, with a warning naming `what`.
-pub fn join_within(
-    handle: std::thread::JoinHandle<()>,
-    deadline: Instant,
-    what: &str,
-) -> std::result::Result<(), std::thread::JoinHandle<()>> {
-    while !handle.is_finished() {
-        if Instant::now() >= deadline {
-            return Err(handle);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if handle.join().is_err() {
-        tracing::warn!("the {what} thread panicked while stopping");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

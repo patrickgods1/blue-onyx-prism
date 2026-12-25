@@ -1,5 +1,5 @@
 //! Tests of the retention ([`super`]): the planner, the saved-image folder's limits, what a dataset
-//! prune deletes and keeps, the sweeper's stop, `join_within` and the free space of a disk.
+//! prune deletes and keeps, the sweeper's stop and the free space of a disk.
 
 use super::*;
 use std::path::Path;
@@ -593,23 +593,6 @@ fn prune_dataset_follows_the_stop_flag_of_its_own_thread() {
     crate::collect::bind_stop(None);
 }
 
-#[test]
-fn join_within_waits_for_a_thread_that_ends_and_gives_up_on_one_that_does_not() {
-    let quick = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(20)));
-    assert!(join_within(quick, Instant::now() + Duration::from_secs(10), "t").is_ok());
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let stuck = std::thread::spawn(move || {
-        let _ = rx.recv();
-    });
-    let started = Instant::now();
-    let back = join_within(stuck, Instant::now() + Duration::from_millis(50), "t").unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5));
-    tx.send(()).unwrap();
-    back.join().unwrap();
-    let panics = std::thread::spawn(|| panic!("test panic"));
-    assert!(join_within(panics, Instant::now() + Duration::from_secs(10), "t").is_ok());
-}
-
 /// Set the modified time of `p` to `ago` before now.
 fn age(p: &Path, ago: Duration) {
     std::fs::File::options()
@@ -788,6 +771,8 @@ fn free_space_of_a_real_dir_is_known() {
     assert!(free_space_warning(d.path(), u64::MAX / BYTES_PER_MB).is_some());
     assert!(free_space_warning(d.path(), 0).is_none());
     assert!(free_space_warning(&d.path().join("not/yet"), 0).is_none());
+    assert!(free_bytes(&d.path().join("not/yet")).is_some());
+    assert!(free_bytes(Path::new("not-there-yet")).is_some());
 }
 
 // --- Audit 2026-11 phase 6: prune cost, cancel, idle walks ---
@@ -863,7 +848,7 @@ fn the_sweeper_stops_within_a_second_of_a_cancel() {
     let cancelled = Instant::now();
     parent.cancel();
     assert!(
-        join_within(h, cancelled + Duration::from_secs(1), "retention").is_ok(),
+        crate::sync::join_within(h, cancelled + Duration::from_secs(1), "retention").is_ok(),
         "the sweeper was still napping a second after the cancel"
     );
     assert_eq!(ticks.load(std::sync::atomic::Ordering::SeqCst), 0);

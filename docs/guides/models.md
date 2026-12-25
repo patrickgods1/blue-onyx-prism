@@ -97,12 +97,20 @@ primary model.
 To get the catalog's model, rename the files the message lists (`IPcam-general.onnx`, its `.yaml` and its
 `.provenance.json`) to one new name, change `path` in the config entry (and `classes`, if it names the renamed
 file), and download again. If the message is about a damaged download, delete that file instead. If the
-message names only a class file or a `.provenance.json` left without its model, rename or delete that one; to
-go on using your class file, enter its new name as `classes` of the model.
+message names only a class file or a `.provenance.json` left without its model, rename or delete what it
+names; to go on using your class file, enter its new name as `classes` of the model.
 
 *Remove and delete files…* and a catalog model's *Delete files…* keep `<model>.yaml` while the same model is
-still there in the other format (`.onnx` beside `.xml`). *Delete files…* otherwise deletes the files of the
-model's names, also a model of your own.
+still there in the other format (`.onnx` beside `.xml`). *Delete files…* deletes only what was downloaded, and
+a `<model>.provenance.json` left without a class file of yours:
+
+- A model of your own under the name of a downloaded one stays, with its class file.
+- A class file that another model in the config names in `classes` stays.
+- A class file you edited stays. The next download of that model then stops until you move the file away or
+  delete it.
+- D-FINE and RF-DETR models are downloaded without a class file. A `<model>.yaml` beside one stays too. The
+  next download uses the class names in it, or stops when a `<model>.provenance.json` (of a model you trained)
+  is there as well.
 
 ## Adding a model by path
 
@@ -124,7 +132,18 @@ Rules:
   `openvino` or `onnxruntime` (`config_form::check_classes_file`). `add-model` and the config file take any
   file name, and an entry that already names another kind of file keeps working.
 - A classes file that cannot be read is reported with the line or the entry at fault, never with its text.
-- Fine-tuned RF-DETR needs `--family rfdetr` (`auto` treats DETR ports as D-FINE).
+- A fine-tuned RF-DETR looks like D-FINE from outside, so `auto` needs a record beside the model file to know
+  it: the line `family: rfdetr` in `<model>.yaml`, else `<model>.provenance.json`. Training writes both. The
+  file must have the model's own name: one chosen as `classes` is read for the class names only.
+- Without a record (a model from elsewhere, or one trained with 0.3.0 or earlier and copied or renamed without
+  its `.provenance.json`), choose the family `rfdetr` in the model's row. That is enough for the detection, but
+  not for the [half precision](#exportable-models) of a model you trained: for that, add the line
+  `family: rfdetr` at the end of `<model>.yaml`. The file must have its class names under `NAMES:` or `names:`
+  (in a plain list the line is an error), and the line may be there only once. In the installed service's
+  `models` folder this needs an editor with administrator rights
+  ([Troubleshooting](troubleshooting.md) shows how to open one), then a restart.
+- When you replace a model file by another under the same name, replace its `.yaml` too and delete the old
+  `.provenance.json`: a D-FINE model beside the record of an RF-DETR would run as one.
 - Duplicate names or files are refused.
 
 ## Exporting models
@@ -171,9 +190,15 @@ MegaDetector (camera-trap animal / person / vehicle detector) and the ExDark fin
 candidates; see [Night and IR](night-ir.md) for what they score on the night sets. MegaDetector's `vehicle`
 is its own class, not COCO's `car`.
 
-**Half precision.** RF-DETR large and DEIMv2 L/X overflow half precision (NaN or garbage with OpenVINO's
-f16, the GPU default and the CPU default on ARM). OpenVINO runs them in f32 (`gpu_precision` still overrides
-on GPU), which is slower; prefer the smaller DEIMv2 / RF-DETR models on an iGPU.
+**Half precision.** OpenVINO's f16 is the default on a GPU and on an ARM CPU. These models run in f32, which
+is slower, so prefer the smaller DEIMv2 / RF-DETR models on an iGPU:
+
+- RF-DETR large and DEIMv2 L/X: f16 gives NaN or garbage.
+- The ExDark RF-DETRs, and every RF-DETR you trained: fine-tuned ones can lose most of their confidence in
+  f16. A trained one is known by its [record](#adding-a-model-by-path), not by the family `rfdetr`, which the
+  downloaded RF-DETR nano to base have too; those run in f16.
+
+On a GPU, a model's `gpu_precision` in the config wins over this. On an ARM CPU it does nothing.
 
 ### The export toolchain
 
@@ -208,7 +233,12 @@ frees it; exported models stay.
   `train` command).
 - It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
 
-**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml`.
+**Removing an exported model.** *Delete files…* in its row deletes what the export made and the weights it
+downloaded. A model of your own under that name stays, and so do one you exported by hand, an OpenVINO model
+(`.xml`, `.bin`), a class file you edited and one that another model in the config names in `classes`. It is
+refused while an export (also of another model), a training or another job of the Train area runs. A class
+file that stays [stops the next export](#what-an-export-does) of that model until you move it away or delete
+it.
 
 ### What an export does
 
@@ -218,6 +248,16 @@ frees it; exported models stay.
    auto-install off).
 3. It checks the output against the PyTorch model with ONNX Runtime.
 4. It moves `<name>.onnx` + `.yaml` into `models_dir`.
+
+**Your own model under the name of an export.** An export never replaces it. It stops before it downloads
+anything and names the file in the way. The same happens when you edited the class file of an exported model
+that has to be exported again.
+
+- To keep your model, rename the files the message lists to one new name, change the config entry that uses
+  them, and export again.
+- If only the class file (`.yaml`) is in the way, rename or delete it and export again. To go on using it,
+  enter its new name as `classes` of the model.
+- If the files were left by an interrupted export (a power cut), delete them and export again.
 
 ### Security of exports
 

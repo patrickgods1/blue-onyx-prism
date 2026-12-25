@@ -85,7 +85,8 @@ base64 = "0.23"
 # probe the ONNX Runtime / CUDA libraries.
 libloading = "0.9"
 # ONNX Runtime (feature `onnxruntime`): the shared library is loaded at runtime (`load-dynamic`),
-# so nothing is linked or downloaded at build time. All `ort` code lives in src/backend/ort.rs.
+# so nothing is linked or downloaded at build time. All `ort` code lives in src/backend/ort.rs
+# and its tests.
 # No `api-NN` feature: any ONNX Runtime 1.17+ library loads (`setup-onnxruntime` pins 1.24.4).
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "tracing", "cuda", "tensorrt", "directml", "coreml", "half"] }
 # ort's `half` feature: f16 model outputs are read as `half::f16` and widened to f32, as the
@@ -148,7 +149,7 @@ tao = "0.38"
 # `setpriority` for low-priority CLI benchmarks (`backend::priority`).
 libc = "0.2"
 # The soft limit of open files (`server::listen`), read without `unsafe`; already in the tree
-# through fs4, same version. `fs`: `fsync` without `unsafe` (`export::durable`; std's `sync_all`
+# through fs4, same version. `fs`: `fsync` without `unsafe` (`fsx::sync_file`; std's `sync_all`
 # also empties the drive's cache on macOS).
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs"] }
 

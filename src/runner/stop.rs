@@ -228,21 +228,12 @@ impl Timeline {
 
 /// Join `jobs` until `deadline`; the hooks still running then (their threads are detached).
 fn join_by(jobs: Vec<Job>, deadline: Instant) -> Vec<Hook> {
-    let mut left = Vec::new();
-    for job in jobs {
-        let Some(join) = job.join else { continue };
-        while !join.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if join.is_finished() {
-            if join.join().is_err() {
-                warn!("stopping the {} panicked", job.hook.name());
-            }
-        } else {
-            left.push(job.hook);
-        }
-    }
-    left
+    let late = |job: Job| {
+        let what = format!("stop {}", job.hook.name());
+        let left = crate::sync::join_within(job.join?, deadline, &what).is_err();
+        left.then_some(job.hook)
+    };
+    jobs.into_iter().filter_map(late).collect()
 }
 
 /// Start `timeline` on `rt` as soon as `shutdown` is cancelled (t0 is the stop request, not the

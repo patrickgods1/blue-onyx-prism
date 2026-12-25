@@ -3,7 +3,9 @@
 //! ([`refuse_not_ours`]); archives extracted into staging and swapped or merged in
 //! ([`put_in_place`]).
 
+use super::super::leftovers::{keep_marker, set_aside_path, sibling, write_keep_marker};
 use super::*;
+use std::io::ErrorKind;
 
 /// What every step of one job reads: the worker's state, its HTTP client and runtime, the job.
 struct JobRun<'a> {
@@ -103,8 +105,6 @@ fn fetch_part(
 fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Result<()> {
     let (shared, job) = (run.shared, run.job);
     let res = job.resource;
-    std::fs::create_dir_all(&job.target)
-        .with_context(|| format!("creating {}", job.target.display()))?;
     let mut done = 0u64;
     let mut missing = Vec::new();
     for part in res.parts {
@@ -122,8 +122,19 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     let partial = |file: &str| job.target.join(format!("{file}.partial"));
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
     warn_of_damage(res, &job.target);
+    room_to_fetch(shared, res, &missing, &job.target)?;
+    std::fs::create_dir_all(&job.target)
+        .with_context(|| format!("creating {}", job.target.display()))?;
     for part in &missing {
-        fetch_part(run, part, &partial(part.file_name), done, progress)?;
+        let file = partial(part.file_name);
+        fetch_part(run, part, &file, done, progress)?;
+        // Before it gets its name, and the manifest that vouches for it by its size.
+        if let Err(e) = crate::fsx::sync_written(&file) {
+            // Not kept for the next try: its sync can succeed without the lost bytes, and its hash reads
+            // them from the memory.
+            let _ = std::fs::remove_file(&file);
+            return Err(e).with_context(|| format!("writing {} to the disk", file.display()));
+        }
         done += part.size;
         progress(done, true);
     }
@@ -131,8 +142,9 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     refuse_not_ours(res, &job.target, &missing, &shared.abort)?;
     for part in &missing {
         let dest = job.target.join(part.file_name);
-        std::fs::rename(partial(part.file_name), &dest)
+        crate::fsx::rename_waiting(&partial(part.file_name), &dest)
             .with_context(|| format!("renaming to {}", dest.display()))?;
+        warn_of_class_file(res, &dest);
     }
     write_manifest(
         &manifest_path(res, &job.target),
@@ -146,10 +158,18 @@ fn install_files(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Resul
     )
 }
 
-/// Something other than an empty file is at `path`: also a folder, or a link to nothing.
-fn in_the_way(path: &Path) -> bool {
-    path.symlink_metadata()
-        .is_ok_and(|m| !m.is_file() || m.len() > 0)
+/// Say when the model `res`, just put at `file`, comes without class names and finds a class file of its
+/// name there: it uses that one (`model::classes::resolve_class_names`).
+fn warn_of_class_file(res: &Resource, file: &Path) {
+    let yaml = file.with_extension("yaml");
+    if res.kind == ResourceKind::Model && res.parts.len() == 1 && yaml.is_file() {
+        tracing::warn!(
+            "{}: {} was there before and is not from the catalog; the model uses the class names in \
+             it. Rename or delete it if it belongs to another model",
+            res.id,
+            yaml.display()
+        );
+    }
 }
 
 /// A file that is not ours is where a model would go (not retried automatically). Holds
@@ -158,8 +178,9 @@ fn in_the_way(path: &Path) -> bool {
 #[error("{0}")]
 pub(super) struct NotOurs(String);
 
-/// [`NotOurs`] when one of `parts` of the model `res` would replace a file that we did not put there.
-/// A provenance file counts with the `.onnx`: it tells of a model trained here.
+/// [`NotOurs`] when one of `parts` of the downloaded model `res` would replace a file that we did not put
+/// there ([`not_ours_in_the_way`]). The weights of an export lie in a folder of ours: a damaged one is
+/// replaced.
 fn refuse_not_ours(
     res: &Resource,
     dir: &Path,
@@ -169,17 +190,39 @@ fn refuse_not_ours(
     if res.kind != ResourceKind::Model {
         return Ok(());
     }
-    let class_file = parts.iter().any(|p| p.file_name.ends_with(".yaml"));
-    for part in parts {
-        let file = dir.join(part.file_name);
-        if in_the_way(&file) && !is_ours(res, dir, part.file_name, stop)? {
-            return Err(anyhow!(NotOurs(not_ours_text(&file, class_file))));
-        }
-        let provenance = file.with_extension("provenance.json");
-        if part.file_name.ends_with(".onnx") && in_the_way(&provenance) {
-            return Err(anyhow!(NotOurs(not_ours_text(&provenance, class_file))));
-        }
+    let files: Vec<&str> = parts.iter().map(|p| p.file_name).collect();
+    match not_ours_in_the_way(res, dir, &files, stop)? {
+        Some(why) => Err(anyhow!(NotOurs(why))),
+        None => Ok(()),
     }
+}
+
+/// Room for the rest of the download of `missing` into `dir` ([`check_space`]).
+fn room_to_fetch(
+    shared: &Shared,
+    res: &Resource,
+    missing: &[&crate::resources::catalog::Part],
+    dir: &Path,
+) -> Result<()> {
+    let needed = unfetched_bytes(missing.iter().copied(), dir);
+    check_room(shared, res, dir, needed, (shared.opts.free_space)(dir))
+}
+
+/// [`check_space`] with how to start again: a command that failed is run again, with its own options
+/// (`--dir`, `--file`); the service has its Download button.
+fn check_room(
+    shared: &Shared,
+    res: &Resource,
+    dir: &Path,
+    needed: u64,
+    free: Option<u64>,
+) -> Result<()> {
+    let advice = if shared.opts.retry {
+        retry_advice(res)
+    } else {
+        "run the command again".to_string()
+    };
+    check_space(dir, needed, free, &advice)?;
     Ok(())
 }
 
@@ -203,15 +246,26 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             archives.extend(local.iter().cloned());
         }
         None => {
+            let mut missing = Vec::new();
+            for part in res.parts {
+                let file = downloads.join(part.file_name);
+                if std::fs::metadata(&file).is_ok_and(|m| m.len() == part.size) {
+                    shared.set(job, State::Verifying);
+                }
+                if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
+                    missing.push(part);
+                }
+            }
+            room_to_fetch(shared, res, &missing, &downloads)?;
             std::fs::create_dir_all(&downloads)
                 .with_context(|| format!("creating {}", downloads.display()))?;
             let mut done = 0u64;
             for part in res.parts {
                 let file = downloads.join(part.file_name);
-                if !file_matches(&file, part.size, part.sha256, &shared.abort)? {
+                if missing.contains(&part) {
                     let partial = downloads.join(format!("{}.partial", part.file_name));
                     fetch_part(run, part, &partial, done, progress)?;
-                    std::fs::rename(&partial, &file)
+                    crate::fsx::rename_waiting(&partial, &file)
                         .with_context(|| format!("renaming to {}", file.display()))?;
                 }
                 done += part.size;
@@ -229,22 +283,41 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
         os: platform.os,
         arch: platform.arch,
     };
-    let staging = sibling(&job.target, "staging")?;
+    let mut kinds = Vec::new();
+    for (part, archive) in res.parts.iter().zip(&archives) {
+        let kind = match &job.local_archives {
+            Some(_) => archive_kind_of(archive).or(part.archive),
+            None => part.archive,
+        }
+        .with_context(|| format!("{} is not an archive", archive.display()))?;
+        kinds.push(kind);
+    }
+    let staging = sibling(&job.target, "staging").with_context(|| no_name(&job.target))?;
     remove_any(&staging)?;
+    // The target can be on another volume than the downloads. The size is only worked out when there
+    // is something to compare it with.
+    if let Some(free) = (shared.opts.free_space)(&staging) {
+        let mut unpacked = 0u64;
+        for ((part, archive), kind) in res.parts.iter().zip(&archives).zip(&kinds) {
+            unpacked = unpacked.saturating_add(extract::unpacked_size(
+                archive,
+                *kind,
+                part.layout,
+                res.flavor(),
+                target,
+            )?);
+        }
+        check_room(shared, res, &job.target, unpacked, Some(free))?;
+    }
     let result = (|| -> Result<BTreeSet<String>> {
         let mut got = BTreeSet::new();
-        for (part, archive) in res.parts.iter().zip(&archives) {
-            let kind = match &job.local_archives {
-                Some(_) => archive_kind_of(archive).or(part.archive),
-                None => part.archive,
-            }
-            .with_context(|| format!("{} is not an archive", archive.display()))?;
+        for ((part, archive), kind) in res.parts.iter().zip(&archives).zip(&kinds) {
             if shared.abort.load(Ordering::Relaxed) {
                 bail!("cancelled before extracting {}", archive.display());
             }
             got.extend(extract::extract_part_until(
                 archive,
-                kind,
+                *kind,
                 part.layout,
                 res.flavor(),
                 target,
@@ -263,6 +336,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             },
             files: got.iter().cloned().collect(),
         };
+        sync_staging(&staging, &job.target, &shared.abort)?;
         write_manifest(&staging.join(MANIFEST_FILE), &manifest, &staging)?;
         Ok(got)
     })();
@@ -273,10 +347,10 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
     super::super::in_use::place(res, &staging, &job.target)?;
     if !local {
         for a in &archives {
-            let keep = super::super::leftovers::keep_marker(a);
+            let keep = keep_marker(a);
             if job.keep_downloads {
                 // Kept on purpose: the cleanup leaves an archive with this marker alone.
-                if let Err(e) = super::super::leftovers::write_keep_marker(&keep) {
+                if let Err(e) = write_keep_marker(&keep) {
                     tracing::debug!("{}: {e}", keep.display());
                 }
             } else {
@@ -294,6 +368,48 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
     Ok(())
 }
 
+/// [`sync_tree`] of the unpacked `staging` folder of `target`. A file that is gone or refused here was most
+/// likely taken by a virus scanner.
+pub(super) fn sync_staging(staging: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
+    /// `ERROR_VIRUS_INFECTED` and `ERROR_VIRUS_DELETED`.
+    const VIRUS: [i32; 2] = [225, 226];
+    let taken = |io: &std::io::Error| {
+        let gone = [ErrorKind::NotFound, ErrorKind::PermissionDenied].contains(&io.kind());
+        gone || cfg!(windows) && io.raw_os_error().is_some_and(|c| VIRUS.contains(&c))
+    };
+    sync_tree(staging, stop).map_err(|e| {
+        if !e.chain().filter_map(|c| c.downcast_ref()).any(taken) {
+            return e;
+        }
+        e.context(format!(
+            "an antivirus program may have removed a file: look at its log and exclude the folders {} \
+             and {}",
+            staging.display(),
+            target.display()
+        ))
+    })
+}
+
+/// Every file in the staging folder `dir` to the disk, then the folders, the innermost first. Never for a
+/// models folder, which holds gigabytes of the user's. Gives up before the next file once `stop` is set.
+pub(super) fn sync_tree(dir: &Path, stop: &AtomicBool) -> Result<()> {
+    for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let e = e?;
+        let (kind, path) = (e.file_type()?, e.path());
+        if stop.load(Ordering::Relaxed) {
+            bail!("cancelled while writing {} to the disk", dir.display());
+        }
+        if kind.is_dir() {
+            sync_tree(&path, stop)?;
+        } else if kind.is_file() {
+            crate::fsx::sync_written(&path)
+                .with_context(|| format!("writing {} to the disk", path.display()))?;
+        }
+    }
+    crate::fsx::sync_dir(dir);
+    Ok(())
+}
+
 fn archive_kind_of(p: &Path) -> Option<ArchiveKind> {
     let n = p.to_string_lossy().to_ascii_lowercase();
     if n.ends_with(".zip") || n.ends_with(".nupkg") || n.ends_with(".whl") {
@@ -305,15 +421,9 @@ fn archive_kind_of(p: &Path) -> Option<ArchiveKind> {
     }
 }
 
-/// `<parent>/.<name>.<what>` next to `dir` (same filesystem, so renames are atomic).
-fn sibling(dir: &Path, what: &str) -> Result<PathBuf> {
-    let name = dir
-        .file_name()
-        .with_context(|| format!("{} has no directory name", dir.display()))?
-        .to_string_lossy();
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    Ok(parent.join(format!(".{name}.{what}")))
+/// Said of a folder to install into that nothing can be put beside.
+fn no_name(dir: &Path) -> String {
+    format!("{} has no directory name", dir.display())
 }
 
 /// Bytes of the regular files under `p`, recursively (symlinks not followed); 0 when it cannot
@@ -381,7 +491,7 @@ pub(in crate::resources::manager) fn put_files(
         ))
     };
     if std::fs::symlink_metadata(target).is_err() {
-        return std::fs::rename(staging, target).map_err(in_use_hint);
+        return move_in(staging, target).map_err(in_use_hint);
     }
     if super::super::exclusively_ours(target, id) {
         return swap_owned(staging, target);
@@ -413,11 +523,12 @@ fn swap_owned(from: &Path, target: &Path) -> Result<()> {
             target.display()
         ))
     };
-    let old = sibling(target, &format!("old-{}", std::process::id()))?;
+    let old = set_aside_path(target).with_context(|| no_name(target))?;
     remove_any(&old)?;
+    // No wait: on Windows this refusal is how a loaded library is noticed.
     std::fs::rename(target, &old).map_err(in_use_hint)?;
-    if let Err(e) = std::fs::rename(from, target) {
-        let _ = std::fs::rename(&old, target);
+    if let Err(e) = move_in(from, target) {
+        let _ = crate::fsx::rename_waiting(&old, target);
         return Err(in_use_hint(e));
     }
     if let Err(e) = remove_any(&old) {
@@ -429,10 +540,24 @@ fn swap_owned(from: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Rename the finished folder `from` to `to`, on the disk before what it replaces (the previous install,
+/// the archives) is deleted.
+pub(in crate::resources::manager) fn move_in(from: &Path, to: &Path) -> std::io::Result<()> {
+    crate::fsx::rename_waiting(from, to)?;
+    if let Some(parent) = to.parent() {
+        crate::fsx::sync_dir(parent);
+    }
+    Ok(())
+}
+
 fn merge_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
-    for e in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
-        let e = e?;
+    let mut entries = std::fs::read_dir(from)
+        .and_then(|rd| rd.collect::<std::io::Result<Vec<_>>>())
+        .with_context(|| format!("reading {}", from.display()))?;
+    // The manifest last: it vouches for the others.
+    entries.sort_by_key(|e| e.file_name() == MANIFEST_FILE);
+    for e in entries {
         let src = e.path();
         let dst = to.join(e.file_name());
         let ty = e.file_type()?;
@@ -442,8 +567,13 @@ fn merge_dir(from: &Path, to: &Path) -> Result<()> {
             if std::fs::symlink_metadata(&dst).is_ok() {
                 remove_any(&dst)?;
             }
-            std::fs::rename(&src, &dst).with_context(|| format!("moving {}", dst.display()))?;
+            if e.file_name() == MANIFEST_FILE {
+                crate::fsx::sync_dir(to);
+            }
+            crate::fsx::rename_waiting(&src, &dst)
+                .with_context(|| format!("moving {}", dst.display()))?;
         }
     }
+    crate::fsx::sync_dir(to);
     Ok(())
 }

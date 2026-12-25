@@ -13,7 +13,7 @@
 //! - [`commands`]: the `fetch` and `list-resources` subcommands.
 //! - [`hf_token`]: the Hugging Face token of gated downloads, `hf-login` / `hf-logout`.
 //! - [`extract`]: whitelist-only archive extraction shared by the manager and `setup-*`.
-//! - [`export`]: the user-triggered YOLO26 export (pinned uv + Python env + Ultralytics'
+//! - [`export`]: the user-triggered model export (pinned uv + Python env + each model's own
 //!   exporter); the only module that executes downloaded code.
 
 /// Download / Remove / Add-to-config / Export actions on resources and custom models.

@@ -76,7 +76,7 @@ pub enum Command {
         /// Name in `/v1/vision/custom/{name}` (default: the file name without extension).
         #[arg(long)]
         name: Option<String>,
-        /// Model family (fine-tuned RF-DETR needs `rfdetr`).
+        /// Model family (`auto` does not know a fine-tuned RF-DETR from elsewhere: `rfdetr`).
         #[arg(long, value_parser = family_parser(), default_value = "auto")]
         family: crate::model::ModelFamilyKind,
         /// YAML with the class names (default: `<model>.yaml` beside it, then COCO-80).
@@ -1019,7 +1019,16 @@ fn merge_runtime_dirs(config: &mut Config, cli: &Cli) {
     }
 }
 
+impl Cli {
+    /// The one-off flags given, in the order of [`Config::one_off_flags`]: [`merge_cli`] switches
+    /// them on, and the run keeps them on ([`crate::runner::StartConfig`]).
+    pub fn one_off_flags(&self) -> [bool; 2] {
+        [self.force_cpu, self.save_ref_image]
+    }
+}
+
 fn merge_cli(config: &mut Config, cli: &Cli) {
+    config.add_one_off_flags(cli.one_off_flags());
     if let Some(v) = cli.port {
         config.port = v;
     }
@@ -1035,9 +1044,6 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
     if let Some(v) = cli.gpu_index {
         config.gpu_index = v;
     }
-    if cli.force_cpu {
-        config.force_cpu = true;
-    }
     if let Some(v) = cli.confidence_threshold {
         config.confidence_threshold = v;
     }
@@ -1052,9 +1058,6 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
     }
     if let Some(v) = &cli.save_image_path {
         config.save_image_path = Some(v.clone());
-    }
-    if cli.save_ref_image {
-        config.save_ref_image = true;
     }
     if let Some(v) = cli.request_timeout_secs {
         config.request_timeout_secs = v;
@@ -1295,6 +1298,8 @@ pub struct LogReloadHandle {
     handle: FilterHandle,
     /// The level the filter currently has (for the "changed from X to Y" line).
     level: Arc<std::sync::Mutex<LogLevel>>,
+    /// See [`Self::opened`].
+    opened: (Option<PathBuf>, LogFormat),
     /// The in-memory ring behind the web UI's Logs page.
     buffer: crate::logbuf::LogBuffer,
     /// Keeps the filter layer of a [`Self::detached`] handle alive (reloads need it).
@@ -1318,8 +1323,28 @@ impl LogReloadHandle {
     /// shows info (before the switch when the new level hides it).
     pub fn set_level(&self, level: LogLevel) -> Result<()> {
         use crate::sync::LockExt;
+        self.set_held(&mut self.level.lock_recover(), level)
+    }
+
+    /// Make the log level and the process-wide time zone those of the config in `store`, whoever
+    /// changed it: the one way both follow it in a running server. The level's lock is held from the
+    /// read to the set, so of two callers the one with the older config never has the last word. A
+    /// caller may hold `apply_lock`; nothing under this lock takes another one of the config.
+    pub(crate) fn follow(&self, store: &crate::config_store::ConfigStore) -> Result<()> {
+        use crate::sync::LockExt;
         let mut current = self.level.lock_recover();
+        let config = store.read();
+        crate::clock::change(config.timezone);
+        self.set_held(&mut current, config.log_level)
+    }
+
+    /// [`Self::set_level`] for a caller that holds the lock of [`Self::level`] (`current`), which is
+    /// not reentrant.
+    fn set_held(&self, current: &mut LogLevel, level: LogLevel) -> Result<()> {
         let from = *current;
+        if from == level {
+            return Ok(());
+        }
         let announce = || {
             tracing::info!(
                 from = from.as_str(),
@@ -1329,7 +1354,7 @@ impl LogReloadHandle {
                 level.as_str()
             );
         };
-        if from != level && !shows_info(level) {
+        if !shows_info(level) {
             announce();
         }
         self.handle.reload(filter_for(level)).map_err(|e| {
@@ -1340,8 +1365,7 @@ impl LogReloadHandle {
             )
         })?;
         *current = level;
-        drop(current);
-        if from != level && shows_info(level) {
+        if shows_info(level) {
             announce();
         }
         Ok(())
@@ -1351,6 +1375,12 @@ impl LogReloadHandle {
     pub fn level(&self) -> LogLevel {
         use crate::sync::LockExt;
         *self.level.lock_recover()
+    }
+
+    /// `log_path` and `log_format` that logging was set up with, as the config spells them: the log
+    /// file is opened once per process.
+    pub(crate) fn opened(&self) -> &(Option<PathBuf>, LogFormat) {
+        &self.opened
     }
 
     /// The recent log events (the Logs page).
@@ -1366,6 +1396,7 @@ impl LogReloadHandle {
         Self {
             handle,
             level: Arc::new(std::sync::Mutex::new(level)),
+            opened: Default::default(),
             buffer,
             _detached: Some(Arc::new(layer)),
         }
@@ -1827,7 +1858,8 @@ pub(crate) mod log_files {
 /// process-wide zone ([`crate::clock`]): set it from the config before this call
 /// ([`crate::clock::set`]); [`crate::clock::change`] applies a later one to the next event.
 ///
-/// A `log_path` that cannot be created or opened does not stop the program (CO-11): logging
+/// `log_path` is the config's: a relative one is resolved here ([`crate::resolve_path`]).
+/// One that cannot be created or opened does not stop the program (CO-11): logging
 /// falls back to stdout with a warning. Messages kept by [`crate::logbuf::early`] before this
 /// call are logged right after it.
 pub fn init_logging_opts(
@@ -1843,9 +1875,10 @@ pub fn init_logging_opts(
         .with(filter)
         .with(extra)
         .with(buffer.clone());
-    let appender = match log_path.map(|dir| (dir, file_appender(dir, format))) {
-        Some((_, Ok(a))) => Some(a),
-        Some((dir, Err(e))) => {
+    let dir = log_path.map(crate::resolve_path);
+    let appender = match dir.map(|dir| (file_appender(&dir, format), dir)) {
+        Some((Ok(a), _)) => Some(a),
+        Some((Err(e), dir)) => {
             crate::logbuf::early(
                 tracing::Level::WARN,
                 format!(
@@ -1895,6 +1928,7 @@ pub fn init_logging_opts(
     Ok(LogReloadHandle {
         handle,
         level: Arc::new(std::sync::Mutex::new(level)),
+        opened: (log_path.map(Path::to_path_buf), format),
         buffer,
         _detached: None,
     })
@@ -2491,6 +2525,7 @@ mod tests {
             ..Default::default()
         };
         let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(cli.one_off_flags(), c.one_off_flags());
         // In memory: applied (the retired flag is not).
         assert!(c.force_cpu && c.save_ref_image);
         assert!(!c.allow_remote_admin);
@@ -2517,6 +2552,7 @@ mod tests {
             ..Default::default()
         };
         let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(cli.one_off_flags(), [false, true], "only what was typed");
         assert!(c.save_ref_image && c.force_cpu);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_file(&path);
@@ -3208,6 +3244,23 @@ mod tests {
         flush_logs();
     }
 
+    /// N39: the handle has `log_path` as the config spells it, or a relative one would wait for a
+    /// process restart for ever.
+    #[test]
+    fn the_log_handle_knows_what_was_opened() {
+        if !crate::test_dirs::in_own_process("cli::tests::the_log_handle_knows_what_was_opened") {
+            return;
+        }
+        let relative = PathBuf::from(format!("log-test-{}", uuid::Uuid::new_v4()));
+        let log = init_logging_opts(LogLevel::Info, Some(&relative), LogFormat::Json, None);
+        let dir = crate::resolve_path(&relative);
+        let made = dir.is_dir();
+        flush_logs();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(made);
+        assert_eq!(*log.unwrap().opened(), (Some(relative), LogFormat::Json));
+    }
+
     #[test]
     fn set_level_tracks_the_current_level() {
         let h = LogReloadHandle::detached(LogLevel::Info);
@@ -3217,6 +3270,36 @@ mod tests {
         h.set_level(LogLevel::Debug).unwrap();
         h.set_level(LogLevel::Debug).unwrap();
         assert_eq!(h.clone().level(), LogLevel::Debug);
+    }
+
+    /// The config is read once the level's lock is held: a caller that had to wait for it sets what
+    /// the store holds by then, not what it held before.
+    #[test]
+    fn the_log_follows_the_newest_config() {
+        use crate::config_store::ConfigStore;
+        use crate::sync::LockExt;
+        let _zone = crate::clock::TEST_LOCK.lock_recover();
+        let zone_before = crate::clock::zone();
+        let path = temp_cfg();
+        let store = ConfigStore::new(Config::default(), path.clone());
+        let log = LogReloadHandle::detached(LogLevel::Info);
+        std::thread::scope(|s| {
+            let other = log.level.lock_recover();
+            let waits = s.spawn(|| log.follow(&store).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let edit = |c: &mut Config| {
+                c.log_level = LogLevel::Debug;
+                c.timezone = "Asia/Tokyo".parse()?;
+                Ok(())
+            };
+            store.update("test", edit).unwrap();
+            drop(other);
+            waits.join().unwrap();
+        });
+        let zone = crate::clock::set(zone_before);
+        assert_eq!(log.level(), LogLevel::Debug);
+        assert_eq!(zone, store.read().timezone);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// CO-11: an unusable log directory is an error of the appender only; the caller falls

@@ -174,7 +174,7 @@ save branch off inside the worker ([Night / IR and verify](#night--ir-and-verify
 - **URL rule.** A route that is not a page (JSON, an image, a zip) is under `/v1/`. A page's form posts are
   under the page (`<page>/<action>`). There are no aliases: moved URLs answer 404, checked by the `MOVED` /
   `DROPPED` lists in `server.rs` tests.
-- **The listener** is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable current
+- **The listener** is bound once per run (`bind` + `serve_on`) and serves `Shared`, the swappable current
   `AppState`, so it survives generation restarts. Each request reads the generation that is current when it
   arrives and keeps it alive until it finishes (`Shared::current`, one `Arc` clone per request).
 - Middleware order, outermost first (`router` in `server.rs`): `guard::security_headers`, `auth::fill_zone`,
@@ -400,15 +400,16 @@ flowchart TD
   save, so the start and the banner name the same reason. The running config stays, and `FileError` holds the
   words for the log, `fileError` and the pages (`fileNotice`).
 - **Bytes are the store's own only when memory holds them: it took them over, or wrote them** (`Writer::taken`).
-  They are not adopted again (memory may hold one-off flags such as `--force-cpu`), and a save needs no copy of
-  them, even when they would be refused by now. Refused bytes are checked again every time, because
-  `validate` looks at the folders they name, but parsed once, so the parse logs its warnings once. Two short
-  gaps, where a save replaces an edit without a copy: the start takes a usable file as the one it loaded just
-  before, so an edit between the two is not adopted either; and an edit between a save's last look at the file
-  and its rename.
+  They are not adopted again, and a save needs no copy of them, even when they would be refused by now. Refused
+  bytes are checked again every time, because `validate` looks at the folders they name, but parsed once, so the
+  parse logs its warnings once. Two short gaps, where a save replaces an edit without a copy: the start takes a
+  usable file as the one it loaded just before, so an edit between the two is not adopted either; and an edit
+  between a save's last look at the file and its rename.
 - After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
   adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
-  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.
+  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either. The
+  runner says so as soon as the build fails (`ConfigStore::restart_failed`): a page can ask before the previous
+  config has loaded again.
 - After a save the next check reads the file once, so an edit right after the write is seen as one.
 - A save writes the one-off flags of the bytes last taken, never this run's or those of a refused file, and one
   that is off in memory is off in the file.
@@ -444,12 +445,20 @@ flowchart TD
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
   restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
-  `runner::generation::Process::in_force`). The *Restart server* buttons show only when that applies one of
-  them (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model
-  entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
+  `runner::generation::Process::in_force`). The Windows service starts its server several times in one process
+  (control code 131, a retry after a failed start): the ports are bound anew each time, but the log file and the
+  runtime folders stay, so `runner::OsProcess` holds those and goes from run to run. The *Restart server*
+  buttons show only when that applies one of them (`Pending::server_restart_helps`). A key read live must be in
+  `config_merge::live_global` (a model entry's in `LIVE_MODEL_FIELDS`), or its change is reported as waiting for
+  a restart. The test
   `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
   [reference/config.md](reference/config.md).
-- The time zone applies live too (`clock::change` in `apply_config`), only when it differs from what runs.
+- **The log level and the time zone follow the store.** `LogReloadHandle::follow` sets both, and holds the
+  level's lock from the read of the store to the set, so of two callers the one with the older config never has
+  the last word. Every `apply_config` calls it (a save, an edit on disk, the runner after
+  `ConfigStore::adopt`), and so does the Logs page's route after its save. The reload of the file for a restart
+  (`Process::reload_config`) sets neither, so zone and level are always those of the settings in use. A run
+  starts with those of its config, compared with the log's own level, not with the last one of the file.
 - **Generations.** *Restart server* (`POST /config/restart`) cancels the generation token: the runner reloads
   the config file and builds the next generation while the old one serves, swaps it into `Shared` once none of
   the models the old one serves is still loading there (at most `TAKEOVER_WAIT`; a model that failed there
@@ -469,10 +478,10 @@ flowchart TD
 - **What does not heal by itself:** a runtime that turns up later without a download, for example on a drive that
   is mounted after the start, is loaded only by *Restart server* or a restart of the service.
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
-  (`AppState::running`), never what it started with, plus the saved settings only the next process applies
-  (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
-  runtime loads for it either: then the new config was not to blame, and stays, shown as pending. A config
-  file that cannot be read leaves the live config.
+  (`AppState::running`), never what it started with, plus the saved settings only the next process applies and
+  the log level just saved on the Logs page (`config_merge::restart_fallback`). The store adopts it, except after
+  a restart for a runtime, and when no runtime loads for it either: then the new config was not to blame, and
+  stays, shown as pending. A config file that cannot be read leaves the live config.
 - An installed runtime starts a new generation the same way, from the live in-memory config, when its download
   ends or when a model is switched to it ([Loading an installed runtime](#loading-an-installed-runtime)). An
   installed model file reloads only the models that failed without it, in the same generation.
@@ -480,7 +489,12 @@ flowchart TD
 ### Config-file-only keys
 
 - One-off flags (`Config::one_off_flags`) are kept out of every write (`cli::without_one_off_flags`,
-  `ConfigStore::update`).
+  `ConfigStore::update`). A flag typed on the command line (`Cli::one_off_flags`, passed on in
+  `runner::StartConfig`) stays on in memory until the process ends or a page switches it off: the store keeps
+  which were typed (`ConfigStore::typed_flags`) and puts them on every config read from the file, for the disk
+  check, *Restart server* and a restart that fails. A save counts a flag as changed against what the page
+  showed: unticked and saved it ends, ticked again and saved it is in the file. The bytes' own flags go into
+  `Writer::take`, never the typed ones, or the next save would write those.
 - `download_dir`, `onnxruntime_dir`, `openvino_dir`, `allowed_networks`, `detection_clients` and the TLS paths
   are config-file / CLI only, never web-editable (a loaded library runs with the service's rights). User
   view: [Library
@@ -734,6 +748,10 @@ plain).
   it, so HTTP never depends on HTTPS.
 - HTTPS on `https_port`: retried every 30 s while its port or certificate fails; the bound port is in
   `Shared::https_port`.
+- The address this machine reaches the service at comes from `bind_address` through `src/local_url.rs` alone
+  (`local_ip`, `web_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code` and
+  `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
+  (`0.0.0.0` is IPv4 only).
 - At accept, in this order: `guard::admit`, then the connection caps, then the TLS handshake (10 s), which
   runs in the connection task so a client that never handshakes holds only its own slot.
 
@@ -895,6 +913,8 @@ TLS (`tls.rs`):
 
 - self-signed ECDSA P-256 in `<data root>/auth/tls/` (`private_dir.rs`: 0700/0600, protected DACL);
 - an `auth` or `auth/tls` that is any reparse point (cloud-file placeholders too) is refused (`refuse_link`);
+- names the `bind_address` of the time it is made, when that is one address (`Identity::of_this_machine`); a later
+  change of address does not replace it;
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
   change;
 - one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
@@ -957,6 +977,12 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
     in the log at every server start, and on Home (made with the generation's plan, so a page reads no disk for
     it). An `OPENVINO_INSTALL_DIR` set outside the process wins over the key, and the text says so; Home shows it
     beside the warning about what the variable overrides. The config is never rewritten.
+- **`OPENVINO_INSTALL_DIR` set outside the process wins over ours too**, unless it names the folder ours is
+  downloaded into (`libs::openvino_dir_instead_of`). With the library in its folder it counts as installed, like
+  `openvino_dir`: ours is neither downloaded nor updated, and when it does not load and no other runtime does,
+  the start ends with that error. Without it, it does not count, `folder_warnings` names
+  the variable, and `Provisioner::prepare` plans no download, which would not be used. Only beside an
+  OpenVINO of the system does ours stay planned, so that the server starts also when that one does not load.
 - OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
   else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
   Windows, and on Unix `backend/libs/ov.rs` loads `openvino_c` from it by path. Without such a folder the finder
@@ -965,6 +991,10 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
   From then on (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart; until then
   *Restart server* applies it, and the pending changes say so (`config_merge::pending`; ONNX Runtime alike).
+  Not on Linux and macOS after a load that failed halfway: the libraries under OpenVINO that `ov.rs` loaded
+  first stay (`PRELOADED`), so a repaired or another folder can need a process restart, and no page says so.
+  When a library loads but its core fails, the error names it (`libs::diagnostics`). Home counts the loaded one
+  as another OpenVINO only when it is not in `<data root>/openvino` (`pages::another_openvino_runs`).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -981,6 +1011,10 @@ Key files: `src/backend/libs.rs` with its parts in `src/backend/libs/` (`ov.rs` 
   that one whatever the config says, so *Restart server* with an `onnxruntime_dir` that was changed, mistyped or
   removed goes on with it (the change stays pending until a process restart). `Runtimes::new_with` logs the
   library that waits.
+- A device whose flavor is installed while the process holds another one can be chosen all the same
+  (`DeviceOption::after_restart`, `resolve::restart_options`): the choice is what makes
+  `Resolution::ort_activation` write the flavor to `active.txt` for the next process. The first model that
+  uses ONNX Runtime decides, the default model before the others. Not where the library is the user's.
 - `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
 - **Pins per flavor** live in `src/resources/catalog/`:
   - `ONNXRUNTIME_VERSION` for cpu/directml/coreml: the last release with a DirectML package;
@@ -1018,7 +1052,8 @@ and downloads](#resources-and-downloads).
 - A pin bump reaches existing installs: OpenVINO and cuda-libs record their version; the old one stays usable
   until the new one is in.
 - A large update without `allow_large_downloads` is only offered, not downloaded.
-- A catalog model whose manifest names another version is re-downloaded; a model without a manifest stays.
+- A catalog model whose manifest names another version is re-downloaded, except
+  [a file that is not ours](#the-users-own-model-files); a model without a manifest stays.
 - A folder is replaced as a whole only when `manager::exclusively_ours`: our manifest, not `merged`, nothing
   else in it.
 - An install into a folder holding other files (`--dir`, `--dest`) is merged file by file and marked `merged`.
@@ -1129,13 +1164,19 @@ Rules:
 - `unsafe` is allowed in `src/backend/` only (`#![deny(unsafe_code)]` elsewhere), and every block has a
   `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks`, the lint policy in `src/lib.rs`).
 
-- **OpenVINO wrapper** properties: `CACHE_DIR`; f16 on GPU; and the GPU hint: the hardware profile's choice or
-  `performance_hint`, LATENCY by default on an integrated GPU, THROUGHPUT on Arc.
+- **OpenVINO wrapper** properties: `CACHE_DIR`; f16 on GPU, f32 for the models that need it; and
+  the GPU hint: the hardware profile's choice or `performance_hint`, LATENCY by default on an integrated GPU,
+  THROUGHPUT on Arc.
 - Cache dir: `<cache>/openvino-<device>-<prec>/<stem>-<key16>/`, one per model file with its `model.txt`.
   TensorRT likewise in `tensorrt/`.
-- The CPU cache hash ignores precision.
+- The CPU cache hash ignores precision, so the precision is part of the folder's name: a model that moves from
+  f16 to f32 compiles once more, and the unused folder goes with the sweep.
+- **Precision** (`device/compile.rs`, `needs_f32`): f32 for `catalog::F32_MODELS`, by file name, and for every
+  trained RF-DETR, by its record and only with DETR ports. It holds on a CPU too (f16 is the default on ARM);
+  on a GPU an explicit `gpu_precision` wins. The family `rfdetr` in the config does not count: stock RF-DETR
+  nano to base have it too and run in f16.
 - `LoadRequest::no_cache` also turns off ORT's TensorRT/CoreML caches.
-- `ort.rs` holds all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
+- `ort.rs` and its tests (`ort/tests.rs`) hold all `ort` crate calls. Its crate-free rules (dependency checks, env switches, shape pinning)
   are in `ort_plan.rs`.
 - `pdh.rs` owns the Windows PDH query handles.
 
@@ -1164,6 +1205,9 @@ The device spec is the `device` value in the config or a model entry, and `--dev
   (`Selection::apply_measured_order`).
 - NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
+- `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): when `CUDA_VISIBLE_DEVICES` hides some
+  of several cards, only the others are offered. Without an answer from the driver N is the position among the
+  NVIDIA cards, and with more than one the option names no card.
 - `OrtProbe.version` is the loaded library's version. The resolver's hypothetical probe carries the version
   the plan installs.
 - CPU inference uses all physical cores but one (`backend/cpu_threads.rs`; on machines with at least 4
@@ -1265,7 +1309,7 @@ the input tensor and the raw outputs into boxes. The worker picks the family fro
 from the output shapes with `auto`) when the model loads, and checks it on the warm-up's outputs, so a
 mismatch fails the load instead of every request.
 
-Key files: `src/model/` (`src/model/mod.rs`), `src/model/name.rs`, `src/model/coco.rs`.
+Key files: `src/model/` (`src/model/mod.rs`), `src/model/record.rs`, `src/model/name.rs`, `src/model/coco.rs`.
 
 ### Families and their tensors
 
@@ -1277,7 +1321,15 @@ Key files: `src/model/` (`src/model/mod.rs`), `src/model/name.rs`, `src/model/co
 | `detr` | D-FINE, RT-DETRv2 trained here | `pixel_values` -> `logits/pred_boxes` |
 | `rfdetr` | RF-DETR | same ports, ImageNet-normalized |
 | `rtdetr` | RT-DETRv2, DEIMv2 | `images` + i64 `orig_target_sizes`; `labels/boxes/scores` |
-| `auto` | any of the above | picked from the output shapes |
+| `auto` | any of the above | picked from the output shapes, and for a trained RF-DETR from its record |
+
+- A trained RF-DETR has the ports of `detr`, so only a record tells it (`model::record`): `family` in
+  `<stem>.yaml`, else `service_family` in `<stem>.provenance.json`; the first that names a family counts.
+- `model::make_family` takes the model's path. The config's family wins unless it is `auto`; then the ports
+  decide, and only where they say `detr` can a record make it `rfdetr`. A record left behind by another model
+  therefore does nothing to one with other ports, but it does turn a D-FINE of the same name into an RF-DETR.
+- It is read at each load, not when the model is added, so entries saved as `auto` are right too.
+- A damaged or unknown record is passed over with a warning; it never fails a load.
 
 ### Model preprocessing
 
@@ -1339,8 +1391,8 @@ view: [`fetch`](reference/cli.md#blue-onyx-prism-fetch) and
 [`/v1/resources`](reference/http-api.md#routes).
 
 Key files: `src/resources/catalog/`, `src/resources/resolve.rs` with `resolve/detect.rs` (what is installed),
-`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`, `hash.rs` and
-`install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
+`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`,
+`hash.rs`, `space.rs` and `install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
 `src/resources/extract/`, `src/resources/provision.rs`, `src/resources/status.rs`,
 `src/resources/commands.rs`, `src/resources/hf_token.rs`.
 
@@ -1364,6 +1416,14 @@ flowchart TD
   inplace -->|"a model waits for this runtime"| gen["New registry generation loads it"]
 ```
 
+**An install survives a power cut.** Its manifest vouches for its files by their size, so it comes last: every
+file is synced before it gets its name, then the folder, then the manifest is written, synced and renamed into
+place (`manifest::write_manifest`, the one writer, for downloads and exports). An archive is synced in its
+staging folder; merged into a folder with other files, its manifest is moved last (`install::merge_dir`). Only
+our own files are synced, never a whole models folder. A file system that cannot sync is no error, a full disk
+is one (`fsx::sync_written`). On Windows the renames wait up to a second for a scanner that holds a file
+(`fsx::rename_waiting`), except the one that notices a loaded library.
+
 Before every plan the service applies what waits itself (`Provisioner::prepare`): for every runtime of this
 platform in the download root, also one no model uses and one that has lost its library, when the staged copy is
 the catalog's version (`in_use::waits_for_next_start`, `apply_pending`). The in-use lock refuses one that a
@@ -1377,20 +1437,47 @@ the whole folder is gone, with its manifest, the staged copy is left alone and t
 On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
 catches a process that takes no in-use lock.
 
+Remove of a runtime holds the same lock exclusively until the deletion has ended (`in_use::ExclusiveUse`), and
+is refused (409) while any process that could mark it has the runtime loaded, this one included, also when it
+loaded but did not start. Without a working lock file nobody can tell, so it is refused too (500), with what
+to do. Every start loads what is installed, whichever models are enabled, so for a runtime the server itself
+holds the texts say to delete the folder by hand while the service is stopped (`status::remove_by_hand`).
+
 An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
 comes later is not loaded by this generation.
 
+### Free disk space
+
+**The download manager leaves at least 1 GB free** (`manager::check_space`, the floor
+`retention::MIN_FREE_MB` that collecting stops at too). The manager asks before the first request, for the
+bytes still missing, on the volume they go to, and again before it unpacks an archive, for its unpacked size,
+on the target's volume (`extract::unpacked_size`: exact for a zip, three times the archive for a tar.gz). A
+refusal (`NoSpace`) is not retried: the error names the folder and what to free, what is downloaded stays for
+the next try, an installed version stays in use, and *Download* or the next start tries again. When the free
+space cannot be read, the download goes on. The SAM 3 route asks the same before it queues.
+
+A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
+(`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
+Auto-label, overlap checks and dataset checks do not ask before they build that environment, nor does a model
+export before it builds its toolchain.
+
 ### The user's own model files
 
-**A model download never touches a file that is not ours**: it fails before it fetches anything and says which
-file is in the way and what to do (`manager::worker::install::refuse_not_ours`, checked again before the first
-rename; not retried). Ours is a file with the hash of the pin or the one our manifest records. A provenance file
-counts with the `.onnx`, because it tells of a trained model; an empty file does not count. Every download of
-a model ends there (start with `auto_download`, a device change, *Download*, `fetch`, `download-models`), and
-the other downloads and the rest of the command go on. A stopped update blocks no model: the old one is
-served.
+**A model download or export never touches a file that is not ours**: it fails before it fetches or runs
+anything and says which file is in the way and what to do (`manifest::not_ours_in_the_way`, checked again
+before the first rename; not retried). Ours is a file with the hash of the pin or the one our manifest records
+(`manager::is_ours`). A provenance file counts with the `.onnx`, because it tells of a trained model; an empty
+file does not count. Every download of a model ends there (start with `auto_download`, a device change,
+*Download*, `fetch`, `download-models`), and the other downloads and the rest of the command go on. A stopped
+update blocks no model: the old one is served.
+
+An export has no pin: without a manifest its files count as the user's own. A model exported by hand is one,
+and so is what a crash between the files and the manifest left; the message covers both. *Export*, `fetch` and
+an auto-label run that exports its model all end in `export::run_export`, which asks. An edited class file of
+an outdated export stops the new one, and the old one is not loaded (`export::pending_export`) until the
+person renames or deletes that file. Nothing exports by itself, so nothing repeats.
 
 The resolver asks by size, without hashing (`manager::is_own_model`): an `.onnx` with neither the pinned size
 nor one that our manifest records needs no update, and with only its class file missing no download either. It
@@ -1398,10 +1485,29 @@ runs with the COCO-80 names, and `ModelPlan::note`, its *Resources* row and `lis
 manifest without sizes (written before 0.3.0) cannot tell: such a model gets no update until its files are
 deleted and downloaded again.
 
-*Remove* of a config entry and *Delete files…* of a catalog model leave the class file (and *Remove* the
-provenance file) while the `.onnx` or `.xml` of their stem stays in the folder (`actions::model_beside`):
-`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`. Otherwise *Delete files…* goes by the file names
-alone: a person asks for it, and it takes a file of their own under those names too.
+*Remove* of a config entry and *Delete files…* of a catalog model or an export leave the class file and the
+provenance file while the same model stays in the folder in the other format (`actions::model_beside`):
+`cam.yaml` names the classes of `cam.onnx` and of `cam.xml`.
+
+*Delete files…* of a catalog model or an export asks the same question (`manager::is_ours`) and deletes only
+files that are ours or empty, then the manifest, and for an export its weights and work files. An OpenVINO
+model of an export's name always stays: no export writes one. When the `.onnx` is the user's own, everything
+stays, also a class file of ours and the config entry. When only the class file is theirs, it stays, the
+answer names it, and it stops the next download or export as above. A class file that an entry which stays in
+the config names in `classes` is kept as well. One of ours stops the next download only when the pin has
+changed since, but it always stops the next export: without the manifest nothing tells whose it is.
+
+D-FINE and RF-DETR models come without a class file but use one of their name
+(`classes::resolve_class_names`), so a `.yaml` there would give the next download the names of a trained
+model. *Delete files…* therefore deletes the provenance file only when no class file of theirs stays: beside
+one it stops that download, and the message names both files. A `.yaml` without a provenance file stops
+nothing; the download then logs a warning (`install::warn_of_class_file`).
+
+The *Resources* row goes by the size (`status::own_by_size`), so it can still offer *Delete files…* for a
+model of the user's own that has the size of the download, or beside a manifest without sizes (of a download
+before 0.3.0, of an export before 0.3.1); pressing it is refused. The sizes in an export's manifest serve that
+row and the Models card only: `is_exported` and `pending_export` do not ask them, because a size cannot tell a
+damaged file from one a person put there.
 
 ### Loading an installed runtime
 
@@ -1430,6 +1536,20 @@ these ask for that (`AppState::restart_for_runtime`):
   also one that is ready on another device meanwhile (`Provision::restart_for`). An OpenVINO library that
   opened but failed stays in the process: then only a process restart uses the new copy.
 
+Our OpenVINO beside one that is loaded (the system's) starts no generation either: a process keeps the first. A
+model runs on that one meanwhile, also with `auto_download` off, where a save then queues none
+(`actions::queue_needs`). One whose file is missing too waits for that file only (`registry::plan`,
+`Wait::without_openvino`).
+
+An install whose files are gone again when the next plan is made (an antivirus program) is downloaded again, and
+each one restarts the server. So `Provisioner::count_lost` counts them per resource, across generations. After
+`MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more. The log says so, and a model
+that needs it serves on what else runs it (`plan_model`) or is `Failed` with the reason and what to do. A press
+on *Download*, or a restart of the service or the program, starts the count again. A copy staged for the next
+process does not count, nor does a model download that stopped at [a file that is not
+ours](#the-users-own-model-files): that is a failure, tried again at the next start or when a
+model is reloaded after a config change.
+
 A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
 generation could not load it either, would need it again, and would hear at once that it is there. The log, the
 model's state, the Download button's answer and the *Resources* row say what to do
@@ -1450,6 +1570,13 @@ starts no generation while every model is ready; the next one loads it.
   - `auto_download`, default true;
   - `allow_large_downloads`, default false, gates > 500 MB;
   - `download_dir`, default the exe dir.
+- A `download_dir` that changed applies to the downloads with the next generation
+  (`Provisioner::start_generation`), never through a page or a save: a new download manager works in the new root
+  (archives, lock file, Hugging Face token) and the old one is stopped. While a download still runs, that
+  generation goes on with the old one and the next generation moves. One that waits for its next try is
+  cancelled, unless a training, an import, an auto-label run or an export waits for it. A manager whose thread is
+  gone is replaced by the next download, never after the run's stop. The model exporter lives as long as the run,
+  so it asks for the manager of now at each download (`DownloadsNow`).
 - The rows: [The config file](reference/config.md#the-config-file).
 
 ### Resource modules
@@ -1459,7 +1586,8 @@ starts no generation while every model is ready; the next one loads it.
 - `catalog`: the pins.
 - `resolve`: pure needs from config + hardware + installed.
 - `manager`: one download thread, Range resume, SHA-256, staging + atomic rename, `.installed.json`,
-  `.downloads.lock`, backoff, `SERVICE_MAX_ATTEMPTS`.
+  `.downloads.lock`, backoff, `SERVICE_MAX_ATTEMPTS`. A cancelled download that is asked for again while it
+  still stops is queued once it has (`Cancels::again`), and nobody hears that it was cancelled.
 - A runtime missing a listed file is not installed (`manager::install_damage`).
 - `extract`: whitelist-only, nothing executed.
 - `provision`: models wait with progress; a new runtime starts a new registry generation ([Loading an installed
@@ -1505,9 +1633,10 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   (`--python-version`), and `ci.yml`, `scripts/ci/check_deps.py` (`PYTHON`) and
   `scripts/ci/requirements-test.txt` name the same one: change them together. Not 3.14 yet: on Linux it starts
   data loader workers by `forkserver` instead of `fork`, which no training here has run with.
-- Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock`
-  (`hold_tools`).
-- It is refused with `ToolsBusy` while either is held, in any process.
+- Removing the toolchain, `train-env` or an exported model holds `tools/.train.lock` and
+  `tools/.model-export.lock` (`hold_tools`): a running export or training may read the weights.
+- It is refused with `ToolsBusy` while either is held, in any process, so also while another model is
+  exported.
 - It never deletes a lock file.
 - A venv whose `pyvenv.cfg` home is gone is not ready (rebuilt).
 
@@ -1521,13 +1650,15 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
   - MegaDetector v6;
   - the ExDark RF-DETRs.
 - Every export is a static-shape ONNX checked against PyTorch with ONNX Runtime.
+- It never replaces a file that is not ours ([The user's own model files](#the-users-own-model-files)).
 - It is stamped with `COREML_CACHE_KEY`, because ORT's CoreML cache is otherwise keyed by path.
 
 ### Exporter versions and precision
 
 - A manifest of another exporter version = "needs export" (not loaded), except one listed in
   `catalog::EARLIER_EXPORTERS`.
-- `catalog::F32_MODELS` overflow f16: OpenVINO compiles them in f32 on CPU and GPU.
+- `catalog::F32_MODELS` do not work in f16: OpenVINO compiles them in f32 on CPU and GPU
+  ([Runtime wrappers](#runtime-wrappers)).
 
 ### No float64 in Transformers exports
 
@@ -2408,6 +2539,13 @@ flowchart TD
 - `capability` gates by GPU: CUDA lanes by compute capability + driver, MPS on Apple.
 - Training uses a separate `tools/train-env`, built from `scripts/model-export/locks/train-*.txt`.
 - Families: YOLO26/11/v8, RF-DETR, RT-DETRv2, D-FINE.
+
+### Installed files
+
+- `job::install` writes `<name>.provenance.json`, `<name>.yaml` and, last, `<name>.onnx`.
+- `train_model.py` writes the `.yaml`, for the service as for a run by hand: the class names plus `family`
+  (the service's word) and `size`, because people copy only it and the `.onnx` to another machine. Facts only,
+  no precision; nothing reads `size`. Older versions read the names and ignore the rest.
 
 ### Prepared image names
 

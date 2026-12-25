@@ -39,15 +39,62 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 
 ### Fixed
 
+- **`ort:cuda` can be chosen while the service runs on DirectML.** With ONNX Runtime CUDA installed too, the
+  Config page greyed it out as not available. Now you can choose it, and it says that the service has to be
+  restarted ([Troubleshooting](docs/guides/troubleshooting.md#an-ort-device-shows-as-unavailable)). The other way
+  round as well.
+- **OpenVINO is not downloaded beside the one that `OPENVINO_INSTALL_DIR` names.** The service uses that one, so its
+  own download was never used. When OpenVINO is not in the folder the variable names, Home and the log say so.
+- **An OpenVINO that loads but does not work is named in the error.** It is damaged or too old. On Linux and macOS
+  the message said that it was not found, as it did of one that does not load. With `auto_download` off, Home now
+  links to the download when the service's own copy is damaged.
+- **`ort:cuda:N` no longer shows the name of a hidden card** when `CUDA_VISIBLE_DEVICES` hides some of several
+  cards.
 - **A download no longer replaces a model of your own.** A model you trained and saved under the name of a
   catalog model (`IPcam-general.onnx`) was overwritten without a copy when its class file (`.yaml`) was
   missing: at the next start of the service, after a device change, or by a download you started. A model
-  saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
-  edited. Now such a download stops before it starts and says which file is in the way and what to do; your
-  model is used as it is ([Models](docs/guides/models.md#catalog-models)).
+  saved over a downloaded one was at risk at the next update of the catalog. Now such a download stops before
+  it starts and says which file is in the way and what to do; your model is used as it is
+  ([Models](docs/guides/models.md#catalog-models)). A downloaded model file that is damaged looks the same, so
+  it is no longer repaired by itself: delete it and download again. A missing or empty one still is.
+- **An export no longer replaces a model of your own.** A model saved over one you had exported
+  (`yolo26n.onnx`) was deleted when that model had to be exported again after an update. Such an export now
+  stops before it downloads anything and says which file is in the way and what to do
+  ([Models](docs/guides/models.md#what-an-export-does)).
+- **A power cut right after a download or an export no longer leaves a broken file that counts as installed.**
+  The files are written out to the disk before they count. On Windows an antivirus that holds a new file for a
+  moment no longer makes an install fail.
 - **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
   models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
   *Delete files…* of a catalog model did the same.
+- **Delete files… no longer deletes a model of your own under the name of a downloaded or exported one.** It
+  went by the file name, so a model you trained and saved as `IPcam-general.onnx` or `yolo26n.onnx` was
+  deleted with ours. It now stays, and so do a model you exported by hand and an OpenVINO model
+  (`yolo26n.xml`); the page says which file is yours.
+- **A class file you edited is no longer replaced or deleted**, by a download, an export or *Delete files…*. It
+  stops the next download or export of that model until you move it away or delete it. *Delete files…* also
+  keeps a class file that another model in the config uses.
+- **Runtimes in use, and exported models during an export or a training, are not removed.** An exported model
+  could be deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the
+  CUDA libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both
+  are refused now, with the reason.
+- **A download no longer fills the disk.** It stops before it would leave less than 1 GB free, and says how
+  much to free and where. Free space is checked before the download, and for an archive again before it is
+  unpacked; what is downloaded by then is kept for the next try
+  ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
+  install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
+  gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
+  not run and what to do. **Download** (Config > Resources) tries again.
+- **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
+  old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
+  downloads going again after an internal error stopped them.
+- **A download asked for right after its job was cancelled is no longer lost.** While the cancelled one was still
+  stopping, the new request did nothing. Now the download starts again once the old one has stopped.
+- **The diagnostics zip has the logs of the folder in use.** After a changed `log_path`, and before the restart that
+  applies it, the zip looked in the new folder and held no log files.
+- **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
+  device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, how to run the command on your system, and where the guide says
@@ -57,6 +104,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   another config file.
 - **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
   outside it reaches.
+- **With `bind_address` set to one network address of the server, the addresses shown are the ones that answer.**
+  `setup-code`, `tls-fingerprint` and the log named `https://localhost:32169/`, where nothing answers then, and
+  `diagnostics` left out the running service's devices and metrics. A new HTTPS certificate now names that address
+  too; the one you have stays until you run `tls-regenerate`. With `127.0.0.1` the two commands list only `localhost`,
+  and with the default `0.0.0.0` no IPv6 address of the server, which the service does not answer on.
 - **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
   you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
   the log said so. The next save on any page then replaced the file, with every other edit in it, and without
@@ -75,6 +127,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way
   keeps its checkpoint: **Retry export** finishes it.
+- **An RF-DETR model you trained detects as it should.** Added with *Add to config* or without choosing a
+  family, it was run as a D-FINE model. And OpenVINO ran it in half precision on a GPU or an ARM CPU, where
+  such a model can lose most of its confidence; now it uses full precision, which is slower. On the machine
+  that trained it the model needs no change. For a model trained with 0.3.0 or earlier and copied from another
+  machine as `.onnx` and `.yaml`, add the line `family: rfdetr` at the end of the `.yaml` and restart the
+  server ([how and why](docs/guides/models.md#adding-a-model-by-path)). Benchmark such models again and save
+  their threshold again: saved results, also in Tune and History, and a threshold picked from them are from
+  before, and it may now be too low.
 - **An export can no longer empty an image of the dataset.** With *X-AnyLabeling: also the unreviewed frames
   sent to review* ticked, a frame sent back to review while the export ran was exported twice, and the second
   copy went through a hard link onto the dataset's own image, which was left with 0 bytes. Such a frame is now
@@ -180,7 +240,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `log_path` or `log_format` went away after **Restart server**, although that does not apply them. A changed
   `openvino_dir` or `onnxruntime_dir` was said to need only **Restart server**, which cannot replace a library that
   is already loaded. The message after a save and the note at the top of the pages now say which restart is needed,
-  and the restart buttons show only when they would apply something.
+  and the restart buttons show only when they would apply something. The note also stays when the Windows service
+  starts its server again in the same process, for example after a failed start.
+- **`--force-cpu` and `--save-ref-image` stay on until the program ends.** *Restart server* or an edit of the
+  config file switched them off. Now only the end of the program does, or you on the Config page.
+  They are still never written to the file by themselves.
+- **A `log_level` edited in the config file applies within 2 s.** The pages showed the new level at once, but the
+  log kept the old one until *Restart server*. The Windows service now also takes the level of a config file that
+  was repaired after a failed start.
+- **After a restart that fails, the time zone and log level in use are again those the pages show.** Times and file
+  names could go on in the time zone of the file that was not used.
+- **A log level set on the Logs page right before or during a restart of the server stays.** The restart could put
+  the old one back.
 - **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
   mistyped or removed from the config, and no other install was found, the `ort:` devices were gone. The
   library in use now stays in use until the service or the program is restarted.

@@ -35,7 +35,8 @@
 //! that moment, and a load that starts within it applies a staged update at the next start
 //! instead, so [`before_load`] does not retry the exclusive lock.
 
-use super::worker::{put_files, put_in_place, remove_any};
+use super::leftovers::sibling;
+use super::worker::{move_in, put_files, put_in_place, remove_any};
 use super::*;
 use std::fs::{File, TryLockError};
 
@@ -50,22 +51,12 @@ const SHARED_WAIT: Duration = Duration::from_secs(30);
 /// `<parent>/.<name>.pending`: the downloaded update of the runtime in `target` that waits for
 /// the next start.
 pub fn pending_dir(target: &Path) -> Option<PathBuf> {
-    staged_sibling(target, PENDING)
+    sibling(target, PENDING)
 }
 
-pub(super) fn lock_path(target: &Path) -> Option<PathBuf> {
-    staged_sibling(target, IN_USE)
-}
-
-/// `<parent>/.<name>.<what>` beside `target` (nothing is created).
-fn staged_sibling(target: &Path, what: &str) -> Option<PathBuf> {
-    let name = target.file_name()?.to_string_lossy();
-    Some(
-        target
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(format!(".{name}.{what}")),
-    )
+/// `<parent>/.<name>.in-use`: the lock file of the runtime in `target`.
+pub(crate) fn lock_path(target: &Path) -> Option<PathBuf> {
+    sibling(target, IN_USE)
 }
 
 /// The version of resource `id` staged for `target` ([`pending_dir`]): its manifest names `id`
@@ -120,13 +111,13 @@ fn open_lock(target: &Path) -> std::io::Result<File> {
 
 /// Exclusive use of a runtime directory: no process (this one included) has it loaded, and none
 /// can load it until this is dropped.
-pub(super) struct ExclusiveUse {
+pub(crate) struct ExclusiveUse {
     file: File,
 }
 
 impl ExclusiveUse {
     /// None: some process has the runtime loaded.
-    pub(super) fn try_take(target: &Path) -> std::io::Result<Option<Self>> {
+    pub(crate) fn try_take(target: &Path) -> std::io::Result<Option<Self>> {
         let file = open_lock(target)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self { file })),
@@ -207,7 +198,7 @@ fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed>
     }
     drop(exclusive);
     remove_any(&pending)?;
-    std::fs::rename(staging, &pending)
+    move_in(staging, &pending)
         .with_context(|| format!("moving {} to {}", staging.display(), pending.display()))?;
     tracing::info!(
         "{} {} downloaded; {} is in use by a running process, so the new version replaces it the \
@@ -246,7 +237,7 @@ pub fn before_load(dir: &Path) {
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return;
     };
-    let mut held = HELD.lock_recover();
+    let held = HELD.lock_recover();
     if held.iter().any(|(d, _)| d == dir) {
         return;
     }
@@ -256,8 +247,11 @@ pub fn before_load(dir: &Path) {
         apply_if_staged(&id, dir);
         crate::backend::load_guard::forget(dir);
     }
+    // Not kept while this waits: a request asks [`loaded_here`]. The lock file is what keeps a swap out,
+    // and a folder that two loads at once add twice does no harm.
+    drop(held);
     match shared_lock(dir) {
-        Ok(Some(file)) => held.push((dir.to_path_buf(), file)),
+        Ok(Some(file)) => HELD.lock_recover().push((dir.to_path_buf(), file)),
         Ok(None) => tracing::warn!(
             "{} is still being replaced by another process after {} s; loading it anyway",
             dir.display(),

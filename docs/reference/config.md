@@ -17,11 +17,13 @@ without one.
 `blue_onyx_prism_config.json` next to the executable (`--config <file>` to use another). A CLI
 flag overrides the file and the merged result is written back when it differs from the file (an
 invalid value is an error and the file is left untouched). Two switches are one-off flags:
-`--force-cpu` and `--save-ref-image` apply to that run only and are never written to the file
-(set `force_cpu` or `save_ref_image` there, or on the Config page, to keep them). The retired
+`--force-cpu` and `--save-ref-image` apply to that run only and are never written to the file.
+They stay on until the program ends, also after *Restart server* and an edit of the file, or until you
+switch them off on the Config page. To keep one, set `force_cpu` or `save_ref_image` in the file, or switch
+it off and on again on the Config page, with a save each time. The retired
 `--allow-remote-admin` is accepted and ignored with a warning. Relative paths in the file resolve
 against the executable directory. The Windows service reads `blue_onyx_prism_config_service.json`
-(created with debug logging on first start).
+(created on first start).
 
 A file edited while the service runs is read within 2 s. One it cannot use (not valid JSON, a value out of
 range, a later `format`) or cannot read changes nothing: the service keeps its settings, every page says so,
@@ -168,14 +170,14 @@ and the default model; every key is in the *Models JSON* under it):
 |---|---|---|
 | `name` | file stem | Name in `/v1/vision/custom/{name}` and Blue Iris; unique, case-insensitive. Applies: model reload (a rename is a remove plus an add). UI: Models JSON |
 | `path` | (required) | `.onnx` or OpenVINO IR `.xml` (with its `.bin`); relative paths resolve against the executable directory (or `download_dir`). Applies: model reload. UI: Models JSON, *Add a model by path* |
-| `family` | `"auto"` | `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr` (see [Families and their tensors](../ARCHITECTURE.md#families-and-their-tensors); fine-tuned RF-DETR needs `rfdetr`). Applies: model reload. UI: Models JSON, *Add a model by path* |
+| `family` | `"auto"` | `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr` (see [Families and their tensors](../ARCHITECTURE.md#families-and-their-tensors); a fine-tuned RF-DETR without a [record of its family](../guides/models.md#adding-a-model-by-path) needs `rfdetr`). Applies: model reload. UI: Models JSON, *Add a model by path* |
 | `classes` | `null` | YAML with `NAMES:`; default `<stem>.yaml` beside the model, then COCO-80. Path. Applies: model reload. UI: Models JSON, *Add a model by path* |
 | `device` | `null` | Device spec for this model (any spec of `list-devices`); `null` = the global `device`. Applies: model reload. UI: yes (Models card) |
 | `confidence_threshold` | `null` | Minimum confidence for this model; `null` = the global one. Number 0-1. Applies: at once. UI: yes (Models card) |
 | `device_thresholds` | `{}` | Confidence profiles: minimum confidence per device spec (`{"ort:coreml": 0.30, "openvino:cpu": 0.34}`); the model uses the entry of the device it actually loaded on (`auto` and fallback included), else `confidence_threshold`, else the global one. Keys are concrete specs (`openvino:gpu` = `openvino:gpu.0`; no `auto`). Written by the Benchmark's **Tune & save** step and `--apply-threshold`. Number 0-1 each. Applies: at once. UI: yes (Models card: the Threshold field edits the selected device's profile; *Threshold per device*) |
 | `object_filter` | `null` | Only report these labels; `null` = the global `object_filter`. List of strings. Applies: at once. UI: Models JSON |
 | `lazy` | `false` | Compile on first request instead of at startup; requests are answered "initializing" at once until it is ready. Boolean. Applies: model reload. UI: Models JSON |
-| `gpu_precision` | `null` | Inference precision on an OpenVINO GPU: `f16` (default) or `f32` (slower; for models that overflow f16). Applies: model reload. UI: Models JSON |
+| `gpu_precision` | `null` | Inference precision on an OpenVINO GPU: `f16` or `f32` (slower); unset = `f16`, except for the models that [need f32](../guides/models.md#exportable-models). Applies: model reload. UI: Models JSON |
 | `enabled` | `true` | Load and serve this model; disabled models stay in the config but are not loaded. Boolean. Applies: model reload (start or stop). UI: yes (Models card *Load*) |
 | `inflight` | `null` | Concurrent inferences of this model; `null` or `0` = the global `inflight`. Integer 0-64; values above 8 run at 8 (warned once). Applies: model reload. UI: no |
 | `performance_hint` | `null` | OpenVINO GPU compile hint of this model, `latency` or `throughput` (see the global key); `null` = the global `performance_hint`. No effect on CPU, NPU or ONNX Runtime devices. Applies: model reload. UI: Models JSON |

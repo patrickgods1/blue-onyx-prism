@@ -429,7 +429,7 @@ impl Collector {
         // Its sender: an idle thread wakes once the clone a submit may hold for a moment is gone.
         drop(tx);
         let Some(join) = join else { return };
-        if crate::retention::join_within(join, deadline, "dataset collector").is_err() {
+        if crate::sync::join_within(join, deadline, "dataset collector").is_err() {
             warn!(
                 "the dataset collector did not stop in time (a slow disk or a long write); it is \
                  left to finish the frame in hand, and the files it writes are atomic"

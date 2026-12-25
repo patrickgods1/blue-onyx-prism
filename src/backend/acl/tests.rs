@@ -352,13 +352,12 @@ fn only_trusted_is_an_allowlist() {
 #[cfg(windows)]
 #[test]
 fn read_dacl_reads_the_owner_and_every_entry() {
-    let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("acl");
     let me = current_user_sid().unwrap();
     assert!(me.starts_with("S-1-5-"), "{me}");
     let icacls = |args: &[&str]| {
         let out = std::process::Command::new("icacls")
-            .arg(&dir)
+            .arg(dir.as_os_str())
             .args(args)
             .output()
             .unwrap();
@@ -367,7 +366,6 @@ fn read_dacl_reads_the_owner_and_every_entry() {
     icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"]);
     let read = read_dacl(&dir).unwrap();
     if read == Dacl::NoAcls {
-        std::fs::remove_dir_all(&dir).ok();
         return;
     }
     let Dacl::Entries { owner, entries } = read else {
@@ -392,7 +390,6 @@ fn read_dacl_reads_the_owner_and_every_entry() {
     let aap = entries.iter().find(|e| e.sid == "S-1-15-2-1").unwrap();
     assert_eq!(aap.ace_type, 0);
     assert_ne!(aap.flags & INHERIT_ONLY_ACE, 0);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A real DACL: an owner-only folder has no broad writer; a read entry for Users is no
@@ -400,11 +397,10 @@ fn read_dacl_reads_the_owner_and_every_entry() {
 #[cfg(windows)]
 #[test]
 fn folder_writers_reads_the_real_dacl() {
-    let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("acl");
     let icacls = |args: &[&str]| {
         let out = std::process::Command::new("icacls")
-            .arg(&dir)
+            .arg(dir.as_os_str())
             .args(args)
             .output()
             .unwrap();
@@ -413,7 +409,6 @@ fn folder_writers_reads_the_real_dacl() {
     // OWNER RIGHTS full control keeps this account (the owner) able to remove the folder.
     icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"]);
     if folder_writers(&dir).unwrap() == FolderWriters::NoAcls {
-        std::fs::remove_dir_all(&dir).ok();
         return;
     }
     assert_eq!(folder_writers(&dir).unwrap(), FolderWriters::Broad(vec![]));
@@ -424,7 +419,6 @@ fn folder_writers_reads_the_real_dacl() {
         folder_writers(&dir).unwrap(),
         FolderWriters::Broad(vec!["S-1-5-32-545".to_string()])
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[cfg(not(windows))]
@@ -438,11 +432,10 @@ fn off_windows_every_folder_counts_as_protected() {
 #[cfg(windows)]
 #[test]
 fn a_folder_is_protected_after_inheritance_is_removed() {
-    let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("acl");
     assert!(!dacl_protected(&dir).unwrap(), "a new folder inherits");
     let out = std::process::Command::new("icacls")
-        .arg(&dir)
+        .arg(dir.as_os_str())
         .arg("/inheritance:d")
         .output()
         .unwrap();

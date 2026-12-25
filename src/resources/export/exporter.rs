@@ -9,6 +9,7 @@
 //! [`Exporter::shutdown_by`] stop it within the caller's deadline (the service's stop).
 
 use super::*;
+use crate::sync::join_within;
 use std::collections::HashMap;
 
 /// Called with the result after a successful export (e.g. add it to the config).
@@ -348,6 +349,12 @@ impl Exporter {
         }
     }
 
+    /// What the exports download with (tests).
+    #[cfg(test)]
+    pub(crate) fn fetcher(&self) -> Arc<dyn Fetcher> {
+        self.shared.fetcher.clone()
+    }
+
     /// Run `hook` on the worker between receiving each request and picking it up (tests).
     #[cfg(test)]
     pub(crate) fn set_pickup_hook(&self, hook: impl Fn() + Send + 'static) {
@@ -385,31 +392,25 @@ impl Exporter {
     /// Returns whether the thread finished. Idempotent.
     pub fn shutdown_by(&self, deadline: Instant) -> bool {
         self.request_stop();
-        let handle = self.thread.lock_recover().take();
-        let Some(h) = handle else {
+        let Some(h) = self.thread.lock_recover().take() else {
             return true;
         };
-        while !h.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if h.is_finished() {
-            let _ = h.join();
-            true
-        } else {
-            let running = self
-                .shared
-                .current
-                .lock_recover()
-                .as_ref()
-                .map(|(id, _)| *id);
-            tracing::warn!(
-                "the model export thread is still busy{} after the stop request; leaving it to \
-                 finish in the background",
-                running.map(|id| format!(" with {id}")).unwrap_or_default()
-            );
-            *self.thread.lock_recover() = Some(h);
-            false
-        }
+        let Err(h) = join_within(h, deadline, "model export") else {
+            return true;
+        };
+        let running = self
+            .shared
+            .current
+            .lock_recover()
+            .as_ref()
+            .map(|(id, _)| *id);
+        tracing::warn!(
+            "the model export thread is still busy{} after the stop request; leaving it to \
+             finish in the background",
+            running.map(|id| format!(" with {id}")).unwrap_or_default()
+        );
+        *self.thread.lock_recover() = Some(h);
+        false
     }
 }
 
@@ -439,14 +440,6 @@ impl Drop for ExporterExit<'_> {
             });
         }
     }
-}
-
-/// The text of a panic payload.
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>()
-        .map(|s| (*s).to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".to_string())
 }
 
 fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
@@ -495,7 +488,7 @@ fn worker_loop(shared: &Shared, rx: &Receiver<Msg>) {
         }));
         *shared.current.lock_recover() = None;
         if let Err(p) = ran {
-            let what = panic_text(p.as_ref());
+            let what = crate::panic::payload_message(p.as_ref());
             tracing::error!(model = %id, "model export stopped on an internal error: {what}");
             shared.set_state(
                 id,

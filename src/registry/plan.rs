@@ -199,8 +199,16 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
     };
 
     // Downloads this model waits for (phase 7.3).
-    let provision =
-        provision.filter(|p| !runs_without_ours(p.blocks(&name), spec, &path, runtimes));
+    // What was lost too often is given up, but not a model that something else runs.
+    let runs_on_another = |p: &Provision| {
+        p.auto_download
+            && p.manual_failure(&name).is_some()
+            && p.blocks(&name).iter().all(Block::is_runtime)
+            && serves_now(spec, &path, runtimes)
+    };
+    let provision = provision.filter(|p| {
+        !runs_without_ours(p.blocks(&name), spec, &path, runtimes) && !runs_on_another(p)
+    });
     if let Some(p) = provision
         && let Some(msg) = p.manual_failure(&name)
     {
@@ -208,6 +216,10 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
         return plan;
     }
     let mut wait = provision.and_then(|p| p.wait_for(&name));
+    if runtimes.openvino_loaded() {
+        // No restart loads ours beside it (`Provision::restart_for`): a wait for it would not end.
+        wait = wait.and_then(Wait::without_openvino);
+    }
     if let Some(w) = &wait {
         let only_runtimes = w.blocks().iter().all(|b| b.is_runtime());
         if only_runtimes && path.is_file() {
@@ -286,8 +298,16 @@ fn runs_without_ours<R: PlanRuntimes + ?Sized>(
         && blocks
             .iter()
             .all(|b| b.resource.kind == ResourceKind::OpenVinoRuntime)
-        && path.is_file()
-        && spec.is_some_and(|spec| runtimes.runs_now(&spec, path))
+        && serves_now(spec, path, runtimes)
+}
+
+/// The model's file is there and something runs it now.
+fn serves_now<R: PlanRuntimes + ?Sized>(
+    spec: Option<DeviceSpec>,
+    path: &Path,
+    runtimes: &R,
+) -> bool {
+    path.is_file() && spec.is_some_and(|spec| runtimes.runs_now(&spec, path))
 }
 
 #[cfg(test)]

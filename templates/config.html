@@ -94,7 +94,7 @@
     </label>
     <label>Classes YAML (optional) <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="classes" placeholder="default: &lt;model&gt;.yaml beside it" autocomplete="off"><button type="button" class="browse secondary" data-browse="classes" data-target="classes" hidden>Browse&hellip;</button></span></label>
     <div class="actions"><button type="submit">Add to config</button></div>
-    <details class="help"><summary>Which files work</summary><p>A <code>.onnx</code> / <code>.xml</code> file, or the directory holding one, on the machine running the service (Browse&hellip; lists that machine's folders, not the browser's); relative paths are under <code>{{ data_root }}</code>. Fine-tuned RF-DETR: choose <code>rfdetr</code>. Classes: a YAML with a names list (default: <code>&lt;model&gt;.yaml</code> beside it, then COCO-80). Restart to load.</p></details>
+    <details class="help"><summary>Which files work</summary><p>A <code>.onnx</code> / <code>.xml</code> file, or the directory holding one, on the machine running the service (Browse&hellip; lists that machine's folders, not the browser's); relative paths are under <code>{{ data_root }}</code>. A fine-tuned RF-DETR from elsewhere: choose <code>rfdetr</code>; <code>auto</code> knows one trained here by the files beside it. Classes: a YAML with a names list (default: <code>&lt;model&gt;.yaml</code> beside it, then COCO-80). Restart to load.</p></details>
   </form>
   </div>
 

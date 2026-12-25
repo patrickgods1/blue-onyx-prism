@@ -71,7 +71,8 @@ impl Applied {
 ///   ([`ModelRegistry::reload_model`]); a device that needs a download queues it first and the
 ///   model waits for it (or serves on what it can meanwhile);
 /// - the live settings (thresholds, object filters, timeout, image saving, NMS) and the
-///   default model swap at once ([`ModelRegistry::apply_live`]).
+///   default model swap at once ([`ModelRegistry::apply_live`]);
+/// - the log level and the time zone follow the store ([`crate::cli::LogReloadHandle::follow`]).
 ///
 /// Runtime-level globals keep their running values until a restart. Idempotent; one at a
 /// time. It may end this generation: when a model needs a runtime that got installed since the
@@ -149,11 +150,12 @@ pub(crate) fn apply_config_locked(
         }
     }
     out.live = state.registry.apply_live(&next);
-    // The time zone is process-wide and live: a UI save and an edit of the file by hand both
-    // pass here. Only a difference from what runs is applied, so an unrelated save never
-    // resets it.
-    if next.timezone != running.timezone {
-        crate::clock::change(next.timezone);
+    // Process-wide, so never compared with `running`: a new generation's is the new config already,
+    // and the Logs page sets the level without a word to it.
+    if let Some(log) = &state.log_reload
+        && let Err(e) = log.follow(&state.config)
+    {
+        warn!("{e:#}");
     }
     state.running.store(Arc::new(next));
     state
@@ -546,12 +548,18 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the test lock serializes the tests that set the process-wide zone"
+    )]
     async fn log_level_writer_bumps_the_revision() {
+        let _zone = crate::clock::TEST_LOCK.lock_recover();
         let mut st = Arc::try_unwrap(test_state()).ok().unwrap();
-        st.log_reload = Some(LogReloadHandle::detached(LogLevel::Info));
+        let log = LogReloadHandle::detached(LogLevel::Info);
+        st.log_reload = Some(log.clone());
         let state = Arc::new(st);
         let (s, _, _) = call(&state, post_form("/v1/logs/level", "level=debug", false)).await;
-        assert_eq!(s, StatusCode::OK);
+        assert_eq!((s, log.level()), (StatusCode::OK, LogLevel::Debug));
         let last = state.config.changes(1).pop().unwrap();
         assert_eq!((last.source.as_str(), last.revision), ("log level", 2));
         assert_eq!(last.summary, "Log level \u{2192} debug");

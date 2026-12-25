@@ -8,8 +8,9 @@
 //! made (clock skew between machines), EKU serverAuth, not a CA, CN `Blue Onyx Prism
 //! (<hostname>)`. Its names: `localhost`, `127.0.0.1`, `::1`, the hostname and
 //! `<hostname>.local` when they are valid DNS names, and the addresses this machine had when it
-//! was made ([`Identity::of_this_machine`]). Kept in `<data root>/auth/tls/{cert,key}.pem`
-//! ([`crate::private_dir`]: 0700/0600 on Unix, a protected DACL on Windows).
+//! was made, with the one the service binds ([`Identity::of_this_machine`]). Kept in
+//! `<data root>/auth/tls/{cert,key}.pem` ([`crate::private_dir`]: 0700/0600 on Unix, a protected DACL
+//! on Windows).
 //!
 //! It is **kept stable**: browsers remember the exception the user granted per certificate, so a
 //! new one means a new warning. It is made only when there is none; never again because an
@@ -162,11 +163,14 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// This machine now: [`hostname`] and [`local_ips`].
-    pub fn of_this_machine() -> Self {
+    /// This machine now: [`hostname`], [`local_ips`] and `bind`, the address the service binds, which
+    /// can be on an adapter without a default route.
+    pub fn of_this_machine(bind: IpAddr) -> Self {
+        let mut ips = local_ips();
+        ips.push(bind);
         Self {
             hostname: hostname(),
-            ips: local_ips(),
+            ips,
         }
     }
 }
@@ -863,12 +867,12 @@ impl std::fmt::Debug for Resolver {
 }
 
 impl Resolver {
-    /// Load `source` now (blocking file IO: call it off the async threads) for this machine
-    /// and the system clock.
-    pub fn new(source: Source) -> Result<Self> {
+    /// Load `source` now (blocking file IO: call it off the async threads) for this machine, a
+    /// service bound to `bind` and the system clock.
+    pub fn new(source: Source, bind: IpAddr) -> Result<Self> {
         Self::with(
             source,
-            Arc::new(Identity::of_this_machine),
+            Arc::new(move || Identity::of_this_machine(bind)),
             Arc::new(SystemTime::now),
             CHECK_EVERY,
         )
@@ -1097,7 +1101,7 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
         }
         Source::Generated { .. } => load(
             &source,
-            &Identity::of_this_machine,
+            &|| Identity::of_this_machine(config.bind_address),
             SystemTime::now(),
             Mode::Report,
         )?,
@@ -1105,6 +1109,7 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
     Ok(report_text(
         &loaded,
         &source,
+        config.bind_address,
         config.https_port,
         &local_ips(),
         crate::system_info::in_container(),
@@ -1112,11 +1117,13 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
     ))
 }
 
-/// The text of [`fingerprint_report`]. A `container` has an address of its own that nobody outside it
-/// reaches: the port is opened on the machine that runs Docker.
+/// The text of [`fingerprint_report`]. Only URLs that a service bound to `bind` answers on: of this
+/// machine's `ips`, those `bind` covers (`0.0.0.0` is IPv4 only). A `container` has an address of its
+/// own that nobody outside it reaches: the port is opened on the machine that runs Docker.
 fn report_text(
     loaded: &Loaded,
     source: &Source,
+    bind: IpAddr,
     port: u16,
     ips: &[IpAddr],
     container: bool,
@@ -1131,18 +1138,19 @@ fn report_text(
         out.push_str(&format!("Valid for {days} more days\n"));
     }
     out.push_str("Open the web UI at:\n");
-    out.push_str(&format!("  https://localhost:{port}/\n"));
-    if container {
+    out.push_str(&format!("  {}\n", crate::local_url::web_url(bind, port)));
+    if container && !bind.is_loopback() {
         out.push_str(
             "  or, if you opened the port to your network, at the address of the machine that runs \
              Docker\n",
         );
     }
-    for ip in ips.iter().filter(|ip| !container && !ip.is_loopback()) {
-        out.push_str(&format!(
-            "  https://{}/\n",
-            std::net::SocketAddr::new(*ip, port)
-        ));
+    let covered = |ip: &IpAddr| bind.is_unspecified() && (bind.is_ipv6() || ip.is_ipv4());
+    for ip in ips
+        .iter()
+        .filter(|ip| !container && !ip.is_loopback() && covered(ip))
+    {
+        out.push_str(&format!("  {}\n", crate::local_url::web_url(*ip, port)));
     }
     out.push_str(
         "The browser warns about a self-signed certificate once: compare the fingerprint it \
@@ -1163,7 +1171,7 @@ pub fn regenerate_report(config: &Config) -> Result<String> {
     }
     let loaded = regenerate(
         &config.data_root(),
-        &Identity::of_this_machine(),
+        &Identity::of_this_machine(config.bind_address),
         SystemTime::now(),
     )?;
     Ok(format!(

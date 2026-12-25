@@ -896,10 +896,16 @@ fn device_choices(snap: &DevicesSnapshot, current: &str, gpu_index: &str) -> Vec
         });
     }
     // Downloadable options are selectable (the download itself is started from the Resources
-    // card / `fetch`; until it is installed the model falls back as usual).
-    let (dl, bad): (Vec<_>, Vec<_>) = bad.into_iter().partition(|o| o.is_downloadable());
-    for o in dl {
-        let summary = o.download.as_ref().map_or("", |d| d.summary.as_str());
+    // card / `fetch`; until it is installed the model falls back as usual). So are those that only
+    // wait for a restart of the process: choosing one is what makes the next process load it.
+    let (later, bad): (Vec<_>, Vec<_>) = bad
+        .into_iter()
+        .partition(|o| o.is_downloadable() || o.after_restart);
+    for o in later {
+        let summary = match &o.download {
+            Some(d) => d.summary.as_str(),
+            None => o.reason.as_deref().unwrap_or_default(),
+        };
         out.push(DeviceChoice {
             value: o.spec.to_string(),
             label: format!("{} \u{2014} {summary}", o.spec),
@@ -1153,24 +1159,13 @@ pub(super) fn save_config(
         }
         return Ok(msg);
     }
-    let level = state.config_read().log_level;
-    let level = (level != up.before.log_level).then_some(level);
     info!(path = %state.config_path.display(), revision = up.revision, source, "config saved from the web UI");
     let mut msg = format!("Saved to {}.", state.config_path.display());
     if let Some(r) = &up.kept {
         msg.push_str(&format!(" {}", r.line()));
     }
-    let live: Vec<String> = up
-        .record
-        .as_ref()
-        .map(|r| {
-            r.live
-                .iter()
-                .filter(|l| *l != "Log level")
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let live = up.record.as_ref().map(|r| r.live.clone());
+    let live = live.unwrap_or_default();
     if !live.is_empty() {
         msg.push_str(&format!(" Applied now: {}.", live.join(", ")));
     }
@@ -1187,15 +1182,6 @@ pub(super) fn save_config(
     if pending.restart_needed() {
         msg.push(' ');
         msg.push_str(pending.what_to_do());
-    }
-    if let Some(level) = level {
-        match apply_log_level(state, level) {
-            Ok(()) => msg.push_str(&format!(
-                " The log level ({}) was applied immediately.",
-                level.as_str()
-            )),
-            Err(e) => msg.push_str(&format!(" Log level not applied: {e:#}.")),
-        }
     }
     Ok(msg)
 }
@@ -1427,16 +1413,6 @@ pub(super) async fn config_models_remove(
     .await
 }
 
-fn apply_log_level(state: &AppState, level: LogLevel) -> anyhow::Result<()> {
-    match &state.log_reload {
-        Some(h) => h.set_level(level),
-        None => anyhow::bail!(
-            "runtime log level control is not available in this process (logging was set up \
-             elsewhere); set log_level in the config file and restart"
-        ),
-    }
-}
-
 #[derive(Template)]
 #[template(path = "message.html")]
 pub(super) struct MessageTemplate {
@@ -1515,8 +1491,8 @@ fn restart_response_to(state: &AppState, message: String, url: String) -> Respon
     })
 }
 
-/// `level` from the urlencoded body or the query string. Applied immediately through the
-/// tracing reload handle and persisted as `log_level` in the config file. Browsers (Accept:
+/// `level` from the urlencoded body or the query string. Saved as `log_level` in the config file and
+/// applied at once through the tracing reload handle. Browsers (Accept:
 /// text/html) get the config page back, other clients JSON.
 pub(super) async fn config_loglevel(
     State(state): State<Arc<AppState>>,
@@ -1536,25 +1512,28 @@ pub(super) async fn config_loglevel(
             let raw =
                 level.ok_or_else(|| anyhow::anyhow!(form::missing("level").into_parts().1))?;
             let level: LogLevel = raw.parse()?;
-            // Applied first, so nothing is saved when live control is unavailable; a failed save
-            // puts the running level back, so "not changed" is true (QA-093).
-            let before = state.config_read().log_level;
-            apply_log_level(&state, level)?;
-            let saved = state.config.update("log level", |c| {
+            // Nothing is saved when live control is unavailable, and nothing is applied when the save
+            // fails, so "not changed" is true (QA-093).
+            if state.log_reload.is_none() {
+                anyhow::bail!(
+                    "runtime log level control is not available in this process (logging was set up \
+                     elsewhere); set log_level in the config file and restart"
+                );
+            }
+            state.config.update("log level", |c| {
                 c.log_level = level;
                 Ok(())
-            });
-            if let Err(e) = saved {
-                if let Err(back) = apply_log_level(&state, before) {
-                    tracing::warn!(
-                        "the log level could not be put back to {} after a failed save: {back:#}",
-                        before.as_str()
-                    );
-                }
-                return Err(e);
-            }
+            })?;
             Ok(level)
         })();
+        // The log follows the store, never `level`: a restart meanwhile does the same, so neither
+        // undoes the other.
+        let result = match (result, &state.log_reload) {
+            (Ok(level), Some(log)) => log.follow(&state.config).map(|()| level).map_err(|e| {
+                format!("Log level {} saved, but not applied: {e:#}", level.as_str())
+            }),
+            (r, _) => r.map_err(|e| format!("Log level not changed: {e:#}")),
+        };
         let html = wants_html(&headers);
         match result {
             Ok(level) => {
@@ -1569,8 +1548,7 @@ pub(super) async fn config_loglevel(
                 .into_response()
                 }
             }
-            Err(e) => {
-                let msg = format!("Log level not changed: {e:#}");
+            Err(msg) => {
                 if html {
                     render(&config_template(&state, None, Some(msg), None))
                 } else {
@@ -1744,6 +1722,19 @@ mod tests {
         let first_disabled = c.iter().position(|d| d.disabled).unwrap();
         assert!(c[..first_disabled].iter().all(|d| !d.disabled));
         assert!(c[first_disabled..].iter().all(|d| d.disabled));
+    }
+
+    /// Choosing it is what makes the next process load its ONNX Runtime.
+    #[test]
+    fn a_device_that_waits_for_a_restart_can_be_chosen() {
+        let mut snap = snapshot(&["CPU"]);
+        let cuda = crate::backend::spec::parse("ort:cuda:0").unwrap();
+        snap.selection.offer_restart(*cuda.device().unwrap());
+        let c = device_choices(&snap, "auto", "0");
+        let cuda = c.iter().find(|d| d.value == "ort:cuda:0").unwrap();
+        assert!(!cuda.disabled && !cuda.selected);
+        let label = "ort:cuda:0 \u{2014} installed: set the default model to it, save, ";
+        assert!(cuda.label.starts_with(label), "{}", cuda.label);
     }
 
     #[test]
@@ -1957,11 +1948,11 @@ mod tests {
         reason = "the test lock serializes the tests that set the process-wide zone"
     )]
     async fn a_saved_time_zone_applies_at_once() {
-        let _g = crate::clock::TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = crate::clock::TEST_LOCK.lock_recover();
         let before = crate::clock::set(crate::clock::Zone::Utc);
-        let state = test_state();
+        let mut st = Arc::try_unwrap(test_state()).ok().unwrap();
+        st.log_reload = Some(crate::cli::LogReloadHandle::detached(LogLevel::Info));
+        let state = Arc::new(st);
         let body = format!("timezone={}", urlencode("Asia/Tokyo"));
         let (s, _, b) = call(&state, post_form("/config", &body, true)).await;
         let now = crate::clock::zone();
@@ -2453,7 +2444,7 @@ mod tests {
     /// QA-093: a save that is refused (the file on disk is a later config format) leaves the
     /// running log level where it was, so the answer "not changed" is true.
     #[tokio::test]
-    async fn a_failed_log_level_save_puts_the_running_level_back() {
+    async fn a_failed_log_level_save_leaves_the_running_level() {
         let mut st = Arc::try_unwrap(test_state()).ok().unwrap();
         let handle = crate::cli::LogReloadHandle::detached(crate::config::LogLevel::Info);
         st.log_reload = Some(handle.clone());

@@ -77,9 +77,10 @@ use super::ledger::{self, Ledger};
 use super::progress::{EpochPoint, TrainProgress};
 use super::task::{self, Task, TaskContext, TaskRecord, TaskReport};
 use crate::model::name::same_model_name;
+use crate::panic::payload_message;
 use crate::resources::export::{CommandRunner, Fetcher, PausableRunner};
 use crate::storage::busy;
-use crate::sync::LockExt;
+use crate::sync::{LockExt, join_within};
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -525,14 +526,6 @@ fn internal_error(panic: &str, run: bool) -> String {
         "internal error: {panic}. Its files are kept. Please report this with the bug-report \
          zip (blue-onyx-prism diagnostics), then {next}"
     )
-}
-
-/// The message of a panic's payload (`panic!` with a literal or a format string).
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>()
-        .map(|s| (*s).to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic without a message".into())
 }
 
 /// [`TrainingService::while_idle`]'s rule: why not, given the run and task records as they stand.
@@ -2079,7 +2072,8 @@ impl TrainingService {
             c.id.clone()
         });
         let _ = self.tx.send(Msg::Stop);
-        let ended = self.wait_thread(deadline);
+        let thread = self.thread.lock_recover().take();
+        let ended = thread.is_none_or(|h| join_within(h, deadline, "training").is_ok());
         if !ended {
             tracing::warn!(
                 job = running.as_deref().unwrap_or("-"),
@@ -2097,23 +2091,6 @@ impl TrainingService {
             );
         }
         ended
-    }
-
-    /// Join the queue's thread if it ends by `deadline`; else let it go (a join would block).
-    fn wait_thread(&self, deadline: Instant) -> bool {
-        let Some(h) = self.thread.lock_recover().take() else {
-            return true;
-        };
-        loop {
-            if h.is_finished() {
-                let _ = h.join();
-                return true;
-            }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
-            std::thread::sleep(left.min(Duration::from_millis(10)));
-        }
     }
 
     /// End the queue's thread without stopping the queue: what a thread that died leaves, for
@@ -2177,7 +2154,7 @@ fn worker_loop(inner: &Inner, rx: &Receiver<Msg>) {
             Msg::Stop => {}
         }));
         if let Err(p) = outcome {
-            contain_panic(inner, &id, is_task, &panic_text(p.as_ref()));
+            contain_panic(inner, &id, is_task, payload_message(p.as_ref()));
         }
         // The job and what it held are dropped: give the freed heap back (audit 2026-11, phase
         // 5; coalesced, off this thread).
@@ -2458,11 +2435,11 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
         )
     }))
     .unwrap_or_else(|p| {
-        let panic = panic_text(p.as_ref());
+        let panic = payload_message(p.as_ref());
         tracing::error!(run = %id, "training panicked: {panic}");
         Err(TrainError {
             stage: inner.stage_of(&id),
-            message: internal_error(&panic, true),
+            message: internal_error(panic, true),
             cancelled: false,
         })
     });
@@ -2610,9 +2587,9 @@ fn run_task(inner: &Inner, t: &dyn Task) {
         t.run(ctx, &mut report, &flag)
     }))
     .unwrap_or_else(|p| {
-        let panic = panic_text(p.as_ref());
+        let panic = payload_message(p.as_ref());
         tracing::error!(job = %id, "{} panicked: {panic}", t.kind().as_str());
-        Err(anyhow::anyhow!(internal_error(&panic, false)))
+        Err(anyhow::anyhow!(internal_error(panic, false)))
     });
     drop(claimed);
     match result {

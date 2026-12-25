@@ -10,6 +10,7 @@ use blue_onyx_prism::model::{
     Detection, ExtraData, Family, ModelFamilyKind, NamedOutput, Normalization, OutputBuf, PortElem,
     PortSpec, PostParams, PreprocessCtx, ResizeMode, make_family, to_predictions,
 };
+use std::path::Path;
 
 const PARAMS: PostParams = PostParams {
     confidence_threshold: 0.5,
@@ -364,7 +365,12 @@ fn make_family_kinds() {
         ModelFamilyKind::Detr,
         ModelFamilyKind::RfDetr,
     ] {
-        assert_eq!(make_family(k, &[], &[], 80).unwrap().kind(), k);
+        assert_eq!(
+            make_family(Path::new("m.onnx"), k, &[], &[], 80)
+                .unwrap()
+                .kind(),
+            k
+        );
     }
 }
 
@@ -516,7 +522,7 @@ fn rfdetr_coco_category_ids_map_to_coco80() {
         shape: vec![-1, 3, -1, -1],
         elem: PortElem::F32,
     }];
-    let fam = make_family(ModelFamilyKind::Auto, &pix, &ports, 80).unwrap();
+    let fam = make_family(Path::new("m.onnx"), ModelFamilyKind::Auto, &pix, &ports, 80).unwrap();
     assert_eq!(fam.kind(), ModelFamilyKind::RfDetr);
     assert_eq!(fam.normalization(), Some(Normalization::IMAGENET));
     let dets = fam.postprocess(&outs, &ctx, &PARAMS).unwrap();
