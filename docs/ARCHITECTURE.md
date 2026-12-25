@@ -1428,9 +1428,9 @@ model runs on that one meanwhile, also with `auto_download` off, where a save th
 `Wait::without_openvino`).
 
 An install whose files are gone again when the next plan is made (an antivirus program) is downloaded again, and
-each one restarts the server. So `Provisioner::may_queue` counts them per resource, across generations and download
-managers. After `MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more, and a model that
-needs it is `Failed` with the reason and what to do. A press on *Download*, or a restart of the service or the
+each one restarts the server. So `Provisioner::count_lost` counts them per resource, across generations. After
+`MAX_LOST_INSTALLS` (3) in one run nothing queues that resource by itself any more. The log says so, and a model that
+needs it serves on what else runs it (`plan_model`) or is `Failed` with the reason and what to do. A press on *Download*, or a restart of the service or the
 program, starts the count again. A copy staged for the next process does not count.
 
 A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
@@ -1456,8 +1456,8 @@ starts no generation while every model is ready; the next one loads it.
 - A `download_dir` that changed applies to the downloads with the next generation
   (`Provisioner::start_generation`), never through a page or a save: a new download manager works in the new root
   (archives, lock file, Hugging Face token) and the old one is stopped. While a download still runs, that
-  generation goes on with the old one and the next generation moves. One that only waits for its next try is
-  cancelled. A manager whose thread is gone is replaced by the next download, never after the run's stop. The
+  generation goes on with the old one and the next generation moves. One that waits for its next try is
+  cancelled, unless a training, an import, an auto-label run or an export waits for it. A manager whose thread is gone is replaced by the next download, never after the run's stop. The
   model exporter lives as long as the run, so it asks for the manager of now at each download (`DownloadsNow`).
 - The rows: [The config file](reference/config.md#the-config-file).
 

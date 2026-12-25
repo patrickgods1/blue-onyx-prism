@@ -965,11 +965,11 @@ impl Shared {
         match reason {
             Some(r) => format!(
                 "the download worker stopped ({r}); this is usually a missing TLS certificate \
-                 store or an exhausted thread/file limit; restart the service (or rerun the \
-                 command) after fixing it"
+                 store or an exhausted thread/file limit; fix it, then press Download \
+                 (Config > Resources) or rerun the command"
             ),
-            None => "the download manager was stopped before this download finished; start it \
-                     again (restart the service or rerun the command)"
+            None => "the download manager was stopped before this download finished; press \
+                     Download (Config > Resources) or rerun the command"
                 .to_string(),
         }
     }
@@ -1177,6 +1177,12 @@ impl Manager {
     pub fn status(&self, key: &str) -> Option<Status> {
         let map = self.shared.statuses.lock_recover();
         map.get(key).cloned()
+    }
+
+    /// Somebody waits for `key` ([`Self::enqueue_waiting`]).
+    pub(crate) fn is_waited_for(&self, key: &str) -> bool {
+        let interest = self.shared.interest.lock_recover();
+        interest.get(key).is_some_and(|i| i.waiters > 0)
     }
 
     /// Drop the remembered status of `key` (after its files were removed), so it can be

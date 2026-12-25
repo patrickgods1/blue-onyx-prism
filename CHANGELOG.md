@@ -50,8 +50,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   *Delete files…* of a catalog model did the same.
 - **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
   install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
-  gone again it is no longer downloaded, and the model says why and what to do. **Download** (Config >
-  Resources) tries again.
+  gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
+  not run and what to do. **Download** (Config > Resources) tries again.
 - **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
   old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
   downloads going again after an internal error stopped them.

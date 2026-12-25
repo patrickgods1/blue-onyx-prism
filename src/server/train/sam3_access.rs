@@ -341,7 +341,7 @@ async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
     };
     let provisioner = ctx.provisioner.clone();
     let (manager, installed, present, dir): (Arc<Manager>, bool, bool, PathBuf) = {
-        let (cfg, res) = (cfg.clone(), t.res);
+        let (cfg, res, provisioner) = (cfg.clone(), t.res, provisioner.clone());
         blocking(move || {
             let dir = folder_of(&cfg, res);
             (
@@ -401,9 +401,14 @@ async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
         }
     }
     // A remembered "installed" from before the files went, or an old failure, would make the
-    // enqueue a no-op or leave its text on the panel.
-    manager.forget(&key);
-    manager.enqueue(job);
+    // enqueue a no-op or leave its text on the panel. Asked for again: a restart may have replaced the
+    // manager meanwhile.
+    blocking(move || {
+        let manager = provisioner.manager_for(&cfg);
+        manager.forget(&key);
+        manager.enqueue(job);
+    })
+    .await;
     reply(StatusCode::OK, view_now(&state, &t).await)
 }
 

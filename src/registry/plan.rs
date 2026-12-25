@@ -168,6 +168,10 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
         provision.filter(|p| !runs_without_ours(p.blocks(&name), spec, &path, runtimes));
     if let Some(p) = provision
         && let Some(msg) = p.manual_failure(&name)
+        // What was lost too often is given up, but not a model that something else runs.
+        && !(p.auto_download
+            && p.blocks(&name).iter().all(Block::is_runtime)
+            && serves_now(spec, &path, runtimes))
     {
         plan.outcome = PlanOutcome::Failed(msg);
         return plan;
@@ -255,8 +259,16 @@ fn runs_without_ours<R: PlanRuntimes + ?Sized>(
         && blocks
             .iter()
             .all(|b| b.resource.kind == ResourceKind::OpenVinoRuntime)
-        && path.is_file()
-        && spec.is_some_and(|spec| runtimes.runs_now(&spec, path))
+        && serves_now(spec, path, runtimes)
+}
+
+/// The model's file is there and something runs it now.
+fn serves_now<R: PlanRuntimes + ?Sized>(
+    spec: Option<DeviceSpec>,
+    path: &Path,
+    runtimes: &R,
+) -> bool {
+    path.is_file() && spec.is_some_and(|spec| runtimes.runs_now(&spec, path))
 }
 
 #[cfg(test)]

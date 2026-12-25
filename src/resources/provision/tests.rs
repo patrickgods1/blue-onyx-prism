@@ -869,11 +869,8 @@ fn an_openvino_beside_a_loaded_one_needs_no_new_generation() {
             plan.restart_for(need.resource, &["m".into()], loaded, |_| true)
         };
         assert_eq!(ask(false), Ok(()), "{what}");
-        assert_eq!(
-            ask(true),
-            Err("OpenVINO is loaded already".into()),
-            "{what}"
-        );
+        let why = ask(true).unwrap_err();
+        assert!(why.contains("restart the service"), "{what}: {why}");
     }
 }
 
@@ -985,42 +982,74 @@ fn a_generation_with_a_new_data_root_moves_the_downloads() {
 }
 
 /// A download that is queued or runs is finished where it was started; the generation after that
-/// moves. One that only waits for its next try is given up: its disk may be full.
+/// moves. Meanwhile, and afterwards, what is installed in the old root is none for the new one.
 #[test]
 fn a_running_download_keeps_its_manager() {
-    for fails in [false, true] {
-        let (a, b) = (
-            crate::test_dirs::TempDir::new("provision-busy-a"),
-            crate::test_dirs::TempDir::new("provision-busy-b"),
-        );
-        // Neither root downloads anything.
-        let (held, _held) = (lock(&a), lock(&b));
-        let p = Provisioner::with_options(ProvisionOptions {
-            backoff: Some(|_| Duration::from_secs(3600)),
-            ..Default::default()
-        });
-        let _stop = Stopped(&p);
-        let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
-        let res = openvino();
-        p.start_generation(&config_a, None);
-        let old = p.manager_for(&config_a);
-        let key = old.enqueue(Job::new(res, &a));
-        p.start_generation(&config_b, None);
-        assert!(Arc::ptr_eq(&old, &p.manager_for(&config_b)));
-        assert!(old.is_alive());
-        if fails {
-            until(&old, &key, |s| matches!(s, State::Failed { .. }));
-        } else {
-            install(&a, res, res.version);
-            drop(held);
-            until(&old, &key, |s| *s == State::Installed);
-        }
-        p.start_generation(&config_b, None);
-        let new = p.manager().unwrap();
-        assert!(works_in(&new, &b) && !old.is_alive());
-        // Nobody waits for a try that never comes.
-        assert!(old.status(&key).unwrap().state.is_final());
-    }
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-busy-a"),
+        crate::test_dirs::TempDir::new("provision-busy-b"),
+    );
+    // Neither root downloads anything.
+    let (held, _held) = (lock(&a), lock(&b));
+    let p = patient();
+    let _stop = Stopped(&p);
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    let res = openvino();
+    p.start_generation(&config_a, None);
+    let old = p.manager_for(&config_a);
+    let key = old.enqueue(Job::new(res, &a));
+    let waits = |plan: &Provision| plan.wait_for(&config_model(plan)).is_some();
+    assert!(waits(&p.prepare(&config_a, None)));
+    let plan = p.start_generation(&config_b, None);
+    assert!(!waits(&plan), "it goes to the old root");
+    assert!(Arc::ptr_eq(&old, &p.manager_for(&config_b)));
+    assert!(old.is_alive());
+
+    install(&a, res, res.version);
+    drop(held);
+    until(&old, &key, |s| *s == State::Installed);
+    assert!(!waits(&p.prepare(&config_b, None)));
+    p.start_generation(&config_b, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+}
+
+/// A download that only waits for its next try does not keep the old root, whose disk may be full. It is
+/// cancelled, but not while a training, an import or an export waits for it.
+#[test]
+fn a_download_between_two_tries_is_cancelled_unless_a_job_waits_for_it() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-retry-a"),
+        crate::test_dirs::TempDir::new("provision-retry-b"),
+    );
+    // No lock file can be made there, so every try fails at once.
+    std::fs::create_dir(a.join(".downloads.lock")).unwrap();
+    let p = Provisioner::with_options(ProvisionOptions {
+        backoff: Some(|_| Duration::from_secs(3600)),
+        ..Default::default()
+    });
+    let _stop = Stopped(&p);
+    let (config_a, config_b) = (config_on("openvino:cpu", &a), config_on("openvino:cpu", &b));
+    p.start_generation(&config_a, None);
+    let old = p.manager_for(&config_a);
+    let waiter = old.enqueue_waiting(Job::new(openvino(), &a));
+    let key = waiter.key().to_string();
+    until(&old, &key, |s| {
+        matches!(
+            s,
+            State::Failed {
+                retry_at: Some(_),
+                ..
+            }
+        )
+    });
+    p.start_generation(&config_b, None);
+    assert!(old.is_alive() && Arc::ptr_eq(&old, &p.manager().unwrap()));
+
+    drop(waiter);
+    p.start_generation(&config_b, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+    // Nobody waits for a try that never comes.
+    assert!(old.status(&key).unwrap().state.is_final());
 }
 
 /// Any call gets the downloads going again after their thread ended, in the same root. A run that was
@@ -1046,8 +1075,8 @@ fn a_dead_download_thread_is_replaced_until_the_stop() {
     assert!(Arc::ptr_eq(&late, &new) && !late.is_alive());
 }
 
-/// Lost installs are counted whichever manager made them, once each, and a new manager or another
-/// root does not start the downloads again.
+/// Lost installs are counted once each, also when the thread that made them is gone, and neither a new
+/// manager nor another root starts the downloads again.
 #[test]
 fn lost_installs_are_counted_across_managers() {
     let (a, b) = (
@@ -1077,12 +1106,9 @@ fn lost_installs_are_counted_across_managers() {
         drop(held.take());
         let m = p.manager().unwrap();
         until(&m, &job.key(), |s| *s == State::Installed);
-        // Its thread ends: the next plan finds out, or a download of something else before it.
+        // Its thread ends; the next plan finds out.
         if n > 0 {
             m.shutdown();
-        }
-        if n > 1 {
-            p.manager_for(&config);
         }
         held = Some(lock(&a));
         std::fs::remove_dir_all(&job.target).unwrap();
@@ -1092,11 +1118,9 @@ fn lost_installs_are_counted_across_managers() {
     assert!(gives_up(&p.prepare(&config, None)));
     assert!(gives_up(&p.start_generation(&elsewhere, None)));
 
-    // A person downloads it again, or removed what an earlier manager had installed.
-    p.lost.lock_recover().earlier.insert(job.key());
+    // A person downloads it again.
     p.forget_lost(res.id);
     assert!(!gives_up(&p.start_generation(&config, None)));
-    assert_eq!(p.lost.lock_recover().counts[res.id], 0);
     drop(stop);
     drop(held);
 }

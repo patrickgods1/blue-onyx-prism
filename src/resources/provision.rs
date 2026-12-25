@@ -99,7 +99,8 @@ impl std::fmt::Debug for ProvisionOptions {
 pub struct Provisioner {
     manager: ManagerSlot,
     exporter: std::sync::Mutex<Option<Arc<super::export::Exporter>>>,
-    lost: std::sync::Mutex<Lost>,
+    /// By resource id: installs of this run whose files were gone again ([`Self::count_lost`]).
+    lost: std::sync::Mutex<HashMap<&'static str, u32>>,
     /// Who hears of finished downloads ([`Self::subscribe`]).
     subscribers: Subscribers,
     opts: ProvisionOptions,
@@ -135,15 +136,6 @@ impl super::export::Fetcher for DownloadsNow {
     }
 }
 
-/// Installs of this run whose files were gone again ([`Provisioner::may_queue`]).
-#[derive(Debug, Default)]
-struct Lost {
-    /// By resource id.
-    counts: HashMap<&'static str, u32>,
-    /// Keys of what earlier download managers installed, which the one of now does not know.
-    earlier: HashSet<String>,
-}
-
 /// `res` was installed in `target`, but is not there any more and no copy waits for the next start.
 fn is_gone(res: &Resource, target: &Path) -> bool {
     !manager::is_installed(res, target) && !manager::waits_for_next_start(res, target)
@@ -154,8 +146,8 @@ fn lost_message(job: &Job) -> String {
     format!(
         "{} was installed {MAX_LOST_INSTALLS} times and its files were gone again each time, so it is \
          not downloaded any more. The usual cause is an antivirus program: look at its log and \
-         exclude the folder {}. Then press Download (Config > Resources), or restart the service \
-         or the program",
+         exclude the folder {}. Then press Download (Config > Resources) or, if the files are \
+         back, press Restart server",
         job.resource.title,
         job.target.display()
     )
@@ -286,7 +278,7 @@ impl Provisioner {
         let old = slot.manager.replace(m.clone());
         drop(slot);
         if let Some(old) = old {
-            self.retire(&old);
+            Self::retire(&old);
         }
         m
     }
@@ -312,65 +304,45 @@ impl Provisioner {
         m
     }
 
-    /// Stop a download manager that another one took over from.
-    fn retire(&self, old: &Manager) {
-        let mut installed = Vec::new();
-        for s in old.statuses() {
-            if s.state == State::Installed {
-                installed.push(s.key);
-            } else if !s.state.is_final() {
-                // Whoever waits for its next try hears that there is none.
-                old.cancel(&s.key);
-            }
-        }
-        self.lost.lock_recover().earlier.extend(installed);
+    /// Stop a download manager that another one took over from. Whoever waits for one of its downloads
+    /// hears that none comes.
+    fn retire(old: &Manager) {
         old.shutdown();
+        for s in old.statuses().iter().filter(|s| !s.state.is_final()) {
+            old.cancel(&s.key);
+        }
     }
 
-    /// Whether the service may download `job` by itself: no longer once [`MAX_LOST_INSTALLS`]
-    /// installs of its resource in this run were gone again ([`is_gone`]). Asked for a job that is
-    /// needed; an install that is gone is counted here, once: its status is dropped.
-    pub(super) fn may_queue(&self, job: &Job) -> bool {
-        let key = job.key();
-        let manager = self.manager();
-        let status = manager.as_ref().and_then(|m| m.status(&key));
+    /// How many installs of `job`'s resource were gone again ([`is_gone`]) in this run. Asked before
+    /// the service queues `job` by itself, which it does up to [`MAX_LOST_INSTALLS`]. An install that
+    /// is gone is counted here, once: its status is dropped.
+    pub(super) fn count_lost(&self, job: &Job) -> u32 {
+        // Before the status is read, so that two callers never count one install twice.
         let mut lost = self.lost.lock_recover();
-        let installed = match status {
-            Some(s) => {
-                lost.earlier.remove(&key);
-                s.state == State::Installed
-            }
-            None => lost.earlier.contains(&key),
-        };
-        let gone = installed && is_gone(job.resource, &job.target);
-        if gone {
-            lost.earlier.remove(&key);
-            if let Some(m) = &manager {
-                m.forget(&key);
-            }
-        }
-        let count = lost.counts.entry(job.resource.id).or_default();
-        if gone {
+        let count = lost.entry(job.resource.id).or_default();
+        if let Some(m) = self.manager()
+            && m.status(&job.key())
+                .is_some_and(|s| s.state == State::Installed)
+            && is_gone(job.resource, &job.target)
+        {
+            m.forget(&job.key());
             *count += 1;
             if *count == MAX_LOST_INSTALLS {
                 warn!("{}", lost_message(job));
             }
         }
-        *count < MAX_LOST_INSTALLS
+        *count
     }
 
     /// A person downloads or removes the resource `id`: what was lost of it no longer counts.
     pub(super) fn forget_lost(&self, id: &str) {
-        let mut lost = self.lost.lock_recover();
-        lost.counts.remove(id);
-        lost.earlier
-            .retain(|key| !key.starts_with(&format!("{id}@")));
+        self.lost.lock_recover().remove(id);
     }
 
     /// [`Self::prepare`] for a new generation: the only one that moves the downloads to the data root
     /// of `config`, as `download_dir` applies at a restart. While one still runs in the old root this
-    /// generation goes on with the old manager. One that only waits for its next try does not count (a
-    /// full disk may be why the root was changed) and is cancelled.
+    /// generation goes on with the old manager. One that waits for its next try does not count (a full disk
+    /// may be why the root was changed) and is cancelled, unless a job waits for it.
     pub fn start_generation(&self, config: &Config, loaded_ort: Option<Flavor>) -> Provision {
         self.move_downloads(config.data_root());
         self.prepare(config, loaded_ort)
@@ -382,8 +354,12 @@ impl Provisioner {
             return;
         }
         if let Some(old) = &slot.manager {
-            let runs =
-                |s: &manager::Status| !matches!(s.state, State::Installed | State::Failed { .. });
+            let runs = |s: &manager::Status| match s.state {
+                State::Installed => false,
+                // A training, an import or an export goes on when it is there.
+                State::Failed { retry_at, .. } => retry_at.is_some() && old.is_waited_for(&s.key),
+                _ => true,
+            };
             if old.is_alive() && old.statuses().iter().any(runs) {
                 info!(
                     "a download still runs in the old data root; downloads go to {} after the next \
@@ -400,7 +376,7 @@ impl Provisioner {
         slot.root = Some(root);
         drop(slot);
         if let Some(old) = old {
-            self.retire(&old);
+            Self::retire(&old);
         }
     }
 
@@ -492,7 +468,7 @@ impl Provisioner {
             let (queue, given_up): (Vec<Job>, Vec<Job>) =
                 manager::jobs_for(&resolution, &ordered, &root)
                     .into_iter()
-                    .partition(|j| self.may_queue(j));
+                    .partition(|j| self.count_lost(j) < MAX_LOST_INSTALLS);
             for job in given_up {
                 refused.insert(job.key(), lost_message(&job));
                 jobs.push((job.key(), job));
@@ -516,19 +492,17 @@ impl Provisioner {
             }
         } else {
             // Nothing is queued automatically, but a download started by hand (web UI, `fetch`
-            // in this process) still counts. Not one whose files are gone again.
+            // in this process) still counts. Not one whose files are gone again, nor one into the
+            // data root of before.
             if let Some(m) = self.manager() {
-                for st in m.statuses() {
-                    let Some(n) = resolution.needs.iter().find(|n| n.id() == st.id) else {
-                        continue;
-                    };
-                    let counts = match st.state {
-                        State::Installed => !is_gone(n.resource, &st.target),
+                for job in manager::jobs_for(&resolution, &resolution.needs, &root) {
+                    let counts = m.status(&job.key()).is_some_and(|s| match s.state {
+                        State::Installed => !is_gone(job.resource, &job.target),
                         State::Failed { retry_at, .. } => retry_at.is_some(),
                         _ => true,
-                    };
+                    });
                     if counts {
-                        in_flight.push((st.id, st.key.clone()));
+                        in_flight.push((job.resource.id, job.key()));
                     }
                 }
             }
@@ -742,7 +716,7 @@ pub struct Provision {
     pub auto_download: bool,
     /// With `auto_download: false`: keys of downloads started by hand that models may wait for.
     in_flight: HashSet<String>,
-    /// Keys of what is not downloaded any more ([`Provisioner::may_queue`]), with the reason.
+    /// Keys of what is not downloaded any more ([`Provisioner::count_lost`]), with the reason.
     refused: HashMap<String, String>,
     /// Ids of the runtimes and libraries that were installed when this plan was made.
     installed: BTreeSet<String>,
@@ -841,6 +815,13 @@ impl Wait {
 
 #[cfg(test)]
 impl Provision {
+    /// Nothing the models wait for is downloaded any more, for the reason `why`.
+    pub(crate) fn given_up(mut self, why: &str) -> Self {
+        let keys = self.blocks.values().flatten().map(|b| b.key.clone());
+        self.refused = keys.map(|k| (k, why.to_string())).collect();
+        self
+    }
+
     /// [`Self::none`] with `model` waiting for `blocks` on `manager` (QA-151).
     pub(crate) fn with_blocks(
         config: &Config,
@@ -890,8 +871,8 @@ impl Wait {
                 // Never queued here and nobody left to run it.
                 None if !self.manager.is_alive() => {
                     return WaitStatus::Failed(format!(
-                        "{} is missing and the download manager is not running; restart the \
-                         service, or run `{}`",
+                        "{} is missing and the download manager is not running; press \
+                         Download (Config > Resources), or run `{}`",
                         b.resource.title,
                         manager::fetch_command(b.resource)
                     ));
@@ -1075,15 +1056,14 @@ impl Provision {
         if !resource.kind.is_runtime() {
             return Err("it is no runtime".into());
         }
-        if loaded.rules_out(resource.kind) {
+        if loaded.rules_out(resource.kind)
+            || resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino
+        {
             return Err(
                 "this process keeps the runtime libraries it loaded first; restart the service \
                  or the program to use what was installed"
                     .into(),
             );
-        }
-        if resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino {
-            return Err("OpenVINO is loaded already".into());
         }
         let offers = &self.resolution.optional;
         if let Some(offer) = offers.iter().find(|n| n.id() == resource.id) {

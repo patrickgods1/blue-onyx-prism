@@ -874,7 +874,7 @@ impl Fetcher for ManagerFetcher {
                 Some(DownloadState::Downloading { bytes, total }) => progress(bytes, total),
                 _ if !self.manager.is_alive() => bail!(
                     "download of {} was not started: the download manager is not running; \
-                     restart the service (or rerun the command)",
+                     start it again (or rerun the command)",
                     res.title
                 ),
                 _ => {}
