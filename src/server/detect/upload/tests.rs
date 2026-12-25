@@ -747,8 +747,10 @@ async fn an_upload_past_the_budget_that_stalls_is_still_refused_by_the_budget() 
             .ok()
             .unwrap();
         let mut field = fields.next_field().await.unwrap().unwrap();
-        let refusal = read_charged(&mut field, &wire, budget, 0)
+        let read = read_charged(&mut field, &wire, budget, 0);
+        let refusal = tokio::time::timeout(PATIENCE, read)
             .await
+            .expect("refused before the body stalls")
             .unwrap_err();
         assert_eq!((refusal.is_some(), wire.refused()), (arrival, arrival));
     }
