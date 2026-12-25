@@ -275,3 +275,68 @@ fn a_removed_catalog_model_leaves_the_class_file_of_its_openvino_form() {
         assert_eq!(msg.contains("IPcam-general.yaml stays"), xml, "{msg}");
     }
 }
+
+/// N113: *Delete files…* of trained files under a catalog name takes their provenance file along (not
+/// from another model of the name): it would stop the next download, which works now.
+#[test]
+fn a_model_can_be_downloaded_after_its_files_were_deleted() {
+    use crate::resources::catalog::{Layout, Part, Provides};
+    use crate::resources::provision::{ProvisionOptions, Provisioner};
+    let part = |file_name, data: &[u8]| Part {
+        url: "http://127.0.0.1:9/none",
+        sha256: Box::leak(manager::sha256_hex(data).into_boxed_str()),
+        size: data.len() as u64,
+        file_name,
+        archive: None,
+        layout: Layout::File,
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        id: "model:own-test",
+        kind: ResourceKind::Model,
+        version: "1",
+        platform: None,
+        parts: Box::leak(Box::new([
+            part("own-test.onnx", b"the catalog's"),
+            part("own-test.yaml", b"names: [person]"),
+        ])),
+        dest: "models",
+        provides: Provides::Model {
+            name: "own-test",
+            family: ModelFamilyKind::Yolo5,
+        },
+        title: "Model own-test",
+        description: "",
+        license: "MIT",
+    }));
+    for xml in [true, false] {
+        let (root, mut c) = setup(Vec::new());
+        c.auto_download = false;
+        let dir = root.0.join("models");
+        install(&root.0, res);
+        let provenance = dir.join("own-test.provenance.json");
+        std::fs::write(&provenance, b"{}").unwrap();
+        if xml {
+            std::fs::write(dir.join("own-test.xml"), b"x").unwrap();
+        }
+        let provisioner = std::sync::Arc::new(Provisioner::with_options(ProvisionOptions {
+            extra_models: vec![res],
+            ..Default::default()
+        }));
+        let provision = std::sync::Arc::new(provisioner.prepare(&c, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        remove(Some(&ctx), &c, res.id).unwrap();
+        assert_eq!(provenance.exists(), xml);
+        if !xml {
+            // Complete already, so that nothing is requested.
+            std::fs::write(dir.join("own-test.onnx.partial"), b"the catalog's").unwrap();
+            std::fs::write(dir.join("own-test.yaml.partial"), b"names: [person]").unwrap();
+            let opts = manager::ManagerOptions::new(&root.0);
+            manager::install_all(opts, vec![Job::into_dir(res, dir)]).unwrap();
+        }
+    }
+}

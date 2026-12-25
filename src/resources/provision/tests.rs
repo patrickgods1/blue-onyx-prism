@@ -1153,6 +1153,93 @@ fn lost_installs_are_counted_across_managers() {
     drop(held);
 }
 
+/// A model download that stops at a file that is not ours has failed; it is no lost install. The model
+/// names the file at every start, however many there were, nothing tries again in between, and the old
+/// data root is not kept for it.
+#[test]
+fn a_download_stopped_by_a_file_that_is_not_ours_is_no_lost_install() {
+    let (a, b) = (
+        crate::test_dirs::TempDir::new("provision-not-ours-a"),
+        crate::test_dirs::TempDir::new("provision-not-ours-b"),
+    );
+    // Nothing answers there.
+    let part = |file_name| catalog::Part {
+        url: "http://127.0.0.1:9/",
+        sha256: "00",
+        size: 10_000,
+        file_name,
+        archive: None,
+        layout: catalog::Layout::File,
+    };
+    let res: &'static Resource = Box::leak(Box::new(Resource {
+        id: "model:pair",
+        parts: Box::leak(Box::new([part("pair.onnx"), part("pair.yaml")])),
+        provides: catalog::Provides::Model {
+            name: "pair",
+            family: crate::model::ModelFamilyKind::Yolo5,
+        },
+        ..*catalog::model("IPcam-general").unwrap()
+    }));
+    let mut config = downloads_openvino(&a);
+    install(&a, openvino(), openvino().version);
+    config.models[0].path = a.join("pair.onnx");
+    config.auto_download = false;
+    let p = Provisioner::with_options(ProvisionOptions {
+        extra_models: vec![res],
+        ..Default::default()
+    });
+    let _stop = Stopped(&p);
+    let needs = p.start_generation(&config, None).resolution.needs;
+    let ids: Vec<_> = needs.iter().map(Need::id).collect();
+    assert_eq!(ids, [res.id], "nothing else may be downloaded");
+    config.auto_download = true;
+
+    // Installed in this run. Then somebody deletes the model and leaves a class file they changed.
+    for part in res.parts {
+        std::fs::write(a.join(part.file_name), b"ours").unwrap();
+    }
+    let manifest = manager::Manifest {
+        id: res.id.into(),
+        version: res.version.into(),
+        sha256: Vec::new(),
+        files: Vec::new(),
+    };
+    let text = serde_json::to_vec(&manifest).unwrap();
+    std::fs::write(manager::manifest_path(res, &a), text).unwrap();
+    let job = Job::into_dir(res, a.to_path_buf());
+    let told = p.subscribe();
+    let old = p.manager_for(&config);
+    let key = old.enqueue(job.clone());
+    let ev = told.recv_timeout(SOON).unwrap();
+    assert!(matches!(&ev, manager::Event::Installed { .. }), "{ev:?}");
+    std::fs::remove_file(a.join("pair.onnx")).unwrap();
+    std::fs::write(a.join("pair.yaml"), b"names: [heron]").unwrap();
+
+    for n in 0..=MAX_LOST_INSTALLS {
+        let plan = p.start_generation(&config, None);
+        let wait = plan.wait_for(&config_model(&plan)).unwrap();
+        let ev = told.recv_timeout(SOON).unwrap();
+        assert!(
+            matches!(&ev, manager::Event::Failed { retry_at: None, .. }),
+            "{ev:?}"
+        );
+        let WaitStatus::Failed(why) = wait.poll() else {
+            panic!("start {n}: {:?}", wait.poll());
+        };
+        assert!(why.contains("pair.yaml is not the catalog's file"), "{why}");
+        assert!(told.try_recv().is_err(), "start {n}: once");
+    }
+    assert_eq!(p.count_lost(&job), 1, "only the install that was deleted");
+
+    // Also not while a job still holds on to it.
+    let _waiter = old.enqueue_waiting(job);
+    until(&old, &key, State::is_final);
+    config.auto_download = false;
+    config.download_dir = Some(b.to_path_buf());
+    p.start_generation(&config, None);
+    assert!(works_in(&p.manager().unwrap(), &b) && !old.is_alive());
+}
+
 /// The only model of `plan`.
 fn config_model(plan: &Provision) -> String {
     plan.resolution.models[0].model.clone()
