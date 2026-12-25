@@ -3534,21 +3534,17 @@ fn no_tab_says_nothing_yet_while_the_training_folder_is_away() {
         (MODELS, "No trained model yet"),
         (JOBS, "Start with an <a"),
     ];
+    // By its id: a job of another test, in this process's queue, can have failed with the same words.
+    let said = "id=\"training-missing\"";
     for (tab, words) in nothing {
         let html = page(tab);
-        assert!(
-            html.contains("The training folder is not available: "),
-            "{tab}"
-        );
+        assert!(html.contains(said), "{tab}");
         assert!(!html.contains(words), "{tab}");
     }
     std::fs::create_dir_all(&training).unwrap();
     for (tab, words) in nothing {
         let html = page(tab);
-        assert!(
-            !html.contains("The training folder is not available"),
-            "{tab}"
-        );
+        assert!(!html.contains(said), "{tab}");
         // The Jobs tab also lists what other tests queued in this process.
         assert!(tab == JOBS || html.contains(words), "{tab}");
     }

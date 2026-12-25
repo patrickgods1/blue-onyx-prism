@@ -297,15 +297,25 @@ pub struct Loaded<T> {
     /// False when something damaged could not be set aside: it is still only in the file, so
     /// nothing may be saved over that.
     pub writable: bool,
-    /// [`mark`] of the file as it was read; None when there was none or it could not be read.
+    /// [`mark`] of the file as it was read; None too when there was none or it could not be read.
     pub seen: Option<String>,
 }
 
-/// What tells one content of `runs.json` / `tasks.json` from another (its SHA-256). The queue saves
-/// only over what it read or wrote last ([`super::service`]): a time stamp would not do, since a
-/// drive that was taken out and put back can show another one for the same file.
-pub fn mark(bytes: &[u8]) -> String {
-    crate::resources::manager::sha256_hex(bytes)
+/// `runs.json` / `tasks.json` without a record, as [`save_file`] writes it: nothing is saved there. A
+/// stop of version 0.3.0 left such files in every folder it opened, an empty mount point too.
+const EMPTY_LIST: &[u8] = b"[]";
+
+/// What tells one content of `runs.json` / `tasks.json` from another (its SHA-256); None for an
+/// [`EMPTY_LIST`]. The queue saves only over what it read or wrote last ([`super::service`]): a time
+/// stamp would not do, since a drive that was taken out and put back can show another one for the
+/// same file.
+pub fn mark(bytes: &[u8]) -> Option<String> {
+    (bytes != EMPTY_LIST).then(|| crate::resources::manager::sha256_hex(bytes))
+}
+
+/// Whether `path` is a file with more than an [`EMPTY_LIST`], by its size: asked at every poll.
+pub fn holds_records(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > EMPTY_LIST.len() as u64)
 }
 
 /// Tag of the asides of `runs.json` / `tasks.json` ([`crate::json_aside`]):
@@ -379,7 +389,7 @@ fn load_checked<T: DeserializeOwned>(
             };
         }
     };
-    let seen = Some(mark(&bytes));
+    let seen = mark(&bytes);
     let list: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
         Ok(l) => l,
         Err(e) => {
@@ -502,8 +512,8 @@ fn keep_aside(path: &Path, unread: &[serde_json::Value], error: &str) -> bool {
 /// Write `records` to `path` as a JSON list, each stamped with its `format` ([`RECORD_FORMAT`]):
 /// through a temporary file of its own (`.<name>.<uuid>.tmp`, [`crate::fsx::write_atomic_with`]),
 /// on the disk before the rename, so a crash leaves the old file or the new one. The folder is
-/// created when missing. A failure only warns. Returns the [`mark`] of what was written, None when
-/// it failed.
+/// created when missing. A failure only warns. Returns the SHA-256 of what was written, None when it
+/// failed.
 pub fn save_file<T: Serialize>(path: &Path, records: &[T]) -> Option<String> {
     let stamped: Vec<Stamped<'_, T>> = records
         .iter()
@@ -520,7 +530,7 @@ pub fn save_file<T: Serialize>(path: &Path, records: &[T]) -> Option<String> {
         .map_err(anyhow::Error::from)
         .and_then(|b| {
             crate::fsx::write_atomic_with(path, &b, &opts).map_err(std::io::Error::from)?;
-            Ok(mark(&b))
+            Ok(crate::resources::manager::sha256_hex(&b))
         });
     r.inspect_err(|e| tracing::warn!("saving {}: {e:#}", path.display()))
         .ok()
@@ -584,15 +594,6 @@ pub fn queue_lock_file(file: &Path) -> PathBuf {
 pub struct QueueLock {
     file: std::fs::File,
     path: PathBuf,
-    /// Which file it is ([`file_at`]).
-    id: Option<(u64, u64)>,
-}
-
-/// The volume and number of the file at `path`; None where they cannot be read.
-fn file_at(path: &Path) -> Option<(u64, u64)> {
-    let md = std::fs::metadata(path).ok()?;
-    let id = super::retry::link_id(path, &md)?;
-    Some((id.volume, id.index))
 }
 
 impl QueueLock {
@@ -621,15 +622,7 @@ impl QueueLock {
         Ok((waited == crate::fsx::Waited::Held).then(|| Self {
             file,
             path: path.to_path_buf(),
-            id: file_at(path),
         }))
-    }
-
-    /// Whether the file at [`Self::path`] is still the locked one. It is not once the folder's drive
-    /// was taken out and put back, or mounted over the folder: the folder that is there now is then
-    /// anyone's to lock.
-    pub fn in_place(&self) -> bool {
-        self.id.is_some() && file_at(&self.path) == self.id
     }
 
     /// The lock file.
@@ -1174,24 +1167,6 @@ mod tests {
         assert_eq!(load_records(&p), [record("a")]);
         assert_eq!(asides(&p), aside);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The lock file at the path is another one once a drive was mounted over the folder: the lock in
-    /// hand is then not the folder's.
-    #[cfg(unix)]
-    #[test]
-    fn a_lock_knows_whether_its_file_is_still_there() {
-        let dir = crate::test_dirs::TempDir::new("queue-lock-place");
-        let folder = dir.join("training");
-        let path = folder.join(QUEUE_LOCK_FILE);
-        let take = || QueueLock::try_take(&path, std::time::Duration::ZERO).unwrap();
-        let mine = take().unwrap();
-        assert!(mine.in_place());
-        std::fs::rename(&folder, dir.join("under the mount")).unwrap();
-        assert!(!mine.in_place(), "gone");
-        let other = take().unwrap();
-        assert!(!mine.in_place(), "another file");
-        assert!(other.in_place());
     }
 
     /// quality extra 22: a reader never shows another process's live job as interrupted. While a

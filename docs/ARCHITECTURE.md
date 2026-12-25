@@ -1933,10 +1933,11 @@ flowchart LR
   SHA-256, `task::mark`). Another file at the path came with a drive that was connected after the queue opened
   the folder (`Inner::merge_found`): its records are loaded as at an open and added to the list. Of a record in
   both, the one that finished later stays (`goes_over`), and always the queue's own while that job waits or
-  runs. First the queue takes the lock of the folder that is there now, unless its own lock file still is there
-  (`QueueLock::in_place`); when another process has it, nothing is written. A file that cannot be read is left
-  for the next save.
-- An empty list makes no file: a queue that has saved nothing goes on looking for the drive's files.
+  runs. First the queue lets its lock go and takes the lock of the folder that is there now. When another
+  process has it, nothing is written: the queue goes on taking jobs, keeps them in memory, and saves once that
+  process is done. A file that cannot be read is left for the next save.
+- An empty list makes no file, and a file with an empty list (a stop of 0.3.0 left them) counts as none
+  (`task::mark`): a queue that has saved nothing goes on looking for the drive's records.
 - Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
@@ -2631,8 +2632,8 @@ flowchart TD
     fails with the folder's name. The records stay in memory and are saved once it is back.
   - `while_idle` is not refused, because choosing another folder is one of its actions.
   - An empty mount point passes the rule, so the queue makes its files under the mount. Until it has read or
-    written a record file, `refresh` looks whether one has appeared and opens the folder again. After that the
-    rule for saves holds ([`runs.json` and `tasks.json`](#runsjson-and-tasksjson)).
+    written a record, `refresh` looks whether one has appeared (`task::holds_records`) and opens the folder
+    again. After that the rule for saves holds ([`runs.json` and `tasks.json`](#runsjson-and-tasksjson)).
   - The Train area's pages, the Storage card and `train list` say that the folder is not available instead of
     "nothing yet" (`training::folder_problem`), and the strip gives no other advice
     (`training_folder_missing`).
