@@ -1,0 +1,803 @@
+//! Child processes of the export stage machine: [`CommandRunner`], the real [`SystemRunner`] with
+//! process-tree kill, pause / resume and bounded output, and [`PausableRunner`], which binds a
+//! pause flag to any runner. Tests swap the runner for the fake in `super::fake`.
+//!
+//! [`SystemRunner`] is the one spawn path of every long-running child (export, training, import,
+//! auto-label, refine): its `Tree` ties the child's whole process tree to the service (own
+//! process group + Linux parent-death signal, a Windows Job joined before the child runs, a
+//! stdin pipe the scripts watch for EOF, an entry in `<data root>/.children.json`, a kill on
+//! drop), and [`kill_live_trees`] ends every running tree on a forced exit. The runner waits on
+//! the child in the thread that spawned it (required by `PR_SET_PDEATHSIG`, see
+//! [`crate::backend::process`]); after the child exits, its output is drained for a bounded
+//! time only.
+
+use super::*;
+
+/// One child process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cmd {
+    pub stage: Stage,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// Set on top of the (sanitized) inherited environment.
+    pub env: Vec<(String, OsString)>,
+    pub cwd: PathBuf,
+    pub timeout: Duration,
+    /// Start the child below normal priority (Windows `BELOW_NORMAL_PRIORITY_CLASS`, Unix nice
+    /// of at least 10; [`crate::backend::priority`]); the processes it starts inherit it. Set
+    /// for the training environment's helpers (training, import, auto-label), which keep every
+    /// core busy for hours; the model export's commands keep the normal priority.
+    pub low_priority: bool,
+}
+
+impl Cmd {
+    /// `program arg arg ...` for logs and tests.
+    pub fn display(&self) -> String {
+        std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().map(|a| a.to_string_lossy().into_owned()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Runs child processes (the real one spawns them; tests fake it).
+pub trait CommandRunner: Send + Sync {
+    /// Run `cmd` to completion, passing each output line (stdout and stderr) to `on_line`. Fails
+    /// on a non-zero exit, on timeout and when `cancel` is set (the child is killed).
+    fn run(&self, cmd: &Cmd, on_line: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()>;
+
+    /// [`Self::run`] that also follows `pause`: while it is set the child's whole process tree is
+    /// suspended (it keeps its memory, open files and GPU allocations) and continues where it was
+    /// when it clears; paused time does not count toward [`Cmd::timeout`]. Entered while `pause`
+    /// is set, it waits before starting the child. `cancel` works while paused. The default
+    /// ignores `pause` (test fakes).
+    fn run_pausable(
+        &self,
+        cmd: &Cmd,
+        on_line: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+        pause: &AtomicBool,
+    ) -> Result<()> {
+        let _ = pause;
+        self.run(cmd, on_line, cancel)
+    }
+}
+
+/// A runner whose every child follows one pause flag ([`CommandRunner::run_pausable`]): the
+/// training queue hands it to its jobs, so their code needs no pause support of its own. (Its
+/// own `run_pausable` is the default: a second flag passed to it is ignored.)
+pub struct PausableRunner<'a> {
+    pub inner: &'a dyn CommandRunner,
+    pub pause: &'a AtomicBool,
+}
+
+impl std::fmt::Debug for PausableRunner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PausableRunner")
+            .field("paused", &self.pause.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommandRunner for PausableRunner<'_> {
+    fn run(&self, cmd: &Cmd, on_line: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
+        self.inner.run_pausable(cmd, on_line, cancel, self.pause)
+    }
+}
+
+/// Longest output line kept from a child (bytes); longer segments are cut and marked `...`
+/// (RS-08: progress bars rewrite one line for hours, a misbehaving child never emits a newline).
+pub(crate) const MAX_OUTPUT_LINE: usize = 4096;
+/// Output lines buffered between the reader threads and the runner; a child that outruns the
+/// log blocks on its pipe instead of growing memory.
+pub(crate) const MAX_OUTPUT_LINES: usize = 2000;
+
+/// Whether the child inherits `key` from the service's environment (RS-07). The child starts
+/// from an empty environment; only what a process needs to run, find its temp dir and reach the
+/// network through the operator's proxy comes through, plus [`Cmd::env`]. Everything that could
+/// redirect Python, uv, pip, the dynamic loader (`LD_*`, `DYLD_*`), the model libraries
+/// (`YOLO_*`, `HF_*`, `TORCH_*`) or the CA bundle of `requests`/curl is dropped.
+/// `SSL_CERT_FILE`/`SSL_CERT_DIR` pass through when the operator set them (a private CA for the
+/// proxy); nothing sets them by default. `CUDA_VISIBLE_DEVICES`/`CUDA_DEVICE_ORDER` pass through
+/// so PyTorch numbers the GPUs as the service's CUDA probe did: the training GPU picker hands the
+/// child `--device cuda:N` with the probe's ordinal. `PROCESSOR_ARCHITECTURE` (and the WOW64
+/// `PROCESSOR_ARCHITEW6432`) pass through because Python's `platform.machine()` reads them on
+/// Windows: without them it is `''`, and polars (imported by Ultralytics when it saves a training
+/// checkpoint) then refuses to load ("unknown feature flag: 'sse3'").
+pub(super) fn inherited(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    matches!(
+        k.as_str(),
+        "PATH"
+            | "HOME"
+            | "USERPROFILE"
+            | "SYSTEMROOT"
+            | "SYSTEMDRIVE"
+            | "COMSPEC"
+            | "PATHEXT"
+            | "PROCESSOR_ARCHITECTURE"
+            | "PROCESSOR_ARCHITEW6432"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PROGRAMDATA"
+            | "TEMP"
+            | "TMP"
+            | "TMPDIR"
+            | "LANG"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "NO_PROXY"
+            | "ALL_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "CUDA_VISIBLE_DEVICES"
+            | "CUDA_DEVICE_ORDER"
+    ) || k.starts_with("LC_")
+}
+
+/// Output lines of a failed child kept for [`super::failure::classify`] (the cause of a Python
+/// failure is often far above its last lines: a faulthandler stack, then a long traceback).
+pub(crate) const FAILURE_LINES: usize = 200;
+/// Of those, the lines quoted in the error message.
+pub(crate) const FAILURE_TAIL: usize = 8;
+
+/// A child process exited unsuccessfully. Displays as "`program` failed (`status`); last output:
+/// <the last [`FAILURE_TAIL`] lines>"; [`Self::lines`] has up to [`FAILURE_LINES`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildFailed {
+    /// File name of the program.
+    pub program: String,
+    /// "exit code: 255".
+    pub status: String,
+    /// The last output lines, oldest first.
+    pub lines: Vec<String>,
+}
+
+impl std::fmt::Display for ChildFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let from = self.lines.len().saturating_sub(FAILURE_TAIL);
+        write!(
+            f,
+            "{} failed ({}); last output: {}",
+            self.program,
+            self.status,
+            self.lines.get(from..).unwrap_or_default().join(" | ")
+        )
+    }
+}
+
+impl std::error::Error for ChildFailed {}
+
+/// Spawns real processes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemRunner;
+
+/// Set to `1` in every child's environment: the child's stdin is the parent-watch pipe (a pipe
+/// the service never writes), so the Python scripts may watch it for EOF. A script run by hand (stdin a
+/// terminal) does not have it and does not watch.
+pub const PARENT_PIPE_ENV: &str = "BOP_PARENT_PIPE";
+
+/// Set to `1` in every child's environment: yt-dlp (the footage import) then loads no plugins. It
+/// looks for them in the home folder and in `/etc/yt-dlp*`, which on Windows is a folder of the
+/// current drive that any account may create, and runs what it finds.
+pub(super) const NO_YTDLP_PLUGINS_ENV: &str = "YTDLP_NO_PLUGINS";
+
+/// After a child exited, how long its helpers may keep the output pipes open before the rest
+/// of the tree is killed.
+const ORPHAN_GRACE: Duration = Duration::from_secs(2);
+/// After that kill, how much longer the output is drained before the runner stops waiting for
+/// the pipes (RA resources-8: a helper outside the group or job holds them; the reader threads
+/// are left to end with it).
+const DRAIN_AFTER_KILL: Duration = Duration::from_secs(5);
+/// Between SIGTERM and SIGKILL when a tree is stopped (Unix): uv drops its temp files.
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(1500);
+
+/// Process groups of the trees running now (Unix; empty on Windows, where each tree's Job
+/// Object dies with the process): [`kill_live_trees`] ends them on the way out of a forced exit.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// SIGKILL every process tree a [`SystemRunner`] of this process is running now (each after a
+/// SIGCONT, so paused trees die too), for exits that skip the runners' own cleanup: the second
+/// Ctrl-C of a CLI command, the service's forced exit. Returns how many groups were signalled.
+/// Windows: nothing to do, the trees' Job Objects kill them when the process exits.
+pub fn kill_live_trees() -> usize {
+    let groups: Vec<u32> = LIVE.lock_recover().clone();
+    for &g in &groups {
+        if let Err(e) = crate::backend::process::kill_group(g) {
+            tracing::warn!("could not end process group {g}: {e}");
+        }
+    }
+    groups.len()
+}
+
+/// Keeps a tree's group in [`LIVE`] while it runs.
+struct Live(u32);
+
+impl Live {
+    fn add(pgid: u32) -> Self {
+        if cfg!(unix) {
+            LIVE.lock_recover().push(pgid);
+        }
+        Self(pgid)
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let mut live = LIVE.lock_recover();
+        if let Some(i) = live.iter().position(|&g| g == self.0) {
+            live.swap_remove(i);
+        }
+    }
+}
+
+/// The data root a command's children are recorded in ([`crate::children`]): the parent of
+/// the `tools` folder its program lives in (uv and the Python environments are all under
+/// `<data root>/tools/`, see [`Paths`]). None (not recorded) for a program elsewhere.
+pub(crate) fn record_root(program: &Path) -> Option<PathBuf> {
+    program
+        .ancestors()
+        .skip(1)
+        .find(|a| a.file_name().is_some_and(|n| n == TOOLS_DIR))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+/// The tools choke point (S1d, [`crate::backend::load_guard`]): before `cmd` starts, the folder
+/// it runs from must pass for this process's command, which is the whole `tools` folder for a
+/// program under one (uv, the Python installs and environments, the embedded scripts), else
+/// the program's own folder; its working folder (a training run's folder: data, the trainer
+/// loads weights from there with `weights_only=True`) is checked itself and above, not walked.
+fn admit_tool(cmd: &Cmd) -> Result<()> {
+    use crate::backend::load_guard::{Depth, Use, admit};
+    let folder = record_root(&cmd.program)
+        .map(|root| root.join(TOOLS_DIR))
+        .or_else(|| cmd.program.parent().map(Path::to_path_buf));
+    let what = cmd.program.display().to_string();
+    admit(
+        Use::Tools,
+        &what,
+        folder.as_deref().map(|f| (f, Depth::Tree)),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if !cmd.cwd.as_os_str().is_empty() {
+        admit(Use::Tools, &what, Some((&cmd.cwd, Depth::Shallow))).map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
+}
+
+/// A running child and what ties its whole process tree to it (audit 2026-11, RA resources-1,
+/// -8, -9, backend-8):
+/// - the tree: the process group the child leads on Unix ([`crate::backend::process::prepare`],
+///   which on Linux also asks for SIGKILL when the spawning thread dies), a kill-on-close Job
+///   Object on Windows ([`crate::backend::job`]) that the child joins before its first
+///   instruction (spawned suspended, assigned, then resumed; a job that cannot be made or
+///   joined fails the spawn rather than run a tree that would survive a cancel);
+/// - the parent watch: the child's stdin is a pipe whose write end only this struct holds and
+///   never writes, so when the service dies every descendant that inherited stdin reads EOF
+///   (the scripts exit on it, [`PARENT_PIPE_ENV`]);
+/// - its entry in `<data root>/.children.json` ([`crate::children`], for a program under
+///   `tools/`) so the next start ends it after a crash;
+/// - dropped before the child was reaped (an early `?`, a panic in a line handler), the tree is
+///   killed (SIGCONT + SIGKILL to the group; Windows: the job).
+///
+/// Signals go through `killpg(2)` ([`crate::backend::process::signal_group`]), never an
+/// external `kill` program.
+struct Tree {
+    child: std::process::Child,
+    /// The child has been waited for.
+    reaped: bool,
+    /// Write end of the child's stdin, never written: closed when the tree is dropped.
+    parent_pipe: Option<std::process::ChildStdin>,
+    #[cfg(windows)]
+    job: crate::backend::job::Job,
+    /// The tree's threads while it is paused (resumed on drop).
+    #[cfg(windows)]
+    suspended: Option<crate::backend::job::Suspended>,
+    /// The tree is paused (Unix: SIGSTOP sent).
+    #[cfg(unix)]
+    stopped: bool,
+    _record: Option<crate::children::Recorded>,
+    _live: Live,
+}
+
+impl Tree {
+    fn spawn(cmd: &Cmd) -> Result<Self> {
+        use std::process::{Command, Stdio};
+        admit_tool(cmd)?;
+        let mut c = Command::new(&cmd.program);
+        c.args(&cmd.args)
+            .current_dir(&cmd.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear();
+        for (k, v) in std::env::vars_os() {
+            if inherited(&k.to_string_lossy()) {
+                c.env(&k, &v);
+            }
+        }
+        // BE-15: the service prepends the runtime library dirs (OpenVINO, ONNX Runtime, CUDA) to
+        // PATH on Windows; the export's Python must not pick up those DLLs. An elevated run (S1d)
+        // gives the system folders only. None elsewhere.
+        if let Some(path) = crate::backend::libs::child_path() {
+            c.env("PATH", path);
+        }
+        for (k, v) in &cmd.env {
+            c.env(k, v);
+        }
+        c.env(PARENT_PIPE_ENV, "1");
+        c.env(NO_YTDLP_PLUGINS_ENV, "1");
+        // Own process group (pgid = pid) so the tree can be signalled as one; Linux: SIGKILL
+        // when this (spawning and waiting) thread dies.
+        crate::backend::process::prepare(&mut c);
+        #[cfg(unix)]
+        if cmd.low_priority {
+            crate::backend::priority::lower_child(&mut c);
+        }
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::process::CommandExt;
+            /// CREATE_SUSPENDED: the child runs nothing before it is in the job.
+            const CREATE_SUSPENDED: u32 = 0x0000_0004;
+            // CREATE_NO_WINDOW: no console window when the service runs it; below normal
+            // priority for a low-priority command (inherited by the processes it starts).
+            c.creation_flags(crate::backend::priority::child_creation_flags(
+                crate::command::CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                cmd.low_priority,
+            ));
+            crate::backend::job::Job::new().with_context(|| {
+                format!(
+                    "could not create a job object for {}; without it its helper processes \
+                     would survive a cancel. Restart the service; if it persists, the service \
+                     may be running inside a job that forbids nested jobs",
+                    cmd.program.display()
+                )
+            })?
+        };
+        let child = c
+            .spawn()
+            .with_context(|| format!("starting {}", cmd.program.display()))?;
+        #[cfg(windows)]
+        let mut child = child;
+        #[cfg(windows)]
+        if let Err(e) = job
+            .assign(&child)
+            .and_then(|()| crate::backend::job::resume_process(child.id()).map(|_| ()))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e.context(format!(
+                "could not put {} in a job object (its helpers would survive a cancel), so it \
+                 was not run",
+                cmd.program.display()
+            )));
+        }
+        let mut tree = Tree {
+            reaped: false,
+            parent_pipe: None,
+            #[cfg(windows)]
+            job,
+            #[cfg(windows)]
+            suspended: None,
+            #[cfg(unix)]
+            stopped: false,
+            _record: None,
+            _live: Live::add(child.id()),
+            child,
+        };
+        tree.parent_pipe = tree.child.stdin.take();
+        tree._record = record_root(&cmd.program).and_then(|root| {
+            let kind = cmd
+                .program
+                .file_stem()
+                .map_or_else(|| "child".to_string(), |n| n.to_string_lossy().into_owned());
+            crate::children::Registry::new(root)
+                .record(&kind, tree.child.id())
+                .map_err(|e| {
+                    tracing::warn!(
+                        "{} is not listed for the startup clean-up: {e:#}; if the service is \
+                         killed while it runs, it may keep running",
+                        cmd.program.display()
+                    );
+                })
+                .ok()
+        });
+        Ok(tree)
+    }
+
+    /// Process group of the tree (Unix: the child leads it).
+    #[cfg(unix)]
+    fn pgid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Send `sig` to the group, logging a failure (a group that is gone is not one).
+    #[cfg(unix)]
+    fn signal(&self, sig: crate::backend::process::Signal) -> bool {
+        match crate::backend::process::signal_group(self.pgid(), sig) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    "could not send {sig:?} to process group {}: {e}",
+                    self.pgid()
+                );
+                false
+            }
+        }
+    }
+
+    /// Pause the child and every process it spawned (Unix: STOP to the group; Windows: every
+    /// thread of the job suspended). A failure is logged: the tree keeps running.
+    fn suspend(&mut self) {
+        #[cfg(unix)]
+        if self.signal(crate::backend::process::Signal::Stop) {
+            self.stopped = true;
+        } else {
+            tracing::warn!("the process tree was not paused and keeps running");
+        }
+        #[cfg(windows)]
+        if self.suspended.is_none() {
+            match self.job.suspend() {
+                Ok(s) => {
+                    tracing::debug!("paused {} threads of the process tree", s.len());
+                    self.suspended = Some(s);
+                }
+                Err(e) => tracing::warn!("the process tree was not paused: {e:#}"),
+            }
+        }
+    }
+
+    /// Continue a tree paused by [`Self::suspend`].
+    fn resume(&mut self) {
+        #[cfg(unix)]
+        if self.stopped {
+            self.signal(crate::backend::process::Signal::Cont);
+            self.stopped = false;
+        }
+        #[cfg(windows)]
+        if let Some(s) = self.suspended.take() {
+            s.resume();
+        }
+    }
+
+    /// Kill the child and every process it spawned, then reap the child. Unix: SIGTERM and
+    /// SIGCONT to the group (a paused tree acts on the TERM only once it runs), up to
+    /// [`TERM_GRACE`] for the leader, then SIGCONT + SIGKILL to the group. The group must be
+    /// signalled before `wait` reaps the leader (the pgid lives on with the leader's zombie).
+    fn kill_tree(&mut self) {
+        if self.reaped {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use crate::backend::process::Signal;
+            self.signal(Signal::Term);
+            self.signal(Signal::Cont);
+            let until = Instant::now() + TERM_GRACE;
+            while Instant::now() < until {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.kill_now();
+    }
+
+    /// End the tree at once (no grace) and reap the child.
+    fn kill_now(&mut self) {
+        if self.reaped {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            // kill_group sends SIGCONT first: a paused tree dies too.
+            if let Err(e) = crate::backend::process::kill_group(self.pgid()) {
+                tracing::warn!("could not end process group {}: {e}", self.pgid());
+            }
+            self.stopped = false;
+        }
+        #[cfg(windows)]
+        if let Err(e) = self.job.kill() {
+            tracing::warn!("could not end the process tree's job: {e:#}");
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.reaped = true;
+        // Windows: close the (now terminated) threads' handles.
+        self.resume();
+    }
+
+    /// The child exited (`try_wait` returned its status): it is reaped.
+    fn exited(&mut self) {
+        self.reaped = true;
+        #[cfg(unix)]
+        {
+            self.stopped = false;
+        }
+    }
+
+    /// Kill what is left of the tree after the child itself exited (helpers still holding the
+    /// output pipes; the group outlives its reaped leader while a member lives).
+    fn kill_orphans(&self) {
+        #[cfg(unix)]
+        if let Err(e) = crate::backend::process::kill_group(self.pgid()) {
+            tracing::warn!("could not end process group {}: {e}", self.pgid());
+        }
+        #[cfg(windows)]
+        let _ = self.job.kill();
+    }
+
+    /// Close the parent-watch pipe now, as the service's death would (tests).
+    #[cfg(all(test, unix))]
+    fn close_parent_pipe(&mut self) {
+        self.parent_pipe = None;
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if !self.reaped {
+            tracing::warn!(
+                "process {} was still running when its runner returned; ending its tree",
+                self.child.id()
+            );
+            self.kill_now();
+        }
+    }
+}
+
+/// How often the runner looks at its pause / cancel flags and the child.
+const POLL: Duration = Duration::from_millis(100);
+
+impl CommandRunner for SystemRunner {
+    fn run(&self, cmd: &Cmd, on_line: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
+        self.run_pausable(cmd, on_line, cancel, &AtomicBool::new(false))
+    }
+
+    fn run_pausable(
+        &self,
+        cmd: &Cmd,
+        on_line: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+        pause: &AtomicBool,
+    ) -> Result<()> {
+        // No new helper starts while the job is paused.
+        if pause.load(Ordering::Relaxed) {
+            tracing::info!("paused before running {}", cmd.display());
+            while pause.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(anyhow!(Cancelled));
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+        tracing::info!("running {}", cmd.display());
+        let mut tree = Tree::spawn(cmd)?;
+        let (tx, rx) = crossbeam_channel::bounded::<String>(MAX_OUTPUT_LINES);
+        let mut readers = Vec::new();
+        if let Some(out) = tree.child.stdout.take() {
+            readers.push(spawn_reader(out, tx.clone()));
+        }
+        if let Some(err) = tree.child.stderr.take() {
+            readers.push(spawn_reader(err, tx.clone()));
+        }
+        drop(tx);
+        let mut deadline = Instant::now() + cmd.timeout;
+        // Since when the tree is paused (that time is added to the deadline on resume).
+        let mut paused_at: Option<Instant> = None;
+        let mut tail: VecDeque<String> = VecDeque::new();
+        let mut keep = |line: String, on_line: &mut dyn FnMut(&str)| {
+            on_line(&line);
+            if tail.len() == FAILURE_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+        };
+        let status = loop {
+            match rx.recv_timeout(POLL) {
+                Ok(line) => keep(line, on_line),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    // Output closed: wait for the exit (still honoring cancel and the timeout).
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            if cancel.load(Ordering::Relaxed) {
+                tree.kill_tree();
+                return Err(anyhow!(Cancelled));
+            }
+            match (pause.load(Ordering::Relaxed), paused_at) {
+                (true, None) => {
+                    tracing::info!("pausing {}", cmd.display());
+                    tree.suspend();
+                    paused_at = Some(Instant::now());
+                }
+                (false, Some(since)) => {
+                    tracing::info!(
+                        "resuming {} after {:.0} s",
+                        cmd.display(),
+                        since.elapsed().as_secs_f64()
+                    );
+                    tree.resume();
+                    deadline += since.elapsed();
+                    paused_at = None;
+                }
+                _ => {}
+            }
+            if paused_at.is_none() && Instant::now() >= deadline {
+                tree.kill_tree();
+                bail!(
+                    "{} timed out after {} min and was stopped",
+                    cmd.program.display(),
+                    cmd.timeout.as_secs() / 60
+                );
+            }
+            // An error here drops the tree unreaped: its Drop kills it.
+            if let Some(status) = tree.child.try_wait()? {
+                tree.exited();
+                break status;
+            }
+        };
+        // Drain until both readers hang up (a bounded channel: the readers may still be
+        // blocked on `send`), then join them. A helper the child left behind still holding
+        // the pipes would keep them open forever: after ORPHAN_GRACE the rest of the tree is
+        // killed (the group only gets a signal while it has members, so the pgid cannot have
+        // been reused), and DRAIN_AFTER_KILL later (a helper outside the group or job) the
+        // runner stops waiting and leaves the reader threads to end with the pipe. A cancel
+        // stops the drain too.
+        let grace = Instant::now() + ORPHAN_GRACE;
+        let give_up = grace + DRAIN_AFTER_KILL;
+        let mut orphans_killed = false;
+        let mut drained = false;
+        let mut cancelled = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => keep(line, on_line),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    drained = true;
+                    break;
+                }
+            }
+            if cancel.load(Ordering::Relaxed) {
+                tree.kill_orphans();
+                cancelled = true;
+                break;
+            }
+            let now = Instant::now();
+            if !orphans_killed && now >= grace {
+                tracing::warn!(
+                    "{} left helper processes behind; stopping them",
+                    cmd.display()
+                );
+                tree.kill_orphans();
+                orphans_killed = true;
+            }
+            if now >= give_up {
+                tracing::warn!(
+                    "{} exited {} s ago, but a process outside its tree still holds its \
+                     output; no longer waiting for it (process group {})",
+                    cmd.display(),
+                    (ORPHAN_GRACE + DRAIN_AFTER_KILL).as_secs(),
+                    tree.child.id()
+                );
+                break;
+            }
+        }
+        if drained {
+            for r in readers {
+                let _ = r.join();
+            }
+        } else {
+            // The readers end when the pipe closes or their next send fails.
+            drop(rx);
+            drop(readers);
+        }
+        if cancelled {
+            return Err(anyhow!(Cancelled));
+        }
+        if !status.success() {
+            return Err(anyhow::Error::new(ChildFailed {
+                program: cmd.program.file_name().map_or_else(
+                    || cmd.program.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                ),
+                status: status.to_string(),
+                lines: tail.into_iter().collect(),
+            }));
+        }
+        Ok(())
+    }
+}
+
+/// Reads one output stream line by line (`\n` and `\r` both end a line: progress bars rewrite
+/// one line with `\r`), keeping at most [`MAX_OUTPUT_LINE`] bytes of each, and sends the
+/// non-empty lines; returns when the stream or the receiver closes.
+fn spawn_reader(
+    stream: impl std::io::Read + Send + 'static,
+    tx: Sender<String>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = Vec::with_capacity(256);
+        let mut cut = false;
+        loop {
+            let data = match reader.fill_buf() {
+                Ok(d) if !d.is_empty() => d,
+                _ => break,
+            };
+            let n = data.len();
+            let mut closed = false;
+            for &b in data {
+                if b == b'\n' || b == b'\r' {
+                    if !send_line(&tx, &line, cut) {
+                        closed = true;
+                        break;
+                    }
+                    line.clear();
+                    cut = false;
+                } else if line.len() < MAX_OUTPUT_LINE {
+                    line.push(b);
+                } else {
+                    cut = true;
+                }
+            }
+            reader.consume(n);
+            if closed {
+                return;
+            }
+        }
+        send_line(&tx, &line, cut);
+    })
+}
+
+/// Send one captured line (ANSI stripped, trimmed, `...` when cut); false when the receiver is
+/// gone.
+fn send_line(tx: &Sender<String>, raw: &[u8], cut: bool) -> bool {
+    let mut line = strip_ansi(&String::from_utf8_lossy(raw))
+        .trim_end()
+        .to_string();
+    if line.is_empty() {
+        return true;
+    }
+    if cut {
+        line.push_str("...");
+    }
+    tx.send(line).is_ok()
+}
+
+/// `text` without ANSI escape sequences (Ultralytics colors its log lines).
+pub(super) fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // CSI: ESC [ params final-byte (0x40..=0x7e); other escapes: drop ESC + one char.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&n) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// [`SystemRunner`] on a real process tree: cancel, timeout, pause, resume and a helper left behind,
+/// with a ticking grandchild so that "the whole tree" means more than the process the runner spawned.
+/// The bodies run on every OS and only [`Ticker`] differs. On Windows this is the only test of the
+/// job object's suspend, resume and kill ([`crate::backend::job`]), through [`Tree`]; Unix uses
+/// process groups, and `export::tests` covers those as well.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tree_tests;

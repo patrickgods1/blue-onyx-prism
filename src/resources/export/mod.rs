@@ -88,8 +88,8 @@
 //! (staging and work folders, set-aside files, the manifest temp) is cleaned by the storage sweep
 //! (`leftovers`).
 //!
-//! `run_export` is the stage machine over two seams, [`CommandRunner`] (processes) and
-//! [`Fetcher`] (verified downloads), so it is tested without network or Python.
+//! `run_export` is the stage machine over two seams, [`CommandRunner`] (processes, `runner`) and
+//! [`Fetcher`] (verified downloads, `seams`), so it is tested without network or Python.
 
 use super::catalog::{self, Platform, Resource, ResourceKind};
 use super::manager::{self, Job, Manager, Manifest, State as DownloadState};
@@ -814,6 +814,7 @@ mod failure;
 #[cfg(test)]
 pub(crate) mod fake;
 mod leftovers;
+mod runner;
 mod seams;
 mod stages;
 #[cfg(test)]
@@ -823,5 +824,6 @@ pub mod vc_runtime;
 
 pub use exporter::*;
 pub(crate) use leftovers::{export_staging_stem, sweep_leftovers};
+pub use runner::*;
 pub use seams::*;
 pub use stages::*;
