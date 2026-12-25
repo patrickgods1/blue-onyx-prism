@@ -103,7 +103,8 @@ pub(crate) struct Summary {
     /// Frames of the newest export (0 without one, and with `export_unread`).
     pub(crate) exported_frames: u64,
     /// The newest export's `export.json` is there but does not say how many frames it holds
-    /// ([`super::ExportRow::report_unread`]): how many were reviewed since is not known, so no step says it.
+    /// ([`super::ExportRow::report_unread`]): how many were reviewed since is not known, so no step says it,
+    /// and the last one says why.
     pub(crate) export_unread: bool,
     /// Every training run on the list.
     pub(crate) runs: u64,
@@ -381,6 +382,18 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
             "Why not",
         );
     }
+    if s.export_unread && s.frames_reviewed > 0 {
+        return step(
+            "export_unread",
+            DATASET,
+            "The export.json of your newest export cannot be read or gives no frame count, so how many \
+             reviewed frames are new since then is not known. Export again, or delete that export's \
+             folder."
+                .to_string(),
+            "/train/dataset#exports".to_string(),
+            "See the exports",
+        );
+    }
     if s.collecting {
         return step(
             "done",
@@ -459,23 +472,36 @@ fn autolabel_gap(s: &Summary) -> Option<NextStep> {
     None
 }
 
+/// Nothing collected, imported or reviewed. While something could not be read, no text says that there
+/// are no frames.
 fn collect_or_import(s: &Summary) -> NextStep {
+    let unread = s.unreadable > 0;
     if s.collecting {
+        let none = if unread {
+            "there are no frames in what could be read"
+        } else {
+            "no frames have arrived yet"
+        };
         step(
             "wait_frames",
             IMPORT,
-            "Collecting is on and no frames have arrived yet. You can import footage you already \
-             have while you wait."
-                .to_string(),
+            format!(
+                "Collecting is on and {none}. You can import footage you already have while you wait."
+            ),
             "/train/import".to_string(),
             "Import footage",
         )
     } else {
+        let none = if unread {
+            "No frames in what could be read."
+        } else {
+            "No frames yet."
+        };
         step(
             "start_collecting",
             COLLECT,
             format!(
-                "No frames yet. Turn on collecting, or import footage you already have.{}",
+                "{none} Turn on collecting, or import footage you already have.{}",
                 cannot_train_here(s)
             ),
             "/train/collect".to_string(),

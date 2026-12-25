@@ -80,8 +80,8 @@ pub(in crate::server) struct Computed {
     table: statics::Table,
     spots: Vec<SpotSummary>,
     samples: HashMap<String, Sample>,
-    /// Label files, sidecars of reviewed frames and folders that could not be read: their frames are
-    /// in no spot.
+    /// Label files, sidecars of reviewed frames and folders that could not be read, and frames that could
+    /// not be looked at: they are in no spot.
     unreadable: usize,
 }
 
@@ -150,7 +150,7 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Computed {
         table,
         spots,
         samples,
-        unreadable: sel.unreadable_frames + sel.unreadable_folders,
+        unreadable: sel.unreadable_frames + sel.unseen_frames + sel.unreadable_folders,
     }
 }
 

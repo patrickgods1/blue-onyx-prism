@@ -100,6 +100,8 @@ pub struct Selection {
     pub filtered_out: usize,
     /// [`super::ExportReport::lost_frames`].
     pub lost_frames: usize,
+    /// Of them, those that could not be looked at (`Frame::unseen`): not known to be gone.
+    pub unseen_frames: usize,
     /// [`super::ExportReport::unreadable_folders`].
     pub unreadable_folders: usize,
     /// The label file [`super::super::revision`] of every selected frame, by its [`flat_name`] (read
@@ -216,6 +218,7 @@ pub(super) fn select_with(
     let mut filtered_out = 0;
     let mut changed = 0;
     let (mut pending, mut off_class_list, mut unreadable_frames) = (0, 0, 0);
+    let mut unseen_frames = 0;
     let mut unreadable = Vec::new();
     let mut unsure = BTreeSet::new();
     let flat_of = |rel: &str| layout::parse_rel(rel).map(|r| flat_name(&r));
@@ -264,6 +267,7 @@ pub(super) fn select_with(
     for (rel, read) in read {
         let (frame, labels, rec, revision) = match read {
             ReadFrame::Lost => {
+                unseen_frames += usize::from(Frame::unseen(dir, &rel));
                 lost.push(rel);
                 continue;
             }
@@ -336,6 +340,7 @@ pub(super) fn select_with(
         unreadable,
         filtered_out,
         lost_frames: lost.len(),
+        unseen_frames,
         unreadable_folders: scan.unreadable.len(),
         revisions,
         changed,
