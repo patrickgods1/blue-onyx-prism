@@ -70,7 +70,7 @@ route without one, and on a row naming a route that does not exist.
 | POST | `/v1/autolabel/preview` | same form as `/train/autolabel/start`, starts nothing: frames matched, taken after the limit, skipped by marker, split by status, rough time, warnings, `memory` `{refusal, override_label}` when the memory commit check would refuse a start now; 503 `folder_missing` while the folder under review is not available |
 | GET | `/v1/autolabel/models` | the models a run with a model can use (config, local files, catalog), the runnable devices (`auto` first) and the default score threshold |
 | GET | `/v1/autolabel/sam3` | SAM 3 access state (`not_requested`, `needs_login`, `token_unreadable`, `needs_access`, `checking`, `downloading`, `installed`, `failed`), token source (never its value), the login command, size, progress |
-| POST | `/v1/autolabel/sam3/download` | "I have access": adopts a folder already on disk, else checks access and downloads; 409 with the state when refused |
+| POST | `/v1/autolabel/sam3/download` | "I have access": adopts a folder already on disk, else checks access and downloads; 409 with the state when refused, 507 when less than 1 GB would stay free |
 | POST | `/v1/autolabel/sam3/remove` | deletes the whole SAM 3 weights folder; 409 while any queue job is queued or running, while SAM 3 downloads or is checked, or while another process holds the training lock |
 | POST | `/v1/review/restore-reopened` | puts frames a rerun reopened back to reviewed when nothing is pending; `dry_run` counts them |
 | GET | `/v1/train/switch-preview?id=` | What **Use as default** of a run would change (settings, classes, what copies, the suggested threshold, the comparison with the current default); saves nothing |

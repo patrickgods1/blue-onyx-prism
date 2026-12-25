@@ -21,6 +21,7 @@ pub struct Fake {
     /// Classes the fake exporter writes.
     pub classes: usize,
     pub fetch_fails: Option<&'static str>,
+    pub free_space: Option<u64>,
     pub runs: AtomicUsize,
 }
 
@@ -132,6 +133,10 @@ impl CommandRunner for Fake {
 }
 
 impl Fetcher for Fake {
+    fn free_space(&self, _dir: &Path) -> Option<u64> {
+        self.free_space
+    }
+
     fn fetch(
         &self,
         res: &'static Resource,

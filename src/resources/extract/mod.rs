@@ -300,13 +300,10 @@ fn extract_impl(
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let windows = target.windows();
     let flavor = flavor.unwrap_or(Flavor::Cpu);
+    let wanted = wanted_by(layout, flavor, target)?;
     let b = &mut budget;
     match layout {
         Layout::OpenVino => {
-            let sel = selection_for(target.os)?;
-            let wanted = |e: &str| {
-                strip_top(e).and_then(|r| sel.wanted(&r).or_else(|| openvino_license_wanted(&r)))
-            };
             let link = |rel: &str, t: &str, hard: bool| {
                 let name = same_dir_link_target(rel, t, hard)?;
                 let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
@@ -315,7 +312,6 @@ fn extract_impl(
             drive(kind, archive, dest, wanted, link, b)
         }
         Layout::OrtRelease | Layout::NugetOrt | Layout::NugetDirectMl => {
-            let wanted = |e: &str| ort_wanted(layout, flavor, target, e);
             // Flat destination: the link must name a same-directory, whitelisted library.
             let link = |rel: &str, t: &str, hard: bool| {
                 let tn = same_dir_link_target(&format!("x/{rel}"), t, hard)?;
@@ -325,15 +321,71 @@ fn extract_impl(
             };
             drive(kind, archive, dest, wanted, link, b)
         }
-        Layout::NvidiaWheel => {
-            let wanted = |e: &str| wheel_wanted(windows, e);
+        Layout::NvidiaWheel | Layout::Uv | Layout::SourceTree | Layout::VcRuntime => {
             drive(kind, archive, dest, wanted, no_links, b)
         }
-        Layout::Uv => drive(kind, archive, dest, |e| uv_wanted(windows, e), no_links, b),
-        Layout::SourceTree => drive(kind, archive, dest, source_wanted, no_links, b),
-        Layout::VcRuntime => drive(kind, archive, dest, vc_runtime_wanted, no_links, b),
         Layout::File => anyhow::bail!("{} is not an archive", archive.display()),
     }
+}
+
+/// Where an archive entry of a part goes below the destination; None for one that is not extracted.
+type Wanted<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
+/// The whitelist of `layout`, for [`extract_impl`] and [`unpacked_size`] alike.
+fn wanted_by(layout: Layout, flavor: Flavor, target: Target<'_>) -> Result<Wanted<'_>> {
+    let windows = target.windows();
+    let wanted: Wanted<'_> = match layout {
+        Layout::OpenVino => {
+            let sel = selection_for(target.os)?;
+            Box::new(move |e: &str| {
+                strip_top(e).and_then(|r| sel.wanted(&r).or_else(|| openvino_license_wanted(&r)))
+            })
+        }
+        Layout::OrtRelease | Layout::NugetOrt | Layout::NugetDirectMl => {
+            Box::new(move |e: &str| ort_wanted(layout, flavor, target, e))
+        }
+        Layout::NvidiaWheel => Box::new(move |e: &str| wheel_wanted(windows, e)),
+        Layout::Uv => Box::new(move |e: &str| uv_wanted(windows, e)),
+        Layout::SourceTree => Box::new(source_wanted),
+        Layout::VcRuntime => Box::new(vc_runtime_wanted),
+        Layout::File => Box::new(|_: &str| None),
+    };
+    Ok(wanted)
+}
+
+/// Unpacked size of a tar.gz as a multiple of the archive: it is only known by unpacking it. What is
+/// extracted from the pinned ones (OpenVINO 2026.5, uv 0.13.13) is 1.8 to 2.3 times the archive.
+const TAR_GZ_FACTOR: u64 = 3;
+
+/// Bytes [`extract_part_until`] will write for this `archive`, to compare with the free disk space:
+/// what a zip states for its whitelisted files, an estimate for a tar.gz ([`TAR_GZ_FACTOR`]). No
+/// protection against a hostile archive: that is [`Limits`], counted while unpacking.
+pub(crate) fn unpacked_size(
+    archive: &Path,
+    kind: ArchiveKind,
+    layout: Layout,
+    flavor: Option<Flavor>,
+    target: Target<'_>,
+) -> Result<u64> {
+    if kind == ArchiveKind::TarGz {
+        let packed = std::fs::metadata(archive)
+            .with_context(|| format!("opening archive {}", archive.display()))?
+            .len();
+        return Ok(packed.saturating_mul(TAR_GZ_FACTOR));
+    }
+    let wanted = wanted_by(layout, flavor.unwrap_or(Flavor::Cpu), target)?;
+    let zip = open_zip(archive)?;
+    let mut bytes = 0u64;
+    for i in 0..zip.len() {
+        let meta = zip
+            .by_index_data(i)
+            .with_context(|| format!("reading zip entry #{i} of {}", archive.display()))?;
+        // A name that cannot be read fails the extraction, which says so.
+        if !meta.is_dir() && !meta.is_symlink() && meta.name().is_ok_and(|n| wanted(&n).is_some()) {
+            bytes = bytes.saturating_add(meta.size());
+        }
+    }
+    Ok(bytes)
 }
 
 /// Run the driver of `kind`: [`extract_zip`] (which never recreates links) or [`extract_tgz`]
@@ -674,6 +726,13 @@ fn components(entry: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
+fn open_zip(archive: &Path) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>> {
+    let file = std::fs::File::open(archive)
+        .with_context(|| format!("opening archive {}", archive.display()))?;
+    zip::ZipArchive::new(std::io::BufReader::new(file))
+        .with_context(|| format!("reading zip {}", archive.display()))
+}
+
 /// Zip driver: regular files whose name `wanted` maps to a destination path. Symlink entries
 /// are never recreated (no zip in the catalog has any); directories are implied by the files.
 fn extract_zip(
@@ -682,10 +741,7 @@ fn extract_zip(
     wanted: impl Fn(&str) -> Option<String>,
     budget: &mut Budget<'_>,
 ) -> Result<BTreeSet<String>> {
-    let file = std::fs::File::open(archive)
-        .with_context(|| format!("opening archive {}", archive.display()))?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
-        .with_context(|| format!("reading zip {}", archive.display()))?;
+    let mut zip = open_zip(archive)?;
     let mut got = BTreeSet::new();
     for i in 0..zip.len() {
         budget.check_stop()?;

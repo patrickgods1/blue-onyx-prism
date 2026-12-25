@@ -15,7 +15,7 @@
 //! the panel can still show step 3 after a reload and a new login clears it.
 
 use crate::config::Config;
-use crate::resources::catalog::{self, Gated, Resource};
+use crate::resources::catalog::{self, Gated, Part, Resource};
 use crate::resources::export::train::{TrainLock, TrainPaths};
 use crate::resources::hf_token::{self, Access, HfToken, Lookup, Refusal};
 use crate::resources::manager::{self, Job, Manager, State as JobState};
@@ -81,6 +81,8 @@ struct Target {
     /// The host that gets the token.
     host: String,
     lookup: Box<dyn Fn() -> Lookup + Send + Sync>,
+    /// Free bytes on the volume of a folder.
+    free_space: fn(&Path) -> Option<u64>,
 }
 
 impl Target {
@@ -91,6 +93,7 @@ impl Target {
             gated: catalog::gated(res.id)?,
             host: hf_token::HF_HOST.to_string(),
             lookup: Box::new(move || hf_token::lookup(&root)),
+            free_space: crate::retention::free_bytes,
         }))
     }
 }
@@ -297,38 +300,10 @@ pub(in crate::server) async fn download(State(state): State<Arc<AppState>>) -> R
 /// Bytes still to fetch into `dir`: a file at its pinned size counts as there (the manager hashes
 /// it), a `.partial` as far as it got.
 fn missing_bytes(res: &Resource, dir: &Path) -> u64 {
-    let len = |p: PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
-    res.parts
-        .iter()
-        .map(|p| {
-            if len(dir.join(p.file_name)) == p.size {
-                0
-            } else {
-                p.size
-                    .saturating_sub(len(dir.join(format!("{}.partial", p.file_name))))
-            }
-        })
-        .sum()
-}
-
-/// Free bytes on the volume `dir` will be on (it may not exist yet). None: unknown.
-fn free_bytes(dir: &Path) -> Option<u64> {
-    let existing = dir.ancestors().find(|p| p.exists())?;
-    fs4::available_space(existing).ok()
-}
-
-/// What is wrong with fetching `missing` bytes into `dir` with `free` available.
-fn space_problem(missing: u64, free: Option<u64>, dir: &Path) -> Option<String> {
-    let free = free?;
-    (free < missing).then(|| {
-        format!(
-            "not enough disk space: SAM 3 needs {} more in {} and {} is free. Free some space or \
-             move the data folder (download_dir), then try again",
-            catalog::format_size(missing),
-            dir.display(),
-            catalog::format_size(free)
-        )
-    })
+    let there = |p: &Part| {
+        std::fs::metadata(dir.join(p.file_name)).is_ok_and(|m| m.is_file() && m.len() == p.size)
+    };
+    manager::unfetched_bytes(res.parts.iter().filter(|p| !there(p)), dir)
 }
 
 async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
@@ -390,14 +365,16 @@ async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
                 );
             }
         }
-        let (res, target) = (t.res, dir.clone());
-        let problem = blocking(move || {
-            space_problem(missing_bytes(res, &target), free_bytes(&target), &target)
+        // The manager asks too; here the answer comes at once.
+        let (res, free_space, target) = (t.res, t.free_space, dir.clone());
+        let room = blocking(move || {
+            let needed = missing_bytes(res, &target);
+            manager::check_space(&target, needed, free_space(&target), "try again")
         })
         .await;
-        if let Some(problem) = problem {
+        if let Err(problem) = room {
             let body = view_now(&state, &t).await;
-            return failure(StatusCode::INSUFFICIENT_STORAGE, body, problem);
+            return failure(StatusCode::INSUFFICIENT_STORAGE, body, problem.to_string());
         }
     }
     // A remembered "installed" from before the files went, or an old failure, would make the
@@ -501,7 +478,7 @@ fn remove_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::catalog::{Layout, Part, Provides, ResourceKind};
+    use crate::resources::catalog::{Layout, Provides, ResourceKind};
     use crate::server::test_util::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -594,6 +571,7 @@ mod tests {
             gated: catalog::gated(catalog::SAM3_ID).unwrap(),
             host: "127.0.0.1".to_string(),
             lookup: Box::new(move || lookup.clone()),
+            free_space: |_| None,
         })
     }
 
@@ -802,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_space_is_reported_and_partials_count() {
+    fn files_there_and_partials_need_no_space() {
         let dir = std::env::temp_dir().join(format!("bop-sam3-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let res = fixture("https://example.invalid");
@@ -811,16 +789,27 @@ mod tests {
         std::fs::write(dir.join("config.json"), CONFIG).unwrap();
         std::fs::write(dir.join("model.safetensors.partial"), &WEIGHTS[..4]).unwrap();
         assert_eq!(missing_bytes(res, &dir), WEIGHTS.len() as u64 - 4);
-        assert!(
-            space_problem(100, Some(99), &dir)
-                .unwrap()
-                .contains("disk space")
-        );
-        assert_eq!(space_problem(100, Some(100), &dir), None);
-        assert_eq!(space_problem(100, None, &dir), None);
-        // Not created yet: the volume of what exists above it.
-        assert!(free_bytes(&dir.join("a/b/c")).is_some());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Too little space is answered at once (507) and nothing is queued: with room for the files but
+    /// not for the 1 GB that stays free.
+    #[tokio::test]
+    async fn too_little_space_answers_before_anything_is_queued() {
+        let (state, root) = resources_state();
+        let (base, hits) = server("200 OK", vec![("config.json", CONFIG.to_vec())]);
+        let mut t = target(fixture(&base), found());
+        Arc::get_mut(&mut t).unwrap().free_space = |_| Some(manager::MIN_FREE);
+        let (code, _, v) = body_of(download_with(state.clone(), t).await).await;
+        assert_eq!(code, StatusCode::INSUFFICIENT_STORAGE, "{v}");
+        assert_eq!(v["state"], "failed", "{v}");
+        let message = v["message"].as_str().unwrap();
+        assert!(message.starts_with("not enough disk space in "), "{v}");
+        assert!(message.ends_with(", then try again"), "{v}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "the access check only");
+        let manager = state.resources.as_ref().unwrap().provisioner.manager();
+        assert!(manager.unwrap().statuses().is_empty());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// The folder on this machine: adopted by hash, with no token and not one request (neither

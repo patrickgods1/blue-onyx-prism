@@ -98,6 +98,11 @@ pub trait Fetcher: Send + Sync {
         progress: &mut dyn FnMut(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<()>;
+
+    /// Free bytes on the volume of `dir`; None when unknown (test fakes).
+    fn free_space(&self, _dir: &Path) -> Option<u64> {
+        None
+    }
 }
 
 /// Longest output line kept from a child (bytes); longer segments are cut and marked `...`
@@ -828,6 +833,10 @@ impl ManagerFetcher {
 }
 
 impl Fetcher for ManagerFetcher {
+    fn free_space(&self, dir: &Path) -> Option<u64> {
+        self.manager.free_space(dir)
+    }
+
     fn fetch(
         &self,
         res: &'static Resource,

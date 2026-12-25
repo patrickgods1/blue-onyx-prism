@@ -123,6 +123,8 @@ pub struct ManagerOptions {
     pub on_progress: Option<ProgressFn>,
     /// Retry schedule (tests shorten it).
     pub backoff: fn(u32) -> Duration,
+    /// Free bytes on the volume of a folder that may not exist yet, None when unknown (tests set it).
+    pub free_space: fn(&Path) -> Option<u64>,
     /// With `retry`: give up after this many attempts of one job (None = retry forever). The
     /// service uses [`SERVICE_MAX_ATTEMPTS`].
     pub max_attempts: Option<u32>,
@@ -142,6 +144,7 @@ impl ManagerOptions {
             lock_wait: None,
             on_progress: None,
             backoff,
+            free_space: free_on_disk,
             max_attempts: None,
             subscribers: Subscribers::default(),
         }
@@ -508,6 +511,11 @@ impl Manager {
             }
         }
         key
+    }
+
+    /// Free bytes on the volume of `dir`, as this manager sees them ([`ManagerOptions::free_space`]).
+    pub(crate) fn free_space(&self, dir: &Path) -> Option<u64> {
+        (self.shared.opts.free_space)(dir)
     }
 
     /// The worker thread still runs (false after [`Self::shutdown`] or when it died).

@@ -45,6 +45,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   saved over a downloaded one was at risk at the next update of the catalog, and so was a class file you had
   edited. Now such a download stops before it starts and says which file is in the way and what to do; your
   model is used as it is ([Models](docs/guides/models.md#catalog-models)).
+- **A download no longer fills the disk.** One that would leave less than 1 GB free, also once it is
+  unpacked, does not start and says how much to free and where. It used to write until the disk was full and
+  then try again for 43 minutes. The same goes for the toolchain of a model export ([The disk is
+  full](docs/guides/troubleshooting.md#the-disk-is-full)).
 - **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
   models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
   *Delete files…* of a catalog model did the same.

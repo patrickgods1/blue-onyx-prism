@@ -390,6 +390,37 @@ fn failures_name_the_stage_and_leave_no_partial_install() {
     assert!(e.message.contains("hash mismatch"), "{}", e.message);
 }
 
+/// M4: a toolchain that would leave less than 1 GB free is not set up: nothing is downloaded and
+/// uv does not run. What is there already counts, and a finished toolchain needs no space.
+#[test]
+fn a_toolchain_that_would_fill_the_disk_is_not_set_up() {
+    let root = tmp("toolchain-space");
+    let j = job(&root, MAC);
+    let with = |free| Fake {
+        free_space: Some(free),
+        ..Fake::new()
+    };
+    let disk = catalog::toolchain_estimate(MAC.os, MAC.arch).unwrap().disk;
+    std::fs::create_dir_all(&j.paths.uv_cache).unwrap();
+    std::fs::write(j.paths.uv_cache.join("wheel"), [0; 1000]).unwrap();
+    let enough = disk - 1000 + manager::MIN_FREE;
+
+    let fake = with(enough - 1);
+    let e = run(&fake, &j).0.unwrap_err();
+    assert_eq!(e.stage, Some(Stage::Uv));
+    assert!(
+        e.message.starts_with("not enough disk space in "),
+        "{}",
+        e.message
+    );
+    assert!(e.message.ends_with("then export again"), "{}", e.message);
+    assert!(fake.fetched.lock().unwrap().is_empty());
+    assert!(fake.cmds().is_empty());
+
+    run(&with(enough), &j).0.unwrap();
+    run(&with(0), &j).0.unwrap();
+}
+
 #[test]
 fn exporter_queues_cancels_and_reports() {
     let root = tmp("exporter");

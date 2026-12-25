@@ -111,3 +111,14 @@ fn a_retried_download_failure_does_not_fail_the_fetch() {
     );
     manager.shutdown();
 }
+
+/// M4: the toolchain's space check gets the manager's answer, not the "unknown" of the test fakes.
+#[test]
+fn the_free_space_is_the_managers() {
+    let root = crate::test_dirs::TempDir::new("fetch-space");
+    let manager = Arc::new(Manager::start(manager::ManagerOptions {
+        free_space: |_| Some(7),
+        ..manager::ManagerOptions::new(root.to_path_buf())
+    }));
+    assert_eq!(ManagerFetcher::new(manager).free_space(&root), Some(7));
+}

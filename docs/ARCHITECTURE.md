@@ -1320,8 +1320,8 @@ view: [`fetch`](reference/cli.md#blue-onyx-prism-fetch) and
 [`/v1/resources`](reference/http-api.md#routes).
 
 Key files: `src/resources/catalog/`, `src/resources/resolve.rs` with `resolve/detect.rs` (what is installed),
-`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`, `hash.rs` and
-`install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
+`src/resources/manager/` (`queue.rs`, `job.rs`, `manifest.rs`, `lock.rs`, `worker.rs` with `http.rs`,
+`hash.rs`, `space.rs` and `install.rs` in `worker/`, `in_use.rs`, `leftovers.rs`),
 `src/resources/extract/`, `src/resources/provision.rs`, `src/resources/status.rs`,
 `src/resources/commands.rs`, `src/resources/hf_token.rs`.
 
@@ -1362,6 +1362,21 @@ An OpenVINO folder without its library is not marked in use, because nothing is 
 (`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
 loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
 comes later is not loaded by this generation.
+
+### Free disk space
+
+**The download manager leaves at least 1 GB free** (`manager::check_space`, the floor
+`retention::MIN_FREE_MB` that collecting stops at too). The manager asks before the first request, for the
+bytes still missing, on the volume they go to, and again before it unpacks an archive, for its unpacked size,
+on the target's volume (`extract::unpacked_size`: exact for a zip, three times the archive for a tar.gz). A
+refusal (`NoSpace`) is not retried: the error names the folder and what to free, an installed version stays
+in use, and *Download* or the next start tries again. When the free space cannot be read, the download goes
+on. The SAM 3 route asks the same before it queues, and a model export before uv builds its toolchain
+(`catalog::toolchain_estimate`).
+
+A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
+(`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
+Auto-label, overlap checks and dataset checks do not ask before they build that environment.
 
 ### The user's own model files
 
