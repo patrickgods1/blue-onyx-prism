@@ -129,9 +129,22 @@ pub struct MergeReport {
     pub reopened: bool,
 }
 
+/// The box of `boxes` of highest IoU with `bbox`, at or above [`MATCH_IOU`], whatever its label and state
+/// (the last one of equals): the box [`merge_proposals`] holds a proposal against.
+pub(crate) fn best_match<'a>(
+    boxes: impl Iterator<Item = &'a LabelBox>,
+    bbox: &[f32; 4],
+) -> Option<&'a LabelBox> {
+    boxes
+        .map(|b| (iou(&b.bbox, bbox), b))
+        .filter(|(v, _)| *v >= MATCH_IOU)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, b)| b)
+}
+
 /// Merge boxes proposed after the pre-fill (the auto-labeler's `source: auto` boxes, a newer
 /// model's detections) into `f`. Rule, per proposal, against the existing box of highest IoU
-/// at or above [`MATCH_IOU`] (any label):
+/// at or above [`MATCH_IOU`] (any label, [`best_match`]):
 ///
 /// - no such box: the proposal is added as `pending`;
 /// - same label: dropped; the existing box and any decision on it win (a rejected box stays
@@ -147,15 +160,7 @@ pub fn merge_proposals(f: &mut LabelFile, proposals: Vec<LabelBox>) -> MergeRepo
     let existing = f.boxes.len();
     for mut p in proposals {
         p.state = BoxState::Pending;
-        let best = f
-            .boxes
-            .iter()
-            .take(existing)
-            .map(|b| (iou(&b.bbox, &p.bbox), b))
-            .filter(|(v, _)| *v >= MATCH_IOU)
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, b)| b);
-        let add = match best {
+        let add = match best_match(f.boxes.iter().take(existing), &p.bbox) {
             None => true,
             Some(b) if b.label == p.label => false,
             Some(b) => b.state != BoxState::Pending,

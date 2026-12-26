@@ -2057,6 +2057,8 @@ flowchart LR
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
+- Only an export of the default split that names no class adds days (`heldout::adds_days`). One filtered for a
+  rare class has few days, and each would take more of them from training for good.
 - An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
 - A listed day without a frame in the export counts as held out while one may come back
@@ -3016,6 +3018,9 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 
 - Reviewed frames only get votes and gated missing objects (a check that never ran is no evidence).
 - Confirmed-empty and skipped frames only get votes and the marker.
+- `--with-model` over reviewed frames (`triage::apply_relabel`) sends a frame back when the model disagrees with
+  its labels (`triage::disagreement`). A detection the merge drops for a box a person rejected is no
+  disagreement: there is nothing to look at.
 - `--with-model --missing-only` (`triage::apply_missing`) skips frames the model trained on.
 - Undo: `bulk::bulk_restore_reopened`.
 

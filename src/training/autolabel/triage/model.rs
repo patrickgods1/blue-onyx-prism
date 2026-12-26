@@ -5,7 +5,9 @@
 use super::merge::{ApplyReport, FloorAt, apply, undismiss_found, vote};
 use super::propose::{Boxes, Proposal, night_review, to_boxes_counted};
 use super::{ACCEPT_SCORE, LabelersPath, labelers_path, map_label};
-use crate::collect::labels::{LabelBox, LabelFile, MATCH_IOU, Status, Triage, iou};
+use crate::collect::labels::{
+    BoxState, LabelBox, LabelFile, MATCH_IOU, Status, Triage, best_match, iou, unjudged_reject,
+};
 use crate::model::coco::same_class;
 use std::collections::BTreeMap;
 
@@ -21,9 +23,11 @@ pub struct Det {
 /// each detection is mapped onto `classes` ([`map_label`]); one of them matching no training box
 /// (accepted or added, any class) at IoU >= [`MATCH_IOU`] is new, one whose best match has
 /// another label is a class change, a training box of one of them no detection matches is
-/// missed. Detections and training boxes of other classes are no disagreement: a run for a few
-/// classes does not flag what it did not look for. None when the file is not reviewed (there is
-/// nothing to disagree with) or everything matches.
+/// missed. A detection on a box of its label that a person rejected is neither new nor a class change:
+/// [`apply`] drops its proposal, so there would be nothing to look at ([`on_persons_reject`]). It still
+/// counts as a match of a training box there. Detections and training boxes of other classes are no
+/// disagreement: a run for a few classes does not flag what it did not look for. None when the file is
+/// not reviewed (there is nothing to disagree with) or everything matches.
 pub fn disagreement(
     previous: &LabelFile,
     dets: &[Det],
@@ -41,6 +45,9 @@ pub fn disagreement(
         .collect();
     let (mut new, mut changed) = (0usize, 0usize);
     for (label, d) in &dets {
+        if on_persons_reject(previous, label, &d.bbox) {
+            continue;
+        }
         let best = train
             .iter()
             .map(|b| (iou(&b.bbox, &d.bbox), *b))
@@ -74,6 +81,20 @@ pub fn disagreement(
         ));
     }
     Some(format!("re-label by {model}: {}", parts.join(", ")))
+}
+
+/// Whether the merge holds a `label` proposal at `bbox` against a box of that label that a person
+/// rejected ([`best_match`], as [`merge_proposals`](crate::collect::labels::merge_proposals) does), and
+/// so drops it. A person's: [`LabelBox::has_human_decision`], less the rejects nobody judged
+/// ([`unjudged_reject`]), since on a reviewed file that also says yes to a model hint the save default
+/// rejected.
+fn on_persons_reject(f: &LabelFile, label: &str, bbox: &[f32; 4]) -> bool {
+    best_match(f.boxes.iter(), bbox).is_some_and(|b| {
+        b.state == BoxState::Rejected
+            && b.label == label
+            && b.has_human_decision()
+            && !unjudged_reject(b)
+    })
 }
 
 /// A run with a model ([`model_boxes`]).
@@ -193,8 +214,9 @@ pub fn apply_relabel_at(
             ..RelabelReport::default()
         };
     }
-    let why = disagreement(f, dets, model, classes);
+    // First what the merge no longer sees: a dismissed box must not hide a person's reject beside it.
     undismiss_found(f, &boxes, floor);
+    let why = disagreement(f, dets, model, classes);
     let existing = f.boxes.len();
     let merged = apply(f, boxes.clone());
     let votes = vote(f, &boxes, existing);

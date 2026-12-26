@@ -9,10 +9,12 @@
 //!   with fewer than [`MIN_HELDOUT_DAYS_PER_CAMERA`] held-out days gets more of its days, those no
 //!   training run has seen or may see (`seen`, `training::seen_days`) first by lowest hash, never its
 //!   last training day of the export. What it cannot reach is reported ([`Short`]).
-//! - Only an export of the default split (default `holdout_fraction`, no named camera or day) adds
-//!   days: its hash picks and the camera-minimum top-ups, never a day in `seen`. Other exports use
-//!   their own split plus the listed days and write nothing. A refine fold export or any other
-//!   selection without a [`HeldoutPolicy`] never reads or writes the list.
+//! - Only an export of the default split (default `holdout_fraction`, no named camera or day) that
+//!   names no class ([`adds_days`]) adds days: its hash picks and the camera-minimum top-ups, never a
+//!   day in `seen`. Other exports use their own split plus the listed days and write nothing: the days
+//!   that hold a rare class are few, and each export filtered for it would take more of them from
+//!   training for good. A refine fold export or any other selection without a [`HeldoutPolicy`] never
+//!   reads or writes the list.
 //! - A listed day that gave the export no frame, though a label file of it could not be used (it does
 //!   not read, its class is not in the class list, it holds a pending box) or waits for review, counts
 //!   as held out: none is added in its place. While its camera has fewer than two held-out days in the
@@ -29,7 +31,8 @@
 //!   after the wait refuses.
 
 use super::export::{
-    DEFAULT_HOLDOUT_FRACTION, Group, Split, SplitConfig, assign_splits, group_hash, hash_heldout,
+    ClassFilter, DEFAULT_HOLDOUT_FRACTION, Group, Split, SplitConfig, assign_splits, group_hash,
+    hash_heldout,
 };
 use crate::fsx::{FileLock, Pauses, take_lock};
 use crate::sync::LockExt as _;
@@ -116,7 +119,8 @@ impl HeldoutFile {
 pub struct HeldoutPolicy {
     /// The camera days a training run trained or validated on, or a queued one may
     /// (`training::seen_days`); None = that is not known for every run, so no day is added but those the
-    /// hash holds out (another may have been trained on).
+    /// hash holds out (another may have been trained on). Not asked for by an export that adds no day
+    /// anyway ([`adds_days`]).
     pub seen: Option<BTreeSet<Group>>,
 }
 
@@ -129,9 +133,10 @@ pub enum Growth<'a> {
     /// Only the days that hash under the default fraction, which every default export holds out anyway:
     /// what past and queued training runs train on is not known.
     RunsUnread,
-    /// None, and why, for [`Short::why`]: the caller only reads the list, or it could not list every
-    /// folder of the dataset. A camera with its held-out days in one looks like a camera without, and
-    /// the split of the days that were read is not that of the whole dataset.
+    /// None, and why, for [`Short::why`]: the caller only reads the list, the export names classes
+    /// ([`adds_days`]), or it could not list every folder of the dataset. A camera with its held-out days
+    /// in one looks like a camera without, and the split of the days that were read is not that of the
+    /// whole dataset.
     Nothing(&'a str),
 }
 
@@ -152,18 +157,24 @@ pub struct Decision {
     /// The split of every group of the export.
     pub splits: BTreeMap<Group, Split>,
     /// Days to list, sorted: held out by this export's default split and not listed yet, or added
-    /// for the camera minimum; never a day a run has seen. Empty for an export of other split settings.
+    /// for the camera minimum; never a day a run has seen. Empty for an export of other split settings
+    /// and with [`Growth::Nothing`].
     pub added: Vec<(Group, Reason)>,
     /// Cameras under the minimum (default split only).
     pub short: Vec<Short>,
 }
 
-/// Whether `cfg` is the default split: the default fraction, no camera or day named. Only such an
-/// export adds days to the list.
+/// Whether `cfg` is the default split: the default fraction, no camera or day named.
 pub fn is_default_split(cfg: &SplitConfig) -> bool {
     cfg.holdout_cameras.is_empty()
         && cfg.holdout_days.is_empty()
         && (cfg.holdout_fraction - DEFAULT_HOLDOUT_FRACTION).abs() < f32::EPSILON
+}
+
+/// Whether an export may add days to the list: the default split and no class named. Leaving out the
+/// frames confirmed empty names no class.
+pub fn adds_days(cfg: &SplitConfig, filter: &ClassFilter) -> bool {
+    is_default_split(cfg) && filter.labels.is_empty()
 }
 
 /// The split of `groups` (see the module doc): [`assign_splits`] with `cfg`, every `listed` day

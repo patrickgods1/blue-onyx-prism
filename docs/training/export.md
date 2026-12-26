@@ -136,7 +136,8 @@ named in `holdout_cameras`.
   2^64, fall below `holdout_fraction`. This is deterministic, and stable when days are added.
 - Once there are two or more camera-days, at least one goes to each side. The [days held out for
   good](#camera-days-held-out-for-good) can change that: none is held out when every day was trained on
-  already, or when a listed day waits for its frames to be put right or reviewed.
+  already (an export with a class filter still holds one out, for that export only), or when a listed day waits
+  for its frames to be put right or reviewed.
 
 ### Camera days held out for good
 
@@ -151,8 +152,8 @@ Each camera day an export holds out for good is listed in `<review folder>/heldo
 
 - **Every export holds them out.** Every export from the Dataset tab (`POST /v1/review/export`) holds out the
   listed days, whatever its settings. The "one camera-day each side" rule never moves a listed day to `train`.
-- **Only the default split adds days.** Only an export of the **default** split (`holdout_fraction` 0.2, no
-  camera or day named) adds days:
+- **Only the default split without a class filter adds days.** Only an export of the **default** split
+  (`holdout_fraction` 0.2, no camera or day named) that names no class in `labels` adds days:
   - the days its hash holds out (`hash`);
   - for a camera of the export with fewer than two held-out days (`MIN_HELDOUT_DAYS_PER_CAMERA`), more of its
     days, lowest hash first (`camera-minimum`), but never the camera's last training day of the export;
@@ -166,13 +167,16 @@ Each camera day an export holds out for good is listed in `<review folder>/heldo
   When a folder of the dataset could not be listed, no day is added at all and the export warns: a camera's
   held-out days may be in it.
 
-  An export of other settings uses its own split plus the listed days and writes nothing.
+  An export of other settings uses its own split plus the listed days and writes nothing. So does one with a
+  class filter: the days with a rare class are few, and each such export would take more of them from training
+  for good. It may hold out fewer than two days of a camera, and the report says so. Leaving out only the
+  confirmed-empty frames (`include_empty` false, no class named) is no class filter here.
 - **A listed day can count without a frame in the export.** When a label file of it does not read, has a class
   that is no longer in the class list, still has a pending box, or waits for review (it was sent back, say), no
   other day is added in its place. If the camera then has fewer than two held-out days in the export, the report
   names those days: put the frames right or review them, then export again. A listed day whose frames were
-  skipped or deleted does not count, and the camera gets another one. Neither does a day the class filter left a
-  frame out of.
+  skipped or deleted does not count, and the camera gets another one. Neither does a day of which the export
+  left a frame out because of `labels` or `include_empty`.
 - **The list only grows.** A file of a later `version` refuses the export as newer, one that does not parse as
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it
   from a backup or fix it by hand. Until it reads, the same list also stops every run (`train run`, the Train
@@ -187,7 +191,8 @@ Each camera day an export holds out for good is listed in `<review folder>/heldo
 - **The report.** The report's `heldout` says what happened: `listed` (days in the file now), `added`
   (`camera`, `date`, `added`, `reason`), `short` (`camera`, `held`, `wanted`, `why`: a camera with fewer than
   two held-out days in this export, such as *every reviewed nook day was trained on, or may be by a queued run;
-  review a newer day*) and `custom_split` (true for other settings). The Dataset tab shows them under the result, e.g.
+  review a newer day*, or *an export with a class filter adds no camera day to those held out for good*) and
+  `custom_split` (true for other split settings). The Dataset tab shows them under the result, e.g.
   *17 camera days held out for good; added this export: alley 2026-11-21 (camera minimum)* and
   *nook: 0 of 2 held-out days; every reviewed nook day was trained on, or may be by a queued run; review a
   newer day*.

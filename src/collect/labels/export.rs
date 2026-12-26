@@ -264,7 +264,7 @@ pub struct ExportRequest {
     /// the export as before.
     pub size_floor: Option<SizeFloor>,
     /// The camera days held out for good ([`heldout`]): read, and grown by an export of the
-    /// default split. None = the split alone, the list untouched (every export but the Dataset
+    /// default split that names no class. None = the split alone, the list untouched (every export but the Dataset
     /// tab's). Applied by [`run`] / [`run_filtered`] / [`run_filtered_with`], never by
     /// [`run_selected`], whose frames carry their split.
     pub heldout: Option<HeldoutPolicy>,
@@ -459,7 +459,13 @@ pub fn run_filtered_recorded(
         return Err(Stopped.into());
     }
     let held = match &req.heldout {
-        Some(policy) => Some(frozen_split(dir, &mut selected, &req.split, policy)?),
+        Some(policy) => Some(frozen_split(
+            dir,
+            &mut selected,
+            &req.split,
+            filter,
+            policy,
+        )?),
         None => None,
     };
     run_selected_with(
@@ -487,16 +493,22 @@ fn check_request(req: &ExportRequest, filter: &ClassFilter, classes: &[String]) 
 }
 
 /// The split of `selected` by [`heldout::apply`] (the listed days held out, the list grown by an
-/// export of the default split that could list every folder): after the walk, under the list's lock for
-/// the decision only.
+/// export that may add days ([`heldout::adds_days`]) and could list every folder): after the walk, under
+/// the list's lock for the decision only.
 fn frozen_split(
     dir: &Path,
     selected: &mut Selection,
     split: &SplitConfig,
+    filter: &ClassFilter,
     policy: &HeldoutPolicy,
 ) -> Result<HeldoutReport> {
     let groups = groups_of(&selected.frames);
+    let adds_days = heldout::adds_days(split, filter);
     let growth = match &policy.seen {
+        // Shown with a class filter only: other split settings report no camera as short.
+        _ if !adds_days => heldout::Growth::Nothing(
+            "an export with a class filter adds no camera day to those held out for good",
+        ),
         _ if selected.unreadable_folders > 0 => heldout::Growth::Nothing(
             "folders of the dataset could not be listed and may hold days of this camera that are held \
              out, so no day was added; export again once they can be read",
@@ -513,14 +525,14 @@ fn frozen_split(
         std::time::SystemTime::now(),
     )?;
     set_splits(&mut selected.frames, &splits);
-    if selected.unreadable_folders > 0 && heldout::is_default_split(split) {
+    if selected.unreadable_folders > 0 && adds_days {
         selected.warnings.push(format!(
             "{} folder(s) of the dataset could not be listed, so no camera day was added to those held \
              out for good: days held out already may be in them. Export again once they can be read",
             selected.unreadable_folders
         ));
     }
-    if policy.seen.is_none() && heldout::is_default_split(split) {
+    if policy.seen.is_none() && adds_days {
         selected.warnings.push(
             "the list of training runs (<training dir>/runs.json), their frame lists \
              (<run>/data/train.txt, valid.txt) or the exports a queued run will train on could not \

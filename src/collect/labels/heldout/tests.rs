@@ -708,8 +708,162 @@ fn listed_days_left_with_skipped_or_deleted_frames_are_replaced() {
     }
 }
 
-/// A class filter that leaves out every frame of the listed days: the export holds out days of the
-/// frames it has, and lists them.
+/// The frames with a box of `label`.
+fn only(label: &str) -> export::ClassFilter {
+    export::ClassFilter {
+        labels: vec![label.into()],
+        include_empty: true,
+    }
+}
+
+/// [`Short::why`] of an export with a class filter.
+const FILTERED: &str =
+    "an export with a class filter adds no camera day to those held out for good";
+
+/// N156: the days with a rare class are few, and an export filtered for it would take more of them from
+/// training each time. It has its own split plus the listed days, and says which camera is short.
+#[test]
+fn an_export_with_a_class_filter_adds_no_day() {
+    let t = Tmp::new("class-filter");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 4));
+    put_days(&dir, &days);
+    let names = ["person".to_string(), "cat".to_string()];
+    let req = |out: &str| request(t.0.join(out), SplitConfig::default(), unseen());
+    export::run(&dir, &names, &req("one")).unwrap();
+    let bytes = std::fs::read(dir.join(FILE)).unwrap();
+    let listed = load(&dir).unwrap().groups();
+    assert_eq!(listed.len(), 2);
+    // Cats on the other days, one of them a new day the split holds out.
+    let hash_day = val_days("back", 2).pop().unwrap();
+    put_days(&dir, std::slice::from_ref(&hash_day));
+    days.push(hash_day.clone());
+    let cat = LabelBox {
+        label: "cat".into(),
+        ..person()
+    };
+    let cat = one_box(Status::Reviewed, cat);
+    for day in days.iter().filter(|d| !listed.contains(*d)) {
+        super::super::write(&label_file(&dir, day), &cat).unwrap();
+    }
+    let r = export::run_filtered(&dir, &names, &req("two"), &only("cat")).unwrap();
+    assert_eq!((r.frames, r.filtered_out), (4, 2));
+    assert_eq!(
+        groups_of(&r, Split::Val),
+        set(std::slice::from_ref(&hash_day))
+    );
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+    let h = r.heldout.unwrap();
+    assert!(h.added.is_empty() && h.listed == 2, "{h:?}");
+    assert!(!h.custom_split);
+    let short = Short {
+        camera: "back".into(),
+        held: 1,
+        wanted: 2,
+        why: FILTERED.into(),
+    };
+    assert_eq!(h.short, [short]);
+    assert_eq!(r.warnings, Vec::<String>::new());
+    // A listed day with a frame of the class stays held out.
+    let back = listed.first().unwrap();
+    super::super::write(&label_file(&dir, back), &cat).unwrap();
+    let r = export::run_filtered(&dir, &names, &req("three"), &only("cat")).unwrap();
+    assert_eq!(
+        groups_of(&r, Split::Val),
+        set(&[hash_day.clone(), back.clone()])
+    );
+    assert!(r.heldout.unwrap().short.is_empty());
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+    // The same frames without a class filter: the new day is listed.
+    let added = export::run(&dir, &names, &req("four"))
+        .unwrap()
+        .heldout
+        .unwrap()
+        .added;
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0].group(), hash_day);
+}
+
+/// No list yet: an export with a class filter makes none, whatever is known of the runs, and gives no
+/// advice about them.
+#[test]
+fn an_export_with_a_class_filter_creates_no_list() {
+    let t = Tmp::new("class-filter-first");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 3));
+    put_days(&dir, &days);
+    for (n, policy) in [Some(HeldoutPolicy::default()), unseen()]
+        .into_iter()
+        .enumerate()
+    {
+        let req = request(t.0.join(format!("{n}")), SplitConfig::default(), policy);
+        let r = export::run_filtered(&dir, &classes(), &req, &only("person")).unwrap();
+        assert_eq!(groups_of(&r, Split::Val), set(&days[..1]), "{n}");
+        assert!(!dir.join(FILE).exists(), "{n}");
+        assert_eq!(r.warnings, Vec::<String>::new(), "{n}");
+        let h = r.heldout.unwrap();
+        assert!(h.added.is_empty() && h.listed == 0, "{n}: {h:?}");
+        assert_eq!((h.short.len(), h.short[0].held), (1, 1), "{n}: {h:?}");
+        assert_eq!(h.short[0].why, FILTERED, "{n}");
+    }
+}
+
+/// With a class filter a folder that cannot be listed is named as ever, without the advice to export
+/// again for days this export never adds.
+#[test]
+fn an_export_with_a_class_filter_and_an_unreadable_folder_gives_no_advice_about_days() {
+    let t = Tmp::new("class-filter-unread");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 4));
+    put_days(&dir, &days);
+    let req = |out: &str| request(t.0.join(out), SplitConfig::default(), unseen());
+    export::run(&dir, &classes(), &req("one")).unwrap();
+    let bytes = std::fs::read(dir.join(FILE)).unwrap();
+    let broken: Vec<_> = load(&dir)
+        .unwrap()
+        .groups()
+        .iter()
+        .map(|(c, d)| crate::collect::layout::break_off(&dir.join("day").join(c).join(d), 0))
+        .collect();
+    let r = export::run_filtered(&dir, &classes(), &req("two"), &only("person")).unwrap();
+    drop(broken);
+    assert_eq!((r.frames, r.unreadable_folders), (3, 2));
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+    assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+    for w in &r.warnings {
+        assert!(w.contains("could not be read, or not to its end"), "{w}");
+        assert!(!w.contains("held out"), "{w}");
+    }
+    let h = r.heldout.unwrap();
+    assert_eq!(h.short.len(), 1, "{h:?}");
+    assert_eq!(h.short[0].why, FILTERED);
+}
+
+/// Which exports add days: the default split without a class named. Frames confirmed empty left out
+/// name none.
+#[test]
+fn only_a_default_split_that_names_no_class_adds_days() {
+    let all = export::ClassFilter::default();
+    let no_empty = export::ClassFilter {
+        include_empty: false,
+        ..all.clone()
+    };
+    let split = SplitConfig::default();
+    assert!(adds_days(&split, &all) && adds_days(&split, &no_empty));
+    assert!(!adds_days(&split, &only("cat")));
+    let other = SplitConfig {
+        holdout_fraction: 0.3,
+        ..split
+    };
+    assert!(!adds_days(&other, &all));
+}
+
+/// A filter that leaves out every frame of the listed days: they do not count as held out, also not for
+/// a frame there that waits for review. With a class named the export holds out a day of the frames it
+/// has, for itself; one that only leaves out the frames confirmed empty lists other days.
 #[test]
 fn days_left_out_by_the_class_filter_do_not_count_as_held() {
     let t = Tmp::new("filtered");
@@ -721,17 +875,28 @@ fn days_left_out_by_the_class_filter_do_not_count_as_held() {
     let req = |out: &str| request(t.0.join(out), SplitConfig::default(), unseen());
     export::run(&dir, &names, &req("one")).unwrap();
     let listed = load(&dir).unwrap().groups();
+    let bytes = std::fs::read(dir.join(FILE)).unwrap();
     let cat = LabelBox {
         label: "cat".into(),
         ..person()
     };
     let cat = one_box(Status::Reviewed, cat);
-    for day in days.iter().filter(|d| !listed.contains(*d)) {
+    let others: Vec<Group> = days
+        .into_iter()
+        .filter(|day| !listed.contains(day))
+        .collect();
+    for day in &others {
         super::super::write(&label_file(&dir, day), &cat).unwrap();
     }
-    // A frame that waits for review on a day the filter left out does not count it back in.
+    let empty = LabelFile {
+        status: Status::Reviewed,
+        empty_confirmed: true,
+        ..LabelFile::default()
+    };
     for day in &listed {
         let first = label_file(&dir, day);
+        super::super::write(&first, &empty).unwrap();
+        // A frame that waits for review on a day the filter left out does not count it back in.
         for ext in ["jpg", "json"] {
             let (from, to) = (format!("f.{ext}"), format!("g.{ext}"));
             std::fs::copy(first.with_file_name(from), first.with_file_name(to)).unwrap();
@@ -739,11 +904,24 @@ fn days_left_out_by_the_class_filter_do_not_count_as_held() {
         let second = first.with_file_name(format!("g{}", super::super::LABELS_SUFFIX));
         super::super::write(&second, &one_box(Status::Unreviewed, person())).unwrap();
     }
-    let filter = export::ClassFilter {
-        labels: vec!["cat".into()],
+    let no_empty = |labels: Vec<String>| export::ClassFilter {
+        labels,
         include_empty: false,
     };
+    let filter = no_empty(vec!["cat".into()]);
     let r = export::run_filtered(&dir, &names, &req("two"), &filter).unwrap();
+    assert_eq!((r.frames, r.filtered_out), (3, 2));
+    let lowest = by_hash(others)[0].clone();
+    assert_eq!(groups_of(&r, Split::Val), set(&[lowest]));
+    let h = r.heldout.unwrap();
+    assert_eq!((h.added.len(), h.short.len(), h.short[0].held), (0, 1, 1));
+    assert_eq!(
+        h.short[0].why, FILTERED,
+        "no advice to review the listed days"
+    );
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+
+    let r = export::run_filtered(&dir, &names, &req("three"), &no_empty(Vec::new())).unwrap();
     assert_eq!((r.frames, r.filtered_out), (3, 2));
     assert_eq!(r.heldout.unwrap().added.len(), 2);
     assert!(load(&dir).unwrap().groups().is_superset(&listed));
