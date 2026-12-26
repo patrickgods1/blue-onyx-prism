@@ -1,7 +1,7 @@
 //! Copying the settings of the model that serves now onto the one that takes over ([`copy_settings`]):
 //! what the new model can use, and what was left out and why ([`CopyReport`]).
 
-use super::diff::{
+use super::words::{
     area_text, aspect_text, filter_text, join, map_text, overlap_text, preprocess_text,
     static_text, verify_text,
 };

@@ -1,6 +1,6 @@
 //! Queueing: several runs, all or none ([`TrainingService::enqueue_all`]), the export of a failed run's
 //! checkpoint ([`TrainingService::enqueue_retry`]) and the other jobs
-//! ([`TrainingService::enqueue_task_unless`]), with everything that refuses one.
+//! ([`TrainingService::enqueue_task_unless`]), with what refuses a batch or a retry.
 
 use super::records::{RunRecord, RunState, now, run_in_use};
 use super::worker::Msg;
