@@ -249,9 +249,8 @@ fn yolo_labels_are_validated() {
 }
 
 /// A temp folder with `files` copied from the fixture image (or given bytes).
-pub(super) fn temp_set(files: &[(&str, Option<&[u8]>)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bop-set-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+pub(super) fn temp_set(files: &[(&str, Option<&[u8]>)]) -> crate::test_dirs::TempDir {
+    let dir = crate::test_dirs::TempDir::new("set");
     let jpg = std::fs::read(fixture().join("plain-dir/a.jpg")).unwrap();
     for (name, bytes) in files {
         std::fs::write(dir.join(name), bytes.unwrap_or(&jpg)).unwrap();
@@ -282,7 +281,6 @@ fn a_large_manifest_resolves_every_file() {
     )
     .unwrap();
     let (set, _) = load_dir(&dir, None, Some("big")).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(set.images.len(), N);
     for i in &set.images {
         assert_eq!((i.width, i.height), (640, 480), "{}", i.file);
@@ -331,7 +329,6 @@ fn coco_json_must_match_the_images() {
     std::fs::write(&ann, coco(&["000000000139.jpg"])).unwrap();
     let e = format!("{:#}", load_dir(&dir, None, None).unwrap_err());
     assert!(e.contains("list none of the 2 images"), "{e}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// With YOLO labels, an image whose size can not be read is left out with a warning.
@@ -351,7 +348,6 @@ fn yolo_images_of_unknown_size_are_left_out() {
     std::fs::write(dir.join("labels/a.txt"), "0 0.5 0.5 0.5 0.5\n0 nan 0 0 0\n").unwrap();
     let e = format!("{:#}", load_dir(&dir, None, None).unwrap_err());
     assert!(e.contains("a.txt") && e.contains("line 2"), "{e}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// One file that is no image used to fail every device of every model: it is left out whatever
@@ -401,7 +397,6 @@ fn labels_of_a_left_out_image_still_make_the_folder_labelled() {
     assert_eq!(set.images.len(), 1);
     assert!(set.images[0].gt.as_ref().unwrap().is_empty());
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The benchmark decodes by content, so a PNG named `.jpg` runs: its size is read the same way.
@@ -486,7 +481,6 @@ fn a_yolo_label_without_its_image_is_warned_about() {
         warnings[0].contains("long-name-without-ext.txt") && !warnings[0].contains("notes"),
         "{warnings:?}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// QA-030: a YOLO label file that is there but does not read fails the folder, naming the
@@ -520,15 +514,13 @@ fn unreadable_yolo_label_file_fails_the_folder() {
     };
     assert_eq!(gt("a.jpg"), Some(1), "the BOM file parses");
     assert_eq!(gt("b.jpg"), Some(0), "no label file: no objects");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A folder that does not load is skipped with a warning while other sets remain, and
 /// fails the run when it was the only one; a repeated id warns (BQ-10).
 #[test]
 fn bad_folders_and_duplicate_ids() {
-    let empty = std::env::temp_dir().join(format!("bop-empty-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&empty).unwrap();
+    let empty = crate::test_dirs::TempDir::new("empty");
     let bad = DatasetRef::Id(format!("dir:{}", empty.display()));
     let root = fixture();
     let r = resolve(&[DatasetRef::Id("sample".into()), bad.clone()], &root, 0).unwrap();
@@ -556,7 +548,6 @@ fn bad_folders_and_duplicate_ids() {
         "{:?}",
         r.warnings
     );
-    std::fs::remove_dir_all(&empty).ok();
 }
 
 #[test]

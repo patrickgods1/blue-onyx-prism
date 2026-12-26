@@ -53,5 +53,4 @@ fn hidden_files_are_not_images() {
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(files, ["a.jpg"]);
-    std::fs::remove_dir_all(&dir).ok();
 }

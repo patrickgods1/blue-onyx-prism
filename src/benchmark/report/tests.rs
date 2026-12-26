@@ -98,8 +98,7 @@ fn agreement_verdicts() {
 /// each use their own temporary file: every save succeeds and the file is always whole.
 #[test]
 fn concurrent_saves_use_their_own_temporary_files() {
-    let dir = std::env::temp_dir().join(format!("bop-bench-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench");
     let path = dir.join(RESULTS_FILE);
     let gt = super::super::cameras::snapshot::path_beside(&path);
     let preds = dir.join(super::super::search::PREDS_FILE);
@@ -143,12 +142,11 @@ fn concurrent_saves_use_their_own_temporary_files() {
         .filter(|n| n.ends_with(".tmp"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn results_round_trip_and_merge() {
-    let dir = std::env::temp_dir().join(format!("bop-bench-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bench");
     let cfg = dir.join("blue_onyx_prism_config.json");
     let path = results_path(&cfg);
     assert_eq!(path, dir.join(RESULTS_FILE));
@@ -215,7 +213,6 @@ fn results_round_trip_and_merge() {
     std::fs::write(&path, "{not json").unwrap();
     assert!(BenchmarkResults::load(&path).is_err());
     assert!(BenchmarkResults::load_or_warn(&path).is_none());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Results stay comparable when only GPU facts (VRAM, CUDA suffix) changed; another GPU,
@@ -434,8 +431,7 @@ fn a_damaged_results_file_that_cannot_be_renamed_is_copied_once() {
 
 #[test]
 fn unloadable_results_are_moved_aside_and_bad_entries_dropped() {
-    let dir = std::env::temp_dir().join(format!("bop-bench-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bench");
     let path = dir.join(RESULTS_FILE);
     let mut a = model(vec![dev("openvino:cpu", 37.0, scene())], None);
     a.model = "IPcam-general".into();
@@ -488,7 +484,6 @@ fn unloadable_results_are_moved_aside_and_bad_entries_dropped() {
     assert_eq!(aside[0].len(), RESULTS_FILE.len() + ".bad-".len() + 15);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains(&aside[0]), "{}", warnings[0]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

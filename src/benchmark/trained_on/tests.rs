@@ -2,6 +2,7 @@
 //! missing or broken provenance.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::path::{Path, PathBuf};
 
 const A: &str = "s0-day.back.2026-10-25.20261025T010203004Z_aa.jpg";
@@ -33,23 +34,17 @@ fn share_counts_frames_by_identity() {
 
 /// A model with a provenance record of a run listing `frames`.
 struct Fixture {
-    root: PathBuf,
+    root: TempDir,
     config: Config,
     model: ModelConfig,
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 fn fixture(run: Option<&str>, frames: &[&str]) -> Fixture {
-    let root = std::env::temp_dir().join(format!("bop-trained-on-{}", uuid::Uuid::new_v4()));
+    let root = TempDir::new("trained-on");
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();
     let config = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let model = ModelConfig {

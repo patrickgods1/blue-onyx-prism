@@ -7,8 +7,7 @@ use crate::model::ModelFamilyKind;
 fn sweep_without_runtimes_records_failures() {
     // No OpenVINO and no ONNX Runtime: every explicitly requested device fails with its
     // reason, nothing is recommended, and the sweep itself succeeds.
-    let dir = std::env::temp_dir().join(format!("bop-sweep-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("sweep");
     let model = dir.join("m.onnx");
     std::fs::write(&model, b"not a model").unwrap();
     let rt = Runtimes::new_with(
@@ -61,15 +60,13 @@ fn sweep_without_runtimes_records_failures() {
             .all(|d| d.error.is_some() && d.run.is_none())
     );
     assert_eq!(r.recommended, None);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The breadcrumb hook sees a device only when it is about to start: one that cannot run
 /// starts nothing.
 #[test]
 fn nothing_is_noted_for_a_device_that_cannot_run() {
-    let dir = std::env::temp_dir().join(format!("bop-note-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("note");
     let rt = Mutex::new(Runtimes::new_with(
         &crate::backend::CoreOptions {
             openvino_dir: Some(dir.join("no-openvino")),
@@ -115,7 +112,6 @@ fn nothing_is_noted_for_a_device_that_cannot_run() {
     let r = sweep_with(&bench, &rt, &job, &opts, &mut |_| noted += 1, &mut |_| {}).unwrap();
     assert_eq!(noted, 0);
     assert_eq!(r.devices.len(), 1);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The live partial view of a sweep equals the summary of the finished partial result,

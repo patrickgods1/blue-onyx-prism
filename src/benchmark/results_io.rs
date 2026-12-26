@@ -263,11 +263,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dirs::TempDir;
 
-    fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bop-results-io-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp() -> TempDir {
+        TempDir::new("results-io")
     }
 
     /// One writer at a time: a second waits for the first's release.
@@ -290,7 +289,6 @@ mod tests {
         assert!(got >= released);
         t.join().unwrap();
         assert!(dir.join(LOCK_FILE).is_file());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A start refuses while a Re-score holds the file, and waits for a plain writer.
@@ -320,7 +318,6 @@ mod tests {
         let got = rx.recv().unwrap();
         assert!(got >= released);
         assert_eq!(t.join().unwrap(), Ok(()));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Another holder of the lock file (another process: another open file) is waited for, then
@@ -352,7 +349,6 @@ mod tests {
         assert!(file_lock(&results, wait, || true).unwrap().is_some());
         // Nobody holds it: a cancelled run saves what it finished.
         assert!(lock_for_run(&results, &AtomicBool::new(true)).is_ok());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A cancel does not end the wait at once: the finished model is worth a few more seconds.

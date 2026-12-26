@@ -63,8 +63,7 @@ fn configured_device_resolves_auto_and_force_cpu() {
 
 #[test]
 fn reference_model_choice() {
-    let dir = std::env::temp_dir().join(format!("bop-ref-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("ref");
     for f in ["IPcam-general.onnx", "dfine-s.onnx", "rt-detrv2-l.onnx"] {
         std::fs::write(dir.join(f), b"x").unwrap();
     }
@@ -107,7 +106,6 @@ fn reference_model_choice() {
         ..Default::default()
     };
     assert!(pick_reference(&only, None).is_err());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// QA-048: `rt-detrv2-ms` starts with `rt-detrv2-m`; it ranks as itself (below dfine-m), not

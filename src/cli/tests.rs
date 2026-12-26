@@ -599,7 +599,6 @@ fn one_off_flags_are_not_written_back() {
     assert_eq!(cli.one_off_flags(), [false, true], "only what was typed");
     assert!(c.save_ref_image && c.force_cpu);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

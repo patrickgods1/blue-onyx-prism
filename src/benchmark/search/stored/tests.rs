@@ -36,8 +36,7 @@ fn stored_preds_keep_the_most_confident_in_order() {
 
 #[test]
 fn stored_preds_cache_hits_until_the_file_changes() {
-    let dir = std::env::temp_dir().join(format!("bop-preds-cache-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("preds-cache");
     let path = dir.join(PREDS_FILE);
     let cache: &'static PredsCache = Box::leak(Box::new(IdleCache::new(CACHE_IDLE)));
     assert!(StoredPreds::load_cached_in(cache, &path).unwrap().is_none());
@@ -54,5 +53,4 @@ fn stored_preds_cache_hits_until_the_file_changes() {
     let c = StoredPreds::load_cached_in(cache, &path).unwrap().unwrap();
     assert!(!Arc::ptr_eq(&a, &c));
     assert_eq!(*c, fewer);
-    std::fs::remove_dir_all(&dir).ok();
 }

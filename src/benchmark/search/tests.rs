@@ -591,7 +591,7 @@ fn form_parsing() {
 #[test]
 fn stored_predictions_round_trip_and_merge() {
     let (results, preds) = fixture();
-    let dir = std::env::temp_dir().join(format!("bop-preds-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("preds");
     let path = dir.join(PREDS_FILE);
     assert!(StoredPreds::load(&path).unwrap().is_none());
     preds.save(&path).unwrap();
@@ -620,14 +620,12 @@ fn stored_predictions_round_trip_and_merge() {
         merged.runs.is_empty(),
         "re-run without stored runs replaces the old ones"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn unloadable_preds_are_moved_aside_and_bad_runs_dropped() {
     let (results, preds) = fixture();
-    let dir = std::env::temp_dir().join(format!("bop-preds-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("preds");
     let path = dir.join(PREDS_FILE);
     preds.save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -667,7 +665,6 @@ fn unloadable_preds_are_moved_aside_and_bad_runs_dropped() {
         StoredPreds::load(&path).unwrap().is_some(),
         "a new file was saved"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The `benchmark-preds.json.bad-*` files in `dir`, sorted.
@@ -761,8 +758,7 @@ fn a_dropped_preds_run_is_kept_aside_before_the_save() {
 /// null list are fine, a missing file is None and a broken one an error naming it.
 #[test]
 fn stored_preds_stream_leniently() {
-    let dir = std::env::temp_dir().join(format!("bop-preds-stream-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("preds-stream");
     let path = dir.join(PREDS_FILE);
     assert!(StoredPreds::load_with_warnings(&path).unwrap().0.is_none());
     let (_, preds) = fixture();
@@ -803,7 +799,6 @@ fn stored_preds_stream_leniently() {
             "{broken}: {err}"
         );
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The tag choices leave out the held-out set's per-camera tags.

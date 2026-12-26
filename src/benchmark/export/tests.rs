@@ -178,14 +178,12 @@ fn reports_render_and_escape() {
     let h = html_of(&r);
     assert!(h.contains("&lt;b&gt;m&lt;/b&gt;") && !h.contains("<b>m</b>"));
     assert!(h.contains("prefers-color-scheme"));
-    let dir = std::env::temp_dir().join(format!("bop-rep-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("rep");
     let (goal, config) = (Goal::default(), Config::default());
     let saves = Saves::of(&r, None, &goal, Default::default(), &config);
     write(&r, &saves, &dir.join("r.md")).unwrap();
     write(&r, &saves, &dir.join("r.HTML")).unwrap();
     assert!(write(&r, &saves, &dir.join("r.txt")).is_err());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The HTML report's tables sort opened from disk: the sorter is inlined, every table has

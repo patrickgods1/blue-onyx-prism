@@ -754,10 +754,8 @@ fn labels_and_reference_from_the_datasets() {
     assert_eq!(super::reference_of_desc("ground truth"), None);
 }
 
-fn temp_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-hist-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn temp_dir() -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new("hist")
 }
 
 #[test]
@@ -808,7 +806,6 @@ fn file_round_trip_and_lenient_load() {
             .len(),
         1
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A `models` that is not an object is no empty history: the file is moved aside, not saved over.
@@ -835,7 +832,6 @@ fn a_models_value_that_is_not_an_object_is_moved_aside() {
     // null is the same as absent.
     std::fs::write(&path, r#"{"version":1,"models":null}"#).unwrap();
     assert!(History::load(&path).unwrap().unwrap().models.is_empty());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The `benchmark-history.json.bad-*` files in `dir`, sorted.
@@ -1048,7 +1044,6 @@ fn record_seeds_appends_once_per_model_and_skips_failures() {
         "{}",
         w[0]
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
