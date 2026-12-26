@@ -1,6 +1,7 @@
 //! Tests of the training progress ([`super`]): the script's events, the metrics and the best epoch,
 //! the convergence rule, and that `scripts/train_model.py` computes the same.
 
+use super::rule::mean;
 use super::*;
 
 #[test]

@@ -1,6 +1,6 @@
 //! Reusing the image files of an identical prepared dataset: the seeds of a comparison group
 //! assemble the same plan, and writing it again copied or re-encoded every image (930 MB, about
-//! 30 s per seed with the dataset on another volume than the training folder). [`super::write`]
+//! 30 s per seed with the dataset on another volume than the training folder). [`super::write()`]
 //! records every image it wrote in [`PREPARED_FILES_FILE`] (written last, atomically) with the
 //! plan's fingerprint ([`plan_fingerprint`]); a later run given that folder as a donor
 //! ([`super::write_reusing`]) hard-links a donor image instead of writing it only when:
@@ -16,7 +16,7 @@
 //!
 //! Anything else, a link that fails (another volume, a file system without hard links) included,
 //! writes the image from its source as before, so the dataset is the same bytes either way.
-//! Nothing writes into a prepared image in place: [`super::write`] creates every file under a new
+//! Nothing writes into a prepared image in place: [`super::write()`] creates every file under a new
 //! name (a link, a copy, or a temporary file renamed over), a run's folder is only ever replaced or
 //! removed as a whole, and removing a run's folder (Remove) only drops its names, never another
 //! run's.

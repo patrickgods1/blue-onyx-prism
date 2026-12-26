@@ -1,6 +1,15 @@
 //! Dataset assembly tests on synthetic YOLO exports (tiny generated JPEGs).
 
+use super::heldout::fingerprint;
+use super::image_files::link_or_copy;
+use super::read::meta_from_name;
 use super::*;
+use crate::benchmark::images::{self, Manifest};
+use crate::collect::labels::bulk;
+use crate::collect::labels::export::{
+    FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Tmp(PathBuf);
 

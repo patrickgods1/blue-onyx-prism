@@ -218,11 +218,12 @@ default it is display only; `--select-metric iou` makes it the selected metric (
 
 ### Metric ids and the best epoch
 
-The service maps the keys to stable ids (`src/training/progress.rs` `canonical`): `map`, `map50`, `map75`,
-`mar`, `iou`, `precision`, `recall`, `f1`, `f1_thr`, `f2`, `f2_thr`, `f2_precision`, `f2_recall`, `f0_5`,
-`f0_5_thr`, `loss`, `val_loss`, `lr`, `mem_gb`, `img_s`, `gpu_util`, `data_wait`, the `_sup` twins (`map_sup`,
-`f2_sup`, `f2_sup_thr`, ..., labelled "F2 (≥20)"), and `ema_map` ... for rfdetr's `val/ema_*`. Unknown keys
-keep their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library renames one.
+The service maps the keys to stable ids (`src/training/progress/metrics.rs` `canonical`): `map`, `map50`,
+`map75`, `mar`, `iou`, `precision`, `recall`, `f1`, `f1_thr`, `f2`, `f2_thr`, `f2_precision`, `f2_recall`,
+`f0_5`, `f0_5_thr`, `loss`, `val_loss`, `lr`, `mem_gb`, `img_s`, `gpu_util`, `data_wait`, the `_sup` twins
+(`map_sup`, `f2_sup`, `f2_sup_thr`, ..., labelled "F2 (≥20)"), and `ema_map` ... for rfdetr's `val/ema_*`.
+Unknown keys keep their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library
+renames one.
 
 Each run's `progress` in `GET /v1/train` has:
 

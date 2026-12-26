@@ -39,7 +39,7 @@ the averages over the well-supported classes (`map_sup`, `map50_sup`, `f2_sup`, 
 `iou` (`mean_iou`), `mem_gb` (peak GPU memory), `img_s` (training images per second), `gpu_util`
 (the GPU's busy share, CUDA only) and `data_wait` (share of the training time waiting for batches,
 `EpochMeter`); the service
-maps the keys to stable ids (src/training/progress.rs). Night augmentation
+maps the keys to stable ids (src/training/progress/metrics.rs). Night augmentation
 (`--aug-dark`, `--aug-noise`, `--aug-gray`: per-image probabilities) is applied on the fly to the
 training batches (Ultralytics, transformers) or to one extra copy of each training image chosen by
 those probabilities (rfdetr).
@@ -250,13 +250,13 @@ def halves(values):
 def metric_rising(trend, min_delta: float) -> bool:
     """Whether the selected metric is still rising over `trend` (its smoothed values, in epoch
     order): the later half's mean exceeds the earlier half's by more than `min_delta` (`halves`;
-    too few values: False). The twin of src/training/progress.rs `metric_rising`."""
+    too few values: False). The twin of src/training/progress/rule.rs `metric_rising`."""
     h = halves(trend)
     return h is not None and h[1] > h[0] + float(min_delta)
 
 
 class Convergence:
-    """When to stop training (one rule for every trainer; src/training/progress.rs
+    """When to stop training (one rule for every trainer; src/training/progress/rule.rs
     `convergence_run` is its twin, parity-tested). `update(epoch, value)` once per validated
     epoch with the value of the selected metric (`Selection`, None when there is none; `label`
     names it in the logs): "finish" when the stop file exists, "converged"
@@ -394,7 +394,7 @@ def pick_metric(metrics: dict, metric: str):
     `Selection.key`) in an epoch's `metrics`, under any trainer's key. `map` is mAP 50-95, else mAP
     50 (`map_sup`: else `map50_sup`); both may be None. A macro F or the mean IoU without a key (or
     not finite) is 0.0: nothing matched at that validation. The Rust twin is
-    src/training/progress.rs `rule_values_by`."""
+    src/training/progress/rule.rs `rule_values_by`."""
     def first(keys):
         return next((metrics[k] for k in keys if k in metrics), None)
 
