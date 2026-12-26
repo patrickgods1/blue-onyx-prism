@@ -6,6 +6,7 @@ use super::super::capability::Capability;
 use super::super::progress::EpochPoint;
 use super::super::recipe::TrainRecipe;
 use super::super::service::{RunRecord, RunState};
+use super::super::task::Known;
 use super::report::RecipeInfo;
 use crate::config::Config;
 use crate::resources::catalog::TrainFamily;
@@ -27,10 +28,10 @@ pub const DEFAULT_SIZE: &str = "nano";
 pub const FOLD_OVERHEAD_S: f64 = 430.0;
 
 /// The training runs of `config`'s `runs.json`, read once per plan or preview: the records that
-/// parse ([`super::super::task::read_records`]: read only, `runs.json` is never written, moved or
-/// repaired here; a missing or damaged file is no runs).
-pub fn read_runs(config: &Config) -> Vec<RunRecord> {
-    super::super::task::read_records::<RunRecord>(&super::super::runs_file(config))
+/// parse, and whether there may be others ([`super::super::task::read_known`]: read only, `runs.json` is
+/// never written, moved or repaired here).
+pub fn read_runs(config: &Config) -> Known<RunRecord> {
+    super::super::task::read_known(&super::super::runs_file(config))
 }
 
 /// The recipe of the newest finished (Done) training run of `runs`, by its `created` time; None
@@ -67,12 +68,12 @@ pub fn choose_recipe(
     Ok((c.recipe, c.from))
 }
 
-/// [`choose_recipe`] from the runs `runs` ([`read_runs`]), keeping the run record the recipe came
+/// [`choose_recipe`] from the runs `known` ([`read_runs`]), keeping the run record the recipe came
 /// from.
-pub(super) fn choose(runs: &[RunRecord], epochs: u32, cap: &Capability) -> Result<Chosen> {
+pub(super) fn choose(known: &Known<RunRecord>, epochs: u32, cap: &Capability) -> Result<Chosen> {
     let usable =
         |r: &TrainRecipe| cap.family(r.family).is_none_or(|f| f.available) && r.validate().is_ok();
-    let previous = newest_done_run(runs)
+    let previous = newest_done_run(&known.records)
         .filter(|run| usable(&run.request.recipe))
         .and_then(|run| {
             let p = &run.request.recipe;
@@ -97,10 +98,14 @@ pub(super) fn choose(runs: &[RunRecord], epochs: u32, cap: &Capability) -> Resul
                 .and_then(|s| s.suggested_batch)
                 .unwrap_or(r.batch)
                 .clamp(1, 16);
-            (
-                r,
-                "the default, RF-DETR nano (no training run has finished)".to_string(),
-            )
+            let from = match &known.unknown {
+                Some(why) => format!(
+                    "the default, RF-DETR nano (it is not known whether a training run has finished: \
+                     {why})"
+                ),
+                None => "the default, RF-DETR nano (no training run has finished)".to_string(),
+            };
+            (r, from)
         }
     };
     r.epochs = epochs;

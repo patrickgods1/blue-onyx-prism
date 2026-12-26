@@ -1,7 +1,7 @@
 //! A run as `runs.json` keeps it ([`RunRecord`], [`RunState`], its log tail and how often it is saved), what
 //! an open or a stop makes of a busy one ([`open_records`], [`interrupt`]), and the readers that never write
-//! ([`load_records`], [`load_shown`], [`load_bare_records`], [`unlisted_run_dirs`]). Also whether a run is in use
-//! ([`run_in_use`]) and the data folders of the runs it is compared with ([`group_data_dirs`]).
+//! ([`load_records`], [`load_known`], [`load_shown`], [`load_bare_records`], [`unlisted_runs`]). Also whether
+//! a run is in use ([`run_in_use`]) and the data folders of the runs it is compared with ([`group_data_dirs`]).
 
 use super::history;
 use crate::storage::busy;
@@ -440,14 +440,24 @@ pub(super) fn interrupt(r: &mut RunRecord) {
     r.retrying = false;
 }
 
-/// [`load_bare_records`] with each run's epochs ([`history::attach`]): `train list`, the page
-/// before the queue starts.
+/// [`load_bare_records`] with each run's epochs ([`history::attach`]): the page before the queue
+/// starts.
 pub fn load_records(path: &Path) -> Vec<RunRecord> {
     let mut runs = load_bare_records(path);
     for r in &mut runs {
         history::attach(r, None);
     }
     runs
+}
+
+/// [`load_records`] from one read that also says what is not known ([`task::read_known`]): `train list`.
+pub fn load_known(path: &Path) -> task::Known<RunRecord> {
+    let mut known = task::read_known::<RunRecord>(path);
+    end_abandoned(&mut known.records, path);
+    for r in &mut known.records {
+        history::attach(r, None);
+    }
+    known
 }
 
 /// [`load_bare_records`] with each run's epochs shared ([`history::share`]): the page's poll
@@ -468,6 +478,12 @@ pub fn load_shown(path: &Path) -> Vec<Shown> {
 /// holds its run's busy marker; otherwise it keeps its state.
 pub fn load_bare_records(path: &Path) -> Vec<RunRecord> {
     let mut runs = task::read_records::<RunRecord>(path);
+    end_abandoned(&mut runs, path);
+    runs
+}
+
+/// A reader's view of the busy records of `runs`, read from `path` ([`load_bare_records`]).
+fn end_abandoned(runs: &mut [RunRecord], path: &Path) {
     if runs.iter().any(|r| r.state.is_busy()) && !task::queue_owned(&task::queue_lock_file(path)) {
         for r in runs.iter_mut().filter(|r| r.state.is_busy()) {
             if !matches!(busy::probe(&r.run_dir), busy::State::Live) {
@@ -475,7 +491,41 @@ pub fn load_bare_records(path: &Path) -> Vec<RunRecord> {
             }
         }
     }
-    runs
+}
+
+/// Run folders no record names ([`unlisted_runs`]).
+#[derive(Debug)]
+pub struct Unlisted {
+    pub dirs: Vec<PathBuf>,
+    /// Why their records may exist all the same. Whoever shows the folders then names no cause and does not
+    /// say that they can go. None: `runs.json` was read whole, and nothing was ever set aside.
+    pub unknown: Option<String>,
+}
+
+/// [`unlisted_run_dirs`] of the shown `records`, and whether it is known that these folders have no record:
+/// `known` is what `runs.json` of `training_dir` holds now. `records` can be a queue's, which has none when
+/// it could not read the file at its start.
+pub fn unlisted_runs(
+    training_dir: &Path,
+    records: &[RunRecord],
+    known: &task::Known<RunRecord>,
+) -> Unlisted {
+    let dirs = unlisted_run_dirs(training_dir, records);
+    let file = training_dir.join(RUNS_FILE);
+    let not_in_file = unlisted_run_dirs(training_dir, &known.records);
+    let unknown = if known.unknown.is_some() {
+        known.unknown.clone()
+    } else if !known.there {
+        Some(format!("{} is not there", file.display()))
+    } else if dirs.iter().any(|d| !not_in_file.contains(d)) {
+        Some(format!(
+            "{} names some of them, but the list of runs does not; if that stays, restart the service",
+            file.display()
+        ))
+    } else {
+        None
+    };
+    Unlisted { dirs, unknown }
 }
 
 /// Folders of `training_dir` holding a run's files (`train.log` or `history.jsonl`) that no

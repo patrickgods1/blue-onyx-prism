@@ -697,7 +697,8 @@ run, and Compare scores every listed model on the frames none of them saw.
 - Run records are kept in `<training dir>/runs.json`: state changes are saved at once, other progress at most
   every 5 minutes; runs are never dropped. `tasks.json` keeps the newest 200 finished tasks.
 - A damaged `runs.json` moves to `runs.json.corrupt-<time>` and is logged; a file that cannot be read is left
-  alone and not saved over. `tasks.json` likewise.
+  alone and not saved over. `tasks.json` likewise. Do not delete run folders that `train list` or the Storage card
+  shows without a known record then: they may be finished runs.
 - The working folder goes only after the model is registered.
 - A run interrupted by a stopped service is shown as failed.
 

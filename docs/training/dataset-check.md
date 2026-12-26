@@ -455,8 +455,9 @@ model](#quick-check-with-a-model); every option is in
   into a folder that is gone: writing it creates only `refine/`.
 
 The fold models use the newest finished training run's model, input size, batch and multi-scale choice, else
-RF-DETR nano at the GPU's suggested batch; `--epochs` epochs, early stopping off (every epoch runs, the best
-raw epoch is exported), the default learning rate, no augmentation.
+RF-DETR nano at the GPU's suggested batch (when `runs.json` cannot be read, the preview says so); `--epochs`
+epochs, early stopping off (every epoch runs, the best raw epoch is exported), the default learning rate, no
+augmentation.
 
 ## Answering suggestions
 

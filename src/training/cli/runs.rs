@@ -24,36 +24,67 @@ pub(super) fn no_runs_text(config: &Config) -> String {
 
 /// `train list`.
 pub(super) fn cmd_list(config: &Config) -> Result<bool> {
-    // A reader: never writes runs.json, and a run another process trains shows running.
-    let runs = service::load_records(&super::super::runs_file(config));
+    print!("{}", list_text(config));
+    Ok(true)
+}
+
+/// What `train list` prints. A reader: `runs.json` is never written, and a run another process trains
+/// shows running. Where not every record is known, it says why instead of "no training runs", and never
+/// that a run folder can go.
+pub(super) fn list_text(config: &Config) -> String {
     let dir = super::super::training_dir(config);
-    if runs.is_empty() {
-        println!("{}", no_runs_text(config));
-    }
-    for r in &runs {
-        println!(
-            "{}  {}  {}  {}",
-            r.id,
-            r.name,
-            r.request.recipe.label(),
-            r.describe()
-        );
-    }
-    let unlisted = service::unlisted_run_dirs(&dir, &runs);
-    if !unlisted.is_empty() {
-        println!(
-            "run folders no record names (their record was lost by an earlier version; \
-             delete them by hand if you do not need them):"
-        );
-        for p in unlisted {
-            println!(
-                "  {}  {}",
-                p.display(),
-                crate::resources::catalog::format_size(super::super::retry::disk_use(&p))
+    let known = service::load_known(&super::super::runs_file(config));
+    let unlisted = service::unlisted_runs(&dir, &known.records, &known);
+    let mut lines: Vec<String> = known
+        .records
+        .iter()
+        .map(|r| {
+            format!(
+                "{}  {}  {}  {}",
+                r.id,
+                r.name,
+                r.request.recipe.label(),
+                r.describe()
+            )
+        })
+        .collect();
+    let folders = !unlisted.dirs.is_empty();
+    let unknown = if folders {
+        unlisted.unknown
+    } else {
+        known.unknown
+    };
+    if let Some(why) = unknown {
+        lines.push(format!(
+            "training runs may be missing from this list: {why}"
+        ));
+        if folders {
+            lines.push(
+                "run folders without a known record (keep them until that is solved: they may be \
+                 finished runs, with their checkpoints):"
+                    .into(),
+            );
+        }
+    } else {
+        if known.records.is_empty() {
+            lines.push(no_runs_text(config));
+        }
+        if folders {
+            lines.push(
+                "run folders no record names (their record was lost by an earlier version; \
+                 delete them by hand if you do not need them):"
+                    .into(),
             );
         }
     }
-    Ok(true)
+    for p in unlisted.dirs {
+        lines.push(format!(
+            "  {}  {}",
+            p.display(),
+            crate::resources::catalog::format_size(super::super::retry::disk_use(&p))
+        ));
+    }
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// `train retry-export`.

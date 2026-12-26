@@ -851,3 +851,50 @@ fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
     assert_eq!(size_of_row(&r, "unlisted-runs"), Some(5));
     assert_eq!(size_of_row(&r, "models"), Some(7));
 }
+
+/// N149: the row says that run folders can go only when every record of `runs.json` is known.
+#[test]
+fn run_folders_are_kept_while_records_are_unknown() {
+    let root = crate::test_dirs::TempDir::new("usage-unlisted-unknown");
+    let s = settings_at(&root);
+    let run = s.training_dir().join("20261101-a");
+    put(&run.join("train.log"), 11);
+    let store = s.training_dir().join("runs.json");
+    let file = store.display().to_string();
+    let unknown = |what: &str, why: &str| {
+        let r = measure(&s, &[]);
+        let it = row(&r, "unlisted-runs");
+        assert_eq!(it.bytes, Some(11), "{what}");
+        assert_eq!(it.title, "Run folders without a known record", "{what}");
+        assert!(it.note.contains(why), "{what}: {}", it.note);
+        assert!(it.note.contains("Keep them"), "{what}: {}", it.note);
+        for wrong in ["by hand", "lost"] {
+            assert!(!it.note.contains(wrong), "{what}: {}", it.note);
+        }
+    };
+    unknown("no file", &format!("{file} is not there"));
+    std::fs::write(&store, "[{\"id\":").unwrap();
+    unknown("damaged", &format!("{file} is damaged"));
+    // The queue shown did not read it at its start; it can be read now, and names the folder.
+    let named = serde_json::json!([{
+        "id": "20261101-a", "name": "mine", "created": "", "state": "done", "stage": null,
+        "step": 8, "steps": 8, "percent": 100, "detail": "", "device": "cuda", "run_dir": run,
+        "request": {
+            "recipe": crate::training::recipe::TrainRecipe::new(
+                crate::resources::catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": []
+        }
+    }]);
+    std::fs::write(&store, named.to_string()).unwrap();
+    unknown("not in the queue", &format!("{file} names some of them"));
+    let aside = store.with_file_name("runs.json.corrupt-20261102-030405");
+    std::fs::write(&store, "[]").unwrap();
+    std::fs::write(&aside, "[{").unwrap();
+    unknown("set aside", &aside.display().to_string());
+
+    std::fs::remove_file(&aside).unwrap();
+    let r = measure(&s, &[]);
+    let it = row(&r, "unlisted-runs");
+    assert_eq!(it.title, "Run folders no record names");
+    assert!(it.note.contains("delete them by hand"), "{}", it.note);
+}

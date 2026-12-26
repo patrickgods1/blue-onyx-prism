@@ -95,7 +95,9 @@ lock (and, for a run, no process holds its busy marker `<training dir>/<run id>.
 while it trains). Remove with files, Retry export and the Storage card's Remove of an export refuse a
 run whose busy marker another process holds. `train list` also names run folders (holding `train.log` or
 `history.jsonl`) that no record lists: an earlier version could lose the record of a run made beside the
-service; they are only listed, delete them by hand if not needed.
+service; they are only listed, delete them by hand if not needed. When it cannot read every record (`runs.json`
+is missing, damaged, not readable or of a newer version, or a damaged one was set aside as
+`runs.json.corrupt-<time>`), it names that file instead. Keep the folders then: they may be finished runs.
 
 ## Every command
 

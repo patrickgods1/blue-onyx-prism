@@ -298,6 +298,8 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
             cancelled: false,
         })
     });
+    // Now, not after the hash below: a run that failed before the stop keeps its own error.
+    let interrupted = inner.exiting.load(Ordering::SeqCst);
     // The run ended here: a marker a panic left unlocked ([`busy`]) is a crash's no more.
     if let busy::State::Crashed(claim) = busy::probe(&job.run_dir) {
         claim.finish();
@@ -329,8 +331,8 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
             });
         }
         // Stopped for the process's exit: interrupted, its files kept for a retry.
-        Err(e) if inner.exiting.load(Ordering::SeqCst) => {
-            tracing::warn!(run = %id, "training interrupted: the service is stopping");
+        Err(e) if interrupted => {
+            tracing::warn!(run = %id, "training interrupted: the service is stopping ({})", e.message);
             inner.update_persist(&id, |r| {
                 r.stage = e.stage.or(r.stage);
                 interrupt(r);
@@ -462,8 +464,8 @@ fn run_task(inner: &Inner, t: &dyn Task) {
                 r.finished = Some(now());
             });
         }
-        Err(_) if inner.exiting.load(Ordering::SeqCst) => {
-            tracing::warn!(job = %id, "{} interrupted: the service is stopping", t.kind().as_str());
+        Err(e) if inner.exiting.load(Ordering::SeqCst) => {
+            tracing::warn!(job = %id, "{} interrupted: the service is stopping ({e:#})", t.kind().as_str());
             inner.update_persist_task(&id, |r| {
                 task::interrupt(r);
                 r.finished = Some(now());

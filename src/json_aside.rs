@@ -112,7 +112,7 @@ pub fn aside_path(path: &Path, tag: &str) -> PathBuf {
 }
 
 /// The existing asides of `path` with `tag` (regular files only).
-fn asides(path: &Path, tag: &str) -> Vec<PathBuf> {
+pub(crate) fn asides(path: &Path, tag: &str) -> Vec<PathBuf> {
     let prefix = aside_prefix(path, tag);
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,

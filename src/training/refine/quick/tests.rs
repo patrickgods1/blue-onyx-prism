@@ -430,6 +430,14 @@ fn a_model_whose_frames_cannot_be_known_is_refused_with_why() {
     let e = refused(&c);
     assert!(e.contains("whose folder is gone") && e.contains(RUN), "{e}");
     let runs = crate::training::runs_file(&c);
+    // The list that may name its folder does not read: that is not "gone".
+    std::fs::write(&runs, "[{").unwrap();
+    let e = refused(&c);
+    assert!(
+        e.contains("whose folder is not known")
+            && e.contains(&format!("{} is damaged", runs.display())),
+        "{e}"
+    );
     std::fs::write(
         &runs,
         serde_json::json!([{

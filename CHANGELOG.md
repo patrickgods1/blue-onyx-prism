@@ -458,6 +458,23 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   can be read; before, that took a change of the file or a restart.
 - **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
   stopped on such an error, the next frame and the counts could come from the part read so far.
+- **Folders of finished trainings are no longer called lost when the list of runs could not be read.** With a
+  damaged, locked or newer `runs.json`, `train list` and the Storage card said that an earlier version had lost
+  their records, and to delete them if you do not need them. Now they name the file that is in the way and say to
+  keep the folders until that is solved.
+- **When the service stops, a running training is told at once, also with a slow or hung training drive.** It was
+  told only after the list of runs was written, which could take all the time there was. A training that had
+  failed just before the stop keeps its own error instead of "interrupted".
+- **Cancel, Finish now and Pause no longer say that there is no such run** when a training has just ended and its
+  checkpoint is still being checked. They say that it has ended.
+- **A failed run says why it has no *Retry export*** when the list of trainings made here cannot be read. The
+  button was missing without a word.
+- **`train prepare --public` reads your datasets before it downloads the public night images.** A wrong dataset
+  folder was reported only after the large download.
+- **A lock file in the training folder that cannot be opened is named.** The Jobs tab said that a `train`
+  command was using the folder, and to press Ctrl+C there.
+- **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
+  of runs could not be read.** It names the file.
 
 ### Security
 

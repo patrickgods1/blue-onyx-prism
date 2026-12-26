@@ -275,7 +275,6 @@ impl TaskRecord {
     }
 }
 
-/// `tasks.json` beside `runs.json`.
 /// A failed task's `error` without a leading "<words>: " its `stage` already ends with (a dataset
 /// check's "fold 3 of 4: ..." under the stage "checking fold 3 of 4"), so a line that says the
 /// stage first says it once. The error keeps it where no stage is shown (the CLI).
@@ -286,6 +285,7 @@ pub fn after_stage<'a>(stage: &str, error: &'a str) -> &'a str {
     }
 }
 
+/// `tasks.json` beside `runs.json`.
 pub fn tasks_file(runs_file: &Path) -> PathBuf {
     runs_file.with_file_name(TASKS_FILE)
 }
@@ -365,6 +365,90 @@ pub fn try_read_records<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec
         .collect())
 }
 
+/// What [`read_known`] read.
+#[derive(Debug)]
+pub struct Known<T> {
+    /// The records that parse.
+    pub records: Vec<T>,
+    /// Why there may be records beyond [`Self::records`]: the file cannot be read, is damaged or holds
+    /// records this build cannot read, or an earlier load set some of them aside. It names the file, or the
+    /// `.corrupt-*` beside it. None: `records` are all of them.
+    pub unknown: Option<String>,
+    /// Whether there is a file. A folder without one is mostly a new one, so this is not in
+    /// [`Self::unknown`].
+    pub there: bool,
+}
+
+/// [`read_records`] for a reader that says what it does not know: a record it did not get is not one that
+/// does not exist. The file is tried like the owner's load ([`crate::json_aside::read_retrying`]).
+pub fn read_known<T: DeserializeOwned>(path: &Path) -> Known<T> {
+    let mut known = Known {
+        records: Vec::new(),
+        unknown: None,
+        there: true,
+    };
+    match crate::json_aside::read_retrying(path) {
+        Ok(Some(b)) => match parse_list(&b) {
+            Ok(list) => {
+                known.records = list.records;
+                known.unknown = list.first_error.map(|e| {
+                    format!(
+                        "{} holds {} record(s) this version cannot read ({e})",
+                        path.display(),
+                        list.unread.len()
+                    )
+                });
+            }
+            Err(e) => known.unknown = Some(format!("{} is damaged ({e})", path.display())),
+        },
+        Ok(None) => known.there = false,
+        Err(e) => {
+            known.unknown = Some(format!(
+                "{} cannot be read ({e}); check that no other program holds it and that this account \
+                 may read it",
+                path.display()
+            ));
+        }
+    }
+    let mut asides = crate::json_aside::asides(path, ASIDE_TAG);
+    if known.unknown.is_none() && !asides.is_empty() {
+        asides.sort();
+        let names: Vec<String> = asides.iter().map(|p| p.display().to_string()).collect();
+        known.unknown = Some(format!(
+            "records that could not be read were set aside in {}",
+            names.join(", ")
+        ));
+    }
+    known
+}
+
+/// The JSON list of a file, as [`parse_list`] read it.
+struct Parsed<T> {
+    records: Vec<T>,
+    /// The records this build cannot read, and why the first of them.
+    unread: Vec<serde_json::Value>,
+    first_error: Option<String>,
+}
+
+fn parse_list<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<Parsed<T>> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+    let mut parsed = Parsed {
+        records: Vec::with_capacity(list.len()),
+        unread: Vec::new(),
+        first_error: None,
+    };
+    for v in list {
+        match record_format(&v).and_then(|()| T::deserialize(&v).map_err(|e| e.to_string())) {
+            Ok(r) => parsed.records.push(r),
+            Err(e) => {
+                parsed.first_error.get_or_insert(e);
+                parsed.unread.push(v);
+            }
+        }
+    }
+    Ok(parsed)
+}
+
 /// [`load_or_move_aside`] with the rename step of a move aside given (tests make it fail).
 fn load_checked<T: DeserializeOwned>(
     path: &Path,
@@ -393,7 +477,7 @@ fn load_checked<T: DeserializeOwned>(
         }
     };
     let seen = mark(&bytes);
-    let list: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
+    let list = match parse_list(&bytes) {
         Ok(l) => l,
         Err(e) => {
             return Loaded {
@@ -403,24 +487,12 @@ fn load_checked<T: DeserializeOwned>(
             };
         }
     };
-    let mut records = Vec::with_capacity(list.len());
-    let mut unread = Vec::new();
-    let mut first_error = None;
-    for v in list {
-        match record_format(&v).and_then(|()| T::deserialize(&v).map_err(|e| e.to_string())) {
-            Ok(r) => records.push(r),
-            Err(e) => {
-                first_error.get_or_insert(e);
-                unread.push(v);
-            }
-        }
-    }
-    let writable = match first_error {
-        Some(e) => keep_aside(path, &unread, &e),
+    let writable = match list.first_error {
+        Some(e) => keep_aside(path, &list.unread, &e),
         None => true,
     };
     Loaded {
-        records,
+        records: list.records,
         writable,
         seen,
     }
@@ -646,26 +718,40 @@ impl Drop for QueueLock {
     }
 }
 
-/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now: tried once and let go at once.
-/// A missing file is no owner (no queue of this version ever opened the folder); a file that
-/// cannot be opened or locked counts as owned (nothing is known, so a reader keeps what the
-/// records say).
+/// Who holds the lock file of a training folder ([`queue_holder`]).
+#[derive(Debug)]
+pub enum Holder {
+    Nobody,
+    Queue,
+    /// The file cannot be opened or locked.
+    Unknown(std::io::Error),
+}
+
+/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now, or may hold it: one that cannot be
+/// opened or locked counts as owned (nothing is known, so a reader keeps what the records say).
 pub fn queue_owned(lock: &Path) -> bool {
+    !matches!(queue_holder(lock), Holder::Nobody)
+}
+
+/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now: tried once and let go at once.
+/// A missing file has no holder (no queue of this version ever opened the folder).
+pub fn queue_holder(lock: &Path) -> Holder {
     let file = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(lock)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Holder::Nobody,
+        Err(e) => return Holder::Unknown(e),
     };
     match fs4::FileExt::try_lock(&file) {
         Ok(()) => {
             let _ = fs4::FileExt::unlock(&file);
-            false
+            Holder::Nobody
         }
-        Err(_) => true,
+        Err(fs4::TryLockError::WouldBlock) => Holder::Queue,
+        Err(fs4::TryLockError::Error(e)) => Holder::Unknown(e),
     }
 }
 
