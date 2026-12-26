@@ -380,9 +380,11 @@ impl RunCtx<'_> {
             &mut SaveState::default(),
             BenchmarkResults::merge,
         )?;
-        for w in saved.merge_warning.into_iter().chain(saved.warnings) {
+        if let Some(w) = saved.merge_warning {
             report.warn(self.args.json, w);
         }
+        // Logged by the save, and so on the terminal already.
+        report.warnings.extend(saved.warnings);
         if !self.args.json {
             println!("\nresults saved to {}", path.display());
         }
