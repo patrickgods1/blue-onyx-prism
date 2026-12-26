@@ -3,6 +3,7 @@
 
 use super::super::run::{Sample, image_run};
 use super::*;
+use crate::model::ModelFamilyKind;
 
 /// A selection with these (spec, runnable) options.
 fn selection_of(opts: &[(&str, bool)]) -> Selection {

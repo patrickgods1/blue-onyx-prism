@@ -1,8 +1,7 @@
 //! Tests of the benchmark core ([`super`]): the statistics, IoU and the comparison of two results,
-//! the configured device, the reference model, and false alerts. The read-ahead loop of a run has
-//! its tests in `src/benchmark/run_tests.rs`.
+//! and false alerts. The models, devices and reference of a run have their tests in
+//! `src/benchmark/job/tests.rs`, its read-ahead loop in `src/benchmark/run_tests.rs`.
 
-use super::scoring::reference_device;
 use super::*;
 
 fn det(label: &str, conf: f32, b: [usize; 4]) -> Detection {
@@ -25,35 +24,6 @@ fn stats_helpers_handle_empty_and_nan() {
     assert_eq!(Stats::from_samples(&[]), Stats::default());
     let s = Stats::from_samples(&[3.0, 1.0, 2.0]);
     assert_eq!((s.min, s.p50, s.max), (1.0, 2.0, 3.0));
-}
-
-#[test]
-fn config_models_are_the_enabled_entries() {
-    let m = |n: &str, enabled: bool| ModelConfig {
-        path: format!("models/{n}.onnx").into(),
-        enabled,
-        ..Default::default()
-    };
-    let mut config = Config {
-        models: vec![m("a", false), m("b", true), m("c", false), m("d", true)],
-        ..Default::default()
-    };
-    let names: Vec<String> = config_models(&config)
-        .unwrap()
-        .iter()
-        .map(|m| m.effective_name())
-        .collect();
-    assert_eq!(names, ["b", "d"]);
-    assert_eq!(find_model(&config, "C.onnx").unwrap().effective_name(), "c");
-    assert!(find_model(&config, "zzz").is_none());
-
-    for model in &mut config.models {
-        model.enabled = false;
-    }
-    let err = config_models(&config).unwrap_err();
-    assert!(format!("{err:#}").contains("disabled"), "{err:#}");
-    let err = config_models(&Config::default()).unwrap_err();
-    assert!(format!("{err:#}").contains("no models"), "{err:#}");
 }
 
 #[test]
@@ -169,105 +139,6 @@ fn embedded_image_decodes() {
     let img = crate::image::decode(DEFAULT_IMAGE).unwrap();
     assert!(img.width > 0 && img.height > 0);
     assert_eq!(img.rgb.len(), (img.width * img.height * 3) as usize);
-}
-
-#[test]
-fn configured_device_resolves_auto_and_force_cpu() {
-    use crate::backend::select::{RuntimeProbe, select};
-    let hw = crate::backend::HardwareInfo::this_platform_without_gpus();
-    let sel = select(&hw, &RuntimeProbe::openvino_only(&["CPU".into()]), true);
-    let m = ModelConfig::default();
-    let mut c = Config::default();
-    assert_eq!(
-        configured_device(&c, &m, &sel).as_deref(),
-        Some("openvino:cpu")
-    );
-    let over = ModelConfig {
-        device: Some("ort:coreml".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        configured_device(&c, &over, &sel).as_deref(),
-        Some("ort:coreml")
-    );
-    c.force_cpu = true;
-    assert_eq!(
-        configured_device(&c, &over, &sel).as_deref(),
-        Some("openvino:cpu")
-    );
-    assert_eq!(reference_device(&sel), Some(Device::OPENVINO_CPU));
-}
-
-#[test]
-fn reference_model_choice() {
-    let dir = std::env::temp_dir().join(format!("bop-ref-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for f in ["IPcam-general.onnx", "dfine-s.onnx", "rt-detrv2-l.onnx"] {
-        std::fs::write(dir.join(f), b"x").unwrap();
-    }
-    std::fs::write(
-        dir.join("IPcam-general.yaml"),
-        "NAMES:\n  - person\n  - vehicle\n  - unknown\n",
-    )
-    .unwrap();
-    let m = |n: &str| ModelConfig {
-        name: Some(n.into()),
-        path: dir.join(format!("{n}.onnx")),
-        ..Default::default()
-    };
-    let c = Config {
-        models: vec![
-            m("IPcam-general"),
-            m("dfine-s"),
-            m("rt-detrv2-x"),
-            m("rt-detrv2-l"),
-        ],
-        ..Default::default()
-    };
-    // rt-detrv2-x is configured but its file is missing: the next best present one.
-    assert_eq!(
-        pick_reference(&c, None).unwrap().effective_name(),
-        "rt-detrv2-l"
-    );
-    assert_eq!(
-        pick_reference(&c, Some("DFINE-S"))
-            .unwrap()
-            .effective_name(),
-        "dfine-s"
-    );
-    let e = pick_reference(&c, Some("rt-detrv2-x")).unwrap_err();
-    assert!(format!("{e:#}").contains("not found"), "{e:#}");
-    assert!(pick_reference(&c, Some("zzz")).is_err());
-    // Only a non-COCO model: no reference.
-    let only = Config {
-        models: vec![m("IPcam-general")],
-        ..Default::default()
-    };
-    assert!(pick_reference(&only, None).is_err());
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-/// QA-048: `rt-detrv2-ms` starts with `rt-detrv2-m`; it ranks as itself (below dfine-m), not
-/// as the larger model whose name is its prefix.
-#[test]
-fn reference_rank_uses_the_longest_prefix() {
-    let dir = crate::test_dirs::TempDir::new("ref-prefix");
-    for f in ["rt-detrv2-ms.onnx", "dfine-m.onnx"] {
-        std::fs::write(dir.join(f), b"x").unwrap();
-    }
-    let m = |n: &str| ModelConfig {
-        name: Some(n.into()),
-        path: dir.join(format!("{n}.onnx")),
-        ..Default::default()
-    };
-    let c = Config {
-        models: vec![m("rt-detrv2-ms"), m("dfine-m")],
-        ..Default::default()
-    };
-    assert_eq!(
-        pick_reference(&c, None).unwrap().effective_name(),
-        "dfine-m"
-    );
 }
 
 /// Camera-trap wildlife a model cannot score (raccoon, opossum for a COCO model) is not a
