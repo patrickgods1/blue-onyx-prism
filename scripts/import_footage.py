@@ -815,8 +815,8 @@ def embedded_v4(packed: bytes) -> bytes | None:
 
 def is_internal_ip(text: str) -> bool:
     """Whether the address `text` is not on the public internet. The twin of `is_internal_ip` in
-    src/training/import/source.rs (a parity test compares them). ValueError when `text` is not an
-    address."""
+    src/training/import/source/url.rs (a parity test compares them). ValueError when `text` is not
+    an address."""
     packed = ipaddress.ip_address(text.split("%")[0]).packed
     if len(packed) == 4:
         return is_internal_v4(packed)

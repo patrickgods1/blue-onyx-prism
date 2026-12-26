@@ -2837,7 +2837,7 @@ Key files: `training/import/`, `training/autolabel/`, `training/autolabel/triage
 ### Downloading a video URL
 
 The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in
-(`scripts/import_footage.py`, `training/import/source.rs`):
+(`scripts/import_footage.py`, `training/import/source/url.rs`):
 
 - Internal addresses are refused by name, after resolving, and for every connection the process opens
   (`ConnectGuard`, a Python audit hook), so a redirect, a segment or a changed DNS answer cannot lead to one.
@@ -2846,7 +2846,7 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 - yt-dlp loads no plugins (`YTDLP_NO_PLUGINS=1` in every child, and `no_plugins` in the script) and starts no
   program: only formats its own downloader can fetch over http(s), HLS or DASH are chosen.
 - A URL with a user name or password is refused. The full URL reaches the script in `<work>/url.json` (0600), never
-  in argv; logs, titles and records get it without query and fragment (`Redactor`, `source.rs`).
+  in argv; logs, titles and records get it without query and fragment (`Redactor`, `source/url.rs`).
 - `scripts/ci/test_import_fetch.py` runs the script against a local server with the pinned yt-dlp.
 
 ### Auto-label proposals
