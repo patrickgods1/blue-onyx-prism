@@ -189,6 +189,7 @@ fn open_loop_latency_includes_the_queue_wait_from_the_intended_time() {
     assert_eq!(br.error, None, "{:?}", br.notes);
     assert_eq!((br.requests, br.answered, br.triggers), (6, 6, 2));
     assert!(br.refused.is_empty(), "{:?}", br.refused);
+    assert!(!br.left_behind);
     let hand = hand_latencies(2, 3, 100.0, 150.0);
     assert_eq!(hand, vec![150.0, 300.0, 350.0, 500.0, 550.0, 700.0]);
     // Nearest rank over the six: p50 = the 3rd, p95 = p99 = max = the 6th.
@@ -610,6 +611,7 @@ fn a_hung_worker_thread_is_left_behind_after_a_bounded_wait() {
         "{:?}",
         br.notes
     );
+    assert!(br.left_behind);
     assert_eq!(br.requests, 1);
     assert!(wait_all_dropped(&script, Duration::from_secs(10)));
 }
@@ -663,6 +665,7 @@ fn a_load_past_its_timeout_or_a_cancel_is_left_to_finish_in_the_background() {
                 br.notes
             );
             assert_eq!(br.requests, 0);
+            assert!(br.left_behind);
         }
         assert!(wait_all_dropped(&script, Duration::from_secs(10)));
     }

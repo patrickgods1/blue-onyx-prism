@@ -321,7 +321,7 @@ pub fn run(args: BenchArgs) -> Result<bool> {
             let results =
                 BenchmarkResults::new(HardwareSummary::current(), versions, swept.clone())
                     .with_sets(&sets);
-            ctx.save_results(results, &swept, &sets, cameras.as_ref(), &mut report)?;
+            ctx.save_results(results, &sets, cameras.as_ref(), &mut report)?;
             (!args.no_save).then(|| results_path(&config_path))
         } else {
             None

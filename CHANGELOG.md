@@ -510,6 +510,24 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame
   pictures and `GET /v1/benchmark` also stayed empty after the file could be read again, for as long as something
   kept asking for them; now they come back.
+- **A benchmark run no longer loses earlier results that History does not have.** After an update of the
+  runtimes the first run drops the earlier results of every model. When History held none for a model, for
+  instance because they came from 0.1.0, and that run failed, or was of another model, they were gone. Now they
+  go into History first, and when it cannot take them, a copy of the results file keeps them. A failed run of
+  a model whose earlier result was not in History replaced it in the same way.
+- **Removing a model, or a Re-score of Your cameras, no longer loses results this version cannot read**, such as
+  those a later version saved for another model. The file is copied aside first, as a benchmark run does.
+- **A file in an image folder that does not read as an image no longer fails the benchmark.** It is left out with a
+  warning. (A damaged image whose first bytes are still good can fail it as before.)
+  A PNG named `.jpg` in a folder with YOLO labels is no longer left out. A `manifest.json` that lists `objects` for
+  only some images says that they are not used.
+- **A threshold search (`--threshold-search`, `POST /v1/benchmark/threshold-search`) with the tag `night`, `day` or
+  `ir` covers the same frames as the run's own columns.** It went by the tags in `manifest.json` only, so a folder
+  without tags had no night frames.
+- **History's sentence also says when a run did better or worse in the burst test.** It could read "speed about the
+  same" for a run that refused many requests.
+- **Cancel works while a benchmark waits to save.** When another process held the results file, it had no effect
+  for up to ten minutes. And a service stopped at that moment no longer says that a device may have hung.
 - **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
   it.
 - **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset

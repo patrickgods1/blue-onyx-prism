@@ -40,7 +40,9 @@ use super::file_id::FileId;
 use super::job::{Baseline, BenchSummary, CameraSceneRecall, RecallCells, SceneAp, SubsetScore};
 use crate::backend::DeviceSpec;
 use crate::benchmark::report::ModelResult;
-use crate::benchmark::service::{BenchmarkService, RunContext, RunRequest, RunState, StartError};
+use crate::benchmark::service::{
+    BenchmarkService, RunContext, RunRequest, RunState, StartError, says_more_than_cancelled,
+};
 use crate::benchmark::{Breakdown, ClassRecall};
 use crate::collect::labels::recall::{self, Measured};
 use crate::config::DatasetRef;
@@ -93,7 +95,8 @@ type Start<'a> = dyn Fn(RunContext, RunRequest) -> Result<u64, StartError> + 'a;
 /// Wait while the benchmark run `ours` (its service run id) runs (checked every `poll`).
 /// `cancel` cancels it (only it: [`BenchmarkService::cancel_run`]), then waits for it to stop, up
 /// to `stop_wait` (logged every `log_every`), before answering [`Cancelled`]: the queue's next
-/// job must not start beside a benchmark that is still compiling.
+/// job must not start beside a benchmark that is still compiling. What the benchmark said beyond
+/// the cancel (its finished model was not saved) is that error's text.
 fn wait_own(
     svc: &BenchmarkService,
     ours: u64,
@@ -127,7 +130,16 @@ fn wait_own(
                 }
                 std::thread::sleep(poll);
             }
-            return Err(anyhow!(Cancelled));
+            let said = svc
+                .status_of(ours)
+                .filter(|s| s.state == RunState::Cancelled)
+                .and_then(|s| s.message)
+                .filter(|m| says_more_than_cancelled(m));
+            let cancelled = anyhow!(Cancelled);
+            return Err(match said {
+                Some(m) => cancelled.context(m),
+                None => cancelled,
+            });
         }
         std::thread::sleep(poll);
     }

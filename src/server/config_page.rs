@@ -1325,13 +1325,22 @@ pub(super) async fn config_models_remove(
                         let results = crate::benchmark::results_path(&state.config_path);
                         let keep = crate::benchmark::forget::configured_names(&state.config_read());
                         match crate::benchmark::forget::forget_model(&results, &o.name, &keep) {
-                            Ok(f) if f.any() => done.push_str(" and dropped its benchmark results"),
-                            Ok(_) => {}
+                            Ok(f) => {
+                                if f.any() {
+                                    done.push_str(" and dropped its benchmark results");
+                                }
+                                if let Some(why) = &f.preds_left {
+                                    done.push_str(&format!(
+                                        "; any stored predictions of it stay ({why}) until the \
+                                         next benchmark run that can read them"
+                                    ));
+                                }
+                            }
                             Err(e) => {
                                 warn!("benchmark results of '{}' not dropped: {e:#}", o.name);
                                 done.push_str(&format!(
-                                    "; its benchmark results stay ({e:#}): remove them on the \
-                                     Benchmark page"
+                                    "; its benchmark results could not all be dropped ({e:#}): \
+                                     remove them on the Benchmark page"
                                 ));
                             }
                         }

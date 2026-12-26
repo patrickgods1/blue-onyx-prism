@@ -180,6 +180,10 @@ pub struct BurstResult {
     /// Why no numbers: the worker did not load, no frame could be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Its worker had not ended when the burst test did (a stuck inference, a compile): something
+    /// may still run on the device. For the run itself, not saved.
+    #[serde(skip)]
+    pub left_behind: bool,
     /// What ran otherwise than Blue Iris would get it (night model and verifier left out, a
     /// variant's rules not applied, a stuck worker left behind).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -571,7 +575,9 @@ impl<'a> Burst<'a> {
             .handle
             .as_ref()
             .is_some_and(|h| h.state.get() == ModelState::Initializing);
-        match worker.teardown() {
+        let joined = worker.teardown();
+        out.left_behind = !matches!(joined, Joined::Ended);
+        match joined {
             Joined::Ended => {}
             Joined::Stuck => out.notes.push(
                 "the burst's worker had a stuck inference and was left behind; it frees its copy \

@@ -130,6 +130,11 @@ file (it stays there: `auto` device ordering reads it). The predictions go to
 A results, history or predictions file, or the Your cameras labels snapshot `benchmark-gt.json`,
 that cannot be read is never saved over; a damaged one is moved aside as `<name>.bad-<time>`, and a
 file with entries this version cannot read is copied aside the same way before a save drops them.
+A new run replaces a model's earlier result, and the first run after an update of OpenVINO or ONNX Runtime drops
+those of all models, because their times no longer compare. History keeps them. A run you deleted in History can
+come back when it was the model's only one there and is still its saved result: the next run that replaces it
+puts it into History again, so that it is not lost.
+
 While a results or history file does not load, the pages show the reason instead of results. A damaged one
 stays until the next run moves it aside; one another program holds shows again after a reload, once it
 can be read.
@@ -214,6 +219,9 @@ while you keep reviewing.
   - A YOLO label file that cannot be read (e.g. UTF-16 or no permission) skips that folder with a
     warning naming the file; a UTF-8 byte-order mark is fine.
   - A YOLO label file with no .jpg/.jpeg/.png of the same name gives a warning naming it.
+  - A file that does not read as an image is left out, with a warning.
+  - Instead of labels, `manifest.json` can list the `objects` of every image. When some images have none
+    listed, the listed ones are not used, and a warning says so.
 - Without ground truth a dataset is scored against a reference model (the most accurate installed
   one, or `benchmark.reference_model`). Such scores are marked *relative*, and the reference model,
   its As served result and its `--variants` results are never scored on it (they would grade their

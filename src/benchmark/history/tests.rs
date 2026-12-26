@@ -1745,10 +1745,16 @@ fn refused_burst_requests_are_compared() {
         ("nothing was sent", run(8, 0, 0, 0.0), nothing(), None),
         ("no burst at all", nothing(), nothing(), None),
     ] {
-        let got = compare(&entry("r1", vec![a.clone()]), &entry("r2", vec![b.clone()]))
-            .metrics
-            .into_iter()
-            .find(|c| c.metric == "burst_p95_ms");
+        let c = compare(&entry("r1", vec![a.clone()]), &entry("r2", vec![b.clone()]));
+        // The line above the table says it too (N55), and nothing without a verdict.
+        let line = match want {
+            Some((Better, _)) => Some("better in the burst test"),
+            Some((Worse, _)) => Some("worse in the burst test"),
+            _ => None,
+        };
+        let said = c.summary.split("; ").find(|s| s.contains("burst"));
+        assert_eq!(said, line, "{what}: {}", c.summary);
+        let got = c.metrics.into_iter().find(|c| c.metric == "burst_p95_ms");
         let Some((verdict, why)) = want else {
             assert!(got.is_none(), "{what}: {got:?}");
             continue;

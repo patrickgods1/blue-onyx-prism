@@ -354,6 +354,114 @@ fn yolo_images_of_unknown_size_are_left_out() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// One file that is no image used to fail every device of every model: it is left out whatever
+/// the folder's labels are, and does not cost the other images theirs.
+#[test]
+fn a_file_that_is_no_image_is_left_out() {
+    let coco = r#"{"images":[{"id":1,"file_name":"a.jpg"},{"id":2,"file_name":"bad.jpg"}],
+        "annotations":[],"categories":[]}"#;
+    let manifest = r#"[{"file":"a.jpg","objects":[]}]"#;
+    for (labels, truth) in [
+        (None, GroundTruth::None),
+        (Some(("annotations.json", coco)), GroundTruth::Coco),
+        (Some(("manifest.json", manifest)), GroundTruth::Manifest),
+    ] {
+        let dir = crate::test_dirs::TempDir::new("bench-no-image");
+        let jpg = std::fs::read(fixture().join("plain-dir/a.jpg")).unwrap();
+        std::fs::write(dir.join("a.jpg"), &jpg).unwrap();
+        std::fs::write(dir.join("bad.jpg"), b"not an image").unwrap();
+        if let Some((name, text)) = labels {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let (set, warnings) = load_dir(&dir, None, None).unwrap();
+        let files: Vec<&str> = set.images.iter().map(|i| i.file.as_str()).collect();
+        assert_eq!(files, ["a.jpg"], "{truth:?}");
+        assert_eq!(set.ground_truth, truth);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("1 of 2 images") && warnings[0].contains("bad.jpg"),
+            "{warnings:?}"
+        );
+        // Nothing left to run.
+        std::fs::write(dir.join("a.jpg"), b"neither").unwrap();
+        let e = format!("{:#}", load_dir(&dir, None, None).unwrap_err());
+        assert!(e.contains("none of the images"), "{e}");
+    }
+}
+
+/// A folder whose only objects are on an image that does not read is still a labelled one: its
+/// other images have no objects, which is not the same as no labels.
+#[test]
+fn labels_of_a_left_out_image_still_make_the_folder_labelled() {
+    let dir = temp_set(&[("a.jpg", None), ("bad.jpg", Some(b"not an image"))]);
+    std::fs::create_dir_all(dir.join("labels")).unwrap();
+    std::fs::write(dir.join("labels/bad.txt"), "0 0.5 0.5 0.5 0.5\n").unwrap();
+    let (set, warnings) = load_dir(&dir, None, None).unwrap();
+    assert_eq!(set.ground_truth, GroundTruth::Yolo);
+    assert_eq!(set.images.len(), 1);
+    assert!(set.images[0].gt.as_ref().unwrap().is_empty());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The benchmark decodes by content, so a PNG named `.jpg` runs: its size is read the same way.
+#[test]
+fn an_image_under_another_extension_stays_in_the_set() {
+    let dir = crate::test_dirs::TempDir::new("bench-other-ext");
+    let png = std::fs::read(fixture().join("manifest-set/b.png")).unwrap();
+    for name in ["plain.jpg", "listed.jpg"] {
+        std::fs::write(dir.join(name), &png).unwrap();
+    }
+    std::fs::write(dir.join("manifest.json"), r#"[{"file":"listed.jpg"}]"#).unwrap();
+    let (set, warnings) = load_dir(&dir, None, None).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let sizes: Vec<(u32, u32)> = set.images.iter().map(|i| (i.width, i.height)).collect();
+    assert_eq!(sizes, [(64, 48), (64, 48)]);
+    let one = ImageSet::single_file(&dir.join("plain.jpg")).unwrap();
+    assert_eq!(one.images[0].width, 64);
+}
+
+/// A manifest that describes the objects of only some images is no ground truth. That used to go
+/// without a word, although it throws away what a person labelled.
+#[test]
+fn a_manifest_with_objects_on_some_images_says_that_they_are_not_used() {
+    let dir = crate::test_dirs::TempDir::new("bench-some-objects");
+    let jpg = std::fs::read(fixture().join("plain-dir/a.jpg")).unwrap();
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        std::fs::write(dir.join(name), &jpg).unwrap();
+    }
+    let person = r#"[{"label":"person","bbox":[1,1,9,9]}]"#;
+    let write = |entries: &str| std::fs::write(dir.join("manifest.json"), entries).unwrap();
+    write(&format!(r#"[{{"file":"a.jpg","objects":{person}}}]"#));
+    let (set, warnings) = load_dir(&dir, None, None).unwrap();
+    assert_eq!(set.ground_truth, GroundTruth::None);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("2 of 3 images") && warnings[0].contains("not labelled"),
+        "{warnings:?}"
+    );
+    // The folder's own labels win over the manifest's then.
+    std::fs::write(dir.join("a.txt"), "0 0.5 0.5 0.5 0.5\n").unwrap();
+    let (set, warnings) = load_dir(&dir, None, None).unwrap();
+    assert_eq!(set.ground_truth, GroundTruth::Yolo);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("COCO or YOLO"), "{warnings:?}");
+    // On all of them, or on none: nothing to say.
+    for (objects, truth) in [
+        (r#","objects":[]"#, GroundTruth::Manifest),
+        ("", GroundTruth::Yolo),
+    ] {
+        let list: Vec<String> = ["a.jpg", "b.jpg", "c.jpg"]
+            .iter()
+            .map(|n| format!(r#"{{"file":"{n}"{objects}}}"#))
+            .collect();
+        write(&format!("[{}]", list.join(",")));
+        let (set, warnings) = load_dir(&dir, None, None).unwrap();
+        assert_eq!(set.ground_truth, truth);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
+
 /// QA-063: a YOLO label whose image is not in the folder as a .jpg/.jpeg/.png (a frame whose
 /// name lost its extension) is named in a warning; classes.txt and notes are not labels.
 #[test]
