@@ -6,7 +6,8 @@
 //! [`layout::write_frame`]: each file atomically, image first, then sidecar, then the index line;
 //! when the sidecar or the index line fails (a full disk), the frame's files are removed again, so
 //! a frame is either complete or absent. A write that
-//! stops part way ([`write_frames_with`]) answers the frames written so far. A frame already
+//! stops part way ([`write_frames_with`]) answers the frames written so far, and whoever calls it
+//! decides whether it goes on without a frame whose image cannot be read. A frame already
 //! imported (the same camera, millisecond and dHash) is skipped; each day folder that check needs
 //! is listed once per write ([`Imported`]), not once per frame.
 //!
@@ -228,7 +229,7 @@ pub fn write_frames(dir: &Path, import_id: &str, frames: &[Frame]) -> Result<(Ve
         crate::clock::zone(),
         import_id,
         frames,
-        &mut |_| Ok(()),
+        &mut stop_at_unreadable,
     )
     .map_err(|p| p.error)
 }
@@ -240,6 +241,17 @@ pub enum Step {
     Before(usize),
     /// Frame `n` is in the dataset (its image, sidecar and index line).
     Written(usize),
+    /// The image of frame `n` cannot be read or decoded: Ok goes on without the frame, an error stops
+    /// the write with the reason of the image.
+    Unreadable(usize),
+}
+
+/// The hook of a write that needs every frame.
+fn stop_at_unreadable(step: Step) -> Result<()> {
+    match step {
+        Step::Unreadable(n) => anyhow::bail!("the image of frame {n} cannot be read"),
+        Step::Before(_) | Step::Written(_) => Ok(()),
+    }
 }
 
 /// A write that stopped part way: the frames written before `error` (complete, in the index).
@@ -251,7 +263,8 @@ pub struct Partial {
 }
 
 /// [`write_frames`] with the day folders and stems in `zone` (the process-wide zone for
-/// [`write_frames`]) and `hook` called before and after each frame (free-space checks, cleanup).
+/// [`write_frames`]) and `hook` called before and after each frame (free-space checks, cleanup) and
+/// asked about one whose image cannot be read.
 pub fn write_frames_with(
     dir: &Path,
     zone: Zone,
@@ -319,11 +332,31 @@ fn write_into(
             );
         }
         let day = dir.join(&rel.scene).join(&rel.camera).join(&rel.date);
-        let raw =
-            std::fs::read(&f.file).with_context(|| format!("reading {}", f.file.display()))?;
+        // Asks to go on without the frame whose image failed with `e`.
+        let mut skip = |e: anyhow::Error| match hook(Step::Unreadable(n)) {
+            Ok(()) => {
+                tracing::warn!("import: a frame is not written: {e:#}");
+                Ok(())
+            }
+            Err(_) => Err(e),
+        };
+        let raw = match std::fs::read(&f.file) {
+            Ok(raw) => raw,
+            Err(e) => {
+                skip(anyhow::Error::from(e).context(format!("reading {}", f.file.display())))?;
+                continue;
+            }
+        };
         let mut rec = record_of(f, &rel, import_id);
-        layout::write_frame(&day, &rel.stem, &raw, &mut rec)
-            .map_err(|e| frame_error(e, f, dir, &rel))?;
+        if let Err(e) = layout::write_frame(&day, &rel.stem, &raw, &mut rec) {
+            let image = matches!(e, FrameWriteError::Decode(_));
+            let e = frame_error(e, f, dir, &rel);
+            if !image {
+                return Err(e);
+            }
+            skip(e)?;
+            continue;
+        }
         imported.add(&rel.to_path(dir, "json"));
         out.push(rel.jpg());
         hook(Step::Written(n))?;

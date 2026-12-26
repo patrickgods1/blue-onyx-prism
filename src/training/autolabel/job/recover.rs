@@ -229,7 +229,7 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
     out.queued = queued.added;
     out.gone += queued.gone.len();
     let marked = if covered.failed.is_empty() {
-        std::fs::rename(&proposals, work.join(APPLIED_FILE))
+        crate::fsx::rename_waiting(&proposals, &work.join(APPLIED_FILE))
     } else {
         crate::fsx::write_atomic(&proposals, lines_for(&text, &covered.failed).as_bytes())
     };

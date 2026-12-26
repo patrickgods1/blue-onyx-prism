@@ -8,7 +8,7 @@ use crate::collect::labels::{self, Triage};
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{Resource, ResourceKind};
 use crate::training::autolabel::models::{self, Install, ModelPlan, Target};
-use crate::training::autolabel::relabel::{Detector, Image};
+use crate::training::autolabel::relabel::{Detector, Image, readable, skipping_unreadable};
 use crate::training::autolabel::triage;
 use crate::training::pyenv::check;
 use crate::training::task::{TaskContext, TaskReport};
@@ -21,7 +21,7 @@ fn mb(b: u64) -> String {
 
 impl AutolabelJob {
     /// Stages 2 to 5 of a run with a model; returns whether a cancel stopped the labelling
-    /// (`keep_on_cancel`) and the frames labelled.
+    /// (`keep_on_cancel`) and the frames without a result.
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage machine's state, passed down once"
@@ -37,7 +37,7 @@ impl AutolabelJob {
         cancel: &AtomicBool,
         rep: &mut AutolabelReport,
         changed: &mut Vec<String>,
-    ) -> Result<(bool, usize)> {
+    ) -> Result<(bool, Vec<String>)> {
         let r = &self.request;
         rep.labeler = labeler.to_string();
         rep.model = Some(plan.id.clone());
@@ -94,16 +94,31 @@ impl AutolabelJob {
                 &local
             }
         };
-        let dets = det
-            .detect(
+        let mut detect = |imgs: &[Image]| {
+            det.detect(
                 &config,
                 &entry,
                 r.device.as_deref(),
-                &images,
+                imgs,
                 r.threshold,
                 cancel,
             )
-            .map_err(|e| {
+        };
+        // Once the folder under review is gone, every image is: none is read any more.
+        let folder_gone = std::cell::Cell::new(false);
+        let look = |i: &Image| {
+            if folder_gone.get() {
+                bail!("the folder under review is not available");
+            }
+            readable(i).inspect_err(|_| folder_gone.set(self.check_folder().is_err()))
+        };
+        let mut log = |l: &str| {
+            let l = format!("auto-label: {l}");
+            tracing::warn!("{l}");
+            report(TaskReport::Line(&l));
+        };
+        let dets =
+            skipping_unreadable(&images, &mut detect, &look, &mut log, cancel).map_err(|e| {
                 if entry.family == crate::model::ModelFamilyKind::Auto
                     && e.downcast_ref::<crate::resources::export::Cancelled>()
                         .is_none()
@@ -117,24 +132,29 @@ impl AutolabelJob {
                     e
                 }
             })?;
+        if folder_gone.get() {
+            self.check_folder()?;
+        }
         if !dets.device.is_empty() {
             rep.device = Some(dets.device.clone());
         }
         // A cancel with `keep_on_cancel`: the frames the model finished are written below
-        // (no cancel checks there), the others are left as they are.
+        // (no cancel checks there), the others are left as they are. So is, in every run, a frame
+        // without a result (its image is gone or cannot be read): "nothing found" would mark it as
+        // looked at.
         let stopped = r.keep_on_cancel && (dets.cancelled || cancelled(cancel));
         if dets.cancelled && !stopped {
             return Err(anyhow!(crate::resources::export::Cancelled));
         }
         let todo: Vec<&Selected> = frames
             .iter()
-            .filter(|f| !dets.cancelled || dets.frames.contains_key(&f.rel))
+            .filter(|f| dets.frames.contains_key(&f.rel))
             .collect();
         self.step(report, 4, 100, &format!("{}: done", plan.name));
         if !stopped {
             check(cancel)?;
         }
-        // 5. Map, triage, merge; every frame gets the marker.
+        // 5. Map, triage, merge; every frame with a result gets the marker.
         for (i, f) in todo.iter().copied().enumerate() {
             if i % 10 == 0 {
                 let pct = u8::try_from(i * 100 / todo.len().max(1)).unwrap_or(100);
@@ -245,7 +265,12 @@ impl AutolabelJob {
                 rep.count_relabel(&t);
             }
         }
-        Ok((stopped, todo.len()))
+        let without = frames
+            .iter()
+            .filter(|f| !dets.frames.contains_key(&f.rel))
+            .map(|f| f.rel.clone())
+            .collect();
+        Ok((stopped, without))
     }
 
     /// Download or export catalog model `res` into the models folder (stage 2); the export

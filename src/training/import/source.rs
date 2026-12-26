@@ -142,6 +142,9 @@ pub struct Discovered {
     pub dirs: usize,
     /// Size of the videos and images (only with [`Budget::sizes`]).
     pub bytes: u64,
+    /// Folders that could not be listed, or not to their end, and entries that could not be looked
+    /// at. One count without names: a whole drive always has system folders nobody may read.
+    pub unreadable: usize,
 }
 
 impl Discovered {
@@ -154,6 +157,12 @@ impl Discovered {
                  read; export the clips to MP4 in Blue Iris (select the clips, right-click, Export, \
                  format MP4) and import the exported files",
                 self.bvr
+            ));
+        }
+        if self.unreadable > 0 {
+            w.push(format!(
+                "{} file(s) or folder(s) could not be read and are left out",
+                self.unreadable
             ));
         }
         match self.stopped {
@@ -206,6 +215,12 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
         return Ok(d);
     }
     d.stopped = walk(path, budget, &mut d);
+    if d.stopped != Some(Stop::Cancelled) {
+        // A folder that cannot be listed is no empty one. After the walk: its drive may have gone
+        // during it, and what is not there any more counts as deleted.
+        std::fs::read_dir(path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    }
     d.truncated = d.stopped.is_some();
     d.videos.sort();
     d.images.sort();
@@ -239,7 +254,8 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     Ok(d)
 }
 
-/// The folder walk of [`discover_with`]: why it stopped early, None when it listed everything.
+/// The folder walk of [`discover_with`]: why it stopped early, None when it listed everything it could
+/// read ([`Discovered::unreadable`]; what was deleted meanwhile is not there, so it does not count).
 fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
     let mut stack = vec![(path.to_path_buf(), 0usize)];
     let mut seen = 0usize;
@@ -259,16 +275,26 @@ fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
             return Some(Stop::Folders);
         }
         d.dirs += 1;
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
+        let there = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                d.unreadable += usize::from(there(&e));
+                continue;
+            }
         };
         let mut entries = Vec::new();
-        for e in rd.flatten() {
-            entries.push(e);
+        let mut cut = false;
+        for e in rd {
+            match e {
+                Ok(e) => entries.push(e),
+                Err(_) => cut = true,
+            }
             if let Some(stop) = tick(budget) {
                 return Some(stop);
             }
         }
+        d.unreadable += usize::from(cut);
         entries.sort_by_key(std::fs::DirEntry::file_name);
         let mut rest = entries.into_iter().peekable();
         while let Some(e) = rest.next() {
@@ -278,7 +304,13 @@ fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
             if e.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            let Ok(ft) = e.file_type() else { continue };
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(e) => {
+                    d.unreadable += usize::from(there(&e));
+                    continue;
+                }
+            };
             if ft.is_dir() {
                 if depth < MAX_DEPTH {
                     stack.push((e.path(), depth + 1));

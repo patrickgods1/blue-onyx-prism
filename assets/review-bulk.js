@@ -349,7 +349,7 @@
             return (j.memory ? 'Warning: ' + j.memory.refusal + '\n\n' : '') + 'Check ' + j.pairs + ' overlapping pair(s) on ' + j.frames + ' frame(s), reviewed frames included' +
               (body.again ? ', answered pairs asked again' : '') + ', ' +
               'with RF-DETR L (' + j.crops + ' crops, on the training queue, about ' + Math.max(1, Math.ceil(j.crops * 0.08 / 60)) + ' min)? ' +
-              'It writes suggestions only: no box changes until you confirm one here.';
+              'It writes suggestions only: no box changes until you confirm one here.' + (j.unread ? '\n\n' + j.unread + '.' : '');
           },
           cancelled: 'Nothing queued.',
           finish: function (r) {

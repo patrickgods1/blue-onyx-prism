@@ -140,6 +140,11 @@ impl RefineJob {
         let stage = format!("checking with {name}");
         let frames: Vec<&ExportFrame> = qs.s.frames.iter().filter(|f| self.present(f)).collect();
         let gone = qs.s.frames.len() - frames.len();
+        if gone > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            bail!("{why}");
+        }
         if gone > 0 {
             acc.rep.warnings.push(format!(
                 "{gone} selected frame(s) are gone (deleted or moved since the check started) and \

@@ -296,6 +296,9 @@ struct PredictorFake {
     meanwhile: Mutex<Option<Meanwhile>>,
     /// Called during every call.
     on_call: Mutex<Option<OnCall>>,
+    /// Answers only the images that are there, like the real one
+    /// ([`crate::training::autolabel::relabel::skipping_unreadable`]).
+    only_there: bool,
 }
 
 impl FoldPredictor for PredictorFake {
@@ -337,6 +340,7 @@ impl FoldPredictor for PredictorFake {
         Ok(Detections {
             frames: images
                 .iter()
+                .filter(|i| !self.only_there || i.path.is_file())
                 .map(|i| (i.frame.clone(), dets.clone()))
                 .collect(),
             device: "ort:cuda".into(),
@@ -1392,6 +1396,130 @@ fn an_unavailable_review_folder_is_not_an_empty_dataset() {
     // The folder there: a check runs.
     let p = super::super::preview(&config(&t.0), &RefineRequest::default(), &host()).unwrap();
     assert!(!p.folder_missing);
+}
+
+/// N150: the folder under review goes while a fold model judges its frames. The fold fails and names
+/// the folder: it is no fold in which every frame was unreadable, and it does not count as done.
+#[test]
+fn a_folder_that_goes_during_a_folds_pass_fails_the_fold() {
+    for (at, gone_images) in [(1, true), (4, true), (4, false)] {
+        let t = tmp("folder-goes");
+        let (dir, away) = (t.0.join("review"), t.0.join("away"));
+        dataset(&dir);
+        let mut cfg = config(&t.0);
+        cfg.collect.review_dir = Some(dir.clone());
+        let predictor = Arc::new(PredictorFake {
+            // Off: the answers come and the writes find no folder.
+            only_there: gone_images,
+            ..PredictorFake::default()
+        });
+        let (from, to, mut calls) = (dir.clone(), away.clone(), 0);
+        *predictor.on_call.lock().unwrap() = Some(Box::new(move |_| {
+            calls += 1;
+            if calls == at {
+                crate::fsx::rename_waiting(&from, &to).unwrap();
+            }
+        }));
+        let mut job = plan_refine(&cfg, RefineRequest::default(), &host()).unwrap();
+        job.min_frames = 4;
+        job.predictor = Some(predictor);
+        let e = format!("{:#}", run(&job, &trainer()).unwrap_err());
+        assert!(e.starts_with(&format!("fold {at} of 4: ")), "{e}");
+        assert!(
+            e.contains("The folder under review is not available"),
+            "{e}"
+        );
+        assert!(e.contains(&dir.display().to_string()), "{e}");
+        assert_eq!(
+            e.contains(&format!(
+                "The suggestions of the {} finished fold(s) were still saved",
+                at - 1
+            )),
+            at > 1,
+            "{e}"
+        );
+        assert!(!dir.exists(), "nothing is made in its place");
+    }
+}
+
+/// The folder under review goes between two folds: the next fold names it, and is no fold whose
+/// frames were all deleted.
+#[test]
+fn a_folder_that_goes_between_two_folds_fails_the_next_one() {
+    let t = tmp("folder-goes-between");
+    let (dir, away) = (t.0.join("review"), t.0.join("away"));
+    dataset(&dir);
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let predictor = Arc::new(PredictorFake::default());
+    let mut job = plan_refine(&cfg, RefineRequest::default(), &host()).unwrap();
+    job.min_frames = 4;
+    job.predictor = Some(predictor.clone());
+    let fake = trainer();
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |r| {
+                // The fold's last report: its writes are over.
+                if let TaskReport::Stage { stage, detail, .. } = r
+                    && stage == "checking fold 1 of 4"
+                    && detail.ends_with(" changed")
+                {
+                    crate::fsx::rename_waiting(&dir, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("fold 2 of 4: The folder under review is not available"),
+        "{e}"
+    );
+    assert!(
+        e.contains("The suggestions of the 1 finished fold(s) were still saved"),
+        "{e}"
+    );
+    assert_eq!(
+        predictor.calls.load(Ordering::SeqCst),
+        1,
+        "no model is trained or asked for it"
+    );
+    assert!(!dir.exists(), "nothing is made in its place");
+}
+
+/// Every image of a fold goes during its pass, the folder stays: the fold does not count as done.
+#[test]
+fn a_fold_none_of_whose_images_can_be_read_fails() {
+    let t = tmp("images-go");
+    let dir = t.0.join("dataset");
+    dataset(&dir);
+    let predictor = Arc::new(PredictorFake {
+        only_there: true,
+        ..PredictorFake::default()
+    });
+    let mut calls = 0;
+    *predictor.on_call.lock().unwrap() = Some(Box::new(move |images: &[Image]| {
+        calls += 1;
+        if calls == 2 {
+            for i in images {
+                std::fs::remove_file(&i.path).unwrap();
+            }
+        }
+    }));
+    let job = plan(&t.0, &predictor);
+    let e = format!("{:#}", run(&job, &trainer()).unwrap_err());
+    assert!(
+        e.starts_with("fold 2 of 4: the fold model gave no result for any of its "),
+        "{e}"
+    );
+    assert!(
+        e.contains("The suggestions of the 1 finished fold(s) were still saved"),
+        "{e}"
+    );
 }
 
 // QA-040 / QA-136: the fold-safety check finds a leaked long-named frame by name in a dataset
@@ -3519,6 +3647,20 @@ fn the_shared_write_step_keeps_each_checks_words() {
         model.none_written(5, "disk full"),
         "none of the 5 frames mine checked could be written (disk full); nothing was saved"
     );
+    assert_eq!(
+        fold.none_read(5),
+        "fold 2 of 4: the fold model gave no result for any of its 5 frame(s) (no image could be \
+         read); nothing of this fold was saved"
+    );
+    assert_eq!(
+        model.none_read(5),
+        "mine gave no result for any of the 5 frame(s) (no image could be read); nothing was saved"
+    );
+    assert_eq!(
+        fold.folder_gone("The folder went.", 3),
+        "fold 2 of 4: The folder went. The suggestions of 3 frame(s) were written before it went."
+    );
+    assert_eq!(model.folder_gone("The folder went.", 0), "The folder went.");
     let e = anyhow!("no room").context("writing the list");
     assert_eq!(
         fold.not_kept(&e),

@@ -10,9 +10,10 @@ use crate::model::ModelFamilyKind;
 use crate::resources::catalog::TrainFamily;
 use crate::training::autolabel::relabel::{Detections, Image};
 use crate::training::autolabel::triage::Det;
+use crate::training::refine::job::SELECTING;
 use crate::training::refine::predict::{FoldModel, FoldPredictor};
 use crate::training::refine::{RefineJob, plan_refine, preview_text};
-use crate::training::task::{Task, TaskContext, TaskKind};
+use crate::training::task::{Task, TaskContext, TaskKind, TaskReport};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -748,6 +749,8 @@ fn every_frame_seen_or_no_gpu_for_an_asked_look_is_refused_and_no_gpu_is_needed_
 struct ModelFake {
     asked: Mutex<Vec<(FoldModel, Vec<String>)>>,
     cancel: bool,
+    /// Moved away during the call (from, to): no image is answered then.
+    goes: Option<(PathBuf, PathBuf)>,
 }
 
 impl FoldPredictor for ModelFake {
@@ -771,6 +774,10 @@ impl FoldPredictor for ModelFake {
                 cancelled: true,
                 ..Detections::default()
             });
+        }
+        if let Some((from, to)) = &self.goes {
+            crate::fsx::rename_waiting(from, to).unwrap();
+            return Ok(Detections::default());
         }
         let dets = vec![
             Det {
@@ -1006,6 +1013,88 @@ fn a_quick_check_writes_only_the_frames_it_never_saw_and_nothing_else() {
         .filter(|(p, _)| p.to_string_lossy().ends_with(".labels.json"))
         .collect();
     assert_eq!(labels_after, labels_before);
+}
+
+/// N150: the folder under review goes during the model's pass. The check fails and names it; it
+/// does not end as a check of 0 frames.
+#[test]
+fn a_folder_that_goes_during_the_models_pass_fails_the_check() {
+    let f = fixture("folder-goes", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    let away = f.root.join("away");
+    let before = files(&f.dataset);
+    job.predictor = Some(Arc::new(ModelFake {
+        goes: Some((f.dataset.clone(), away.clone())),
+        ..ModelFake::default()
+    }));
+    let e = format!("{:#}", run(&job, &AtomicBool::new(false)).unwrap_err());
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(e.contains(&f.dataset.display().to_string()), "{e}");
+    assert!(!f.dataset.exists(), "nothing is made in its place");
+    assert_eq!(files(&away), before);
+}
+
+/// The folder under review goes after the selection: the check names it before the model runs, and
+/// is no check whose frames were all deleted.
+#[test]
+fn a_folder_that_goes_before_the_models_pass_fails_the_check() {
+    let f = fixture("folder-goes-before", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    let model = Arc::new(ModelFake::default());
+    job.predictor = Some(model.clone());
+    let away = f.root.join("away");
+    let fake = crate::resources::export::fake::Fake::new();
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |r| {
+                if let TaskReport::Stage {
+                    stage,
+                    step_percent,
+                    ..
+                } = r
+                    && stage == SELECTING
+                    && step_percent == 100
+                {
+                    crate::fsx::rename_waiting(&f.dataset, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(model.asked.lock().unwrap().is_empty(), "no model ran");
+    assert!(!f.dataset.exists(), "nothing is made in its place");
 }
 
 #[test]

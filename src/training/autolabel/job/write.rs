@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// What [`AutolabelJob::write_proposals`] did.
 pub(super) struct Covered {
-    /// Frames the proposals covered.
-    pub(super) frames: usize,
-    /// Those of them whose label file has the proposals now.
+    /// The selected frames without proposals.
+    pub(super) without: Vec<String>,
+    /// The others whose label file has the proposals now.
     pub(super) labelled: Vec<String>,
-    /// Those that could not be used or written.
+    /// Those of the others that could not be used or written.
     pub(super) failed: BTreeSet<String>,
 }
 
@@ -93,6 +93,18 @@ impl AutolabelJob {
         Ok(written)
     }
 
+    /// A warning `text` of the run, in both logs too.
+    pub(super) fn say(
+        &self,
+        text: &str,
+        rep: &mut AutolabelReport,
+        report: &mut dyn FnMut(TaskReport<'_>),
+    ) {
+        tracing::warn!("auto-label {}: {text}", self.id);
+        report(TaskReport::Line(text));
+        rep.warnings.push(text.to_string());
+    }
+
     /// Stage 5 of a labelers run: triage and merge each line of `text` (the script's
     /// `proposals.jsonl`) into its frame's label file, with the marker. `partial`: the script was
     /// stopped, so a last line that does not parse is the one it was writing. The run and
@@ -126,14 +138,14 @@ impl AutolabelJob {
                 // The line the killed script was writing.
                 Err(_) if partial && i + 1 == lines.len() => continue,
                 Err(e) => {
-                    rep.warnings
-                        .push(format!("a proposals line does not parse: {e}"));
+                    let text = format!("a proposals line does not parse: {e}");
+                    self.say(&text, rep, report);
                     continue;
                 }
             };
             let Some(sel) = by_rel.get(fp.frame.as_str()) else {
-                rep.warnings
-                    .push(format!("{}: not a selected frame; ignored", fp.frame));
+                let text = format!("{}: not a selected frame; its line is ignored", fp.frame);
+                self.say(&text, rep, report);
                 continue;
             };
             done.insert(sel.rel.as_str());
@@ -212,7 +224,11 @@ impl AutolabelJob {
             }
         }
         Covered {
-            frames: done.len(),
+            without: frames
+                .iter()
+                .filter(|f| !done.contains(f.rel.as_str()))
+                .map(|f| f.rel.clone())
+                .collect(),
             labelled,
             failed,
         }

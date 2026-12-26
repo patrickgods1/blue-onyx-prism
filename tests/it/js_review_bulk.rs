@@ -312,6 +312,16 @@ const B = globalThis.ReviewBulk;
   assert.deepStrictEqual(confirms, ['Warning: Too little memory.\n\nCheck 4 overlapping pair(s) on 2 frame(s), reviewed frames included, answered pairs asked again, with RF-DETR L (800 crops, on the training queue, about 2 min)? It writes suggestions only: no box changes until you confirm one here.']);
   assert.deepStrictEqual(box.lines, ['Queued.']);
   assert.strictEqual(polls.length, before + 1, 'the queued check is followed');
+  // What the count could not read is asked with it.
+  ids['rv-suggest-again'].checked = false;
+  confirms.length = 0;
+  confirmAnswer = false;
+  postAnswers.push({ pairs: 4, frames: 2, crops: 8, memory: null, unreadable: 1, unread: '1 file or folder could not be read, so its frames are left out' });
+  sug.click();
+  await flush();
+  confirmAnswer = true;
+  assert.deepStrictEqual(confirms, ['Check 4 overlapping pair(s) on 2 frame(s), reviewed frames included, with RF-DETR L (8 crops, on the training queue, about 1 min)? It writes suggestions only: no box changes until you confirm one here.\n\n1 file or folder could not be read, so its frames are left out.']);
+  assert.deepStrictEqual(box.lines, ['Nothing queued.']);
 
   // Stacked duplicates: no `source`; the camera histories are forgotten after.
   posts.length = 0;

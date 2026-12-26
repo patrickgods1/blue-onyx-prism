@@ -107,6 +107,7 @@ check as the import, so natively picked folders work). It answers what an import
 
 - the video and image counts, videos per camera, and the total size;
 - the `.bvr` and other files skipped, and whether the listing was cut at 20 000 files;
+- how many files and folders could not be read (what they hold is not imported);
 - the largest and smallest per-video share, skipped videos and images used;
 - the warnings and one `summary` line.
 
@@ -200,7 +201,16 @@ When an import stops for space, in both cases (the helpers stopped below half th
 - Frames already written to the dataset stay complete and are queued for review.
 
 If a source video is gone, or one of its kept frames cannot be found again, that frame is skipped with a
-warning; a downscaled candidate is never written to the dataset.
+warning; a downscaled candidate is never written to the dataset. An image that is gone or cannot be read when
+it is written is left out too, and the summary counts it. If the imported folder itself went, or no frame
+could be written, the import fails.
+
+A Cancel while the frames are written keeps those already in the dataset. They are queued for review, and the
+summary says how many there are.
+
+If the frames cannot be put in the review queue, they stay in the dataset and the import says so. Find them
+with the frame filters on the Review tab. Importing the same files again does not queue them, because they
+count as imported before.
 
 ## Frame selection
 
