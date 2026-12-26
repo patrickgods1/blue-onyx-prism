@@ -656,6 +656,15 @@ folder given in *Install the model in* / `--install-dir` (relative = under the d
 browsable folder or one picked in the native dialog, not one inside the data root's `auth`, `tools`,
 `openvino` or `onnxruntime`).
 
+- A file of yours is never replaced. When one of the three names is taken in that folder, or there is an OpenVINO
+  model `<name>.xml`, the run is refused before it trains, and the message names the files: move or rename them, or
+  choose another model name. When such a file appears during the training, the run fails at the install and keeps
+  its checkpoint: move the file, then use [Retry export](#retry-export).
+- When the folder is not there, a new one is made if the folder above it exists (inside the data root, with the
+  whole path). When the folder's drive is not connected, the run fails and says so: connect the drive, then train
+  again, or use Retry export if the row offers it.
+- Linux: an empty mount point that stays while the drive is away can still pass for a new place, as for the
+  [training folder](#training-folder): when you choose the mount point itself, or in a `train run` command.
 - The config entry, the benchmark and *Use as* use the file where it was installed (an absolute path outside
   the data root).
 - The `.yaml` names the family beside the classes: `auto` knows a trained RF-DETR

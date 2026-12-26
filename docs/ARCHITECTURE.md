@@ -2635,6 +2635,20 @@ flowchart TD
 ### Installed files
 
 - `job::install` writes `<name>.provenance.json`, `<name>.yaml` and, last, `<name>.onnx`.
+- **It never replaces or removes a file that is there already.** `job::in_the_way` names what holds one of the
+  three names, and an OpenVINO `<name>.xml`, which would get the new class names. It is asked when the page picks
+  a default name, when the run is planned, when it starts and again before the first write.
+- Each file takes its name only while nothing is there (`install::place`): by a hard link or, on a file system
+  without them, with an empty file of its own that the model file then replaces. So a file that comes at any
+  moment stays, and of two installs of one name the second is refused.
+- An install that fails takes back only the files it put there itself, and only while they hold what it wrote
+  (`install::put_all`). The run keeps its checkpoint for *Retry export*.
+- Files that a crash left of the run's own install do not stop its *Retry export*: the provenance, written first,
+  names the run. A class file beside it counts as the run's only with the content the export writes again.
+- **An install folder outside the data root follows the dataset folder's rule for a missing drive**
+  (`job::install_folder_problem`; [The dataset folder's drive](#the-dataset-folders-drive)): it is
+  asked when the run is planned, when it starts, before staging and before the install, and made one level only.
+  A *Retry export* never makes it, because the run that left the checkpoint had it.
 - `train_model.py` writes the `.yaml`, for the service as for a run by hand: the class names plus `family`
   (the service's word) and `size`, because people copy only it and the `.onnx` to another machine. Facts only,
   no precision; nothing reads `size`. Older versions read the names and ignore the rest.
