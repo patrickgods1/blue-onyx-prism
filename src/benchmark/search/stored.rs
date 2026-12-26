@@ -273,7 +273,7 @@ impl StoredPreds {
     /// [`Self::load_with_warnings`] with the count of runs dropped. The open is retried
     /// ([`crate::json_aside::open_retrying`]); a file that cannot be opened, or whose read fails
     /// part-way (a serde error that is an I/O error), is unreadable
-    /// ([`super::super::report::Unreadable`]: never set aside), not damaged (QA-032).
+    /// (`report::load::Unreadable`: never set aside), not damaged (QA-032).
     fn load_counted(path: &Path) -> Result<super::super::report::Load<Self>> {
         let file = match crate::json_aside::open_retrying(path) {
             Ok(Some(f)) => f,

@@ -3141,7 +3141,8 @@ way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored resu
 Tune and History pages and the threshold suggestions every save uses. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
-Key files: `src/benchmark/`, `server/benchmark/` (`apply/` the saves), `benchmark/save.rs`,
+Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's runs),
+`server/benchmark/` (`apply/` the saves), `benchmark/save.rs`,
 `benchmark/search.rs`, `benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the results
 file, `load.rs` reading a store without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/`
 (`plan.rs` what a run is made of, `run_ctx.rs` its steps), `assets/bench-core.js`.
