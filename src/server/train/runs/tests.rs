@@ -3530,6 +3530,7 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     let root = crate::test_dirs::TempDir::new("train-bal");
     let export = root.join("exports/review-1");
     skewed_export(&export);
+    std::fs::write(export.join("manifest.json"), "another tool's").unwrap();
     let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
@@ -3572,7 +3573,12 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     assert_eq!(r["train_images"], rep["after"]["images"]);
     assert!(r["train_frames"].as_u64().unwrap() > 0);
     assert!(r["heldout_frames"].as_u64().unwrap() > 0, "{r}");
-    assert!(r["warnings"].is_array());
+    // What the read warned about comes before the run too, once in each list.
+    for list in [&r["warnings"], &r["preflight"]["warnings"]] {
+        let said = list.as_array().unwrap().iter();
+        let said = said.filter(|w| w.as_str().unwrap().contains("not a benchmark manifest"));
+        assert_eq!(said.count(), 1, "{list}");
+    }
     // The pre-flight report and the disk come with every answer.
     let pre = &r["preflight"];
     assert_eq!(pre["train_frames"], r["train_frames"]);
@@ -4028,4 +4034,69 @@ fn default_submit(html: &str, form_attr: &str) -> String {
         rest = &rest[text_end..];
     }
     panic!("no submit button in the form")
+}
+
+/// A lock file that cannot be opened does not say that a `train` command has the jobs: the buttons name
+/// the file, and no command to press Ctrl+C in.
+#[tokio::test]
+async fn the_buttons_name_a_lock_file_that_cannot_be_opened() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("unknown-owner");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let runs = crate::training::runs_file(&state.config_read());
+    let lock = crate::training::task::queue_lock_file(&runs);
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir_all(&lock).unwrap();
+    for action in ["cancel", "finish", "pause", "resume"] {
+        let url = format!("/train/jobs/{action}");
+        let (_, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
+        let html = String::from_utf8(b).unwrap();
+        assert!(html.contains("cannot tell whether"), "{action}: {html}");
+        assert!(
+            html.contains(&lock.display().to_string()),
+            "{action}: {html}"
+        );
+        assert!(!html.contains("Ctrl+C in that command"), "{action}: {html}");
+    }
+}
+
+/// N152: a run that has ended but still shows as running is not one there never was.
+#[tokio::test]
+async fn the_buttons_of_a_run_that_just_ended_say_so() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    /// Its record never ends: the next test gets another queue.
+    struct StopAtEnd;
+    impl Drop for StopAtEnd {
+        fn drop(&mut self) {
+            stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        }
+    }
+    let root = crate::test_dirs::TempDir::new("just-ended");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    let _stop = StopAtEnd;
+    let svc = service(&Shared::from(state.clone()));
+    let id = "just-ended-run";
+    svc.put_run_record(record(
+        id,
+        SceneFilter::ALL_SCENES,
+        None,
+        RunState::Running,
+        None,
+    ));
+    for (action, not_done) in [
+        ("cancel", "Not cancelled"),
+        ("finish", "Not finished"),
+        ("pause", "Not paused"),
+    ] {
+        let url = format!("/train/jobs/{action}");
+        let (_, _, b) = call(&state, post_form(&url, &format!("id={id}"), true)).await;
+        let html = String::from_utf8(b).unwrap();
+        let want = format!("{not_done}: run {id} has ended");
+        assert!(html.contains(&want), "{action}: {html}");
+    }
 }

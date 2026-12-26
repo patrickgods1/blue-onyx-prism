@@ -231,3 +231,18 @@ fn the_space_of_a_real_folder_is_known() {
     assert!(s.total > 0 && s.available <= s.total);
     assert!(same_volume(&d, &d.join("x/y")));
 }
+
+/// A file system that answers 0 of 0 bytes, as some network mounts do, says nothing about its space.
+#[cfg(unix)]
+#[test]
+fn a_volume_of_no_size_has_no_known_space() {
+    // Linux; macOS (the automounter's folder, where it is on).
+    let mut seen = 0;
+    for p in ["/proc", "/System/Volumes/Data/home"].map(Path::new) {
+        if fs4::statvfs(p).is_ok_and(|s| s.total_space() == 0) {
+            seen += 1;
+            assert_eq!(space(p), None, "{}", p.display());
+        }
+    }
+    assert!(seen > 0 || !cfg!(target_os = "linux"));
+}

@@ -151,6 +151,9 @@ pub struct AutolabelReport {
     /// `limit`) and the unreviewed ones after them (up to `missing_unreviewed_limit`).
     pub taken_reviewed: usize,
     pub taken_unreviewed: usize,
+    /// Frames of a run that was not cancelled that got no result, and so no marker: their image is
+    /// gone or cannot be read, or the labelers' line for them does not parse.
+    pub frames_no_result: usize,
 }
 
 /// One labeler's per-frame time over a run, in milliseconds (nearest-rank percentiles, as the
@@ -295,6 +298,15 @@ impl AutolabelReport {
         self.disagreements += usize::from(t.disagreement.is_some());
     }
 
+    /// The reviewed frames this run reopened, for an error's text (empty when none).
+    pub(super) fn reopened_note(&self) -> String {
+        if self.reopened == 0 {
+            return String::new();
+        }
+        let s = if self.reopened == 1 { "" } else { "s" };
+        format!("; {} frame{s} reopened: {REOPENED_WARNING}", self.reopened)
+    }
+
     /// The votes of a labelers or model run, for its summary (empty when it cast none).
     pub(super) fn votes_note(&self) -> String {
         if self.votes == 0 {
@@ -386,7 +398,63 @@ impl AutolabelReport {
     }
 }
 
+/// What a run says of the frames `without` a result, of its `total`
+/// ([`AutolabelReport::frames_no_result`]).
+pub(super) fn no_result_text(without: &[String], total: usize) -> String {
+    let n = without.len();
+    let first = without.first().map_or("", String::as_str);
+    let what = if total == 1 {
+        format!("the only frame got no result ({first})")
+    } else if n == total {
+        format!("none of the {total} frames got a result (first: {first})")
+    } else if n == 1 {
+        format!("1 of {total} frames got no result and was left as it was ({first})")
+    } else {
+        format!("{n} of {total} frames got no result and were left as they were (first: {first})")
+    };
+    format!("{what}; the log says why, for example an image that is gone or cannot be read")
+}
+
 impl AutolabelJob {
+    /// What to say when the folder under review went while the label files were written: its own
+    /// sentence, the frames saved before (nothing queues those), where the proposals are kept, and to
+    /// run again. None when every frame was saved or the folder is there.
+    pub(super) fn folder_went(&self, rep: &AutolabelReport) -> Option<String> {
+        if rep.frames_failed == 0 {
+            return None;
+        }
+        let mut s = self.check_folder().err()?.to_string();
+        if rep.frames_saved > 0 {
+            let (n, them) = match rep.frames_saved {
+                1 => ("1 frame was".to_string(), "it"),
+                n => (format!("{n} frames were"), "them"),
+            };
+            s.push_str(&format!(
+                " {n} labelled and saved before it went, but not queued for review: find {them} with \
+                 the frame filters on the Review tab"
+            ));
+            s.push_str(&rep.reopened_note());
+            s.push('.');
+        }
+        let kept = self.proposals_file();
+        if kept.is_file() {
+            s.push_str(&format!(" The proposals are kept in {}.", kept.display()));
+        }
+        s.push_str(" Once the folder is back, run the same auto-label again");
+        s.push_str(self.what_again_does());
+        s.push('.');
+        Some(s)
+    }
+
+    /// The end of the advice to run again: with `again=1` or for missed labels no marker is skipped.
+    pub(super) fn what_again_does(&self) -> &'static str {
+        if self.request.frames.again() || self.request.missing_only {
+            ": it looks at all of its frames again"
+        } else {
+            ": it skips the frames already saved"
+        }
+    }
+
     /// What became of the frames [`AutolabelReport::count_write`] could not save and what to do
     /// about them, for the end of an outcome's text (empty when every frame was saved). A run with
     /// a model has no proposals file: those frames have no marker, so the same run looks at them
@@ -416,11 +484,7 @@ impl AutolabelJob {
             "; free disk space or fix the permissions of the dataset folder, then run the same \
              auto-label again",
         );
-        s.push_str(if self.request.frames.again() {
-            " without again=1: it labels only the frames not saved"
-        } else {
-            ": it labels only the frames not saved"
-        });
+        s.push_str(self.what_again_does());
         s
     }
 }

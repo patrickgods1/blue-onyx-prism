@@ -91,6 +91,46 @@ fn measured_peaks_replace_the_table_batch() {
     assert!(!size(&cap).measured);
 }
 
+/// An 8 GB card that peaked at 7600 MB with 8 images: they stay the suggestion after a training that
+/// ended with them. One that ran out of memory after a few epochs suggests the 4 that keep 10% free,
+/// also once Retry export has made it a finished run.
+#[test]
+fn a_batch_that_ran_out_of_memory_is_not_suggested_again() {
+    use crate::backend::detect::{ComputeCapability, CudaInfo, GpuAdapter, GpuVendor};
+    use service::RunState;
+    let gpu = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "RTX 2080".into(),
+        vram_mb: 8192,
+        index: 0,
+        discrete: true,
+        cuda: Some(CudaInfo {
+            ordinal: 0,
+            compute_capability: ComputeCapability::new(7, 5),
+        }),
+    };
+    let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]).with_cuda_driver(12, 6);
+    let mut recipe = TrainRecipe::new(TrainFamily::Rfdetr, "nano").unwrap();
+    recipe.batch = 8;
+    recipe.multi_scale = recipe::MultiScale::On;
+    let suggested = |state: RunState, training_ended: bool| {
+        let mut cap = capability::capability(&hw, None);
+        let accel = cap.accelerator.clone().unwrap();
+        let peak = [7600.0 / 1024.0; 4];
+        let mut r = record("2026-12-26T10:00:00Z", &recipe, &accel.describe(), &peak);
+        r.state = state;
+        r.progress.as_mut().unwrap().phase = training_ended.then(|| "export".into());
+        cap.apply_measured(&measured_peaks(&[r], &accel));
+        let nano = &cap.family(TrainFamily::Rfdetr).unwrap().sizes[0];
+        assert_eq!((nano.size, nano.measured), ("nano", true));
+        nano.suggested_batch
+    };
+    assert_eq!(suggested(RunState::Done, true), Some(8));
+    assert_eq!(suggested(RunState::Failed, false), Some(4));
+    assert_eq!(suggested(RunState::Failed, true), Some(4), "failed export");
+    assert_eq!(suggested(RunState::Done, false), Some(4), "retried export");
+}
+
 fn request(family: TrainFamily, size: &str) -> TrainRequest {
     TrainRequest {
         recipe: TrainRecipe {
@@ -140,10 +180,10 @@ fn tiny_export(dir: &Path) {
 
 #[test]
 fn preview_plan_is_the_jobs_plan() {
-    let root = std::env::temp_dir().join(format!("bop-preview-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("preview");
     tiny_export(&root.join("exports").join("a"));
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let mut req = request(TrainFamily::Yolo26, "n");
@@ -192,7 +232,6 @@ fn preview_plan_is_the_jobs_plan() {
     assert!(plan_job(&c, bad, &mac(), None).is_err());
     let e = preview_plan(&c, &bare).unwrap_err().to_string();
     assert!(e.contains("no dataset"), "{e}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const GB: u64 = 1 << 30;
@@ -446,10 +485,10 @@ fn plan_job_resolves_the_install_folder() {
     r.install_dir = Some("custom/models".into());
     let j = plan_job(&c, r, &mac(), None).unwrap();
     assert_eq!(j.install_dir(), root.join("custom").join("models"));
-    let abs = std::env::temp_dir().join("bop-install-elsewhere");
+    let abs = crate::test_dirs::TempDir::unmade("install-elsewhere");
     let mut r = request(TrainFamily::Yolo26, "n");
-    r.install_dir = Some(abs.clone());
-    assert_eq!(plan_job(&c, r, &mac(), None).unwrap().install_dir(), abs);
+    r.install_dir = Some(abs.to_path_buf());
+    assert_eq!(plan_job(&c, r, &mac(), None).unwrap().install_dir(), &*abs);
     // The models folder itself or an empty path: the default.
     for d in [models.clone(), PathBuf::new()] {
         let mut r = request(TrainFamily::Yolo26, "n");
@@ -460,18 +499,77 @@ fn plan_job_resolves_the_install_folder() {
         );
     }
     // An existing model of that name in the chosen folder is refused; a file is no folder.
-    let dir = std::env::temp_dir().join(format!("bop-install-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("install");
     std::fs::write(dir.join("taken.onnx"), b"x").unwrap();
     let mut r = request(TrainFamily::Yolo26, "n");
-    r.install_dir = Some(dir.clone());
+    r.install_dir = Some(dir.to_path_buf());
     let e = plan_job(&c, r, &mac(), Some("taken".into())).unwrap_err();
-    assert!(e.to_string().contains("taken.onnx exists"), "{e}");
+    assert!(e.to_string().contains("taken.onnx already exists"), "{e}");
     let mut r = request(TrainFamily::Yolo26, "n");
     r.install_dir = Some(dir.join("taken.onnx"));
     let e = plan_job(&c, r, &mac(), None).unwrap_err();
     assert!(e.to_string().contains("is not a folder"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// N125: a file under any name of the model refuses the name when the run is planned, before any GPU
+/// time. A missing drive of the install folder does too, and one seen here is known when the run's turn
+/// comes.
+#[test]
+fn plan_job_asks_for_what_the_install_would_meet() {
+    let t = crate::test_dirs::TempDir::new("plan-install");
+    let (data, drive) = (t.join("data"), t.join("drive"));
+    std::fs::create_dir(&data).unwrap();
+    let c = Config {
+        download_dir: Some(data),
+        ..Config::default()
+    };
+    let into = drive.join("models");
+    let plan = |name: &str| {
+        let mut r = request(TrainFamily::Yolo26, "n");
+        r.install_dir = Some(into.clone());
+        plan_job(&c, r, &mac(), Some(name.into())).map_err(|e| format!("{e:#}"))
+    };
+    let gone = "The folder to install the model in is not available: ";
+    assert!(plan("free").unwrap_err().contains(gone));
+    std::fs::create_dir_all(&into).unwrap();
+    let job = plan("free").unwrap();
+    for ext in ["onnx", "xml", "yaml", "provenance.json"] {
+        std::fs::write(into.join(format!("{ext}-taken.{ext}")), b"mine").unwrap();
+        let e = plan(&format!("{ext}-taken")).unwrap_err();
+        assert!(
+            e.contains(&format!("{ext}-taken.{ext} already exists")),
+            "{e}"
+        );
+        assert!(e.contains("choose another model name"), "{e}");
+    }
+    std::fs::remove_dir_all(&into).unwrap();
+    assert!(job::install_folder_problem(&job).unwrap().contains(gone));
+}
+
+/// N124: the new environment takes the place of an outdated one, so a run that is queued needs no room for
+/// it. One that was never finished is not there yet; the base weights come on top.
+#[test]
+fn an_outdated_environment_needs_no_room_for_a_run() {
+    use crate::resources::export::{ENV_MARKER, train::TrainLane};
+    let root = crate::test_dirs::TempDir::new("tools-needs");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let recipe = request(TrainFamily::Yolo26, "n").recipe;
+    let weights = recipe.base().unwrap().size();
+    let need = |lane| tools_needs(&c, std::slice::from_ref(&recipe), lane)[0].bytes;
+    let lane = TrainLane::Cu126;
+    let full = lane.estimate().1 + weights;
+    assert_eq!(need(Some(lane)), full);
+
+    let env = TrainPaths::for_config(&c).export.env;
+    std::fs::create_dir_all(&env).unwrap();
+    std::fs::write(env.join("x"), b"x").unwrap();
+    assert_eq!(need(Some(lane)), full, "never finished");
+    std::fs::write(env.join(ENV_MARKER), b"{}").unwrap();
+    assert_eq!(need(Some(lane)), weights, "finished once");
+    assert_eq!(need(None), weights);
 }
 
 #[test]
@@ -484,9 +582,9 @@ fn the_public_subset_needs_the_large_download_gate() {
         lila.is_large(),
         "the subset is over the large-download limit"
     );
-    let root = std::env::temp_dir().join(format!("bop-train-public-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("train-public");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let mut req = request(TrainFamily::Yolo26, "n");
@@ -534,7 +632,6 @@ fn the_public_subset_needs_the_large_download_gate() {
     .unwrap();
     assert!(public_subset_installed(&root));
     assert!(!plan_job(&c, req, &mac(), None).unwrap().request.allow_large);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -623,9 +720,9 @@ fn plan_job_refuses_what_cannot_run() {
 
 #[test]
 fn seen_days_are_every_runs_train_and_valid_days() {
-    let root = std::env::temp_dir().join(format!("bop-seen-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("seen");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let dir = training_dir(&c);
@@ -691,7 +788,142 @@ fn seen_days_are_every_runs_train_and_valid_days() {
     let bad = dir.join("20261104-1").join("data");
     std::fs::create_dir_all(bad.join("train.txt")).unwrap();
     assert_eq!(seen_days(&c), None);
-    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// N153: a run that waits in the queue has no lists yet. Every day of its export counts as seen, since the
+/// run may split the held-out ones again, so an export meanwhile does not hold them out for good; not
+/// while the queue is gone.
+#[test]
+fn the_days_a_queued_run_will_train_on_are_seen() {
+    let root = crate::test_dirs::TempDir::new("seen-queued");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    let run_dir = dir.join("20261106-1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |export: &Path, split: &str, day: &str| {
+        let name = format!("day.porch.{day}.20261103T010203004Z_ab");
+        for (kind, ext) in [("images", "jpg"), ("labels", "txt")] {
+            let to = export.join(kind).join(split);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(to.join(format!("{name}.{ext}")), b"").unwrap();
+        }
+        std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    };
+    let (both, ours) = (root.join("both"), root.join("ours"));
+    put(&both, "train", "2026-11-03");
+    put(&both, "val", "2026-11-04");
+    // An export of this program names its days itself: its frames are not asked for.
+    std::fs::create_dir_all(&ours).unwrap();
+    let report = |text: &str| std::fs::write(ours.join("export.json"), text).unwrap();
+    report(
+        r#"{"frames": 2, "splits": [
+            {"camera": "porch", "date": "2026-11-05", "split": "val", "frames": 1},
+            {"camera": "porch", "date": "2026-11-06", "split": "train", "frames": 1}]}"#,
+    );
+    let runs = dir.join(service::RUNS_FILE);
+    let save = |state: service::RunState, export: &Path| {
+        let recipe = TrainRecipe::new(TrainFamily::Yolo26, "n").unwrap();
+        let mut r = record("2026-11-06T10:00:00Z", &recipe, "x", &[]);
+        (r.state, r.run_dir) = (state, run_dir.clone());
+        r.request.datasets = vec![export.to_path_buf()];
+        std::fs::write(&runs, serde_json::to_vec(&[r]).unwrap()).unwrap();
+    };
+    let porch = |d: &str| ("porch".to_string(), d.to_string());
+    let seen = |days: &[&str]| -> Option<std::collections::BTreeSet<(String, String)>> {
+        Some(days.iter().map(|d| porch(d)).collect())
+    };
+    let queue = || {
+        let lock = task::queue_lock_file(&runs);
+        task::QueueLock::try_take(&lock, std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap()
+    };
+    let owner = queue();
+    save(service::RunState::Queued, &both);
+    assert_eq!(seen_days(&c), seen(&["2026-11-03", "2026-11-04"]));
+    save(service::RunState::Queued, &ours);
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // A label file that does not read says nothing of the days either.
+    let labels = ours.join("labels/train");
+    std::fs::create_dir_all(&labels).unwrap();
+    std::fs::write(labels.join("a.txt"), "x").unwrap();
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // Neither a list of days nor frames: not known.
+    report("{}");
+    assert_eq!(seen_days(&c), None);
+    // Its dataset is being written, then finished: from then on its lists say what it trains on.
+    save(service::RunState::Running, &both);
+    let data = run_dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("train.txt"),
+        "./images/s0-day.porch.2026-11-02.x.jpg\n",
+    )
+    .unwrap();
+    assert_eq!(
+        seen_days(&c),
+        seen(&["2026-11-02", "2026-11-03", "2026-11-04"])
+    );
+    std::fs::write(data.join("dataset.json"), "{}").unwrap();
+    assert_eq!(seen_days(&c), seen(&["2026-11-02"]));
+    std::fs::remove_dir_all(&run_dir).unwrap();
+    // An export that does not read, and records that do not: nothing can be called unseen.
+    save(service::RunState::Queued, &root.join("not-there"));
+    assert_eq!(seen_days(&c), None);
+    save(service::RunState::Queued, &both);
+    drop(owner);
+    assert_eq!(seen_days(&c), seen(&[]), "no queue will start it");
+    std::fs::remove_file(&runs).unwrap();
+    assert_eq!(seen_days(&c), seen(&[]));
+    std::fs::create_dir(&runs).unwrap();
+    assert_eq!(seen_days(&c), None);
+}
+
+/// Run records that are not found but not gone either (a dangling link here, a share that dropped for a
+/// moment) are not an empty queue.
+#[cfg(unix)]
+#[test]
+fn records_not_known_to_be_gone_leave_no_day_unseen() {
+    let root = crate::test_dirs::TempDir::new("seen-unread");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
+    std::os::unix::fs::symlink("gone", dir.join(service::RUNS_FILE)).unwrap();
+    assert_eq!(seen_days(&c), None);
+}
+
+/// A damaged list, or a record this version cannot read, may be a queued run. What the queue set aside is
+/// one it does not have any more.
+#[test]
+fn records_that_do_not_read_leave_no_day_unseen() {
+    let root = crate::test_dirs::TempDir::new("seen-damaged");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(service::RUNS_FILE);
+    for bad in [r#"[{"run_id":"#, r#"[{"format":999,"run_id":"later"}]"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(seen_days(&c), None, "{bad}");
+    }
+    std::fs::write(&file, "[]").unwrap();
+    let aside = format!("{}.corrupt-20261226T010203Z", service::RUNS_FILE);
+    std::fs::write(dir.join(aside), "[{").unwrap();
+    assert!(
+        task::read_known::<service::RunRecord>(&file)
+            .unknown
+            .is_some()
+    );
+    assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
 }
 
 /// The training folder's drive is away: the runs on it may have trained on any day, so none is
@@ -712,9 +944,9 @@ fn no_day_is_known_unseen_while_the_training_folder_is_away() {
 
 #[test]
 fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
-    let root = std::env::temp_dir().join(format!("bop-frozen-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("frozen");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let req = request(TrainFamily::Yolo26, "n");
@@ -736,7 +968,6 @@ fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
     assert!(e.contains("damaged") && e.contains("none starts"), "{e}");
     assert!(plan_job(&c, req.clone(), &mac(), None).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The list of a folder that is not there (its drive is unplugged) is not an empty list: no run
@@ -744,12 +975,11 @@ fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
 /// one that is not there may be on a drive this process never saw, its parent an empty mount point.
 #[test]
 fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
-    let root = std::env::temp_dir().join(format!("bop-frozen-gone-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("frozen-gone");
     let req = request(TrainFamily::Yolo26, "n");
     let with = |dir: Option<PathBuf>, review_dir: Option<PathBuf>| {
         let mut c = Config {
-            download_dir: Some(root.clone()),
+            download_dir: Some(root.to_path_buf()),
             ..Config::default()
         };
         c.collect.dir = dir;
@@ -810,5 +1040,4 @@ fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
         }
     }
     assert!(!gone.exists() && !root.join("drive").exists());
-    let _ = std::fs::remove_dir_all(&root);
 }

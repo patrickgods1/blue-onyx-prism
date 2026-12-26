@@ -11,18 +11,10 @@ use crate::collect::labels::export::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-train-ds-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("train-ds-{tag}")))
 }
 
 fn jpg(path: &Path, w: u32, h: u32) {
@@ -3386,7 +3378,7 @@ fn negatives_follow_the_frames_the_static_cap_left() {
 #[test]
 fn the_parked_cap_runs_first_and_the_static_cap_on_the_rest() {
     let t = tmp("static-parked");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     let mut frames: Vec<Frame> = (0..80)
         .map(|k| patio_frame(&dir, k, k % 4 + 1, STATIC_SCENES[k % 3], &[parked_car(k)]))
         .collect();
@@ -3419,7 +3411,7 @@ fn the_parked_cap_runs_first_and_the_static_cap_on_the_rest() {
 #[test]
 fn a_person_at_one_place_is_never_a_static_spot_nor_capped() {
     let t = tmp("static-person");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     // Someone sitting at the same place on 40 frames over 4 days, and the parked car on 40
     // others: the car's frames are capped, the person's never.
     let sitting: TBox = ("person", 0.7, 0.4, 0.08, 0.25);
@@ -4643,6 +4635,7 @@ fn a_cancel_while_the_images_are_written_stops_the_writers() {
 
 mod disputed;
 mod pins;
+mod reader;
 mod steps;
 
 /// Audit 2026-11 (QA-256): the seeded rank decides held-out and validation days, balancing and the

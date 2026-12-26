@@ -4,7 +4,7 @@
 //! ([`AutolabelJob::failed_run`]).
 
 use super::recover::{WORK_RECORD_VERSION, WorkRecord};
-use super::report::{REOPENED_WARNING, gone_note};
+use super::report::gone_note;
 use super::select::Selected;
 use super::{AutolabelJob, AutolabelReport, FRAMES_FILE, JOB_FILE, STAGES, cancelled, labeler_ms};
 use crate::collect::labels::spots;
@@ -22,7 +22,8 @@ use std::sync::atomic::AtomicBool;
 impl AutolabelJob {
     /// Stages 2 to 5 of a labelers run (no model): the environment, the weights, the script
     /// (`scripts/autolabel.py`) over `frames`, then the triage and the writes of its proposals;
-    /// returns whether a cancel stopped the labelling (`keep_on_cancel`) and the frames labelled.
+    /// returns whether a cancel stopped the labelling (`keep_on_cancel`) and the frames without a
+    /// result.
     /// `keep_work` is set when the work folder must stay (proposals that could not be read or
     /// written).
     #[allow(
@@ -40,7 +41,7 @@ impl AutolabelJob {
         rep: &mut AutolabelReport,
         changed: &mut Vec<String>,
         keep_work: &mut bool,
-    ) -> Result<(bool, usize)> {
+    ) -> Result<(bool, Vec<String>)> {
         let r = &self.request;
         rep.labeler = labeler.to_string();
         rep.sam3_threshold = r.sam3.then_some(r.sam3_threshold);
@@ -335,7 +336,7 @@ impl AutolabelJob {
             *keep_work = rep.frames_failed > 0;
             return Err(self.failed_run(e, frames.len(), rep, changed));
         }
-        Ok((stopped, covered.frames))
+        Ok((stopped, covered.without))
     }
 
     /// The error of a run that failed after [`AutolabelReport::frames_saved`] frames went through
@@ -351,6 +352,10 @@ impl AutolabelJob {
         for w in &rep.warnings {
             tracing::warn!("{w}");
         }
+        if let Some(why) = self.folder_went(rep) {
+            let why = why.trim_end_matches('.');
+            return e.context(format!("the auto-labeler failed. {why}"));
+        }
         let saved = rep.frames_saved;
         if saved == 0 {
             return e.context(format!("the auto-labeler failed{}", self.write_note(rep)));
@@ -364,7 +369,7 @@ impl AutolabelJob {
         msg.push_str(if self.request.frames.again() {
             "a run without again=1 skips them"
         } else {
-            "running the same auto-label again labels only the rest"
+            "running the same auto-label again skips them"
         });
         match queued {
             Ok(q) => msg.push_str(&gone_note(&q)),
@@ -373,12 +378,7 @@ impl AutolabelJob {
                  filters on the Review tab"
             )),
         }
-        if rep.reopened > 0 {
-            msg.push_str(&format!(
-                "; {} frames reopened: {REOPENED_WARNING}",
-                rep.reopened
-            ));
-        }
+        msg.push_str(&rep.reopened_note());
         msg.push_str(&self.write_note(rep));
         e.context(msg)
     }

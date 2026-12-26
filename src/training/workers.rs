@@ -238,19 +238,11 @@ fn pct(share: f64) -> String {
 
 /// The median of `metric` over `history`'s epochs (finite values only); None without one.
 pub fn median_metric(history: &[super::progress::EpochPoint], metric: &str) -> Option<f64> {
-    let mut v: Vec<f64> = history
+    let values = history
         .iter()
         .filter_map(|p| p.metrics.get(metric).copied())
-        .filter(|x| x.is_finite())
-        .collect();
-    v.sort_by(f64::total_cmp);
-    let mid = v.len() / 2;
-    let upper = *v.get(mid)?;
-    Some(if v.len() % 2 == 1 {
-        upper
-    } else {
-        (v.get(mid.checked_sub(1)?)? + upper) / 2.0
-    })
+        .filter(|x| x.is_finite());
+    super::estimate::median(values.collect())
 }
 
 /// One measured worker count.

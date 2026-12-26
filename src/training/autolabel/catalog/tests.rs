@@ -142,12 +142,11 @@ fn the_catalog_lists_review_classes_first_then_by_category() {
 
 #[test]
 fn the_catalog_of_a_config_reads_model_classes() {
-    let dir = std::env::temp_dir().join(format!("bop-catalog-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("catalog");
     std::fs::write(dir.join("m.onnx"), b"x").unwrap();
     std::fs::write(dir.join("m.yaml"), "names: [person, raccoon]\n").unwrap();
     let mut c = Config {
-        download_dir: Some(dir.clone()),
+        download_dir: Some(dir.to_path_buf()),
         ..Config::default()
     };
     c.models = vec![
@@ -202,5 +201,4 @@ fn the_catalog_of_a_config_reads_model_classes() {
     for k in ["in_list", "hidden", "coco", "models", "phrases"] {
         assert!(e.get(k).is_some(), "{k}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

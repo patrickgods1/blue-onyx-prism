@@ -165,7 +165,10 @@ fn existing(path: &Path) -> Option<&Path> {
 
 /// The space of the volume holding `path` (its nearest existing ancestor; `None` when unknown).
 pub fn space(path: &Path) -> Option<Space> {
-    let s = fs4::statvfs(existing(path)?).ok()?;
+    // Some network and FUSE file systems answer 0 of 0 bytes: that says nothing, not "full".
+    let s = fs4::statvfs(existing(path)?)
+        .ok()
+        .filter(|s| s.total_space() > 0)?;
     Some(Space {
         available: s.available_space(),
         total: s.total_space(),

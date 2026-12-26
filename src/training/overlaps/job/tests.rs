@@ -17,18 +17,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-overlaps-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("overlaps-{tag}")))
 }
 
 const BIG: [f32; 4] = [1.0, 1.0, 41.0, 41.0];
@@ -768,4 +760,75 @@ fn a_check_refuses_a_missing_folder_under_review() {
     );
     missing(plan_overlaps(&cfg, req(), &none).unwrap_err());
     missing(queued.select().unwrap_err());
+}
+
+/// N150: the folder under review goes while the model runs. The run is an error naming it, not a
+/// finished one in which every frame failed; what was not there is not made.
+#[test]
+fn a_folder_that_goes_during_the_run_ends_it_with_an_error() {
+    let t = tmp("folder-goes");
+    let (dir, away) = (t.0.join("review"), t.0.join("away"));
+    let rel = nested(&dir, "a");
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let mut job = plan_overlaps(&cfg, OverlapsRequest::parse("").unwrap(), &host()).unwrap();
+    job.headroom = || None;
+    let (from, to) = (dir.clone(), away.clone());
+    let fake = ZoomFake {
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            crate::fsx::rename_waiting(&from, &to).unwrap()
+        }))),
+        ..ZoomFake::default()
+    };
+    let e = format!("{:#}", run(&job, &fake).unwrap_err());
+    assert!(e.contains("is not available"), "{e}");
+    assert!(e.contains(&dir.display().to_string()), "{e}");
+    assert!(!e.contains("were written"), "{e}");
+    assert!(!dir.exists(), "nothing is made in its place");
+    assert!(labels_of(&away, &rel).overlap_suggestions.is_empty());
+    // One frame gone from a folder that is there is a warning, as before.
+    crate::fsx::rename_waiting(&away, &dir).unwrap();
+    let kept = nested(&dir, "b");
+    let jpg = Frame::resolve(&dir, &rel).unwrap().jpg;
+    let fake = ZoomFake {
+        meanwhile: Mutex::new(Some(Box::new(move || std::fs::remove_file(jpg).unwrap()))),
+        ..ZoomFake::default()
+    };
+    let out = run(&job, &fake).unwrap();
+    assert_eq!(out.result["frames"], 1, "{}", out.result);
+    assert!(out.summary.contains("1 warnings"), "{}", out.summary);
+    assert_eq!(labels_of(&dir, &kept).overlap_suggestions.len(), 1);
+}
+
+/// N148: a label file, or a sidecar the source filter needs, that does not read is counted and
+/// said, also when nothing else is left to check.
+#[test]
+fn a_run_says_which_files_it_could_not_read() {
+    let t = tmp("unread");
+    let dir = t.0.join("dataset");
+    let (good, bad) = (nested(&dir, "a"), nested(&dir, "b"));
+    let damaged = path_of(&dir, &bad);
+    std::fs::write(&damaged, "{").unwrap();
+    let says = "1 file or folder could not be read, so its frames are left out";
+    let out = run(&plan(&t.0, ""), &ZoomFake::default()).unwrap();
+    assert_eq!(out.result["frames"], 1, "{}", out.result);
+    assert_eq!(out.result["unreadable"], 1);
+    assert_eq!(out.result["warnings"], serde_json::json!([says]));
+    assert!(out.summary.contains(says), "{}", out.summary);
+    assert!(!out.summary.contains(" warnings"), "{}", out.summary);
+    let out = run(&plan(&t.0, ""), &ZoomFake::default()).unwrap();
+    assert!(
+        out.summary.starts_with("nothing to check"),
+        "{}",
+        out.summary
+    );
+    assert!(out.summary.contains(says), "{}", out.summary);
+    // Left as they are: neither file is written or moved.
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"{");
+    // An import filter reads the sidecar for the frame's source.
+    let sidecar = Frame::resolve(&dir, &good).unwrap().sidecar;
+    std::fs::write(&sidecar, "{").unwrap();
+    std::fs::remove_file(&damaged).unwrap();
+    let s = plan(&t.0, "again=1,import=x").select().unwrap();
+    assert_eq!((s.frame_count, s.unreadable), (0, 1));
 }

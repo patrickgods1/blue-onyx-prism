@@ -455,8 +455,9 @@ model](#quick-check-with-a-model); every option is in
   into a folder that is gone: writing it creates only `refine/`.
 
 The fold models use the newest finished training run's model, input size, batch and multi-scale choice, else
-RF-DETR nano at the GPU's suggested batch; `--epochs` epochs, early stopping off (every epoch runs, the best
-raw epoch is exported), the default learning rate, no augmentation.
+RF-DETR nano at the GPU's suggested batch (when `runs.json` cannot be read, the preview says so); `--epochs`
+epochs, early stopping off (every epoch runs, the best raw epoch is exported), the default learning rate, no
+augmentation.
 
 ## Answering suggestions
 
@@ -697,7 +698,8 @@ Use the full check for the frames every model has seen; the quick check is for w
 
 It takes the training lock after the selection, as a fold check. A Cancel during the pass writes nothing (a
 plain cancel); a failed pass fails the check with nothing written; a Cancel during the closer look keeps what
-the pass wrote. Pause holds the closer look's helper only. The title is
+the pass wrote. When the folder under review goes during the pass, the check fails and names it; suggestions
+already written stay. Pause holds the closer look's helper only. The title is
 *quick refine check with <model> (N frames it never saw, <filter>)*.
 
 ### The quick check's report
@@ -1140,8 +1142,8 @@ lock already held elsewhere refuses the check before anything trains.
   a report marked `cancelled` and a summary saying how many folds ran. A cancel before any fold finished is a
   plain cancel.
 - **A failed fold** (training fails, the fold's frames are found in its training lists, none of its frames
-  could be written, or the folder under review went) stops the job and fails it. The folds before keep their
-  suggestions and the report, with a warning that the check stopped. A fold model is throwaway: there is
+  could be read or written, or the folder under review went) stops the job and fails it. The folds before keep
+  their suggestions and the report, with a warning that the check stopped. A fold model is throwaway: there is
   nothing to retry, run the check again.
 - **A rerun** checks every fold again. The folds are the same for the same frames; unanswered suggestions are
   replaced, answered ones stay (but for those whose box is gone). See [What a rerun

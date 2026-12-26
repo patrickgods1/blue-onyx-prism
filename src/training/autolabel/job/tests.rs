@@ -28,18 +28,10 @@ fn plan_autolabel(
     crate::training::autolabel::plan_autolabel(config, Path::new("config.json"), request, cap)
 }
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-autolabel-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("autolabel-{tag}")))
 }
 
 fn host() -> Capability {
@@ -120,6 +112,8 @@ struct LabelFake {
     broken_during_run: Vec<PathBuf>,
     /// Night frames whose enhanced copy failed (`"enhanced": false` on their line).
     not_enhanced: Vec<String>,
+    /// Frames whose image the script cannot read: it says so and writes no line.
+    unreadable: Vec<String>,
 }
 
 /// Make [`labels::update`] fail on the label file at `path`, on every OS, as a full disk or a lost
@@ -170,6 +164,13 @@ impl CommandRunner for LabelFake {
                 return Err(anyhow!(crate::resources::export::Cancelled));
             }
             let f: serde_json::Value = serde_json::from_str(l).unwrap();
+            if self.unreadable.iter().any(|e| f["frame"] == e.as_str()) {
+                let ev = serde_json::json!({"event": "frame", "index": i + 1, "frames": 2,
+                                            "frame": f["frame"], "boxes": 0,
+                                            "error": "cannot identify image file"});
+                on_line(&format!("@autolabel {ev}"));
+                continue;
+            }
             if self.empty.iter().any(|e| f["frame"] == e.as_str()) {
                 let line = serde_json::json!({"frame": f["frame"], "boxes": []});
                 text.push_str(&line.to_string());
@@ -1821,7 +1822,7 @@ fn a_cancelled_labelers_run_keeps_the_finished_frames_and_a_rerun_resumes() {
     );
     assert!(
         out.summary
-            .starts_with("stopped by Cancel after 3 of 5 frames; those 3 were saved for review"),
+            .starts_with("stopped after 3 of 5 frames; those 3 were saved for review"),
         "{}",
         out.summary
     );
@@ -2090,8 +2091,7 @@ fn a_cancelled_model_run_keeps_the_finished_frames() {
     );
     assert_eq!(rep["added"], 3, "{rep}");
     assert!(
-        out.summary
-            .starts_with("stopped by Cancel after 3 of 4 frames"),
+        out.summary.starts_with("stopped after 3 of 4 frames"),
         "{}",
         out.summary
     );
@@ -2236,6 +2236,7 @@ fn a_chained_run_rejects_low_boxes_then_accepts_then_switches_the_folder() {
 }
 
 mod missing;
+mod unread;
 
 /// A reviewed file with one drawn car where the fake labelers find theirs, plus `extra` boxes.
 fn reviewed_car(extra: Vec<labels::LabelBox>) -> LabelFile {
@@ -2588,7 +2589,10 @@ fn a_failed_run_keeps_its_finished_frames_and_still_fails() {
             text.contains(&format!("failed after {n} of ")),
             "keep {keep}: {text}"
         );
-        assert!(text.contains("labels only the rest"), "{text}");
+        assert!(
+            text.contains("running the same auto-label again skips them"),
+            "{text}"
+        );
         assert!(text.contains("the GPU fell off the bus"), "{text}");
         assert!(!crate::training::pyenv::is_cancel(&e), "a failure: {text}");
         assert!(!job.work.exists(), "the work folder is removed");
@@ -2638,7 +2642,7 @@ fn a_failed_run_says_so_when_it_reopened_frames() {
     };
     let text = format!("{:#}", run_job(&job, &fake).unwrap_err());
     assert!(text.contains("failed after 1 of 3"), "{text}");
-    assert!(text.contains("1 frames reopened"), "{text}");
+    assert!(text.contains("1 frame reopened"), "{text}");
     assert!(text.contains("leave exports"), "{text}");
     let reopened: Vec<LabelFile> = rels
         .iter()
@@ -3864,6 +3868,10 @@ fn a_recovered_run_is_never_written_twice() {
     assert_eq!(first.queued, 3);
     assert!(!job.work.join(PROPOSALS_FILE).exists());
     assert!(job.work.join(APPLIED_FILE).is_file());
+    // Through the rename that waits for a virus scanner on Windows: a plain one fails there, and the
+    // next sweep would write the proposals again.
+    let seen = crate::fsx::watch::under(&job.work);
+    assert!(seen.contains(&format!("rename {APPLIED_FILE}")), "{seen:?}");
     let labels: Vec<LabelFile> = rels.iter().map(|r| labels_of(&dir, r)).collect();
     let queue = std::fs::read(dir.join(crate::collect::layout::REVIEW_QUEUE_FILE)).unwrap();
 

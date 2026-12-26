@@ -16,6 +16,7 @@
 //!
 //! Pure: [`apply`] works on [`Item`]s, the plan maps frames onto them.
 
+use super::super::estimate::median;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -307,21 +308,6 @@ fn unit(seed: u64, key: &str) -> f64 {
     super::seeded_rank(seed, key) as f64 / (u64::MAX as f64 + 1.0)
 }
 
-/// Median of `v` (mean of the middle two for an even count); 0 when empty.
-fn median(v: &mut [usize]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    v.sort_unstable();
-    let n = v.len();
-    let hi = v.get(n / 2).copied().unwrap_or(0) as f64;
-    if n % 2 == 1 {
-        hi
-    } else {
-        (v.get(n / 2 - 1).copied().unwrap_or(0) as f64 + hi) / 2.0
-    }
-}
-
 /// `r x median`, rounded up (so a group at the median never shrinks), at least 1.
 fn limit_of(r: f32, median: f64) -> usize {
     let l = super::super::estimate::to_u64((f64::from(r) * median).ceil());
@@ -434,8 +420,8 @@ fn cap(
                 .push(i);
         }
         for groups in parts.values() {
-            let mut sizes: Vec<usize> = groups.values().map(Vec::len).collect();
-            let limit = limit_of(r, median(&mut sizes));
+            let sizes = groups.values().map(|g| g.len() as f64).collect();
+            let limit = limit_of(r, median(sizes).unwrap_or(0.0));
             for g in groups.values().filter(|g| g.len() > limit) {
                 let mut order: Vec<(u64, usize)> = g.iter().map(|&i| (rank_of(i), i)).collect();
                 order.sort_unstable();
@@ -454,8 +440,8 @@ fn cap(
     }
     if b.axes.contains(&BalanceAxis::Class) {
         let mut fc = class_frames(items, keep, n_classes);
-        let mut sizes: Vec<usize> = fc.iter().copied().filter(|&v| v > 0).collect();
-        let limit = limit_of(r, median(&mut sizes));
+        let sizes = fc.iter().filter(|&&v| v > 0).map(|&v| v as f64).collect();
+        let limit = limit_of(r, median(sizes).unwrap_or(0.0));
         let mut order: Vec<(u64, usize)> = items
             .iter()
             .enumerate()

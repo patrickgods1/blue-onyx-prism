@@ -5,7 +5,7 @@
 use super::*;
 
 /// One export to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ExportJob {
     pub resource: &'static Resource,
     pub paths: Paths,
@@ -14,6 +14,8 @@ pub struct ExportJob {
     /// Where the system's Visual C++ runtime DLLs are probed on Windows (`%SystemRoot%\System32`;
     /// None: treated as absent). Tests point it at a directory of their own.
     pub system_dir: Option<PathBuf>,
+    /// Free bytes on the volume of a folder, None when unknown (tests set it).
+    pub free_space: fn(&Path) -> Option<u64>,
     /// What the job is for, in its failure messages (`failure::FailureContext::task`):
     /// "export" ([`Self::new`]) or "training environment setup" (`train::env_job`), so a
     /// failed setup is never told to "export again" (QA-084).
@@ -28,10 +30,25 @@ impl ExportJob {
             platform: Platform::current(),
             timeouts: Timeouts::default(),
             system_dir: vc_runtime::system_dir(),
+            free_space,
             task: "export",
         }
     }
 }
+
+/// [`ExportJob::free_space`] outside tests. The crate's own tests must not depend on the disk they run on:
+/// it is unknown there, unless a test asks for it.
+fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if !crate::training::preflight::REAL_DISK.with(std::cell::Cell::get) {
+        return None;
+    }
+    crate::retention::free_bytes(dir)
+}
+
+/// Folder of the uv cache with the finished, unpacked wheels (uv's `CacheBucket::Archive`; look again when
+/// [`catalog::UV_VERSION`] changes). uv clones or hard-links them into an environment on the same volume.
+const UV_ARCHIVE_DIR: &str = "archive-v0";
 
 /// Name of the lock file written into `tools/` for `uv pip install -r`.
 pub(super) const LOCKFILE_NAME: &str = "model-export-requirements.lock.txt";
@@ -259,6 +276,7 @@ fn run_stages(cx: &mut StageCtx<'_>) -> Result<ExportOutput> {
         catalog::Provides::Model { family, .. } => family,
         _ => bail!("{} is not a model", res.id),
     };
+    let estimate = catalog::toolchain_estimate(os, arch).map_or(0, |e| e.disk);
 
     std::fs::create_dir_all(&p.tools).with_context(|| format!("creating {}", p.tools.display()))?;
     cx.enter(Stage::Uv, None, "checking the toolchain");
@@ -278,7 +296,7 @@ fn run_stages(cx: &mut StageCtx<'_>) -> Result<ExportOutput> {
     }
 
     // 1-4. uv, Python, the packages, the Visual C++ runtime
-    let msvcp140 = prepare_env(cx, &lock, true)?;
+    let msvcp140 = prepare_env(cx, &lock, estimate, true)?;
     cx.check()?;
 
     // 5. Self-check: import what the recipe needs (a broken library fails here in seconds).
@@ -480,22 +498,67 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Room under `tools/` for a new environment of `estimate` bytes with the packages of `lock`
+/// ([`manager::check_space`]). Two things take none:
+/// - what is deleted before the new packages are written: the old environment and, with `remove_legacy`,
+///   the YOLO26-only toolchain;
+/// - the wheels an interrupted setup finished ([`UV_ARCHIVE_DIR`]), when the lock file it left is this one:
+///   they are linked, not written again. Of another lock's wheels nobody knows which are of use.
+fn check_room(
+    job: &ExportJob,
+    lock: &PackageLock,
+    estimate: u64,
+    remove_legacy: bool,
+) -> Result<()> {
+    let p = &job.paths;
+    let mut there = vec![p.env.clone()];
+    if remove_legacy {
+        there.extend(p.legacy_dirs());
+    }
+    let wheels_count =
+        std::fs::read_to_string(p.tools.join(LOCKFILE_NAME)).is_ok_and(|last| last == lock.text);
+    if wheels_count {
+        there.push(p.uv_cache.join(UV_ARCHIVE_DIR));
+    }
+    let need = there
+        .iter()
+        .fold(estimate, |n, d| n.saturating_sub(manager::dir_size(d)));
+    // Clearing wheels that count frees no more than the setup then needs again.
+    let advice = if p.uv_cache.is_dir() && !wheels_count {
+        "try again; Clear on \"uv package cache\" (Config > Resources > Storage) is one way, and the \
+         packages are then downloaded again"
+    } else {
+        "try again"
+    };
+    manager::check_space(&p.tools, need, (job.free_space)(&p.tools), advice)
+        .context("setting up the Python environment needs more room")
+}
+
 /// Stages 1-4 shared by the model export and training ([`crate::resources::export::train`]): `tool:uv`
 /// (downloaded and verified when missing), Python 3.13 + the virtual environment `job.paths.env`
 /// and the packages of `lock` (skipped when the environment's marker matches `lock`), then on
-/// Windows the Visual C++ runtime PyTorch needs. `remove_legacy`: delete the YOLO26-only
-/// toolchain of earlier versions while building (the export environment only). Reports
-/// [`Stage::Uv`] .. [`Stage::Runtime`] and returns System32's `msvcp140.dll` version once probed.
-/// The caller holds the export lock.
+/// Windows the Visual C++ runtime PyTorch needs. An environment that has to be built, `estimate` bytes
+/// on disk, is refused before anything is fetched, run or deleted when there is no room for it
+/// (`check_room`): every export and every job of the training area comes through here.
+/// `remove_legacy`: delete the YOLO26-only toolchain of earlier versions while building (the export
+/// environment only). Reports [`Stage::Uv`] .. [`Stage::Runtime`] and returns System32's
+/// `msvcp140.dll` version once probed. The caller holds the export lock.
 pub(crate) fn prepare_env(
     cx: &mut StageCtx<'_>,
     lock: &PackageLock,
+    estimate: u64,
     remove_legacy: bool,
 ) -> Result<Option<vc_runtime::FileVersion>> {
     let (job, runner, fetcher, cancel) = (cx.job, cx.runner, cx.fetcher, cx.cancel);
     let p = &job.paths;
     let (os, arch) = (job.platform.os, job.platform.arch);
     let windows = os == "windows";
+    let ready = env_ready(p, job.platform, lock);
+    if !ready && let Err(e) = check_room(job, lock, estimate, remove_legacy) {
+        // No stage of the toolchain is to blame.
+        cx.stage = None;
+        return Err(e);
+    }
     // 1. uv
     let uv_res = catalog::uv_for(os, arch).ok_or_else(|| anyhow!("no uv for {os}/{arch}"))?;
     let uv = p.uv_exe(windows);
@@ -524,7 +587,7 @@ pub(crate) fn prepare_env(
     cx.check()?;
 
     // 2 + 3. Python and the packages
-    if env_ready(p, job.platform, lock) {
+    if ready {
         cx.enter(Stage::Python, Some(100), "reusing the Python environment");
         cx.enter(Stage::Packages, Some(100), "packages already installed");
     } else {

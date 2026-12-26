@@ -453,3 +453,42 @@ fn measure_models_page_with_many_runs() {
         }
     }
 }
+
+/// Q6: the training ledger cannot be read, so a failed run with a checkpoint gets no Retry export: its row
+/// says why. A ledger that is not there, or a run that left nothing, has nothing to say.
+#[test]
+fn a_row_says_why_retry_export_is_missing() {
+    let root = crate::test_dirs::TempDir::new("train-view-ledger");
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    let mut r = installed("f", None);
+    r.state = RunState::Failed;
+    r.output = None;
+    r.run_dir = crate::training::training_dir(&config).join(&r.id);
+    let cache = SizeCache::new();
+    let sizes = PageSizes::of_cache(&cache, Duration::MAX);
+    let row = |r: &RunRecord| super::run_row(r, &Offers::of(&config), &sizes);
+    let ledger = root.join(crate::training::ledger::FILE);
+    std::fs::write(&ledger, "{\"format\":1,").unwrap();
+    assert_eq!(row(&r).retry_note, "", "no checkpoint");
+    for f in ["data/dataset.json", "work/run/weights/best.pt"] {
+        let f = r.run_dir.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "x").unwrap();
+    }
+    let shown = row(&r);
+    assert!(!shown.can_retry);
+    assert!(
+        shown
+            .retry_note
+            .contains(&format!("{} is damaged", ledger.display())),
+        "{}",
+        shown.retry_note
+    );
+    std::fs::remove_file(&ledger).unwrap();
+    let shown = row(&r);
+    assert!(!shown.can_retry, "no entry");
+    assert_eq!(shown.retry_note, "");
+}

@@ -23,9 +23,9 @@
 //!
 //! **Frames gone meanwhile.** The selection is one snapshot; each fold leaves out the frames whose
 //! image or label file went since ([`RefineJob::fold_frames`]), and a frame the fold model cannot
-//! read gets no result ([`super::predict::skipping_unreadable`]): both are counted in a warning, the
-//! fold goes on. A folder under review that is not available stops the check with the Review
-//! page's words.
+//! read gets no result ([`crate::training::autolabel::relabel::skipping_unreadable`]): both are
+//! counted in a warning, the fold goes on. A folder under review that is not available stops the
+//! check with the Review page's words, also when it goes during a pass ([`RefineJob::write_into`]).
 //!
 //! **Cancel** between or inside folds keeps the suggestions of the finished folds (a fold is
 //! written whole or not at all) and ends with a partial report and summary (`Ok`; a cancel before
@@ -182,17 +182,6 @@ const fn steps_for(folds: usize, tighten: bool) -> usize {
 }
 
 impl RefineJob {
-    fn step(
-        report: &mut dyn FnMut(TaskReport<'_>),
-        name: &str,
-        n: usize,
-        steps: usize,
-        pct: u8,
-        detail: &str,
-    ) {
-        stage(report, name, n, steps, pct, detail);
-    }
-
     /// Stage 1 ([`select`]).
     pub fn select(&self) -> Selected {
         select(
@@ -380,8 +369,10 @@ impl RefineJob {
 
     /// Write the suggestions `who` found (`found`, judged with `jctx`) for the frames `held` and
     /// count them into `acc`; an error when every frame with a result failed to write (then nothing
-    /// of the pass was saved: a fold does not count as done, a quick check fails). Frames that got
-    /// no result are a warning unless the pass was cancelled.
+    /// of the pass was saved: a fold does not count as done, a quick check fails), when no frame got a
+    /// result, or when some got none or failed and the folder under review is not available. Else
+    /// frames that got no result are a warning, unless the pass was cancelled. What was written
+    /// counts in `acc` either way.
     #[allow(
         clippy::too_many_arguments,
         reason = "who wrote, the frames, the results, the judge, the tally and the progress"
@@ -404,8 +395,18 @@ impl RefineJob {
             progress,
         );
         acc.note_failures(&w);
+        count_written(acc, &w);
         if w.missing > 0 && !found.cancelled {
             acc.rep.warnings.push(who.missing(w.missing));
+        }
+        // A drive that went is no pass of unreadable frames.
+        if w.missing + w.failed > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            let text = who.folder_gone(&why, w.frames);
+            // A cancelled check drops the error.
+            tracing::warn!("refine check: {text}");
+            bail!("{text}");
         }
         if w.all_failed() {
             bail!(
@@ -416,7 +417,9 @@ impl RefineJob {
                 )
             );
         }
-        count_written(acc, &w);
+        if w.attempted == 0 && w.missing > 0 && !found.cancelled {
+            bail!("{}", who.none_read(w.missing));
+        }
         Ok(w)
     }
 
@@ -466,7 +469,7 @@ impl RefineJob {
         report: &mut dyn FnMut(TaskReport<'_>),
     ) -> Finished {
         let zoom_cancelled = zoom.is_some_and(|z| z.cancelled);
-        Self::step(report, REPORTING, steps, steps, 0, "");
+        stage(report, REPORTING, steps, steps, 0, "");
         acc.close_failures();
         let Acc {
             mut rep,
@@ -493,7 +496,7 @@ impl RefineJob {
                 None
             }
         };
-        Self::step(report, REPORTING, steps, steps, 100, "done");
+        stage(report, REPORTING, steps, steps, 100, "done");
         Finished {
             rep,
             report_path,
@@ -554,12 +557,14 @@ impl RefineJob {
         let at = i + 2;
         let name = format!("checking fold {n} of {k}");
         let fold_dir = folds.join(format!("fold-{n}"));
+        let (fold, train, gone) = self.fold_frames(s, i);
         // The folder under review may have gone since the last fold (an unplugged drive): that is
         // no fold of gone frames.
-        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
-            bail!("fold {n} of {k}: {why}");
+        if gone > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            bail!("{}", Who::Fold { n, k }.folder_gone(&why, 0));
         }
-        let (fold, train, gone) = self.fold_frames(s, i);
         if gone > 0 {
             acc.rep.warnings.push(format!(
                 "fold {n} of {k}: {gone} selected frame(s) are gone (deleted or moved since the \
@@ -579,7 +584,7 @@ impl RefineJob {
         let class_boxes = super::class_boxes(train.iter().copied(), &wanted);
         let jctx = self.judge_context(&wanted, &class_boxes, &s.spots);
         // (a) Export with the fold held out.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -682,7 +687,7 @@ impl RefineJob {
                         return;
                     };
                     let pct = 5 + u32::from(ts.overall(percent)) * 80 / 100;
-                    Self::step(
+                    stage(
                         report,
                         &name,
                         at,
@@ -718,7 +723,7 @@ impl RefineJob {
         check_unseen(&fold_dir.join("data"), &fold).with_context(|| format!("fold {n} of {k}"))?;
         check(cancel)?;
         // (d) Predict.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -762,7 +767,7 @@ impl RefineJob {
         // whole).
         let w = self.write_fold_into(n, k, &fold, &found, &jctx, acc, &mut |d, total| {
             let pct = 95 + d * 5 / total.max(1);
-            Self::step(
+            stage(
                 report,
                 &name,
                 at,
@@ -773,7 +778,7 @@ impl RefineJob {
         })?;
         // Its loose labels wait for the closer look after the last fold.
         self.keep_loose(Who::Fold { n, k }, &w, acc);
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -805,7 +810,7 @@ impl RefineJob {
         };
         let started = Instant::now();
         // 1. One label snapshot for every fold.
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -813,11 +818,12 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
-        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset.
+        let s = self.select();
+        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset. After
+        // the walk: it may have gone during it.
         if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
             bail!("{why}");
         }
-        let s = self.select();
         if let Some(why) = &s.refused {
             bail!("{why}");
         }
@@ -840,7 +846,7 @@ impl RefineJob {
         // From here on the count the folds were lowered to ([`Task::steps`] has the asked one).
         let steps = steps_for(k, look);
         let mut acc = Acc::new(self.start_report(train_job, &s));
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -956,7 +962,7 @@ impl RefineJob {
         if let Some(Stop::Failed(e)) = stop {
             // The task's stage names the fold that failed, not the report step that came after
             // it, and the message says the cause first, then what was still saved.
-            Self::step(
+            stage(
                 report,
                 &format!("checking fold {failed_at} of {k}"),
                 failed_at + 1,
@@ -1035,16 +1041,7 @@ impl Task for RefineJob {
         // Until this returns, a storage sweep leaves `work` alone; after a crash it removes it
         // ([`crate::storage::sweep`]).
         let busy = crate::storage::Busy::hold(&self.work);
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-        );
-        let r = commit::noted(r, overridden);
+        let r = commit::noting(report, |report| self.stages(ctx, report, cancel));
         // The marker beside the work folder goes with the hold, then an empty `refine/` parent; a
         // folder that cannot be removed keeps its marker, unlocked, for the next storage sweep.
         if busy.finish_removing()

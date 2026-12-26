@@ -314,6 +314,94 @@ fn a_day_not_listed_to_its_end_is_not_kept() {
     }
 }
 
+/// N103: "not found" alone does not say that a file is gone: a share that is away answers it for every
+/// file. Only a day folder that is there without the file does.
+#[test]
+fn a_file_not_found_is_known_gone_only_beside_its_day_folder() {
+    use std::io::{Error, ErrorKind};
+    let d = Tmp::new();
+    let day = d.path().join("ir/cam/2026-01-01");
+    let file = day.join("a.json");
+    let not_found = Error::from(ErrorKind::NotFound);
+    assert!(not_known(&not_found, &file, &day), "the folder is away");
+    std::fs::create_dir_all(&day).unwrap();
+    assert!(!not_known(&not_found, &file, &day), "gone");
+    assert!(not_known(&Error::from(ErrorKind::TimedOut), &file, &day));
+    std::fs::write(&file, b"{}").unwrap();
+    assert!(not_known(&not_found, &file, &day), "back since");
+}
+
+/// N103: an index that is not found but not gone either (a dangling link here, a share that dropped for
+/// a moment): its frames look like someone's own, so the day is not kept and the figures are not whole.
+#[cfg(unix)]
+#[test]
+fn a_day_whose_index_is_not_known_to_be_gone_is_not_kept() {
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    dataset_frame(p, rel, "a", 100, 200);
+    let index = p.join(rel).join(crate::collect::layout::INDEX_FILE);
+    std::fs::remove_file(&index).unwrap();
+    std::os::unix::fs::symlink("away", &index).unwrap();
+    let mut cache = DayCache::default();
+    let mut incomplete = || {
+        let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    assert_eq!(incomplete(), (true, 0));
+    std::fs::remove_file(&index).unwrap();
+    assert_eq!(incomplete(), (false, 1), "no index at all");
+}
+
+/// N103: an image whose sidecar cannot be asked about (here its name is too long for the file system)
+/// looks like someone's own, so the day is not kept and the figures are not whole.
+#[cfg(unix)]
+#[test]
+fn a_day_with_a_sidecar_that_cannot_be_asked_about_is_not_kept() {
+    let d = Tmp::new();
+    let day = d.path().join("ir/cam/2026-01-01");
+    std::fs::create_dir_all(&day).unwrap();
+    // `.jpg` just fits in 255 bytes, `.json` does not.
+    let image = day.join(format!("{}.jpg", "a".repeat(251)));
+    std::fs::write(&image, b"x").unwrap();
+    let mut cache = DayCache::default();
+    let mut walk = || {
+        let w = walk_dataset(d.path(), later(), false, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    assert_eq!(walk(), (true, 0));
+    std::fs::rename(&image, day.join("a.jpg")).unwrap();
+    assert_eq!(walk(), (false, 1), "no sidecar at all");
+}
+
+/// N103: a day folder that lists its files and lets none be looked at gives no sizes, not sizes of 0.
+#[cfg(unix)]
+#[test]
+fn a_day_whose_files_cannot_be_looked_at_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = Tmp::new();
+    let rel = "ir/cam/2026-01-01";
+    dataset_frame(d.path(), rel, "a", 100, 200);
+    let day = d.path().join(rel);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let mut cache = DayCache::default();
+    let mut walk = || {
+        let w = walk_dataset(d.path(), later(), false, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    mode(0o444);
+    let open = std::fs::metadata(day.join("a.jpg")).is_ok();
+    let locked = walk();
+    mode(0o755);
+    // For root every folder is open.
+    if !open {
+        assert_eq!(locked, (true, 0));
+    }
+    assert_eq!(walk(), (false, 1));
+}
+
 /// B5: the sizes are not read to the end either once the collector thread is asked to stop.
 #[test]
 fn a_survey_ends_at_a_stop() {

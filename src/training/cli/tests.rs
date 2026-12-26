@@ -4,7 +4,7 @@
 use super::args::parse_scene;
 use super::prepare::{classes_json, classes_text};
 use super::run::{balance_note, queue_runs, seed_run_name};
-use super::runs::no_runs_text;
+use super::runs::list_text;
 use super::tasks::{autolabel_dry_run_text, chain_ok, plan_import, task_shown};
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
@@ -353,14 +353,14 @@ fn the_import_command_does_not_make_a_chosen_dataset_folder() {
 }
 
 fn the_import_command_with_a_missing(key: &str) {
-    let root = std::env::temp_dir().join(format!("bop-cli-import-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("cli-import");
     let footage = root.join("footage");
     std::fs::create_dir_all(&footage).unwrap();
     image::RgbImage::new(64, 48)
         .save(footage.join("Yard.20260101_120000.jpg"))
         .unwrap();
     let mut config = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let cap = capability::capability(
@@ -422,7 +422,6 @@ fn the_import_command_with_a_missing(key: &str) {
     let new = root.join("new");
     assert_eq!(plan(&config, Some(new.clone())).unwrap(), new);
     assert!(plan(&config, None).is_ok());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1048,7 +1047,7 @@ fn classes_command_parses_and_tabulates() {
     assert_eq!(a.scene, Some(SceneFilter::NIGHT_IR));
     assert!(a.json);
 
-    let dir = std::env::temp_dir().join(format!("bop-cli-classes-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("cli-classes");
     std::fs::create_dir_all(dir.join("images")).unwrap();
     std::fs::create_dir_all(dir.join("labels")).unwrap();
     std::fs::write(dir.join("classes.txt"), "person\ncar").unwrap();
@@ -1072,7 +1071,6 @@ fn classes_command_parses_and_tabulates() {
     .unwrap();
     let sources = vec![dataset::read_export(&dir).unwrap()];
     let inv = dataset::inventory(&sources, &BTreeMap::new());
-    let _ = std::fs::remove_dir_all(&dir);
 
     let t = classes_text(&inv, None);
     let person = t.lines().find(|l| l.starts_with("person")).unwrap();
@@ -1286,12 +1284,15 @@ fn prepare_and_list_say_that_the_training_folder_is_away() {
     .unwrap_err();
     assert!(e.to_string().starts_with("no dataset: "), "{e}");
 
-    assert_eq!(
-        Some(no_runs_text(&cfg)),
-        crate::training::folder_problem(&cfg)
-    );
+    let why = crate::training::folder_problem(&cfg).unwrap();
+    assert_eq!(list_text(&cfg), format!("{why}\n"));
     std::fs::create_dir_all(drive.join("training")).unwrap();
-    assert!(no_runs_text(&cfg).starts_with("no training runs in "));
+    assert!(list_text(&cfg).starts_with("no training runs in "));
+    // Not there in a way that reading `runs.json` calls an error (on Unix).
+    std::fs::write(tmp.join("file"), "x").unwrap();
+    cfg.training.dir = Some(tmp.join("file").join("training"));
+    let why = crate::training::folder_problem(&cfg).unwrap();
+    assert_eq!(list_text(&cfg), format!("{why}\n"));
 }
 
 #[test]
@@ -1349,7 +1350,7 @@ fn dry_run_text_shows_before_and_after() {
         },
         ..Default::default()
     };
-    let t = dry_run_text(&plan, &balance);
+    let t = dry_run_text(&plan, &[], &balance);
     assert!(t.contains("validation on 1 camera day(s) kept out of training: yard/2026-10-01"));
     assert!(
         t.contains("200 training frames, 20 validation, 40 held-out"),
@@ -1375,10 +1376,145 @@ fn dry_run_text_shows_before_and_after() {
     let mut plain = plan.clone();
     plain.balance = None;
     plain.stats.train_boxes = map(&[("person", 443)]);
-    let t = dry_run_text(&plain, &dataset::Balance::default());
+    let t = dry_run_text(&plain, &[], &dataset::Balance::default());
     assert!(
         t.contains("person: 443") && t.contains("balance: off"),
         "{t}"
     );
     assert!(!t.contains("images per epoch"), "{t}");
+}
+
+/// The training folder of a config of its own, with one run's folder in it.
+fn one_run_folder(tag: &str) -> (crate::test_dirs::TempDir, Config, PathBuf) {
+    let tmp = crate::test_dirs::TempDir::new(tag);
+    let cfg = Config {
+        download_dir: Some(tmp.to_path_buf()),
+        ..Config::default()
+    };
+    let run = crate::training::training_dir(&cfg).join("20261101-a");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("train.log"), "epoch 1").unwrap();
+    (tmp, cfg, run)
+}
+
+/// `runs.json` with the finished run of the folder `run`, of record format `format`.
+fn runs_json(run: &Path, format: u32) -> String {
+    serde_json::json!([{
+        "format": format, "id": run.file_name().unwrap().to_str().unwrap(), "name": "mine",
+        "created": "2026-11-01T02:05:04Z", "state": "done", "stage": null, "step": 8, "steps": 8,
+        "percent": 100, "detail": "", "device": "cuda", "run_dir": run,
+        "request": {"recipe": TrainRecipe::new(catalog::TrainFamily::Yolo26, "n").unwrap(),
+                    "datasets": []}
+    }])
+    .to_string()
+}
+
+/// N149: a run folder is called lost, and one to delete, only when every record is known. Else `train
+/// list` names what is in the way.
+#[test]
+fn list_never_says_that_a_run_can_go_while_records_are_unknown() {
+    let (_tmp, cfg, run) = one_run_folder("cli-list-unknown");
+    let store = crate::training::runs_file(&cfg);
+    let (file, folder) = (store.display().to_string(), run.display().to_string());
+    let format = crate::training::task::RECORD_FORMAT;
+    let unknown = |what: &str, why: &str| {
+        let t = list_text(&cfg);
+        assert!(t.contains("may be missing from this list"), "{what}: {t}");
+        assert!(t.contains(why) && t.contains(&folder), "{what}: {t}");
+        assert!(t.contains("keep them"), "{what}: {t}");
+        for wrong in ["delete", "was lost", "no training runs"] {
+            assert!(!t.contains(wrong), "{what}: {t}");
+        }
+    };
+    unknown("no file", &format!("{file} is not there"));
+    std::fs::write(&store, "[{\"id\":").unwrap();
+    unknown("damaged", &format!("{file} is damaged"));
+    std::fs::write(&store, runs_json(&run, format + 1)).unwrap();
+    unknown("newer", &format!("{file} holds 1 record(s)"));
+    std::fs::remove_file(&store).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    unknown("not readable", &format!("{file} cannot be read"));
+    std::fs::remove_dir(&store).unwrap();
+
+    // Its record is in the memory of the queue that trains it, which could not save the file.
+    std::fs::write(&store, "[]").unwrap();
+    let training = crate::storage::Busy::hold(&run);
+    unknown("in training", &format!("a training is using {folder}"));
+    drop(training);
+
+    // Every record is known: the folder has none. Why is not known.
+    let t = list_text(&cfg);
+    assert!(t.starts_with("no training runs in "), "{t}");
+    assert!(
+        t.contains("delete only what you do not need") && t.contains(&folder),
+        "{t}"
+    );
+    for cause in ["was not saved", "you removed", "an earlier version lost"] {
+        assert!(t.contains(cause), "{t}");
+    }
+    std::fs::write(&store, runs_json(&run, format)).unwrap();
+    let t = list_text(&cfg);
+    assert!(t.starts_with("20261101-a  mine  "), "{t}");
+    assert_eq!(t.lines().count(), 1, "{t}");
+}
+
+/// The service set the damaged file aside at its start: `runs.json` is whole again, and what was in it is
+/// still not known.
+#[test]
+fn list_names_the_file_that_was_set_aside() {
+    let (_tmp, cfg, run) = one_run_folder("cli-list-aside");
+    let store = crate::training::runs_file(&cfg);
+    std::fs::write(&store, "[{\"id\":").unwrap();
+    let fake = Arc::new(crate::resources::export::fake::Fake::default());
+    TrainingService::start(
+        fake.clone(),
+        fake,
+        Arc::new(crate::training::job::NoHooks),
+        Some(store.clone()),
+    )
+    .shutdown();
+    std::fs::write(&store, "[]").unwrap();
+    let aside = std::fs::read_dir(store.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("runs.json.corrupt-"))
+        .expect("the damaged file is set aside");
+    let t = list_text(&cfg);
+    assert!(t.contains(&aside.display().to_string()), "{t}");
+    assert!(t.contains("put them back into"), "how to end it: {t}");
+    assert!(t.contains(&run.display().to_string()), "{t}");
+    assert!(t.contains("keep them") && !t.contains("delete"), "{t}");
+}
+
+/// N152: what `train prepare` refuses, it refuses before the public subset is asked for: a large download.
+#[test]
+fn prepare_refuses_before_it_downloads_the_public_subset() {
+    let tmp = crate::test_dirs::TempDir::new("cli-public");
+    let cfg = Config {
+        download_dir: Some(tmp.to_path_buf()),
+        ..Config::default()
+    };
+    let gone = tmp.join("gone").display().to_string();
+    let refused = |args: &[&str]| {
+        let out = Some(tmp.join("out"));
+        let e = cmd_prepare(&cfg, &prepare_data(args), out, false, false).unwrap_err();
+        format!("{e:#}")
+    };
+    let e = refused(&["--public"]);
+    assert!(e.starts_with("no dataset: "), "{e}");
+    let e = refused(&["--public", "--dataset", &gone]);
+    assert!(e.contains("does not exist") && e.contains(&gone), "{e}");
+    let e = refused(&["--public", "--scene", "day", "--scene", "night"]);
+    assert!(e.contains("one --scene"), "{e}");
+    // The folder to write into, with a dataset that can be read.
+    let export = tmp.join("export");
+    for d in ["images", "labels"] {
+        std::fs::create_dir_all(export.join(d)).unwrap();
+    }
+    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    std::fs::create_dir(tmp.join("out")).unwrap();
+    std::fs::write(tmp.join("out").join("mine.txt"), "x").unwrap();
+    let export = export.display().to_string();
+    let e = refused(&["--public", "--dataset", &export]);
+    assert!(e.ends_with("is not empty"), "{e}");
 }

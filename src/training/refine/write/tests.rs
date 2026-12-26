@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn found_counts_what_apply_kept_not_the_copies_it_dropped() {
-    let dir = std::env::temp_dir().join(format!("bo_refine_write_{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("refine-fold");
     // A parked car at one place of camera `yard` on 12 other frames of 3 other days.
     let car_at = [100.0f32, 100.0, 300.0, 250.0];
     let nb = statics::normalised(&car_at, 640, 480).unwrap();
@@ -112,7 +112,6 @@ fn found_counts_what_apply_kept_not_the_copies_it_dropped() {
         ),
         (1, 1, 0, 0)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn car(bbox: [f32; 4]) -> LabelBox {
@@ -136,7 +135,7 @@ fn car(bbox: [f32; 4]) -> LabelBox {
 fn the_look_replaces_only_the_tighten_of_labels_it_answered_and_counts_its_own() {
     use super::super::judge::{Look, Loose};
     use crate::collect::labels::overlaps::Det as ZoomDet;
-    let dir = std::env::temp_dir().join(format!("bo_refine_tight_{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("refine-look");
     // Two loose car labels on one reviewed frame. The fold model finds A's car at 0.45 (no
     // candidate) and B's at 0.9 (a candidate the look answers).
     let (la, da) = (
@@ -249,5 +248,4 @@ fn the_look_replaces_only_the_tighten_of_labels_it_answered_and_counts_its_own()
         none.reasons,
         vec![(rel.clone(), cand_b.clone(), judge::NoTighten::NoAgree)]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

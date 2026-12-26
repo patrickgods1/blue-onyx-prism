@@ -104,8 +104,7 @@ fn an_unchanged_fresh_check_is_skipped_and_any_doubt_runs_it() {
 
 #[test]
 fn record_and_forget_keep_the_other_entries_and_repair_a_damaged_file() {
-    let d = std::env::temp_dir().join(format!("bop-self-check-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = crate::test_dirs::TempDir::new("self-check");
     let p = d.join(MARKER_FILE);
     let (a, b) = (key("ultralytics", "cuda:0"), key("rfdetr", "cuda:0"));
     let now = SystemTime::now();
@@ -126,5 +125,4 @@ fn record_and_forget_keep_the_other_entries_and_repair_a_damaged_file() {
     // No temporary files left.
     let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
     assert!(left.is_empty(), "{left:?}");
-    let _ = std::fs::remove_dir_all(&d);
 }

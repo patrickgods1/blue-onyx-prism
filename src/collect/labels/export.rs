@@ -63,6 +63,7 @@ mod select;
 mod split;
 mod staging;
 
+pub(crate) use durable::sync_tree;
 pub use formats::{benchmark_manifest, coco_json, yolo_txt};
 pub use notes::{
     FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE, IGNORE_FILE, IGNORE_VERSION,
@@ -503,8 +504,14 @@ fn frozen_split(
         Some(seen) => heldout::Growth::Unseen(seen),
         None => heldout::Growth::RunsUnread,
     };
-    let (splits, report) =
-        heldout::apply(dir, &groups, split, growth, std::time::SystemTime::now())?;
+    let (splits, report) = heldout::apply(
+        dir,
+        &groups,
+        &selected.label_days,
+        split,
+        growth,
+        std::time::SystemTime::now(),
+    )?;
     set_splits(&mut selected.frames, &splits);
     if selected.unreadable_folders > 0 && heldout::is_default_split(split) {
         selected.warnings.push(format!(
@@ -515,9 +522,10 @@ fn frozen_split(
     }
     if policy.seen.is_none() && heldout::is_default_split(split) {
         selected.warnings.push(
-            "the frame lists of past training runs (<training dir>/<run>/data/train.txt, \
-             valid.txt) could not all be read, so no camera day was added for a camera with too \
-             few held-out days: one of them may have been trained on. Check the training folder, \
+            "the list of training runs (<training dir>/runs.json), their frame lists \
+             (<run>/data/train.txt, valid.txt) or the exports a queued run will train on could not \
+             all be read, so no camera day was added for a camera with too few held-out days: one of \
+             them may have been trained on. The log names what could not be read; put that right, \
              then export again"
                 .into(),
         );

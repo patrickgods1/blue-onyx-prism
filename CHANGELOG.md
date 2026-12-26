@@ -82,6 +82,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   much to free and where. Free space is checked before the download, and for an archive again before it is
   unpacked; what is downloaded by then is kept for the next try
   ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **Setting up the training environment or the export toolchain no longer fills the disk.** Auto-label, the overlap
+  check, the dataset check, a footage import and a model export set up what they need, up to 6.5 GB, without asking
+  for free space. Now they stop before they download anything when less than 1 GB would stay free, and say how much
+  to free and where. An outdated environment that is replaced counts as free space, for a training run too, which
+  could be refused for space it did not need.
+- **A training run or an import is no longer refused with "0 B free" on a network folder** whose server does not
+  tell its size.
 - **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
   install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
   gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
@@ -162,6 +169,21 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `img_1.jpg`) are one file on most disks, and the second was written over the first, which could be your own
   image. Two that differ only in the ending (`a.jpg`, `a.png`) shared one label file. The second one now gets
   a name of its own.
+- **A list of held-out images that cannot be read stops the training run.** In a YOLO folder of your own, a
+  `heldout.txt` or `test.txt` saved as UTF-16 (what `>` in Windows PowerShell 5.1 writes), or one that another
+  program held at that moment, was ignored without a word: the images you had set aside for testing were trained
+  on. Now the run stops and names the file; save it as UTF-8. Names in the list that match no image are counted in
+  a warning. A folder of images or labels, an image or an `export.json` that is there but cannot be read stops the
+  run too; such images were left out, and a frame could train as empty. A `manifest.json` that is no manifest is
+  named in a warning. The page shows these warnings before you queue the run, and so does `train prepare --dry-run`
+  ([Input](docs/training/export.md#input-review-exports)).
+- **A class list saved with a byte order mark no longer makes a second class.** Old Notepad and `Out-File -Encoding
+  utf8` put an invisible mark at the start of `classes.txt`. The first class then stood twice in the class picker,
+  or the model learned a "person" that matched no alert in Blue Iris. A benchmark on such a folder of your own
+  images had the same fault. If you trained on such a folder, train again.
+- **A power cut right after `train prepare` no longer leaves a dataset with empty files.** An empty label file means
+  "no objects", so a training on it would have learned wrong. On Windows an antivirus that holds a new image for a
+  moment no longer makes a training run fail while it writes its images.
 - **A camera day is never trained on and tested on because two exports split it differently.** With several
   exports ticked, one could hold a day out while another had other frames of the same camera and day to train
   on. Frames of one day are near copies, so the scores read too high. Such a day is now used for testing only,
@@ -249,6 +271,22 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   under review unplugged, the bulk tools, the camera spots, auto-label with its preview and the overlap check
   answered as if nothing matched, and a spot could make an empty folder in the drive's place. A class list saved
   meanwhile says that the waiting boxes were not rejected, and how to have it done later.
+- **An image that is missing or cannot be read no longer stops labelling with a model.** The other frames are
+  labelled. The frame itself is left as it was, and the summary says how many frames got no result and names
+  the first.
+- **Auto-label says what it left out.** A run in which no frame got a result ended as done, and files it could
+  not read were mentioned only in the preview. When the labelled frames cannot be put in the review queue, the
+  error now says that they are saved and where to find them. *Find missing labels* now also says how many
+  unreviewed frames stay out because of their own limit.
+- **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
+  Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
+- **An import that stops while it writes says how many frames are already in the dataset.** This also holds
+  after a Cancel. When the frames cannot be put in the review queue, it says that they are there and where to
+  find them.
+- **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
+  under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
+  folder. The exception is a Linux mount point used as the folder itself, which stays behind empty. The
+  overlap check also says how many files it could not read, before it starts and at the end.
 - **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
   button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
   of the button did nothing; now it starts the run.
@@ -382,6 +420,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
   it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
   twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **Training no longer replaces or deletes a file of your own.** A class file `mycams.yaml` in the models folder,
+  with no `mycams.onnx` beside it, was overwritten when you trained a model named `mycams`, and deleted when its
+  install failed. So was a `mycams.provenance.json`, and the class names of an OpenVINO model `mycams.xml` were
+  replaced. Now the run is refused before it trains, and the message names the files in the way. If one appears
+  during the training, it stays, and the run keeps its **Retry export**
+  ([Install](docs/training/train.md#install-register-and-benchmark)).
+- **A trained model is no longer installed in the place of a drive that is not connected.** With a folder on a USB
+  drive or a network share in *Install the model in*, the model could end up on the system disk below the mount
+  point, out of sight once the drive was back. Now the run fails and says that the folder is not available
+  ([Install](docs/training/train.md#install-register-and-benchmark) has the one exception, on Linux). The command
+  `train run --install-dir` makes a new folder outside the data folder only when the one above it exists, and so
+  does a run for a `models_dir` that is set to a folder outside it.
 - **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
   shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
   another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
@@ -404,6 +454,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Folders that cannot be read no longer change the camera days held out for good.** An export could take a camera
   whose held-out days were in such a folder for one without any, and hold out more of its days for good. Now it adds
   none and says why.
+- **A camera day that a training run used, or that a queued run may use, is no longer held out for good.** An export
+  could put such a day on the list of days kept for testing only. Training then lost it, and the model that had
+  trained on it was compared on its own training frames. When the records of the runs cannot be read, an export adds
+  only the days its split always holds out, and says so. Days that are on the list stay there
+  ([Camera days held out for good](docs/training/export.md#camera-days-held-out-for-good)).
+- **An export no longer holds out more days because the frames of the held-out ones could not be used.** When their
+  label files could not be read, had a class you took off the class list, or were sent back to review, their
+  camera counted as one without held-out days, and up to two more of its days were kept from training for good. The
+  report now names those days and says what to do. The held-out tag in the benchmark's "Your cameras" follows the
+  same rule, so it can move to another day.
+- **The dataset's sizes are right again soon after a network share dropped for a moment.** Frames of a day whose
+  files were not found then could count as images you put there by hand, outside the size limit, for up to a day.
+  And while the dataset is within its size limit, one day folder that can never be read no longer makes the service
+  read all of it every hour.
 - **Collect no longer says that collecting is stopped after you changed its settings.** After a stop for a full disk
   the reason stayed until the next frame was saved. Now it goes when you change the collection settings; if the disk
   is still full, it comes back with the next frame to save.
@@ -458,6 +522,35 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   can be read; before, that took a change of the file or a restart.
 - **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
   stopped on such an error, the next frame and the counts could come from the part read so far.
+- **RT-DETRv2 and D-FINE train on the GPU you chose.** On a machine with two or more NVIDIA GPUs they took all of
+  them, whatever the choice. This is not yet tried on such a machine.
+- **A video URL whose title ends in half an emoji can be imported.** After the whole download the import failed
+  with "yt-dlp reported no downloaded file", at every try. A video length that is not a number did the same.
+- ***Finish now* is no longer lost when you click it just as a training restarts after running out of memory.**
+- **Retry export works for a run that was given a certain GPU which was since taken out or got another number**, as
+  long as the machine still has one it can train on. The export itself runs on the CPU. When no training environment
+  for a GPU of this machine is installed, it asks for `allow_large_downloads` instead of downloading several GB.
+- **The batch suggested from an earlier run on an NVIDIA GPU counts all the memory it needs.** On some cards it was
+  twice what fits, and the training then ran out of memory and started again with half of it.
+- **Folders of finished trainings are no longer called lost when the list of runs could not be read.** With a
+  damaged, locked or newer `runs.json`, `train list` and the Storage card said that an earlier version had lost
+  their records, and to delete them if you do not need them. Now they name the file that is in the way and say to
+  keep the folders until that is solved, also while a training uses one of them. When every record could be read,
+  they say what such a folder may be: a run you removed from the list, for example.
+- **When the service stops, a running training is told at once, also with a slow or hung training drive.** It was
+  told only after the list of runs was written, which could take all the time there was. A training that had
+  failed just before the stop keeps its own error instead of "interrupted".
+- **Cancel, Finish now and Pause no longer say that there is no such run** when a training has just ended and its
+  checkpoint is still being checked. They say that it has ended.
+- **A failed run says why it has no *Retry export*** when the list of trainings made here cannot be read. The
+  button was missing without a word.
+- **`train prepare --public` checks your datasets and the output folder before it downloads the public night
+  images.** A wrong dataset folder, or an output folder that is not empty, was reported only after the large
+  download.
+- **A lock file in the training folder that cannot be opened is named.** The Jobs tab said that a `train`
+  command was using the folder, and to press Ctrl+C there.
+- **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
+  of runs could not be read.** It names the file.
 
 ### Security
 

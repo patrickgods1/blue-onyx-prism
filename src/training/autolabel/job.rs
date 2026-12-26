@@ -26,7 +26,8 @@
 //! A cancel while labelling with [`AutolabelRequest::keep_on_cancel`] (the default) is not a
 //! failure: the frames finished so far (the script's flushed `proposals.jsonl`, the model's
 //! finished frames) go through the same triage and write stage, markers included, and the run
-//! returns `Ok` with a "stopped by Cancel" summary; a rerun skips them by their marker. A labelers
+//! returns `Ok` with a "stopped after" summary (the service's stop comes the same way, so the text
+//! names no cause); a rerun skips them by their marker. A labelers
 //! run that fails writes its finished frames the same way, then still fails, saying how many it
 //! saved ([`AutolabelJob::failed_run`]). A labelers run writes through
 //! [`super::triage::apply_labelers`], decided per frame under the label write lock, so reviewed
@@ -68,8 +69,8 @@ use crate::resources::export::train::TrainPaths;
 use crate::training::capability::Accelerator;
 use crate::training::pyenv::{check, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskRecord, TaskReport};
-use anyhow::{Context, Result, anyhow, bail};
-use std::collections::BTreeMap;
+use anyhow::{Result, anyhow, bail};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -84,8 +85,8 @@ mod write;
 
 pub use recover::{Recovered, recover_crashed};
 pub(super) use report::REOPENED_WARNING;
-use report::gone_note;
 pub use report::{AutolabelReport, LabelerMs, labeler_ms};
+use report::{gone_note, no_result_text};
 use select::Selection;
 
 /// Stages of a run.
@@ -262,8 +263,16 @@ impl AutolabelJob {
             skipped_trained,
             taken_unreviewed,
             seen,
+            unreadable,
             ..
         } = selection;
+        // Not in `training_notes`: the summary's end says it, whatever the run.
+        let unread = super::preview::unread_text(unreadable);
+        if let Some(w) = &unread {
+            tracing::warn!("auto-label: {w}");
+            rep.warnings.push(w.clone());
+        }
+        let unread = unread.map(|w| format!("; {w}")).unwrap_or_default();
         rep.skipped_done = skipped;
         rep.skipped_trained = skipped_trained;
         if r.missing_only {
@@ -275,7 +284,7 @@ impl AutolabelJob {
                 "no frame to check for missing labels in {}: {skipped_trained} reviewed frame(s) \
                  matching {} were left out because {labeler} trained on them, and frames not \
                  reviewed or confirmed empty never count; review more frames, or use a model that \
-                 did not train on these",
+                 did not train on these{unread}",
                 self.dataset_dir.display(),
                 r.frames.describe()
             );
@@ -284,7 +293,7 @@ impl AutolabelJob {
             bail!(
                 "all {skipped} frame(s) matching {} were auto-labelled by {labeler} for these \
                  classes already; add again=1 to the frame filter (Review tab: tick \"Label \
-                 again\") to label them again",
+                 again\") to label them again{unread}",
                 r.frames.describe()
             );
         }
@@ -297,7 +306,7 @@ impl AutolabelJob {
                 );
             }
             bail!(
-                "no frame matches {} in {}; import footage or send frames to review first",
+                "no frame matches {} in {}; import footage or send frames to review first{unread}",
                 r.frames.describe(),
                 self.dataset_dir.display()
             );
@@ -317,9 +326,9 @@ impl AutolabelJob {
         let _lock =
             crate::resources::export::train::TrainLock::try_acquire(&self.paths.train_lock_file())?;
         let mut changed: Vec<String> = Vec::new();
-        // `stopped`: a cancel while labelling with `keep_on_cancel`; the run wrote the
-        // `frames_done` frames finished so far.
-        let (stopped, frames_done) = if let Some(plan) = &self.model {
+        // `stopped`: a cancel while labelling with `keep_on_cancel`; the run wrote the frames
+        // finished so far, all but those `without` a result.
+        let (stopped, without) = if let Some(plan) = &self.model {
             self.run_model(
                 plan,
                 &frames,
@@ -343,10 +352,25 @@ impl AutolabelJob {
                 keep_work,
             )?
         };
+        let frames_done = frames.len() - without.len();
         if stopped && frames_done == 0 {
             // Nothing finished: a plain cancel.
             return Err(anyhow!(crate::resources::export::Cancelled));
         }
+        if frames_done == 0 {
+            // Every image gone at once is most likely the drive: that sentence says what to do.
+            self.check_folder()?;
+            bail!("{}", no_result_text(&without, frames.len()));
+        }
+        // A stopped run counts what it did not get to in its own words.
+        rep.frames_no_result = if stopped { 0 } else { without.len() };
+        let no_result = if rep.frames_no_result > 0 {
+            let text = no_result_text(&without, frames.len());
+            self.say(&text, &mut rep, report);
+            format!("; {text}")
+        } else {
+            String::new()
+        };
         rep.cancelled = stopped;
         rep.frames_total = frames.len();
         rep.frames_done = frames_done;
@@ -354,11 +378,35 @@ impl AutolabelJob {
         *keep_work = rep.frames_failed > 0;
         // A Cancel keeps its outcome: the record of a cancelled task takes no error, and this says
         // what happened to the frames.
-        if rep.frames_failed > 0 && rep.frames_saved == 0 && !stopped {
-            bail!("{}", self.write_note(&rep).trim_start_matches("; "));
+        if rep.frames_failed > 0 && !stopped {
+            if let Some(why) = self.folder_went(&rep) {
+                bail!("{why}");
+            }
+            if rep.frames_saved == 0 {
+                bail!("{}", self.write_note(&rep).trim_start_matches("; "));
+            }
         }
-        let queued = append_review(&self.dataset_dir, &changed)
-            .context("queueing the labelled frames for review")?;
+        let (queued, not_queued) = match append_review(&self.dataset_dir, &changed) {
+            Ok(q) => (q, String::new()),
+            Err(e) => {
+                let (what, them) = match rep.frames_saved {
+                    1 => ("1 frame was".to_string(), "it"),
+                    n => (format!("{n} frames were"), "them"),
+                };
+                let why = format!(
+                    "{what} labelled and saved, but queueing {them} for review failed: find {them} \
+                     with the frame filters on the Review tab"
+                );
+                // A cancelled task's record takes no error: its summary says it.
+                if !stopped && !cancelled(cancel) {
+                    let more = rep.reopened_note() + &self.write_note(&rep);
+                    return Err(e.context(format!("{why}{more}")));
+                }
+                let text = format!("{why} ({e:#})");
+                self.say(&text, &mut rep, report);
+                (layout::Queued::default(), format!("; {text}"))
+            }
+        };
         rep.sample = changed
             .iter()
             .filter(|rel| !queued.gone.contains(rel))
@@ -368,13 +416,20 @@ impl AutolabelJob {
         rep.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         // The work folder goes in `run`, with the hold on it ([`remove_work`]).
         self.step(report, 5, 100, &format!("{} frames changed", changed.len()));
+        // The folder can only be gone here after a Cancel.
+        let went = self.folder_went(&rep);
+        // After a failed write its own text says to run again.
+        let run_again = stopped && rep.frames_failed == 0;
         let summary = if r.missing_only {
+            // The kinds of the frames checked: those with a result (the reviewed ones come first).
+            let without: BTreeSet<&str> = without.iter().map(String::as_str).collect();
+            let unreviewed = frames
+                .iter()
+                .skip(rep.taken_reviewed)
+                .filter(|f| !without.contains(f.rel.as_str()))
+                .count();
             let mut s = if stopped {
-                format!(
-                    "stopped by Cancel after {} of {} frames; ",
-                    frames_done,
-                    frames.len()
-                )
+                format!("stopped after {} of {} frames; ", frames_done, frames.len())
             } else {
                 String::new()
             };
@@ -386,8 +441,8 @@ impl AutolabelJob {
                 rep.frames,
                 self.model.as_ref().map_or("?", |m| m.name.as_str()),
                 rep.device.as_deref().unwrap_or("?"),
-                rep.taken_reviewed,
-                rep.taken_unreviewed,
+                rep.frames - unreviewed,
+                unreviewed,
                 rep.proposals,
                 rep.candidates,
                 rep.overwritten,
@@ -396,7 +451,8 @@ impl AutolabelJob {
                 rep.dropped_judged,
                 rep.skipped_trained
             ));
-            if rep.reopened > 0 {
+            // `went` says it too.
+            if rep.reopened > 0 && went.is_none() {
                 s.push_str("; ");
                 s.push_str(REOPENED_WARNING);
             }
@@ -407,7 +463,7 @@ impl AutolabelJob {
                     rep.unreviewed_frames, rep.unreviewed_added, rep.votes
                 ));
             }
-            if stopped {
+            if run_again {
                 s.push_str("; run it again to check the rest (it looks at every frame again)");
             }
             for w in &training_notes {
@@ -417,11 +473,10 @@ impl AutolabelJob {
             s
         } else if stopped {
             let n = crate::training::text::thousands;
-            format!(
-                "stopped by Cancel after {} of {} frames; those {} were saved for review ({} \
+            let mut s = format!(
+                "stopped after {} of {} frames; those {} were saved for review ({} \
                  boxes: {} accept, {} review; {} added to label files; {} frames queued for \
-                 review); run the same auto-label again to label the rest (it skips the frames \
-                 done)",
+                 review)",
                 n(frames_done),
                 n(frames.len()),
                 n(rep.frames_saved),
@@ -430,7 +485,12 @@ impl AutolabelJob {
                 n(rep.review),
                 n(rep.added),
                 n(queued.queued())
-            )
+            );
+            if run_again {
+                s.push_str("; run the same auto-label again to label the rest");
+                s.push_str(self.what_again_does());
+            }
+            s
         } else if let Some(plan) = &self.model {
             let mut s = format!(
                 "{} frames labelled by {} on {}: {} boxes ({} accept, {} review), {} added to \
@@ -494,8 +554,13 @@ impl AutolabelJob {
             summary + &rep.labelers_notes()
         } else {
             summary + &rep.votes_note()
-        } + &gone_note(&queued)
-            + &self.write_note(&rep);
+        } + &no_result
+            + &unread
+            + &gone_note(&queued)
+            + &match went {
+                Some(why) => format!(". {why}"),
+                None => not_queued + &self.write_note(&rep),
+            };
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&rep)?,
@@ -557,22 +622,15 @@ impl Task for AutolabelJob {
         // finished proposals and removes it ([`crate::storage::sweep`]).
         let busy = crate::storage::Busy::hold(&self.work);
         let mut keep_work = false;
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                crate::training::commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-            &mut keep_work,
-        );
+        let r = crate::training::commit::noting(report, |report| {
+            self.stages(ctx, report, cancel, &mut keep_work)
+        });
         if keep_work {
             drop(busy);
         } else {
             remove_work(busy, &self.work);
         }
-        let mut out = crate::training::commit::noted(r, overridden)?;
+        let mut out = r?;
         if let Some(fin) = self.finish.as_ref().filter(|f| !f.is_empty())
             && !cancelled(cancel)
             && out.result.get("cancelled") != Some(&serde_json::Value::Bool(true))

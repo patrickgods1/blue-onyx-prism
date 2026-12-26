@@ -12,6 +12,10 @@ use blue_onyx_prism::resources::catalog::{
     self, CUDA_LIBS_ID, Flavor, Layout, OPENVINO_RUNTIME_ID, Platform, ResourceKind,
     SHIPPED_PLATFORMS,
 };
+use blue_onyx_prism::resources::export::{
+    ExportJob, Paths,
+    train::{TrainPaths, env_job},
+};
 use blue_onyx_prism::resources::resolve::{
     FETCH_FOR_CONFIG, Installed, Resolution, downloadable_options, is_plain_update, needed,
 };
@@ -2229,4 +2233,17 @@ fn the_download_manager_knows_the_free_disk_space() {
     let root = std::env::temp_dir();
     let opts = blue_onyx_prism::resources::manager::ManagerOptions::new(&root);
     assert!((opts.free_space)(&root).is_some());
+}
+
+/// The free space is really asked: in the crate's own tests it is unknown, which refuses nothing.
+#[test]
+fn an_export_and_a_training_setup_know_the_free_space() {
+    let dir = std::env::temp_dir();
+    let res = catalog::export_model("yolo26n").unwrap();
+    let export = ExportJob::new(res, Paths::new(&dir, dir.join("models")));
+    let paths = TrainPaths::new(&dir, dir.join("models"));
+    let training = env_job(&paths, res, Platform::current());
+    for job in [export, training] {
+        assert!((job.free_space)(&job.paths.tools).is_some(), "{}", job.task);
+    }
 }

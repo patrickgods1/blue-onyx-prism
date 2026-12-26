@@ -602,6 +602,11 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `src/runner.rs` (i
 - Each child is recorded in `<data root>/.children.json` (pid, start time, exe, owner).
 - Python scripts get a stdin pipe + `BOP_PARENT_PIPE=1`; their `watch_parent()` kills their group on EOF
   (`scripts/ci/test_parent_watch.py` tests it).
+- Each of the four scripts is embedded as one file and runs with `-I`, so what they share is copied:
+  `watch_parent()` in all four, `jsonable()` in the three that send events. The same test compares the copies.
+- `jsonable()` makes a line the service can read of any value: a NaN or infinity becomes `null`, half of a
+  surrogate pair (a title cut inside an emoji) becomes U+FFFD. `serde_json` refuses both, and the whole line
+  would be lost.
 - A `Tree` dropped unreaped kills its group.
 
 ### Orphan sweep
@@ -1507,10 +1512,26 @@ refusal (`NoSpace`) is not retried: the error names the folder and what to free,
 the next try, an installed version stays in use, and *Download* or the next start tries again. When the free
 space cannot be read, the download goes on. The SAM 3 route asks the same before it queues.
 
-A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
-(`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
-Auto-label, overlap checks and dataset checks do not ask before they build that environment, nor does a model
-export before it builds its toolchain.
+A training run (`training::preflight`) and a footage import (`training::import::disk`) keep a larger margin,
+5 % of the volume between 1 and 5 GiB (`disk::margin`). Both ask before they are queued and again when they
+run; a size of 0 bytes, which some network mounts answer, counts as unknown and refuses nothing. Before it is
+queued, a training run also counts the environment and base weights that are missing (`tools_needs`); an import
+counts its download and frames only.
+
+**The room for a Python environment is asked for in one place, `prepare_env` (`export/stages.rs`), just before
+it is built.** Every model export and every job of the training area comes through it, also one that waited in
+the queue. It refuses before anything is fetched, run or deleted. It uses the download manager's check and
+leaves the same 1 GB, not the larger margin: a setup that was interrupted has already deleted the environment it
+replaces, and is then more likely to fit again. Two things take no room, by their measured size
+(`stages::check_room`):
+
+- the outdated environment, because it is deleted before the new packages are written;
+- the wheels an interrupted setup finished (`tools/uv-cache/archive-v0`), because uv clones or hard-links them
+  into the environment. They count only when the lock file in `tools/`, which names the lock of the last setup, is
+  the one to install; nothing else of the cache counts.
+
+`tools_needs` does not measure: it counts nothing for an environment that was finished once (its marker is
+there), and the whole estimate for a missing or unfinished one.
 
 ### The user's own model files
 
@@ -1849,9 +1870,14 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   in it again or the service restarts; its sizes go to 0 at the daily pass.
 - Sizes that may be too low say so (`Survey::incomplete`, `PruneReport::incomplete`): a scene or camera folder
   could not be listed, a day not be read, or no day is there where some were (unless a clean-up deleted the
-  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day; a day that
-  never can be read so costs a whole walk every hour. A pass over an incomplete folder deletes no more than
-  one over the whole: what it did not see counts toward no cap.
+  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day. Meanwhile
+  the days that were read stay in the day cache for a day instead of an hour, so a day that never can be read
+  costs a walk of that day every hour, not of the whole folder. Over the size cap it stays an hour, because
+  frames are then deleted on what the cache says. A pass over an incomplete folder deletes no
+  more than one over the whole: what it did not see counts toward no cap.
+- In that walk, "not found" of a day's index, of an image or of a sidecar counts as unread too, unless
+  `layout::file_gone` proves that the file is gone. Without its index or sidecar a collected frame looks like
+  an image someone put there by hand, which counts outside the size cap.
 - A reading that did not get to its end is not kept. When the folder went, what was known before is dropped
   with it, and the next frame asks for the folder at once. At a stop nothing half is shown, and when the
   thread ends, by a stop or a panic, the status describes no folder any more (`collect::Ended`). The pages
@@ -1982,6 +2008,17 @@ flowchart LR
 - Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
+- **A record that was not read may exist.** `task::read_known` reads the file and says why it may not have
+  every record: the file cannot be read, is damaged, holds records of a newer version, or an earlier load left a
+  `.corrupt-<time>` beside it. Where a missing record changes what a person is told, that reason is shown, with
+  the file's name, and no cause is guessed:
+  - `train list` and the Storage card's row of run folders without a record (`service::unlisted_runs`). They say
+    that such a folder can be deleted only when every record is known. Otherwise it may be a finished run with
+    its checkpoints. With no `runs.json` beside the folders, or one that names a folder the shown list does not,
+    the records count as not known too, and so they do while a training uses one of the folders (its busy marker is
+    Live): a queue that cannot save keeps its records in memory. Why a folder has no record is never stated as a
+    fact, only what it may be.
+  - the dataset check: the recipe it takes from the newest finished run, and the run folder of a model.
 - Runs are never dropped.
 
 ### JSONL files and the review queue
@@ -2022,6 +2059,22 @@ flowchart LR
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
 - An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
+- A listed day without a frame in the export counts as held out while one may come back
+  (`Selection::label_days`): a label file does not read, has a class that is no longer in the class list or a
+  pending box, or waits for review. So no other day is added in its place, and the report names the day while its
+  camera has fewer than two held-out days in the export. Skipped or deleted frames do not come back: such a day
+  does not count, or its camera would lose its testing for good. Nor does a day the class filter left a frame
+  out of.
+- `heldout::decide` never adds a day that a run trained or validated on, or that a queued run may
+  (`training::seen_days`): the days in the lists of every run, and for a run whose dataset is not written yet
+  every day of its exports, held out there or not (a run may split them again). They come from the `splits` of
+  `export.json`, so one damaged label file does not make them unknown. A damaged `runs.json`, or a record of a
+  newer version in it, may be a queued run (`task::read_present`). When one of these does not read, only the days
+  are added that hash under the default fraction: every default export holds them out anyway.
+- When no day of an export hashes under the fraction, `assign_splits` holds out the one with the lowest hash.
+  `heldout::decide` does that last, and only when no listed day and no day added for a camera is held out: so a
+  new camera's only day is not taken for good. It takes the lowest one no run has seen. If a run has seen every
+  day, all of them train and a run holds out a share itself.
 - A newer or damaged file refuses the export and is never moved aside.
 
 ### X-AnyLabeling imports
@@ -2075,7 +2128,9 @@ flowchart LR
   after the rename the folder it is in. A file the disk refuses fails the export; a file system that cannot sync
   only logs a warning, and so does, on Windows, a file that is read-only or that another program keeps open.
   Hard-linked images are left alone: the frame writer synced them. The dataset check's
-  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash.
+  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash. The
+  dataset that `train prepare` writes is synced in the same way (`dataset::write`), a training run's own is not:
+  a run that was cut off builds it again.
 - On macOS the files get a plain `fsync` and the folders the full one, which empties the drive's cache for all
   of them: `sync_all` on each file took from a quarter to four fifths of the export's own time.
 - Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
@@ -2387,6 +2442,8 @@ Key files: `collect/labels/overlaps.rs` (pure rules), `training/overlaps/` (the 
 
 - The run writes through `overlaps::apply` under `labels::update`.
 - It never changes a box's state, the frame's status, `reviewed_at` or `overlaps_checked`.
+- Files it cannot read are counted and named in the summary (`Selection::unreadable`). A folder under review
+  that goes during the run ends it as an error, never as a finished run.
 - A suggestion's `why` has at most `MAX_WHY_LEN` (300) characters: `overlaps::suggest` cuts a longer one after
   a whole word, and `overlaps::shorten` does the same to a stored one wherever a label file is read. The page
   sends suggestions back as served, so a longer one would make its frame impossible to save. The check of
@@ -2446,6 +2503,18 @@ parts in `job/`, `report.rs`), `collect/labels/refine.rs`, `src/server/refine/`,
 - Fold training registers and benchmarks nothing (`NoHooks`).
 - The check holds the training lock from after the selection to the last fold's write.
 - `tighten` comes only from the closer look (`refine/tighten.rs`).
+
+### Frames and folders that go during a check
+
+- A frame whose image is gone or cannot be read gets no result and is counted in a warning. The model runs on
+  the others (`relabel::skipping_unreadable`, shared with auto-label).
+- When frames got no result or could not be written, `RefineJob::write_into` asks
+  `CollectConfig::review_folder_problem` again. A folder that went fails the fold or the quick check; it never
+  counts as done. A pass in which no frame got a result fails the same way with the folder there.
+- When selected frames are gone before a pass, the folder is asked for before they count as deleted. After the
+  selection it is asked for before a dataset with too few frames is refused.
+- A folder that is itself a Linux mount point stays behind as an empty folder after an unmount and counts as
+  there, so a check can still end as done.
 
 ### Staleness and JS twins
 
@@ -2631,10 +2700,32 @@ flowchart TD
 - `capability` gates by GPU: CUDA lanes by compute capability + driver, MPS on Apple.
 - Training uses a separate `tools/train-env`, built from `scripts/model-export/locks/train-*.txt`.
 - Families: YOLO26/11/v8, RF-DETR, RT-DETRv2, D-FINE.
+- A run trains on the one GPU it was given (`--device cuda:N`). transformers' Trainer (RT-DETRv2, D-FINE) takes
+  every GPU it sees, so for it alone `train_model.py` (`own_card`) sets `CUDA_VISIBLE_DEVICES` to that card before
+  PyTorch looks. N counts within a list the operator set, in the order of `CUDA_DEVICE_ORDER`, as the service's
+  own count does. The events keep the name `cuda:N`. Tested by `scripts/ci/test_train_script.py` without a GPU.
 
 ### Installed files
 
 - `job::install` writes `<name>.provenance.json`, `<name>.yaml` and, last, `<name>.onnx`.
+- **It never replaces or removes a file that is there already.** `job::in_the_way` names what holds one of the
+  three names, and an OpenVINO `<name>.xml`, which would get the new class names. It is asked when the page picks
+  a default name, when the run is planned, when it starts and again before the first write.
+- Each file takes its name only while nothing is there (`install::place`): by a hard link or, on a file system
+  without them, with an empty file of its own that the model file then replaces. So a file that comes at any
+  moment stays, and of two installs of one name the second is refused.
+- An install that fails takes back only the files it put there itself, and only while they hold what it wrote
+  (`install::put_all`). The run keeps its checkpoint for *Retry export*. When its class file or its own empty
+  file cannot be removed, the provenance stays with it and says whose it is.
+- The class file and the `.onnx` are written out to the disk before they get their names (`fsx::sync_written`)
+  and the folder after (`fsx::sync_dir`): the checkpoint goes once the model is registered. A file system that
+  cannot do that fails no install.
+- Files that a crash left of the run's own install do not stop its *Retry export*: the provenance, written first,
+  names the run. A class file beside it counts as the run's only with the content the export writes again.
+- **An install folder outside the data root follows the dataset folder's rule for a missing drive**
+  (`job::install_folder_problem`; [The dataset folder's drive](#the-dataset-folders-drive)): it is
+  asked when the run is planned, when it starts, before staging and before the install, and made one level only.
+  A *Retry export* never makes it, because the run that left the checkpoint had it.
 - `train_model.py` writes the `.yaml`, for the service as for a run by hand: the class names plus `family`
   (the service's word) and `size`, because people copy only it and the `.onnx` to another machine. Facts only,
   no precision; nothing reads `size`. Older versions read the names and ignore the rest.
@@ -2652,6 +2743,17 @@ flowchart TD
 `training/dataset.rs` (the frames, options and plan) and `dataset/`, whose `read.rs`, `plan.rs` and
 `write.rs` are the three steps (user view [training/export.md, "Assembly"](training/export.md#assembly)):
 
+- A file or folder of an export that is not there and one that cannot be read are two answers
+  (`dataset::read::if_there`; "not there" is proved by `layout::file_gone`). The second stops the assembly and
+  names the file: `heldout.txt` / `test.txt`, `manifest.json`, `export.json`, `ignore.json`, the class list, a
+  label file or its folder, an image or an image folder. Else a run would train on held-out images, or on
+  objects as background. The same goes for a list of held-out images, a class list or a label file that is not
+  UTF-8. `frames.json` and `hard_negatives.json` only rank and mark frames, so for them it is a warning. A
+  `manifest.json` that reads but is no manifest is a warning, because it may be another tool's. An
+  `export.json` that reads but is damaged counts as the export's own: every image must have its label file.
+- These warnings (`Source::warnings`) come before the plan's in the pre-flight report, in `train prepare
+  --dry-run` and in the written dataset (`dataset::source_warnings`). They are not in `Plan::warnings`, which
+  the plan's fingerprint covers.
 - The held-out set is chosen from all review frames before the scene filter, so runs with other scene
   filters are benchmarked on the same frames (`heldout_fingerprint`; random picks never in it: the
   random-pick flag neither chooses held-out frames nor changes the fingerprint; a held-out random pick is
@@ -2689,7 +2791,16 @@ flowchart TD
   is refused. The server's queue retries on each read through `refresh`.
 - Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
   also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
-  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training.
+  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training. When the lock
+  file cannot be opened or locked (`task::Holder::Unknown`), the folder counts as owned for readers, until the
+  queue starts (it then owns the folder without the lock), but the answer names that file and no other process.
+- **A stop for the process's exit tells the running job first** (`TrainingService::stop_for_exit`), then writes
+  the queued ones as interrupted: that write can hang on the folder's drive, and the job would lose the time it
+  has to end in. The running job is told once more after it, for one that started in between.
+- A run that failed by itself before the stop keeps its own error, also when the stop comes while its scratch is
+  deleted or its checkpoint hashed: what ended it is decided once, as it ends (`TrainError::interrupted`). Until
+  that is done the run shows as running: Cancel, Finish now and Pause then say that it has ended
+  (`TrainingService::ending`).
 - **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
   folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
   be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
@@ -2734,6 +2845,14 @@ flowchart TD
   Training itself does not resume.
 - Scratch in `job::FAILED_RUN_SCRATCH` goes once the trainer is reaped; a shutdown keeps all.
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
+- A restart empties `work` but for the stop request, which Finish now may write at any moment.
+- Retry export runs on the CPU: when the GPU a run was given is gone, it uses the environment of another GPU
+  here, one that is installed first, else the automatic pick's (`retry::stand_in`), which is downloaded only
+  with `allow_large_downloads`. A run with the automatic GPU takes the present automatic pick. A machine
+  without a GPU it can train on still refuses.
+- Only a finished run whose training ended keeps its measured batch as the suggestion
+  (`training::measured_peaks`): one that ran out of memory falls back to the 90% rule, also after its Retry
+  export.
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
 - The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in
@@ -2789,7 +2908,9 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
   starts, after it removed the script's own scratch, which the script would read back.
-- The Retry export button asks the ledger on every view, by file names and sizes only (`ledger::Offers`).
+- The Retry export button asks the ledger on every view, by file names and sizes only (`ledger::Offers`). When
+  the ledger cannot be read, no run has the button, and a failed run with a checkpoint says why in its row
+  (`Offers::withheld`).
 - A run without an entry (an earlier version's, or from another installation's folder) is refused: train it
   again.
 - Every change holds `<data root>/.training-runs.lock` (fs4), since the service and a `train` command may both
@@ -2838,6 +2959,21 @@ Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `
 - Import selects frames by scene change + dHash + SigLIP k-center.
 - The licence is confirmed and free space checked.
 
+### Images an import cannot read
+
+- A folder or file the listing cannot read is counted in a warning (`Discovered::unreadable`). The chosen
+  folder itself is an error.
+- The chosen folder is asked for again after the listing: one that went meanwhile is an error too, never an
+  empty folder. A Linux mount point, which stays as an empty folder after an unmount, counts as there.
+- A kept image that is gone or cannot be read at the write is left out and counted (`ImportReport::unread`).
+  It stops the import when the folder it came from went, or when no frame could be written and none was
+  imported before.
+- A Cancel during the write keeps the frames written and says how many. A full disk stays an error, also when
+  frames were written.
+- Frames that cannot be queued for review stay in the dataset, and the import is still listed in
+  `imports.jsonl` (`record_written`). The import fails and says that the frames are there; after a Cancel its
+  summary says so. A rerun skips them as imported before.
+
 ### Downloading a video URL
 
 The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in
@@ -2857,6 +2993,21 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 
 - Auto-label proposes pending `auto` boxes: MM-Grounding-DINO + RF-DETR L, with VLM / SigLIP checks.
 - A VLM no ranks a box, never hides it.
+
+### Frames without a result
+
+- A frame without a result (its image is gone or cannot be read, or its proposals line does not parse) is left
+  as it was: no marker, no reopening, never "found nothing". The report counts it (`frames_no_result`), and
+  the summary names the first one.
+- A run in which no frame got a result fails.
+- A model run detects through `relabel::skipping_unreadable`. A pass takes the images in order. When it fails
+  and the first image without a result can be read, that is the model's own error, and no other image is read.
+  Else the frames finished keep their results (`relabel::PassFailed`), the images that cannot be read are left
+  out, and only the rest run again. After `MAX_PASSES` the rest counts as without a result.
+- When the folder under review goes during the run, the run names it (`check_folder`). When it goes during the
+  writes, the error also says how many frames were saved (nothing queues them for review), where the proposals
+  are kept, and to run again (`folder_went`). The storage sweep does not write them: that is for a crash.
+- What the selection cannot read is counted (`preview::unread_text`), in the preview and in the run's summary.
 
 ### Auto-label reruns
 

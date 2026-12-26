@@ -10,9 +10,10 @@ use crate::model::ModelFamilyKind;
 use crate::resources::catalog::TrainFamily;
 use crate::training::autolabel::relabel::{Detections, Image};
 use crate::training::autolabel::triage::Det;
+use crate::training::refine::job::SELECTING;
 use crate::training::refine::predict::{FoldModel, FoldPredictor};
 use crate::training::refine::{RefineJob, plan_refine, preview_text};
-use crate::training::task::{Task, TaskContext, TaskKind};
+use crate::training::task::{Task, TaskContext, TaskKind, TaskReport};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -31,12 +32,7 @@ pub(crate) struct Fixture {
     /// Frames by role: `trained` (alpha 1, 2), `validated` (bravo 1), `heldout` (charlie 1),
     /// `new` (delta 1, 2), `same_day` (alpha 3: new, of a camera day it trained on).
     pub rels: BTreeMap<&'static str, Vec<String>>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    _dir: crate::test_dirs::TempDir,
 }
 
 fn accepted(label: &str, bbox: [f32; 4]) -> LabelBox {
@@ -179,7 +175,8 @@ fn write_run(
 
 /// The fixture (see [`Fixture`]); `sources`: the run records its image sources.
 pub(crate) fn fixture(tag: &str, sources: bool) -> Fixture {
-    let root = std::env::temp_dir().join(format!("bop-quick-{tag}-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade(&format!("quick-{tag}"));
+    let root = dir.to_path_buf();
     let dataset = root.join("dataset");
     let mut rels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     rels.insert(
@@ -211,6 +208,7 @@ pub(crate) fn fixture(tag: &str, sources: bool) -> Fixture {
         root,
         dataset,
         rels,
+        _dir: dir,
     }
 }
 
@@ -430,6 +428,14 @@ fn a_model_whose_frames_cannot_be_known_is_refused_with_why() {
     let e = refused(&c);
     assert!(e.contains("whose folder is gone") && e.contains(RUN), "{e}");
     let runs = crate::training::runs_file(&c);
+    // The list that may name its folder does not read: that is not "gone".
+    std::fs::write(&runs, "[{").unwrap();
+    let e = refused(&c);
+    assert!(
+        e.contains("whose folder is not known")
+            && e.contains(&format!("{} is damaged", runs.display())),
+        "{e}"
+    );
     std::fs::write(
         &runs,
         serde_json::json!([{
@@ -446,6 +452,16 @@ fn a_model_whose_frames_cannot_be_known_is_refused_with_why() {
     let seen = seen_of(&c, &entry()).unwrap();
     assert_eq!(seen.located.unwrap().run_dir, moved);
     assert_eq!(std::fs::read(&runs).unwrap(), before, "read only");
+    // Its record is read, and the folder that names is gone: other records set aside change nothing.
+    let aside = runs.with_file_name("runs.json.corrupt-20261102-030405");
+    std::fs::write(&aside, "[{").unwrap();
+    std::fs::rename(&moved, &run_dir).unwrap();
+    std::fs::rename(run_dir.join("data"), f.root.join("data-elsewhere")).unwrap();
+    let e = refused(&c);
+    assert!(e.contains("whose folder is gone"), "{e}");
+    std::fs::remove_file(&aside).unwrap();
+    std::fs::rename(f.root.join("data-elsewhere"), run_dir.join("data")).unwrap();
+    std::fs::rename(&run_dir, &moved).unwrap();
     // The preview says it as a refusal (not an error), and a plan refuses.
     std::fs::remove_file(&runs).unwrap();
     let req = RefineRequest {
@@ -730,6 +746,8 @@ fn every_frame_seen_or_no_gpu_for_an_asked_look_is_refused_and_no_gpu_is_needed_
 struct ModelFake {
     asked: Mutex<Vec<(FoldModel, Vec<String>)>>,
     cancel: bool,
+    /// Moved away during the call (from, to): no image is answered then.
+    goes: Option<(PathBuf, PathBuf)>,
 }
 
 impl FoldPredictor for ModelFake {
@@ -753,6 +771,10 @@ impl FoldPredictor for ModelFake {
                 cancelled: true,
                 ..Detections::default()
             });
+        }
+        if let Some((from, to)) = &self.goes {
+            crate::fsx::rename_waiting(from, to).unwrap();
+            return Ok(Detections::default());
         }
         let dets = vec![
             Det {
@@ -988,6 +1010,120 @@ fn a_quick_check_writes_only_the_frames_it_never_saw_and_nothing_else() {
         .filter(|(p, _)| p.to_string_lossy().ends_with(".labels.json"))
         .collect();
     assert_eq!(labels_after, labels_before);
+}
+
+/// N150: the folder under review goes during the model's pass. The check fails and names it; it
+/// does not end as a check of 0 frames.
+#[test]
+fn a_folder_that_goes_during_the_models_pass_fails_the_check() {
+    let f = fixture("folder-goes", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    let away = f.root.join("away");
+    let before = files(&f.dataset);
+    job.predictor = Some(Arc::new(ModelFake {
+        goes: Some((f.dataset.clone(), away.clone())),
+        ..ModelFake::default()
+    }));
+    let e = format!("{:#}", run(&job, &AtomicBool::new(false)).unwrap_err());
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(e.contains(&f.dataset.display().to_string()), "{e}");
+    assert!(!f.dataset.exists(), "nothing is made in its place");
+    assert_eq!(files(&away), before);
+}
+
+/// The folder under review went before the selection ended: the check names it, not the model or the
+/// frames it finds none of, also when the folder of the model's run went with it (one drive).
+#[test]
+fn a_folder_that_goes_before_the_selection_ends_is_named() {
+    for runs_too in [false, true] {
+        let f = fixture("folder-gone", false);
+        let mut c = config(&f);
+        c.collect.review_dir = Some(f.dataset.clone());
+        let mut job = plan_refine(
+            &c,
+            RefineRequest {
+                model: Some("mine".into()),
+                ..RefineRequest::default()
+            },
+            &host(),
+        )
+        .unwrap();
+        job.predictor = Some(Arc::new(ModelFake::default()));
+        crate::fsx::rename_waiting(&f.dataset, &f.root.join("away")).unwrap();
+        if runs_too {
+            let runs = crate::training::training_dir(&c);
+            crate::fsx::rename_waiting(&runs, &f.root.join("runs-away")).unwrap();
+        }
+        let e = format!("{:#}", run(&job, &AtomicBool::new(false)).unwrap_err());
+        assert!(
+            e.starts_with("The folder under review is not available"),
+            "{e}"
+        );
+        assert!(!f.dataset.exists(), "nothing is made in its place");
+    }
+}
+
+/// The folder under review goes after the selection: the check names it before the model runs, and
+/// is no check whose frames were all deleted.
+#[test]
+fn a_folder_that_goes_before_the_models_pass_fails_the_check() {
+    let f = fixture("folder-goes-before", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    let model = Arc::new(ModelFake::default());
+    job.predictor = Some(model.clone());
+    let away = f.root.join("away");
+    let fake = crate::resources::export::fake::Fake::new();
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |r| {
+                if let TaskReport::Stage {
+                    stage,
+                    step_percent,
+                    ..
+                } = r
+                    && stage == SELECTING
+                    && step_percent == 100
+                {
+                    crate::fsx::rename_waiting(&f.dataset, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(model.asked.lock().unwrap().is_empty(), "no model ran");
+    assert!(!f.dataset.exists(), "nothing is made in its place");
 }
 
 #[test]

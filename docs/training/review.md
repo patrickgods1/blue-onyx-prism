@@ -842,11 +842,14 @@ per-camera repeat history.
 tab's *Suggest overlaps...*) queues the overlap check on the label files of the folder under review those
 filters select, reviewed frames too. How the check works: [Auto-label](autolabel.md) (overlap suggestions).
 
-- `dry_run` needs no GPU and answers
-  `{success, frames, pairs, no_zoom, crops, answered, passed_over, message, memory}`. `memory`: on Windows,
-  `{refusal, override_label}` when a start now would be refused for memory commit, null when it fits or there
-  is no crop; the page then shows *Start anyway*, which sends `ignore_memory_check: true`
-  ([Memory commit check before a job](train.md#memory-commit-check-before-a-job-windows)).
+- `dry_run` needs no GPU and answers `{success, frames, pairs, no_zoom, crops, answered, passed_over, no_room,
+  unreadable, unread, message, memory}`.
+  - `unreadable`: how many files or folders could not be read. `unread` is the sentence that says so, null
+    when all could be. The page's question shows it.
+  - `memory`: on Windows, `{refusal, override_label}` when a start now would be refused for memory commit,
+    null when it fits or there is no crop. The page then shows *Start anyway*, which sends
+    `ignore_memory_check: true`
+    ([Memory commit check before a job](train.md#memory-commit-check-before-a-job-windows)).
 - Otherwise it answers `{success, message, id}`, the task's id in `GET /v1/train`.
 
 `GET /v1/review/labels` carries `overlap_live`, the indices of the frame's `overlap_suggestions` a reviewer

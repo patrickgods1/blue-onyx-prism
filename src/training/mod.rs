@@ -122,9 +122,8 @@ pub fn measured_peaks(
     let mut v: Vec<(&str, capability::MeasuredPeak)> = runs
         .iter()
         .filter_map(|r| {
-            let peak = r
-                .progress
-                .as_ref()?
+            let progress = r.progress.as_ref()?;
+            let peak = progress
                 .history
                 .iter()
                 .filter_map(|p| p.metrics.get("mem_gb").copied())
@@ -141,6 +140,9 @@ pub fn measured_peaks(
                     device: r.device.clone(),
                     batch: recipe.batch,
                     peak_mb: peak * 1024.0,
+                    // Done alone is not enough: a training that ran out of memory is Done too once
+                    // Retry export made its model. `phase` is set when the training itself ended.
+                    finished: r.state == service::RunState::Done && progress.phase.is_some(),
                 },
             ))
         })

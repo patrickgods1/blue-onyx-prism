@@ -1,5 +1,5 @@
 //! Planning a training run: its dataset options ([`options_for`]) with the camera days held out for good
-//! ([`frozen_heldout`]), the days any run saw ([`seen_days`]), the preview of its plan
+//! ([`frozen_heldout`]), the days any run saw or may see ([`seen_days`]), the preview of its plan
 //! ([`preview_plan`], [`preview_parts`]), what it still has to download ([`tools_needs`]), the checks
 //! before it queues ([`check_jobs`]) and the job itself ([`plan_job`]). Writes nothing.
 
@@ -8,12 +8,15 @@ use super::job::{TrainJob, TrainRequest};
 use super::recipe::TrainRecipe;
 use super::{
     capability, check_public_download, commit, dataset, folder_problem, job, preflight,
-    public_subset_dir, public_subset_installed, recipe, service, training_dir,
+    public_subset_dir, public_subset_installed, recipe, service, task, training_dir,
 };
 use crate::config::Config;
 use crate::resources::catalog::Platform;
+use crate::resources::export::ENV_MARKER;
 use crate::resources::export::train::TrainPaths;
-use anyhow::{Result, bail};
+use crate::storage::busy;
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The dataset options of `request` on `config`: the `training` section's assembly defaults
@@ -83,10 +86,11 @@ pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<Stri
 /// The camera days (`camera`, `date`) any training run trained or validated on: the frames of
 /// every `<training dir>/<run>/data/train.txt` and `valid.txt`, each image as the frame it was made
 /// from ([`dataset::seen_sources`]; public images name no day). A run folder without `train.txt`
-/// (a run that never wrote its dataset) adds nothing. None when the training folder is not
-/// available ([`folder_problem`]) or it or a list does not read: a day may then have been trained on
-/// unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
-pub fn seen_days(config: &Config) -> Option<std::collections::BTreeSet<(String, String)>> {
+/// (a run that never wrote its dataset) adds nothing. With them the days a queued run may train on
+/// ([`coming_days`]). None when the training folder is not available ([`folder_problem`]) or it, a
+/// list, the run records or the export of a queued run does not read: a day may then have been trained
+/// on unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
+pub fn seen_days(config: &Config) -> Option<BTreeSet<(String, String)>> {
     if let Some(why) = folder_problem(config) {
         tracing::warn!("which days were trained on is not known: {why}");
         return None;
@@ -94,11 +98,21 @@ pub fn seen_days(config: &Config) -> Option<std::collections::BTreeSet<(String, 
     seen_days_in(&training_dir(config))
 }
 
-fn seen_days_in(dir: &Path) -> Option<std::collections::BTreeSet<(String, String)>> {
-    let mut days = std::collections::BTreeSet::new();
+fn seen_days_in(dir: &Path) -> Option<BTreeSet<(String, String)>> {
+    // Nothing was ever trained. From here on a folder that is not found went away.
+    if crate::collect::config::nothing_at(dir) {
+        return Some(BTreeSet::new());
+    }
+    // Before the run folders: a run that writes its lists meanwhile is then in one of the two.
+    let mut days = match coming_days(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("which days a queued run may train on is not known: {e:#}");
+            return None;
+        }
+    };
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(days),
         Err(e) => {
             tracing::warn!("{}: {e}", dir.display());
             return None;
@@ -140,6 +154,69 @@ fn seen_days_in(dir: &Path) -> Option<std::collections::BTreeSet<(String, String
         }
     }
     Some(days)
+}
+
+/// The camera days the queued and running runs of the training folder `dir` may train or validate on:
+/// those of their exports ([`export_days`]), as long as a run's dataset is not finished
+/// (`dataset.json`, written last); then its own lists say it. A record whose queue is gone waits for
+/// nothing ([`task::queue_owned`], [`busy::probe`]). An error when the records or an export do not read.
+fn coming_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    let file = dir.join(service::RUNS_FILE);
+    let runs = run_records(&file, dir)?;
+    let owned = task::queue_owned(&task::queue_lock_file(&file));
+    let exports: BTreeSet<&PathBuf> = runs
+        .iter()
+        .filter(|r| r.state.is_busy())
+        .filter(|r| owned || matches!(busy::probe(&r.run_dir), busy::State::Live))
+        .filter(|r| !r.run_dir.join("data").join("dataset.json").is_file())
+        .flat_map(|r| &r.request.datasets)
+        .collect();
+    let mut days = BTreeSet::new();
+    for export in exports {
+        days.extend(export_days(export)?);
+    }
+    Ok(days)
+}
+
+/// The run records in `file` of the training folder `dir`; none when the file is certainly not there.
+/// "Not found" alone may be a share that is away. An error when the file may hold runs that are not among
+/// them: it cannot be read, is damaged or holds records of a newer version ([`task::read_present`]).
+fn run_records(file: &Path, dir: &Path) -> Result<Vec<service::RunRecord>> {
+    let known = task::read_present(file);
+    if let Some(why) = known.unknown {
+        bail!(why);
+    }
+    if !known.there && !crate::collect::layout::file_gone(file, dir) {
+        bail!("{} is not found, but not known to be gone", file.display());
+    }
+    Ok(known.records)
+}
+
+/// The camera days of the export folder `dir`, held out there or not: a run whose exports' split leaves
+/// nothing to train on splits their days again. From the `splits` of its `export.json`; a folder without them
+/// (exported by another program, say) is read frame by frame.
+fn export_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    #[derive(serde::Deserialize)]
+    struct Day {
+        camera: String,
+        date: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Report {
+        splits: Vec<Day>,
+    }
+    let report = std::fs::read(dir.join("export.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Report>(&b).ok());
+    if let Some(r) = report {
+        return Ok(r.splits.into_iter().map(|d| (d.camera, d.date)).collect());
+    }
+    let source = dataset::read_export(dir).with_context(|| format!("reading {}", dir.display()))?;
+    Ok(source
+        .frames
+        .into_iter()
+        .map(|f| (f.camera, f.day))
+        .collect())
 }
 
 /// The plan a run of `request` would train on, without writing anything: the sources read like
@@ -219,7 +296,10 @@ pub fn unreviewed_frames(config: &Config) -> Option<u64> {
 }
 
 /// Disk the training environment and base weights still need under the tools folder, for
-/// `recipes` (one download per weights) on `lane` (None = no GPU, nothing can run).
+/// `recipes` (one download per weights) on `lane` (None = no GPU, nothing can run). An outdated
+/// environment, which was finished once and so has its marker, needs nothing: the new one takes its place.
+/// The setup measures it (`prepare_env`); walking its tens of thousands of files takes too long here, where
+/// the Train form asks at every change.
 pub fn tools_needs(
     config: &Config,
     recipes: &[TrainRecipe],
@@ -230,6 +310,7 @@ pub fn tools_needs(
         .filter(|l| {
             !crate::resources::export::train::train_env_ready(&paths, Platform::current(), *l)
         })
+        .filter(|_| !paths.export.env.join(ENV_MARKER).is_file())
         .map_or(0, |l| l.estimate().1);
     let mut seen: Vec<&str> = Vec::new();
     for base in recipes.iter().filter_map(|r| r.base().ok()) {
@@ -291,7 +372,12 @@ pub fn plan_job(
     cap: &Capability,
     name: Option<String>,
 ) -> Result<TrainJob> {
-    plan_job_with(config, request, cap, name, &frozen_heldout)
+    let job = plan_job_with(config, request, cap, name, &frozen_heldout)?;
+    // Not for a fold of the dataset check: the check makes its folder when the fold starts.
+    if let Some(why) = job::install_folder_problem(&job) {
+        bail!("{why}");
+    }
+    Ok(job)
 }
 
 /// [`plan_job`] with the camera days held out for good from `held`: a fold of the dataset check
@@ -368,10 +454,9 @@ pub(crate) fn plan_job_with(
     let install = request
         .install_dir
         .as_deref()
-        .unwrap_or(&paths.export.models)
-        .join(format!("{name}.onnx"));
-    if install.exists() {
-        bail!("{} exists; choose another model name", install.display());
+        .unwrap_or(&paths.export.models);
+    if let Some(what) = job::in_the_way(install, &name, None)? {
+        bail!("{what}, or choose another model name");
     }
     if config
         .models

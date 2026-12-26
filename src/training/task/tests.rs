@@ -7,7 +7,7 @@ use super::*;
 /// case: the service and a CLI command) never rename a mixed file into place.
 #[test]
 fn save_file_is_atomic_per_writer() {
-    let dir = std::env::temp_dir().join(format!("bop-save-file-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("save-file");
     let path = std::sync::Arc::new(dir.join("sub").join("runs.json"));
     save_file(&path, &[serde_json::json!({"n": 0})]);
     assert_eq!(read_records::<serde_json::Value>(&path).len(), 1);
@@ -35,14 +35,12 @@ fn save_file_is_atomic_per_writer() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     assert_eq!(names, ["runs.json"]);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The pure reader takes what parses and leaves the file exactly as it was, damaged or not.
 #[test]
 fn read_records_only_reads() {
-    let dir = std::env::temp_dir().join(format!("bop-read-records-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("read-records");
     let path = dir.join("runs.json");
     let listing = || -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(&dir)
@@ -72,7 +70,6 @@ fn read_records_only_reads() {
     assert_eq!(read_records::<N>(&path), [N { n: 1 }, N { n: 2 }]);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert_eq!(listing(), ["runs.json"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -209,12 +206,11 @@ fn a_dataset_check_round_trips_as_refine_beside_older_records() {
         [TaskKind::Overlaps, TaskKind::Refine]
     );
     assert!(asides(&p).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn records_round_trip_and_busy_ones_are_interrupted() {
-    let dir = std::env::temp_dir().join(format!("bop-tasks-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("tasks");
     let p = tasks_file(&dir.join("runs.json"));
     assert!(p.ends_with(TASKS_FILE));
     let r = TaskRecord {
@@ -244,13 +240,10 @@ fn records_round_trip_and_busy_ones_are_interrupted() {
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].state, RunState::Failed);
     assert!(back[0].error.as_deref().unwrap().contains("interrupted"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-records-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("records-{tag}"))
 }
 
 fn record(id: &str) -> TaskRecord {
@@ -300,7 +293,6 @@ fn a_missing_file_is_an_empty_history() {
     assert!(load_records(&p).is_empty());
     assert!(asides(&p).is_empty());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -323,7 +315,6 @@ fn a_corrupt_file_goes_aside_and_the_next_save_cannot_touch_it() {
         assert_eq!(open_records(&p).records.len(), 1);
         assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes, "still there");
         assert_eq!(asides(&p).len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -340,7 +331,6 @@ fn a_file_that_cannot_be_read_stays_and_is_not_written_over() {
     assert!(!l.writable);
     assert!(p.exists());
     assert!(asides(&p).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -370,7 +360,6 @@ fn a_record_this_build_cannot_read_stays_aside_and_the_rest_load() {
     save_records(&p, &own());
     assert_eq!(ids(&own()), ["a", "b"]);
     assert_eq!(asides(&p).len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -402,7 +391,6 @@ fn saved_records_carry_their_format_and_the_file_stays_a_bare_list() {
     // did (today's struct, read the old way: the whole file as one list).
     let old_way: Vec<TaskRecord> = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     assert_eq!(old_way, [r, record("b")]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -442,7 +430,6 @@ fn a_record_of_a_later_format_is_set_aside_unread_and_the_rest_load() {
             .unwrap_err()
             .contains(&format!("this version reads format {RECORD_FORMAT}"))
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -463,7 +450,6 @@ fn a_second_corrupt_file_does_not_replace_the_first() {
             .into_iter()
             .collect()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// QA-187 / QA-058: a damaged file that cannot be renamed (Windows: another process holds
@@ -494,7 +480,6 @@ fn a_damaged_file_that_cannot_be_renamed_is_copied_once() {
     save_records(&p, &[record("a")]);
     assert_eq!(load_records(&p), [record("a")]);
     assert_eq!(asides(&p), aside);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// quality extra 22: a reader never shows another process's live job as interrupted. While a
@@ -541,5 +526,72 @@ fn a_reader_keeps_a_live_owners_busy_record_and_never_writes() {
         queue_lock_file(&p).exists(),
         "the lock file is never deleted"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reader that says what it does not know names the file, or the asides an earlier load left: what it did
+/// not get may exist. It moves and writes nothing.
+#[test]
+fn a_known_read_says_why_records_may_be_missing() {
+    let dir = crate::test_dirs::TempDir::new("records-known");
+    let p = dir.join(TASKS_FILE);
+    let shown = p.display().to_string();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(!k.there && k.unknown.is_none() && k.records.is_empty());
+
+    save_records(&p, &[record("a")]);
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there && k.unknown.is_none());
+    assert_eq!(k.records, [record("a")]);
+
+    let mut newer = serde_json::to_value(record("b")).unwrap();
+    newer[FORMAT_KEY] = (RECORD_FORMAT + 1).into();
+    let list = [serde_json::to_value(record("a")).unwrap(), newer];
+    std::fs::write(&p, serde_json::to_vec(&list).unwrap()).unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert_eq!(k.records, [record("a")]);
+    let why = k.unknown.unwrap();
+    assert!(why.contains("holds 1 record(s) this version cannot read") && why.contains(&shown));
+
+    std::fs::write(&p, "[{\"id\":").unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there && k.records.is_empty());
+    assert!(
+        k.unknown
+            .unwrap()
+            .starts_with(&format!("{shown} is damaged"))
+    );
+    assert!(asides(&p).is_empty(), "a reader only reads");
+
+    // Set aside by the owner's load: the next file is whole, and still not everything.
+    assert!(open_records(&p).records.is_empty());
+    save_records(&p, &[record("c")]);
+    let k = read_known::<TaskRecord>(&p);
+    assert_eq!(k.records, [record("c")]);
+    let aside = asides(&p)[0].display().to_string();
+    assert!(k.unknown.unwrap().contains(&aside));
+
+    // A folder in its place fails every read, on every system.
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there);
+    assert!(k.unknown.unwrap().contains("cannot be read"));
+}
+
+/// A lock file that cannot be opened tells nothing: the folder counts as owned, and nobody is named.
+#[test]
+fn a_lock_file_that_cannot_be_opened_has_an_unknown_holder() {
+    let dir = crate::test_dirs::TempDir::new("records-holder");
+    let lock = queue_lock_file(&dir.join(TASKS_FILE));
+    assert!(matches!(queue_holder(&lock), Holder::Nobody));
+    let held = QueueLock::try_take(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .expect("free");
+    assert!(matches!(queue_holder(&lock), Holder::Queue));
+    drop(held);
+    assert!(matches!(queue_holder(&lock), Holder::Nobody));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(matches!(queue_holder(&lock), Holder::Unknown(_)));
+    assert!(queue_owned(&lock));
 }

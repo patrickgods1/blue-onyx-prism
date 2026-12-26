@@ -578,7 +578,9 @@ struct SuggestOverlapsBody {
 /// select, reviewed frames too (no
 /// `source` or `status` narrows it, a reviewed frame need not be in the review queue). It writes
 /// suggestions and nothing else. `dry_run` only counts (`frames`, `pairs`, `crops`, `no_zoom`,
-/// `answered`, `passed_over`, `no_room`: [`select::Selection`]), and needs no GPU; its `memory` is `{refusal, override_label}` when
+/// `answered`, `passed_over`, `no_room`, `unreadable`: [`select::Selection`]) and says what could
+/// not be read (`unread`, null when all was; it ends `message` too), and needs no GPU; its `memory`
+/// is `{refusal, override_label}` when
 /// a start now would be refused for memory commit on Windows ([`crate::training::commit::Preview`],
 /// null when it fits or there is no crop), and `ignore_memory_check: true` then starts it anyway.
 /// Otherwise `{success, message, id}`, the task id in `GET /v1/train` `tasks[]`.
@@ -626,6 +628,7 @@ pub(in crate::server) async fn suggest_overlaps(
                 Ok(s) => s,
                 Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
             };
+            let unread = crate::training::autolabel::preview::unread_text(s.unreadable);
             let message = (s.pairs == 0).then(|| {
                 let again = if s.answered > 0 {
                     "; tick Ask again to check the answered ones again"
@@ -643,8 +646,12 @@ pub(in crate::server) async fn suggest_overlaps(
                 };
                 format!(
                     "No open overlap without an answer on these frames ({} pairs answered before, \
-                     {} frames skipped or checked by a reviewer){full}{again}.",
-                    s.answered, s.passed_over
+                     {} frames skipped or checked by a reviewer){full}{again}.{}",
+                    s.answered,
+                    s.passed_over,
+                    unread
+                        .as_ref()
+                        .map_or_else(String::new, |t| format!(" {t}."))
                 )
             });
             // A start now would be refused for memory (read again when it starts).
@@ -663,6 +670,8 @@ pub(in crate::server) async fn suggest_overlaps(
                 "answered": s.answered,
                 "passed_over": s.passed_over,
                 "no_room": s.no_room,
+                "unreadable": s.unreadable,
+                "unread": unread,
                 "message": message,
                 "memory": memory,
             }));

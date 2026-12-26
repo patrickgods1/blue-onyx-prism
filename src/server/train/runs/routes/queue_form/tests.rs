@@ -43,4 +43,8 @@ fn typed_names_stay_and_default_names_step_aside() {
         names(&root, "model=yolo26n&model=yolo26n", &[]),
         [base.to_string(), format!("{base}-2")]
     );
+    // N125: a class file of the name alone, without a model.
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models").join(format!("{base}.yaml")), b"mine").unwrap();
+    assert_eq!(names(&root, "model=yolo26n", &[]), [format!("{base}-2")]);
 }

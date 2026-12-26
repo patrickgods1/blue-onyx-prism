@@ -29,7 +29,7 @@
 //! **Start anyway.** Every checked job's request carries `ignore_memory_check` (opt-in, stored with
 //! the queued task or run, never a config key): [`gate`] then lets a refused job start, warns once
 //! with the same numbers ([`OVERRIDDEN_PREFIX`]) into the log and the job's own log, and the
-//! task's summary says so ([`watch`], [`noted`]). Previews give the refusal and the checkbox's
+//! task's summary says so ([`noting`]). Previews give the refusal and the checkbox's
 //! words ([`preview`], [`Preview`]).
 
 use crate::backend::memory::{self, Commit, PAGING_DISK_MARGIN_BYTES, PagingFile, growable_bytes};
@@ -305,7 +305,7 @@ pub const OVERRIDE_HINT: &str =
 /// The start of the warning an overridden job logs (the rest is its refusal).
 pub const OVERRIDDEN_PREFIX: &str = "memory check overridden: ";
 
-/// What an overridden task's summary ends with ([`noted`]).
+/// What an overridden task's summary ends with ([`noting`]).
 pub const OVERRIDDEN_NOTE: &str = "the memory check was overridden (Start anyway)";
 
 /// What a preview shows when a start now would be refused: the refusal and the words of the
@@ -398,9 +398,22 @@ pub fn gate_task(
     gate(need, reading, ignore, &mut |l| report(TaskReport::Line(l)))
 }
 
-/// Notes in `seen` whether `p` is the line of an overridden check (a task's `run` wraps its
-/// report with this, so its summary can say so: [`noted`]).
-pub fn watch(p: &TaskReport<'_>, seen: &mut bool) {
+/// Runs a task's `stages`, reporting to `report`; when they reported an overridden check, the summary
+/// of what they return says so ([`OVERRIDDEN_NOTE`]).
+pub fn noting(
+    report: &mut dyn FnMut(TaskReport<'_>),
+    stages: impl FnOnce(&mut dyn FnMut(TaskReport<'_>)) -> anyhow::Result<TaskOutcome>,
+) -> anyhow::Result<TaskOutcome> {
+    let mut overridden = false;
+    let r = stages(&mut |p: TaskReport<'_>| {
+        watch(&p, &mut overridden);
+        report(p);
+    });
+    noted(r, overridden)
+}
+
+/// Notes in `seen` whether `p` is the line of an overridden check.
+fn watch(p: &TaskReport<'_>, seen: &mut bool) {
     if let TaskReport::Line(l) = p
         && l.starts_with(OVERRIDDEN_PREFIX)
     {
@@ -409,7 +422,7 @@ pub fn watch(p: &TaskReport<'_>, seen: &mut bool) {
 }
 
 /// `r` with [`OVERRIDDEN_NOTE`] at the end of its summary when the check was `overridden`.
-pub fn noted(r: anyhow::Result<TaskOutcome>, overridden: bool) -> anyhow::Result<TaskOutcome> {
+fn noted(r: anyhow::Result<TaskOutcome>, overridden: bool) -> anyhow::Result<TaskOutcome> {
     r.map(|mut o| {
         if overridden {
             o.summary = if o.summary.is_empty() {

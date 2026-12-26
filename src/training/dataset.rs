@@ -13,7 +13,9 @@
 //!      there is one.
 //!
 //!    A missing label file means "no objects" (the Ultralytics convention), except in a review
-//!    export, which writes one per image; a file that cannot be read is an error. `ignore.json`
+//!    export, which writes one per image. A file or folder that is there and cannot be read stops
+//!    the read and is named, a list of held-out images that is no UTF-8 text too: never taken for
+//!    one that is not there. `ignore.json`
 //!    ([`IgnoreFile`]) lists real objects not to train on (unsure, too small) and the frames with
 //!    nothing but parked-spot boxes; no file = none. `frames.json` ([`FrameNotes`]) names the
 //!    frames confirmed empty or accepted in bulk and the Review queue's random picks (held out,
@@ -127,7 +129,7 @@ pub use tags::{
     HELDOUT_TAG, cell_tag, heldout_tags, is_cell_tag,
 };
 pub use valid::{VALID_CLASS_FLOORS, valid_groups_text};
-pub use write::{OWN_FRAMES_LICENSE, Reused, Summary, write, write_reusing};
+pub use write::{OWN_FRAMES_LICENSE, Reused, Summary, check_empty, write, write_reusing};
 
 /// A box, normalized to the image (YOLO: center, size).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -215,7 +217,7 @@ pub struct Source {
     pub public: Option<Public>,
     pub classes: Vec<String>,
     pub frames: Vec<Frame>,
-    /// Problems that did not stop the read.
+    /// Problems that did not stop the read ([`source_warnings`]).
     pub warnings: Vec<String>,
     /// The folder says which frames were accepted in bulk ([`FRAMES_FILE`]); exports of older
     /// versions do not.
@@ -228,6 +230,18 @@ pub struct Source {
     /// [`IgnoreFile::size_floor`]: crate::collect::labels::export::IgnoreFile::size_floor
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_floor: Option<SizeFloor>,
+}
+
+/// The warnings of the read of `sources`, for the preview and the written dataset alike: a folder
+/// ticked twice says its own once.
+pub(crate) fn source_warnings(sources: &[Source]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in sources.iter().flat_map(|s| &s.warnings) {
+        if !out.contains(w) {
+            out.push(w.clone());
+        }
+    }
+    out
 }
 
 /// Unknown camera / day.

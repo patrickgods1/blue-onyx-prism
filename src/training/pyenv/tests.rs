@@ -21,6 +21,40 @@ fn events_parse_after_any_prefix_and_only_whole_markers() {
     );
 }
 
+/// What a site, a file name or a trainer can hold and JSON cannot (NaN, half of a surrogate pair)
+/// reaches the service as a line it reads, from every script that sends events. Python's own
+/// `json.loads` takes both, so only this parser shows it.
+#[test]
+fn an_event_with_what_json_cannot_hold_still_parses() {
+    use crate::training::progress::test_python;
+    let Some(python) = test_python::python3("events with odd values") else {
+        return;
+    };
+    let code = r#"
+import sys
+ns = {"__name__": "under_test"}
+exec(compile(sys.stdin.read(), "script.py", "exec"), ns)
+ns["event"]("fetched", file="video.mp4", duration=float("nan"), title="cat \ud83d", uploader="\ud83d\ude00")
+"#;
+    for (tag, script) in [
+        ("import", include_str!("../../../scripts/import_footage.py")),
+        ("autolabel", include_str!("../../../scripts/autolabel.py")),
+        ("train", include_str!("../../../scripts/train_model.py")),
+    ] {
+        let out = test_python::run(python, &["-I", "-c", code], script);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let events: Vec<_> = text.lines().filter_map(|l| parse_event(l, tag)).collect();
+        assert_eq!(
+            events,
+            [serde_json::json!({
+                "event": "fetched", "file": "video.mp4", "duration": null,
+                "title": "cat \u{fffd}", "uploader": "\u{1f600}"
+            })],
+            "{tag}: {text}"
+        );
+    }
+}
+
 #[test]
 fn events_parse_by_tag() {
     let v = parse_event("@import {\"event\":\"frame\",\"t\":1.5}", "import").unwrap();
@@ -125,14 +159,12 @@ fn files_on_disk_at_their_pinned_size_are_not_a_download() {
         description: "fixture",
         license: "MIT",
     }));
-    let dir = std::env::temp_dir().join(format!("bop-pyenv-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let list = vec![(res, dir.clone())];
+    let dir = crate::test_dirs::TempDir::new("pyenv");
+    let list = vec![(res, dir.to_path_buf())];
     assert_eq!(missing_bytes(&list), 8, "nothing on disk");
     std::fs::write(dir.join("a"), b"1234").unwrap();
     std::fs::write(dir.join("b"), b"123").unwrap();
     assert_eq!(missing_bytes(&list), 8, "a short file is not there");
     std::fs::write(dir.join("b"), b"1234").unwrap();
     assert_eq!(missing_bytes(&list), 0, "adopted by hash, no network");
-    let _ = std::fs::remove_dir_all(&dir);
 }

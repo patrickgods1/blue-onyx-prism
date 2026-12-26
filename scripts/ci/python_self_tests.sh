@@ -13,6 +13,7 @@ PY=${PYTHON:-python}
 "$PY" -I scripts/autolabel.py --self-test --parity tests/data/overlaps_parity.json
 "$PY" -I scripts/import_footage.py --self-test
 "$PY" -I scripts/ci/test_import_fetch.py
+"$PY" -I scripts/ci/test_train_script.py
 "$PY" -I scripts/research/eval_autolabel.py --self-test
 "$PY" -I packaging/release/ci_green.py --self-test
 "$PY" -I scripts/ci/check_deps.py --self-test

@@ -12,7 +12,7 @@ use crate::collect::labels::export::ExportFrame;
 use crate::resources::export::Cancelled;
 use crate::resources::export::train::TrainLock;
 use crate::training::autolabel::relabel::{Detections, Image};
-use crate::training::pyenv::check;
+use crate::training::pyenv::{self, check};
 use crate::training::task::{Task, TaskContext, TaskOutcome, TaskReport};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,7 +93,7 @@ impl RefineJob {
         let name = q.judge.name.clone();
         let n = crate::training::text::thousands;
         // 1. One label snapshot.
-        Self::step(
+        pyenv::stage(
             report,
             SELECTING,
             1,
@@ -101,6 +101,7 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
+        // The run folder read next can be on the same drive.
         if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
             bail!("{why}");
         }
@@ -113,13 +114,17 @@ impl RefineJob {
             &self.request.frames,
             &seen,
         );
+        // After the walk: a folder that went during it is no dataset without frames.
+        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
+            bail!("{why}");
+        }
         if let Some(why) = &qs.s.refused {
             bail!("{why}");
         }
         // The GPU (or the device the model runs on) is this check's until its last write.
         let lock = TrainLock::try_acquire(&self.lock_file())?;
         let mut acc = Acc::new(self.quick_report(q, &seen, &qs));
-        Self::step(
+        pyenv::stage(
             report,
             SELECTING,
             1,
@@ -140,13 +145,18 @@ impl RefineJob {
         let stage = format!("checking with {name}");
         let frames: Vec<&ExportFrame> = qs.s.frames.iter().filter(|f| self.present(f)).collect();
         let gone = qs.s.frames.len() - frames.len();
+        if gone > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            bail!("{why}");
+        }
         if gone > 0 {
             acc.rep.warnings.push(format!(
                 "{gone} selected frame(s) are gone (deleted or moved since the check started) and \
                  were not checked"
             ));
         }
-        Self::step(
+        pyenv::stage(
             report,
             &stage,
             2,
@@ -209,7 +219,7 @@ impl RefineJob {
         let who = Who::Model(&name);
         let w = self.write_into(who, &frames, &found, &jctx, &mut acc, &mut |d, total| {
             let pct = 50 + d * 50 / total.max(1);
-            Self::step(
+            pyenv::stage(
                 report,
                 &stage,
                 2,
@@ -219,7 +229,7 @@ impl RefineJob {
             );
         })?;
         self.keep_loose(who, &w, &mut acc);
-        Self::step(
+        pyenv::stage(
             report,
             &stage,
             2,

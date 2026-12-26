@@ -37,7 +37,8 @@
 //!   the training itself in `stages/attempts`;
 //! - `attempt`: the out-of-memory restart rule, the pure `next_attempt`;
 //! - `finish`: the stages after the export (install, register, benchmark);
-//! - `install`: the model files moved into the install folder, and their [`Provenance`];
+//! - `install`: the model files put into the install folder, never over a file that is there
+//!   ([`in_the_way`]), and their [`Provenance`];
 //! - `failure`: what a failed run leaves and says;
 //! - `log`: the run's `train.log`.
 //!
@@ -73,7 +74,9 @@ mod stages;
 mod types;
 
 pub use failure::{FAILED_RUN_SCRATCH, HostMemory, classify_train_failure};
-pub use install::{BaseWeights, Provenance, not_in_config, provenance_path};
+pub use install::{
+    BaseWeights, Provenance, in_the_way, install_folder_problem, not_in_config, provenance_path,
+};
 pub use log::{LOG_FILE, MAX_LOG_BYTES};
 pub use types::{
     Baseline, BenchSummary, CameraSceneRecall, ExportRetry, Hooks, NoHooks, RecallCells,
@@ -87,9 +90,9 @@ use failure::{
     TRAINING_TASK, explain_full_disk, keeps_checkpoints, kept_note, remove_failed_scratch,
 };
 use finish::Finish;
-use install::install;
 #[cfg(test)]
-use install::move_file;
+use install::{ClaimLeft, Files, claim, move_file, place, put_all, put_in_place};
+use install::{install, make_install_folder};
 use log::Log;
 #[cfg(test)]
 use log::cut_note;
@@ -298,6 +301,7 @@ fn run_training_with(
                 None => format!("{e:#}{}", kept_note(job, &work)),
             },
             cancelled,
+            interrupted: exiting,
         }
     })
 }

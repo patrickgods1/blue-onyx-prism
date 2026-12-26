@@ -5,9 +5,7 @@ use super::*;
 use crate::resources::catalog::TrainFamily;
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-retry-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("retry-{tag}"))
 }
 
 fn put(p: &Path, n: usize) {
@@ -50,7 +48,6 @@ fn each_trainer_has_its_best_checkpoint() {
         best_checkpoint(Trainer::Transformers, &w),
         Some(w.join("hf-best"))
     );
-    let _ = std::fs::remove_dir_all(&w);
 }
 
 /// A whole `save_pretrained` checkpoint holding `tag`.
@@ -85,7 +82,6 @@ fn a_transformers_checkpoint_caught_between_renames_is_still_found() {
     );
     hf(&w.join("hf-best"), "best");
     assert_eq!(retried(&w).as_deref(), Some("best"));
-    let _ = std::fs::remove_dir_all(&w);
 }
 
 /// The script's `save_hf_best` (skipped without Python 3), killed at each point between its
@@ -163,7 +159,6 @@ print("RESULT: " + json.dumps(out))
         root = serde_json::to_string(&root.to_string_lossy()).unwrap()
     );
     let Some(python) = crate::training::progress::test_python::python3("save_hf_best") else {
-        let _ = std::fs::remove_dir_all(&root);
         return;
     };
     let out = crate::training::progress::test_python::run(python, &["-I", "-c", &code], script);
@@ -202,7 +197,6 @@ print("RESULT: " + json.dumps(out))
     for (k, tag) in expect {
         assert_eq!(retried(&root.join(k)).as_deref(), Some(tag), "{k}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn record(run_dir: &Path, state: RunState) -> RunRecord {
@@ -238,7 +232,6 @@ fn only_a_failed_run_with_a_dataset_and_a_checkpoint_retries() {
     );
     assert!(retry_checkpoint(&record(&d, RunState::Cancelled)).is_err());
     assert!(retry_checkpoint(&record(&d, RunState::Running)).is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The record's install folder is checked again: the record is a file in the training folder.
@@ -303,6 +296,98 @@ fn a_retry_needs_no_dataset_drive() {
     assert!(!root.join("drive").exists());
 }
 
+/// The export runs on the CPU: a run whose GPU was taken out or is numbered another way now is
+/// exported all the same, with an environment that is installed, else the automatic pick's, and the
+/// record keeps the GPU it trained on. An environment that is not there is downloaded only with
+/// `allow_large_downloads`, as for a training. Without any GPU the export is refused.
+#[test]
+fn a_retry_does_not_need_the_gpu_the_run_trained_on() {
+    use crate::backend::detect::{
+        ComputeCapability, CudaInfo, GpuAdapter, GpuVendor, HardwareInfo,
+    };
+    let root = crate::test_dirs::TempDir::new("retry-gpu-gone");
+    let run = root.join("training/r1");
+    put(&run.join("data/dataset.json"), 2);
+    put(&run.join("work/run/weights/best.pt"), 2);
+    let config = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    let allowed = Config {
+        allow_large_downloads: true,
+        ..config.clone()
+    };
+    let mut r = record(&run, RunState::Failed);
+    r.request.gpu = Some("cuda:1".into());
+    let card = |name: &str, cc: (u32, u32)| GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: name.into(),
+        vram_mb: 12288,
+        index: 0,
+        discrete: true,
+        cuda: Some(CudaInfo {
+            ordinal: 0,
+            compute_capability: ComputeCapability::new(cc.0, cc.1),
+        }),
+    };
+    let machine = |gpus: Vec<GpuAdapter>| {
+        let hw = HardwareInfo::new("linux", "x86_64", gpus).with_cuda_driver(13, 0);
+        crate::training::capability::capability(&hw, None)
+    };
+    let plan = |config: &Config, gpus: Vec<GpuAdapter>| {
+        plan_retry(config, &r, &machine(gpus)).map_err(|e| format!("{e:#}"))
+    };
+    let left = || vec![card("RTX 3060", (8, 6))];
+    // No environment is installed under this root.
+    let e = plan(&config, left()).err().unwrap();
+    let size = format_size(TrainLane::Cu126.estimate().0);
+    for part in [
+        "cuda:1: no such CUDA device",
+        "environment for RTX 3060 (cuda:0",
+        size.as_str(),
+        "allow_large_downloads",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let job = plan(&allowed, left()).unwrap();
+    assert_eq!(job.accelerator.device_arg(), "cuda:0");
+    assert_eq!(job.request.gpu.as_deref(), Some("cuda:1"));
+    assert_eq!(job.export_only.unwrap().device, r.device);
+    for config in [&config, &allowed] {
+        let e = plan(config, Vec::new()).err().unwrap();
+        assert!(e.contains("training is not available"), "{e}");
+    }
+    // An installed environment needs no download, but it has to be the one of the card that is left.
+    let why = anyhow!("gone");
+    for (gpu, lane, other) in [
+        (card("RTX 3060", (8, 6)), TrainLane::Cu126, TrainLane::Cu130),
+        (
+            card("RTX 5070", (12, 0)),
+            TrainLane::Cu130,
+            TrainLane::Cu126,
+        ),
+    ] {
+        let cap = machine(vec![gpu]);
+        let picked = stand_in(&cap, &why, false, &|l| l == lane).unwrap();
+        assert_eq!(picked.lane(), lane);
+        assert!(stand_in(&cap, &why, false, &|l| l == other).is_err());
+    }
+    // With two cards left, one whose environment is installed goes before the automatic pick.
+    let mut second = card("RTX 3060", (8, 6));
+    second.index = 1;
+    second.cuda.as_mut().unwrap().ordinal = 1;
+    let cap = machine(vec![card("RTX 5070", (12, 0)), second]);
+    assert_eq!(cap.accelerator.as_ref().unwrap().device_arg(), "cuda:0");
+    for allow in [false, true] {
+        let only_cu126 = stand_in(&cap, &why, allow, &|l| l == TrainLane::Cu126).unwrap();
+        assert_eq!(only_cu126.device_arg(), "cuda:1");
+        let both = stand_in(&cap, &why, allow, &|_| true).unwrap();
+        assert_eq!(both.device_arg(), "cuda:0");
+    }
+    let neither = stand_in(&cap, &why, true, &|_| false).unwrap();
+    assert_eq!(neither.device_arg(), "cuda:0");
+}
+
 #[test]
 fn the_partial_note_says_when_training_did_not_end() {
     let d = tmp("note");
@@ -322,7 +407,6 @@ fn the_partial_note_says_when_training_did_not_end() {
         "{}",
         partial_note(&r)
     );
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -367,7 +451,6 @@ fn disk_use_counts_what_deleting_frees() {
     // On every OS (Windows counted a.bin twice and c.jpg in full before).
     assert_eq!(disk_use(&d.join("run")), 1500);
     assert_eq!(disk_use(&d.join("missing")), 0);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -385,5 +468,4 @@ fn delete_run_files_only_touches_the_runs_own_folder() {
     delete_run_files(&run, "r1", &root).unwrap();
     assert!(!run.exists());
     assert!(root.join("runs.json").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }

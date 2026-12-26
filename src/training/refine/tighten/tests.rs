@@ -33,7 +33,7 @@ fn pair(x: f32) -> Loose {
 
 #[test]
 fn candidates_append_per_fold_and_read_back() {
-    let d = std::env::temp_dir().join(format!("bop-tighten-{}", uuid::Uuid::new_v4()));
+    let d = crate::test_dirs::TempDir::unmade("tighten");
     let mut warnings = Vec::new();
     assert!(read(&d, &mut warnings).unwrap().is_empty(), "no file: none");
     let a = frame("day/cam/2026-10-01/a.jpg", vec![pair(0.0), pair(100.0)]);
@@ -50,7 +50,6 @@ fn candidates_append_per_fold_and_read_back() {
     assert_eq!(back, vec![a, b]);
     assert_eq!(warnings.len(), 1);
     assert_eq!(count(&back), 3);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Audit 2026-11 (QA-261): a fold's append that failed midway (disk full) leaves a torn last
@@ -58,7 +57,7 @@ fn candidates_append_per_fold_and_read_back() {
 /// lost, not the first new one glued to it. A damaged byte costs its own line, not the file.
 #[test]
 fn an_append_after_a_torn_line_keeps_the_new_record() {
-    let d = std::env::temp_dir().join(format!("bop-tighten-{}", uuid::Uuid::new_v4()));
+    let d = crate::test_dirs::TempDir::unmade("tighten");
     let a = frame("day/cam/2026-10-01/a.jpg", vec![pair(0.0)]);
     let b = frame("day/cam/2026-10-02/b.jpg", vec![pair(200.0)]);
     let c = frame("day/cam/2026-10-03/c.jpg", vec![pair(300.0)]);
@@ -75,7 +74,6 @@ fn an_append_after_a_torn_line_keeps_the_new_record() {
         warnings,
         vec!["a loose label's record does not parse; its frame got no closer look"; 2]
     );
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

@@ -570,26 +570,41 @@ fn load(path: &Path) -> Result<Vec<Entry>, LoadError> {
 pub struct Offers {
     folder: PathBuf,
     entries: Vec<Entry>,
+    /// Why the ledger cannot be read.
+    problem: Option<String>,
 }
 
 impl Offers {
-    /// Of the configured training folder; none when the ledger cannot be read.
+    /// Of the configured training folder; none when the ledger cannot be read ([`Self::withheld`]).
     pub fn of(config: &crate::config::Config) -> Self {
+        let (entries, problem) = match Ledger::in_root(&config.data_root()).entries() {
+            Ok(entries) => (entries, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
         Self {
             folder: super::training_dir(config),
-            entries: Ledger::in_root(&config.data_root())
-                .entries()
-                .unwrap_or_default(),
+            entries,
+            problem,
         }
+    }
+
+    /// Why the failed run `r`, which left a checkpoint, gets no button although it may have one: the
+    /// ledger cannot be read.
+    pub fn withheld(&self, r: &super::service::RunRecord) -> Option<&str> {
+        self.problem.as_deref().filter(|_| self.left_checkpoint(r))
+    }
+
+    /// As far as its record and its own folder tell.
+    fn left_checkpoint(&self, r: &super::service::RunRecord) -> bool {
+        super::retry::retry_checkpoint(r).is_ok()
+            && super::retry::is_run_dir(&r.run_dir, &r.id, &self.folder)
     }
 
     /// Whether `r` gets the button: a failed run with a checkpoint, in its own folder, whose entry
     /// says the same (names and sizes only, nothing is hashed). A run not checked since the last
     /// stop has it too: the click says what to do.
     pub fn retry(&self, r: &super::service::RunRecord) -> bool {
-        if super::retry::retry_checkpoint(r).is_err()
-            || !super::retry::is_run_dir(&r.run_dir, &r.id, &self.folder)
-        {
+        if !self.left_checkpoint(r) {
             return false;
         }
         let family = r.request.recipe.family;

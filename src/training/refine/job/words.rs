@@ -38,6 +38,36 @@ impl Who<'_> {
         }
     }
 
+    /// The error when none of the pass's `frames` got a result.
+    pub(super) fn none_read(self, frames: usize) -> String {
+        match self {
+            Who::Fold { n, k } => format!(
+                "fold {n} of {k}: the fold model gave no result for any of its {frames} frame(s) (no \
+                 image could be read); nothing of this fold was saved"
+            ),
+            Who::Model(name) => format!(
+                "{name} gave no result for any of the {frames} frame(s) (no image could be read); \
+                 nothing was saved"
+            ),
+        }
+    }
+
+    /// The error when the folder under review went during the pass (`why`:
+    /// [`crate::collect::config::CollectConfig::review_folder_problem`]), after `written` frames got
+    /// their suggestions.
+    pub(super) fn folder_gone(self, why: &str, written: usize) -> String {
+        let prefix = match self {
+            Who::Fold { n, k } => format!("fold {n} of {k}: "),
+            Who::Model(_) => String::new(),
+        };
+        let saved = if written > 0 {
+            format!(" The suggestions of {written} frame(s) were written before it went.")
+        } else {
+            String::new()
+        };
+        format!("{prefix}{why}{saved}")
+    }
+
     /// The error when none of the `attempted` frames could be written (`why`: the first failure).
     pub(super) fn none_written(self, attempted: usize, why: &str) -> String {
         match self {

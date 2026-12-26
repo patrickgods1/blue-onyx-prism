@@ -322,6 +322,46 @@ fn the_selection_is_the_dataset_exports_benchmark_manifest() {
     assert_eq!(group_of(&["day".to_string()]), None);
 }
 
+/// The split tags follow the export's rule for a listed day that waits for review: it is the held-out side,
+/// so no other day is marked in its place. Skipped, it is not.
+#[test]
+fn a_listed_day_that_waits_for_review_is_the_held_out_side() {
+    let t = Tmp::new();
+    let cfg = config(&t.0);
+    let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
+    // Three days the default split trains on.
+    let days: Vec<String> = (1..=28)
+        .map(|d| format!("2026-11-{d:02}"))
+        .filter(|d| !export::hash_heldout("yard", d, f64::from(export::DEFAULT_HOLDOUT_FRACTION)))
+        .take(3)
+        .collect();
+    let person = || lb("person", [4.0, 4.0, 40.0, 40.0], BoxState::Accepted);
+    let frame = |day: &str| format!("day/yard/{day}/a");
+    for day in &days {
+        put(&dir, &frame(day), &reviewed(vec![person()]));
+    }
+    let list = serde_json::json!({"version": 1, "days": [
+        {"camera": "yard", "date": days[0], "added": "2026-11-18T00:00:00.000Z", "reason": "hash"}]});
+    std::fs::write(dir.join(labels::heldout::FILE), list.to_string()).unwrap();
+    let held = |status: Status| {
+        let f = LabelFile {
+            status,
+            ..reviewed(vec![person()])
+        };
+        labels::write(&labels_path(&dir, &frame(&days[0])), &f).unwrap();
+        let l = ready(load(&Source::of(&cfg)));
+        assert_eq!(l.set.images.len(), 2);
+        let val = "split:val".to_string();
+        l.set
+            .images
+            .iter()
+            .filter(|i| i.tags.contains(&val))
+            .count()
+    };
+    assert_eq!(held(Status::Unreviewed), 0);
+    assert_eq!(held(Status::Skipped), 1);
+}
+
 #[test]
 fn a_walk_takes_no_lock_and_writes_nothing() {
     let t = Tmp::new();

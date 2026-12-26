@@ -8,6 +8,8 @@
 //! A hard-linked image has its bytes on the disk since the dataset wrote it
 //! ([`crate::fsx::write_atomic`]), so only its name is new, which is its folder's; it is never opened
 //! for writing. A copied one is synced like the other files.
+//!
+//! The dataset of `train prepare` is put on the disk the same way ([`crate::training::dataset::write()`]).
 
 use super::{StopFn, Stopped};
 use crate::fsx::{cannot_sync, sync_file};
@@ -40,10 +42,10 @@ fn listed(build: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     Ok((files, dirs))
 }
 
-/// Everything the export wrote into `build` to the disk (see the module docs). An error is a file
-/// that could not be written after all (a full disk, a failing drive): the export is no good.
+/// Everything written into the folder `build` to the disk (see the module docs). An error is a file
+/// that could not be written after all (a full disk, a failing drive): the folder is no good.
 /// `stop` is asked between two files ([`Stopped`]).
-pub(super) fn sync_tree(build: &Path, stop: StopFn<'_>) -> Result<()> {
+pub(crate) fn sync_tree(build: &Path, stop: StopFn<'_>) -> Result<()> {
     let (files, dirs) = listed(build).with_context(|| format!("reading {}", build.display()))?;
     let ended = AtomicBool::new(false);
     let unsynced = AtomicUsize::new(0);
@@ -79,10 +81,9 @@ pub(super) fn sync_tree(build: &Path, stop: StopFn<'_>) -> Result<()> {
     let unsynced = unsynced.into_inner();
     if unsynced > 0 {
         tracing::warn!(
-            "export: {unsynced} of {} file(s) in {} could not be flushed to the disk; if the power \
-             fails in the next minute, export again",
-            files.len(),
-            build.display()
+            "{unsynced} of the {} file(s) of a dataset could not be flushed to the disk; if the power \
+             fails in the next minute, export or prepare it again",
+            files.len()
         );
     }
     for dir in dirs.iter().rev() {
