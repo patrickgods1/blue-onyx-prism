@@ -94,18 +94,15 @@ pub(super) fn load(
     cfg: Config,
     now: HashMap<String, ModelNow>,
 ) -> Result<Loaded, Refused> {
-    let mut results = BenchmarkResults::load(&results_path(&state.config_path))
-        .map_err(|e| super::not_loaded(super::RESULTS, &e))?
+    let (mut results, preds) = super::load_saved(state)
+        .map_err(|(what, e)| super::not_loaded(what, &e))?
         .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
-    let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| super::not_loaded(super::PREDICTIONS, &e))?
-        .filter(|p| !p.runs.is_empty())
-        .ok_or_else(|| {
-            Refused::new(
-                StatusCode::NOT_FOUND,
-                "no stored predictions: run a benchmark first",
-            )
-        })?;
+    let preds = preds.filter(|p| !p.runs.is_empty()).ok_or_else(|| {
+        Refused::new(
+            StatusCode::NOT_FOUND,
+            "no stored predictions: run a benchmark first",
+        )
+    })?;
     crate::benchmark::current::rebase(&mut results, Some(&preds), &now);
     crate::benchmark::trained_on::backfill(&mut results, &cfg);
     let parts = Parts::of(&results, &cfg);

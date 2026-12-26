@@ -7,7 +7,7 @@
 //! themselves never move: `auto` device ordering reads them beside the config.
 
 use super::{devices_snapshot, json_fail, models_now};
-use crate::benchmark::{BenchmarkResults, results_path};
+use crate::benchmark::results_path;
 use crate::server::{AppState, form};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
@@ -72,36 +72,28 @@ fn save_blocking(state: &AppState, raw: &str) -> Response {
             ),
         );
     }
-    let not_loaded = |what: &str, e: &anyhow::Error| {
-        tracing::warn!("{e:#}");
-        let why = super::why_not_loaded(what, e);
-        json_fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("The report was not saved. {why}"),
-        )
-    };
-    let results = results_path(&state.config_path);
-    let mut r = match BenchmarkResults::load(&results) {
-        Ok(Some(r)) => r,
+    // The report's figures at the thresholds of now come from the predictions; without the file
+    // (older results) the stored curves have to do.
+    let (mut r, preds) = match super::load_saved(state) {
+        Ok(Some(saved)) => saved,
         Ok(None) => {
             return json_fail(
                 StatusCode::NOT_FOUND,
                 format!(
                     "No benchmark results to report yet ({} does not exist): run a benchmark in \
                      step 1 Run first.",
-                    results.display()
+                    results_path(&state.config_path).display()
                 ),
             );
         }
-        Err(e) => return not_loaded(super::RESULTS, &e),
-    };
-    // The report's figures at the thresholds of now come from them; without the file (older
-    // results) the stored curves have to do.
-    let preds = match crate::benchmark::search::StoredPreds::load_cached(
-        &crate::benchmark::search::preds_path(&state.config_path),
-    ) {
-        Ok(p) => p,
-        Err(e) => return not_loaded(super::PREDICTIONS, &e),
+        Err((what, e)) => {
+            tracing::warn!("{e:#}");
+            let why = super::why_not_loaded(what, &e);
+            return json_fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("The report was not saved. {why}"),
+            );
+        }
     };
     // Shown against the config now, like the page and the CLI's --report.
     let snap = devices_snapshot(state);
