@@ -352,6 +352,10 @@ impl AutolabelJob {
         for w in &rep.warnings {
             tracing::warn!("{w}");
         }
+        if let Some(why) = self.folder_went(rep) {
+            let why = why.trim_end_matches('.');
+            return e.context(format!("the auto-labeler failed. {why}"));
+        }
         let saved = rep.frames_saved;
         if saved == 0 {
             return e.context(format!("the auto-labeler failed{}", self.write_note(rep)));

@@ -101,9 +101,6 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
-        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
-            bail!("{why}");
-        }
         // What the model saw, read again: its run folder may have gone since it was planned.
         let seen = quick::seen_of(&self.config, &q.entry)?;
         let qs = quick::select(
@@ -113,6 +110,10 @@ impl RefineJob {
             &self.request.frames,
             &seen,
         );
+        // After the walk: a folder that went during it is no dataset without frames.
+        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
+            bail!("{why}");
+        }
         if let Some(why) = &qs.s.refused {
             bail!("{why}");
         }

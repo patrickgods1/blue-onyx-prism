@@ -1044,6 +1044,32 @@ fn a_folder_that_goes_during_the_models_pass_fails_the_check() {
     assert_eq!(files(&away), before);
 }
 
+/// The folder under review went before the selection ended: the check names it, not the model or the
+/// frames it finds none of.
+#[test]
+fn a_folder_that_goes_before_the_selection_ends_is_named() {
+    let f = fixture("folder-gone", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    job.predictor = Some(Arc::new(ModelFake::default()));
+    crate::fsx::rename_waiting(&f.dataset, &f.root.join("away")).unwrap();
+    let e = format!("{:#}", run(&job, &AtomicBool::new(false)).unwrap_err());
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(!f.dataset.exists(), "nothing is made in its place");
+}
+
 /// The folder under review goes after the selection: the check names it before the model runs, and
 /// is no check whose frames were all deleted.
 #[test]

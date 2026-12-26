@@ -818,11 +818,12 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
-        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset.
+        let s = self.select();
+        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset. After
+        // the walk: it may have gone during it.
         if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
             bail!("{why}");
         }
-        let s = self.select();
         if let Some(why) = &s.refused {
             bail!("{why}");
         }
