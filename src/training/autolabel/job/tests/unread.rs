@@ -225,6 +225,47 @@ fn a_model_run_that_can_read_no_frame_fails() {
     }
 }
 
+/// The same for a labelers run: the folder goes while the script runs, and it can read no image.
+#[test]
+fn a_labelers_run_without_a_result_names_the_folder_that_went() {
+    let t = TempDir::new("autolabel-labelers-none");
+    let rels = frames(&t, 2, false);
+    let (dir, away) = (t.join("dataset"), t.join("away"));
+    let mut cfg = config(&t);
+    cfg.collect.review_dir = Some(dir.clone());
+    let req = AutolabelRequest::new(FrameFilter::default());
+    let job = plan_autolabel(&cfg, req, &host()).unwrap();
+    let fake = LabelFake {
+        unreadable: rels,
+        ..LabelFake::default()
+    };
+    let mut went = false;
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |p| {
+                if let TaskReport::Stage { step: 4, .. } = p
+                    && !went
+                {
+                    crate::fsx::rename_waiting(&dir, &away).unwrap();
+                    went = true;
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    assert!(went);
+    let e = format!("{e:#}");
+    assert!(
+        e.contains("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(!dir.exists(), "nothing is made in its place");
+}
+
 /// The folder goes after the model read the images: no label file can be written, and the run says
 /// why instead of advising to free disk space.
 #[test]
