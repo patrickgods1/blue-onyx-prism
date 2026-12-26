@@ -761,7 +761,7 @@ def pick_device(want: str, allow_cpu: bool) -> str:
     if w == "cuda":
         w = "cuda:0"
     if w.startswith("cuda") and not torch.cuda.is_available():
-        fail(f"--device {want}: PyTorch sees no CUDA device (driver too old for CUDA 12, or no NVIDIA GPU)")
+        fail(f"--device {want}: PyTorch sees no CUDA device (driver too old for CUDA 12, no NVIDIA GPU, or no GPU with that number)")
     if w == "mps" and not torch.backends.mps.is_available():
         fail("--device mps: MPS is not available (macOS 14+ on Apple silicon)")
     if w == "cpu" and not allow_cpu:

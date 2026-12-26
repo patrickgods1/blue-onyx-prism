@@ -326,9 +326,9 @@ impl Capability {
                     continue;
                 };
                 let used = p.peak_mb + f64::from(beside_peak);
-                // A batch that trained here is not lowered while it fits the whole memory: the slack
-                // is for the batches nobody tried.
-                let trained = (used <= mem as f64).then_some(p.batch);
+                // A batch a training finished with is not lowered while it fits the whole memory: the
+                // slack is for the others, one that ran out of memory after some epochs included.
+                let trained = (p.finished && used <= mem as f64).then_some(p.batch);
                 let fits = estimate::batch_from_peak(base, p.batch, used, budget);
                 if let Some(b) = fits.max(trained) {
                     s.suggested_batch = Some(b);
@@ -382,6 +382,8 @@ pub struct MeasuredPeak {
     pub device: String,
     pub batch: u32,
     pub peak_mb: f64,
+    /// The run finished, and its training ended with this batch (it did not fail after some epochs).
+    pub finished: bool,
 }
 
 /// The by-hand path, appended to "not available" answers. The scripts ship in `scripts/` of the

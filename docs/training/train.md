@@ -777,9 +777,10 @@ One process trains and exports. So that a failure late in a run does not take th
 
 1. When `work` holds the best checkpoint the run left, the run's row (or `train retry-export <run>`) offers
    **Retry export**: a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install,
-   config and benchmark as usual, under the run's own name. The GPU the run trained on need not be there
-   any more, as long as the machine has one it can train on. When that one needs a training environment that is
-   not installed, the retry is refused with the size of the download, unless `allow_large_downloads` is on.
+   config and benchmark as usual, under the run's own name. When the run was given a certain GPU that is not
+   there any more, the retry uses the training environment of another GPU of the machine, one that is installed if
+   there is any. If none is, the retry is refused with the size of the download, unless `allow_large_downloads` is
+   on. A run with the automatic GPU takes the one the machine would pick now, with its environment.
 2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size once it is
    measured.
 3. Cancelling a retry returns the run to its failure. You can retry a run as often as you need.
@@ -902,7 +903,8 @@ size (and RF-DETR multi-scale setting) on the same GPU comes from the measured p
 `GET /v1/train`): linear in the batch above the fixed part for this kind of GPU (at most half the peak), 90% of
 the VRAM on CUDA (400 MB are added to the peak there, for the CUDA context it leaves out), the whole MPS share
 on a Mac (the driver's allocation includes the allocator's cache, the share is already 60% of the RAM against
-PyTorch's own 74%). The batch that was measured is not lowered while it fits the whole memory.
+PyTorch's own 74%). A batch measured by a run that finished is not lowered while it fits the whole memory.
+A run whose training failed does not count as finished here, even when Retry export made its model.
 
 **Time**: `epoch = images / (images per second x GPU factor) x (imgsz / default)^2`.
 

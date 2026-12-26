@@ -336,6 +336,7 @@ fn after_8_images(mut c: Capability, peak_mb: f64) -> Option<u32> {
         device: c.accelerator.as_ref().unwrap().describe(),
         batch: 8,
         peak_mb,
+        finished: true,
     }]);
     let nano = &c.family(TrainFamily::Rfdetr).unwrap().sizes[0];
     assert_eq!((nano.size, nano.measured), ("nano", true));

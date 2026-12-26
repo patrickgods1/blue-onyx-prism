@@ -2744,9 +2744,13 @@ flowchart TD
 - Scratch in `job::FAILED_RUN_SCRATCH` goes once the trainer is reaped; a shutdown keeps all.
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
 - A restart empties `work` but for the stop request, which Finish now may write at any moment.
-- Retry export runs on the CPU: when the run's GPU is gone, the automatic pick decides the environment
-  (`retry::stand_in`), and one that is not installed is downloaded only with `allow_large_downloads`. A
-  machine without a GPU it can train on still refuses.
+- Retry export runs on the CPU: when the GPU a run was given is gone, it uses the environment of another GPU
+  here, one that is installed first, else the automatic pick's (`retry::stand_in`), which is downloaded only
+  with `allow_large_downloads`. A run with the automatic GPU takes the present automatic pick. A machine
+  without a GPU it can train on still refuses.
+- Only a finished run whose training ended keeps its measured batch as the suggestion
+  (`training::measured_peaks`): one that ran out of memory falls back to the 90% rule, also after its Retry
+  export.
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
 - The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in

@@ -467,7 +467,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
-        assert_eq!(left, [stop.clone()]);
+        assert_eq!(left, std::slice::from_ref(&stop));
         assert_eq!(std::fs::read_to_string(&stop).unwrap(), "now");
     }
 

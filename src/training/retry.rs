@@ -128,20 +128,25 @@ pub fn admit_checkpoint(run_dir: &Path) -> Result<()> {
     .map_err(|e| anyhow!(e))
 }
 
-/// The GPU that stands in for a run's own one that cannot be used any more (`why`): the automatic
-/// pick, in whose environment the export then runs. One that is not installed (`ready`) is a download
-/// of up to several GB the person did not ask for: refused unless `allow_large`, the config's
-/// `allow_large_downloads`, since Retry export has no confirmation of its own.
+/// The GPU that stands in for the one a run was given and that cannot be used any more (`why`), in
+/// whose environment the export then runs: the first whose environment is installed (`ready`), else
+/// the automatic pick. The latter is a download of up to several GB the person did not ask for:
+/// refused unless `allow_large`, the config's `allow_large_downloads`, since Retry export has no
+/// confirmation of its own.
 fn stand_in(
     cap: &Capability,
     why: &anyhow::Error,
     allow_large: bool,
     ready: &dyn Fn(TrainLane) -> bool,
 ) -> Result<Accelerator> {
-    let Some(pick) = cap.accelerator.clone() else {
+    let Some(pick) = &cap.accelerator else {
         bail!("{}", cap.summary());
     };
-    if !allow_large && !ready(pick.lane()) {
+    let mut usable = cap.cuda_options.iter().chain([pick]);
+    if let Some(a) = usable.find(|a| ready(a.lane())) {
+        return Ok(a.clone());
+    }
+    if !allow_large {
         bail!(
             "{why}. The export itself needs no GPU, but the training environment for {} has to be \
              downloaded for it (about {}); to allow that, turn on allow_large_downloads (Config \
@@ -150,7 +155,7 @@ fn stand_in(
             format_size(pick.lane().estimate().0)
         );
     }
-    Ok(pick)
+    Ok(pick.clone())
 }
 
 /// The job that exports the failed run `r` again: its own name, folder, request and classes.
