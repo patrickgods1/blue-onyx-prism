@@ -23,6 +23,7 @@
 //! - `missing`: [`apply_missing`] and the frames it may look at.
 
 use super::MISSING_THRESHOLD;
+use super::night::MDV6_KEY;
 use crate::collect::labels::repeats::same_object;
 use crate::collect::labels::spots::{CameraMemory, PARKED_REASON};
 use crate::collect::labels::{
@@ -30,7 +31,6 @@ use crate::collect::labels::{
     iou,
 };
 // What the tests take through `use super::*` since the cover rule moved to the labels module.
-use super::night::MDV6_KEY;
 #[cfg(test)]
 use crate::collect::labels::{inside_share, stacks::DUPLICATE_REASON};
 pub use crate::model::coco::map_label;
