@@ -551,6 +551,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   command was using the folder, and to press Ctrl+C there.
 - **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
   of runs could not be read.** It names the file.
+- **The tray / menu bar app follows a changed port.** After a change of `port` or `bind_address` it said
+  "starting (waiting for the web server)" until you quit it and opened it again; now it finds the new one by
+  itself, where it may read the service's config file (on macOS it usually may not). When nothing answers for
+  a minute it says so and names the address it asks
+  ([Tray / menu bar icon](docs/guides/install.md#tray--menu-bar-icon)).
+- ***Open Web UI* of the tray / menu bar app opens the right page after a change of `https_port`.** It went to
+  the old port, and on macOS usually to 32169 whatever the port was.
+- **The tray / menu bar app says when it and the service are of different versions**, in its tooltip, for
+  example when it stayed open during an update.
 
 ### Security
 

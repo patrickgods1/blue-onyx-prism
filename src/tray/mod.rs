@@ -7,7 +7,7 @@
 //! - [`probe`]: `GET /v1/status` over a plain `TcpStream` and its parser.
 //! - [`schedule`]: when the poll thread probes and asks the service manager (pure).
 //! - [`icon`]: the runtime-drawn icon.
-//! - [`config`]: port / address / CLI path resolution.
+//! - [`config`]: which address to ask, what *Open Web UI* opens, the CLI's path.
 //! - [`elevate`]: UAC / password-prompt elevation, error dialog, opening the browser.
 //! - `app` (Windows and macOS only): the tao event loop, the menu and the poll thread.
 //!
@@ -36,11 +36,12 @@ use std::process::ExitCode;
              starts, stops or restarts it"
 )]
 pub struct TrayArgs {
-    /// HTTP port of the service (default: the installed service config's port, else 32168).
+    /// HTTP port of the service, and the only one the tray then asks (default: the installed service
+    /// config's port when it can be read, else 32168; a changed one is followed).
     #[arg(long)]
     pub port: Option<u16>,
-    /// HTTPS port of the web UI, which "Open web UI" opens (default: the installed service
-    /// config's `https_port`, else 32169).
+    /// HTTPS port of the web UI, which "Open Web UI" then opens directly (default: it opens the HTTP
+    /// port, which sends the browser to the HTTPS port in use).
     #[arg(long)]
     pub https_port: Option<u16>,
     /// The `blue-onyx-prism` CLI used to control the service (default: next to the tray on
@@ -110,8 +111,7 @@ mod tests {
 
     #[test]
     fn second_lock_is_refused_until_the_first_is_dropped() {
-        let dir = std::env::temp_dir().join(format!("bop-tray-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dirs::TempDir::new("tray-lock");
         let path = dir.join(LOCK_FILE);
         let first = try_lock_file(&path).unwrap();
         assert!(first.is_some());
@@ -125,7 +125,6 @@ mod tests {
             assert!(Instant::now() < until, "still refused after the drop");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

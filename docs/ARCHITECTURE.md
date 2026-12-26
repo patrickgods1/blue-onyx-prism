@@ -795,8 +795,8 @@ plain).
 - HTTPS on `https_port`: retried every 30 s while its port or certificate fails; the bound port is in
   `Shared::https_port`.
 - The address this machine reaches the service at comes from `bind_address` through `src/local_url.rs` alone
-  (`local_ip`, `web_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code` and
-  `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
+  (`local_ip`, `web_url`, `plain_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code`
+  and `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
   (`0.0.0.0` is IPv4 only).
 - At accept, in this order: `guard::admit`, then the connection caps, then the TLS handshake (10 s), which
   runs in the connection task so a client that never handshakes holds only its own slot.
@@ -3877,6 +3877,20 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   ([`blue-onyx-prism service`](reference/cli.md#blue-onyx-prism-service)).
 - `src/tray/` + `src/bin/blue_onyx_prism_tray.rs` is the tray / menu bar app (Windows and macOS only; its pure
   parts are tested on every OS).
+- **The address the tray asks** (`tray::config::Finder`). It starts from the service's config, which a
+  signed-in user on macOS may not read (mode 0640), or from 32168. The config is read again only in a round
+  without a status answer, and the address it names is taken over only when a status answer comes from it:
+  `port` and `bind_address` apply with a new process, so a saved one is not in force yet, and a new
+  `generation` in `/v1/status` says nothing about it. A config that cannot be read or parsed changes nothing.
+  With `--port` the tray asks that port only.
+- **The page the tray opens** (`tray::config::web_ui_url`) is the plain port of the server that answers.
+  `server::plain_gate` redirects the browser to the HTTPS port really bound, or says why there is none.
+- **A service that stays silent** (`tray::schedule::Schedule::silent_too_long`): running or starting for
+  `SILENT_FOR` (60 s) without a status answer. The menu then names the address, and the tooltip names
+  `--port`.
+- The tray compares the `version` of `/v1/status` with its own and names both in the tooltip when they differ.
+  `uptimeSecs` stays out of `tray::probe::HttpStatus`: `Schedule::next_wait` takes any difference for a
+  change, so the tray would poll every 3 s for ever.
 
 ### Release builds
 

@@ -130,6 +130,26 @@ and *Quit Tray*, which only closes the icon and leaves the service running. To b
 open *Blue Onyx Prism* from the Start Menu (Windows) or from *Applications* (macOS). Linux has no tray; use
 `systemctl`.
 
+**When it says that nothing answers at an address**, the service has been running or starting for a minute
+without an answer there. Either the service has a problem, which its
+[log](troubleshooting.md#config-file-log-and-commands-on-each-system) names, or it uses another port than the
+one shown. The icon takes the port from the service's config, but on macOS your account may not read that
+file, and on Windows the icon does not know a data folder you chose with `-DataRoot`. Choose *Quit Tray*, then
+start it with the port of your service (here 4000):
+
+- Windows (PowerShell; with the program's own folder if it is another one):
+  `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism-tray.exe" --port 4000`
+- macOS (Terminal): `open -a "Blue Onyx Prism" --args --port 4000`
+
+At the next sign-in it starts without `--port` again. When `bind_address` in the config names one address of
+this computer, `--port` does not help an icon that cannot read the config: it asks `127.0.0.1`, where nothing
+answers then. Open the web UI in the browser instead, at `https://<that address>:32169/`.
+
+**When its tooltip names two versions**, the service and the icon app are of different versions, for example
+because the app stayed open during an update. If the service is the newer one, quit the app and open it again;
+if it is the older one, restart the service, and if that changes nothing, install the [update](#upgrading)
+again.
+
 ### Uninstalling keeps your data
 
 An uninstall removes the program and the service. It keeps the folder in the *Config and data* column of the
