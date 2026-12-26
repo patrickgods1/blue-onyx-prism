@@ -77,7 +77,7 @@
 //! leave the entries alone, and so does a start for a run whose busy marker is held (another process
 //! trains it still).
 //! A retry reads the ledger and writes nothing to it. The ledger's lock and file are only touched
-//! with no lock of the queue held.
+//! with no lock of the queue held but `admit` (a removal closes an open entry).
 //!
 //! Panics. A panic in a job (dataset assembly, an import, an auto-label, the progress parser) is
 //! caught on the queue's thread: the job's record fails with the panic's message, `current` is

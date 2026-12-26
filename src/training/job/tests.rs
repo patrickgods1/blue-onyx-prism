@@ -150,7 +150,7 @@ impl CommandRunner for TrainFake {
                 r#"@train {"event":"start","device":"mps","train_images":20,"valid_images":2,"epochs":2}"#,
             );
         }
-        if self.hang {
+        if self.hang && !export_only {
             // Like the script: an epoch, then waiting; the stop file (Finish now) ends training.
             on_line(r#"@train {"event":"epoch","epoch":1,"epochs":2,"loss":2.0,"map":0.3}"#);
             let stop = arg_after(cmd, "--stop-file").unwrap();

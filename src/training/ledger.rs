@@ -319,8 +319,8 @@ pub fn kept<'a>(
     };
     match &e.state {
         State::Closed => Err(format!(
-            "run {run} finished or was cancelled, it did not fail: it has no checkpoint to export \
-             again; train it again"
+            "run {run} finished, was cancelled or was removed: it has no checkpoint to export again; \
+             train it again"
         )),
         State::Open => Err(format!(
             "the checkpoint of run {run} has not been checked yet; that happens when the service \
@@ -415,7 +415,8 @@ impl Ledger {
         self.settle(run, folder, State::Failed { checkpoint })
     }
 
-    /// Run `run` finished, was cancelled or was removed with its files. False when its entry was not open (nothing changes).
+    /// Run `run` finished, was cancelled or was removed with its files. False when its entry was not
+    /// open (nothing changes).
     pub fn close(&self, run: &str, folder: &Path) -> Result<bool> {
         self.settle(run, folder, State::Closed)
     }
