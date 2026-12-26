@@ -1,7 +1,9 @@
 //! Tests of the image sets ([`super`]): the built-in manifests, folders with COCO or YOLO labels
 //! and what is refused in them, the spread of a limit, tags and sizes.
+//! What only one part can reach has its tests beside it (`folder/tests.rs`, `set/tests.rs`).
 
 use super::*;
+use crate::config::DatasetRef;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/bench")
@@ -247,7 +249,7 @@ fn yolo_labels_are_validated() {
 }
 
 /// A temp folder with `files` copied from the fixture image (or given bytes).
-fn temp_set(files: &[(&str, Option<&[u8]>)]) -> PathBuf {
+pub(super) fn temp_set(files: &[(&str, Option<&[u8]>)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bop-set-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let jpg = std::fs::read(fixture().join("plain-dir/a.jpg")).unwrap();
@@ -286,46 +288,6 @@ fn a_large_manifest_resolves_every_file() {
         assert_eq!((i.width, i.height), (640, 480), "{}", i.file);
         assert!(i.tags.contains(&format!("t-{}", i.file)), "{}", i.file);
     }
-}
-
-/// `load_dir`'s manifest lookup (RA-114): 200 000 names resolve in one pass with no file I/O
-/// (a scan per name would be 2e10 comparisons, minutes even optimized), and a name listed
-/// twice keeps its first entry as the old linear `find` did.
-#[test]
-fn the_manifest_lookup_is_one_map_built_once() {
-    const N: usize = 200_000;
-    let image = |file: String, width: u32| ManifestImage {
-        file,
-        url: None,
-        sha256: None,
-        size: None,
-        width: Some(width),
-        height: None,
-        tags: Vec::new(),
-        objects: None,
-    };
-    let mut images: Vec<ManifestImage> = (0..N).map(|i| image(format!("f{i:06}.jpg"), 1)).collect();
-    images.push(image("f000007.jpg".into(), 2));
-    let manifest = Manifest {
-        images,
-        ..Manifest::default()
-    };
-    let t0 = std::time::Instant::now();
-    let by_file = manifest_by_file(Some(&manifest));
-    let found = (0..N)
-        .filter(|i| by_file.contains_key(format!("f{i:06}.jpg").as_str()))
-        .count();
-    let took = t0.elapsed();
-    assert_eq!(found, N);
-    assert_eq!(by_file.len(), N);
-    assert_eq!(
-        by_file["f000007.jpg"].width,
-        Some(1),
-        "the first entry wins"
-    );
-    assert!(manifest_by_file(None).is_empty());
-    // Linear: well under a second even in a debug build on a slow runner; quadratic: minutes.
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }
 
 /// A COCO JSON is matched by file name: unlisted images are left out with a warning,
@@ -369,19 +331,6 @@ fn coco_json_must_match_the_images() {
     std::fs::write(&ann, coco(&["000000000139.jpg"])).unwrap();
     let e = format!("{:#}", load_dir(&dir, None, None).unwrap_err());
     assert!(e.contains("list none of the 2 images"), "{e}");
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-/// macOS AppleDouble files (`._a.jpg`, not a JPEG) are not images of the set.
-#[test]
-fn hidden_files_are_not_images() {
-    let dir = temp_set(&[("a.jpg", None), ("._a.jpg", Some(b"\0\x05\x16\x07"))]);
-    let files: Vec<String> = list_images(&dir)
-        .unwrap()
-        .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(files, ["a.jpg"]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -500,18 +449,6 @@ fn bad_folders_and_duplicate_ids() {
         r.warnings
     );
     std::fs::remove_dir_all(&empty).ok();
-}
-
-#[test]
-fn oversized_image_files_are_rejected() {
-    let dir = std::env::temp_dir().join(format!("bop-img-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("big.jpg");
-    std::fs::write(&p, vec![0u8; 100]).unwrap();
-    assert_eq!(read_limited(&p, 100).unwrap().len(), 100);
-    let e = read_limited(&p, 99).unwrap_err();
-    assert!(format!("{e:#}").contains("big.jpg"), "{e:#}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

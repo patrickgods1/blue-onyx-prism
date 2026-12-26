@@ -1,6 +1,7 @@
 //! Tests of the device sweep ([`super`]): devices that cannot run, and the summary while it runs.
 
 use super::*;
+use crate::model::ModelFamilyKind;
 
 #[test]
 fn sweep_without_runtimes_records_failures() {
