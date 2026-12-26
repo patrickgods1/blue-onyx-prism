@@ -497,14 +497,15 @@ fn end_abandoned(runs: &mut [RunRecord], path: &Path) {
 #[derive(Debug)]
 pub struct Unlisted {
     pub dirs: Vec<PathBuf>,
-    /// Why their records may exist all the same. Whoever shows the folders then names no cause and does not
-    /// say that they can go. None: `runs.json` was read whole, and nothing was ever set aside.
+    /// Why their records may exist all the same. Whoever shows the folders then does not say that they can go.
+    /// None: `runs.json` was read whole, nothing was ever set aside, and no training uses one of them.
     pub unknown: Option<String>,
 }
 
 /// [`unlisted_run_dirs`] of the shown `records`, and whether it is known that these folders have no record:
 /// `known` is what `runs.json` of `training_dir` holds now. `records` can be a queue's, which has none when
-/// it could not read the file at its start.
+/// it could not read the file at its start. A record can also be in a queue's memory alone, when that queue
+/// could not save the file: a training still shows by its run's busy marker.
 pub fn unlisted_runs(
     training_dir: &Path,
     records: &[RunRecord],
@@ -515,11 +516,20 @@ pub fn unlisted_runs(
     let not_in_file = unlisted_run_dirs(training_dir, &known.records);
     let unknown = if known.unknown.is_some() {
         known.unknown.clone()
+    } else if let Some(d) = dirs
+        .iter()
+        .find(|d| matches!(busy::probe(d), busy::State::Live))
+    {
+        Some(format!(
+            "a training is using {}; look again when it has ended",
+            d.display()
+        ))
     } else if !known.there {
         Some(format!("{} is not there", file.display()))
     } else if dirs.iter().any(|d| !not_in_file.contains(d)) {
         Some(format!(
-            "{} names some of them, but the list of runs does not; if that stays, restart the service",
+            "{} names some of them, but the list of runs does not; if that stays when no job is \
+             running, restart the service",
             file.display()
         ))
     } else {
@@ -529,8 +539,9 @@ pub fn unlisted_runs(
 }
 
 /// Folders of `training_dir` holding a run's files (`train.log` or `history.jsonl`) that no
-/// record of `records` names, by folder or by run id: runs whose record an earlier version lost
-/// (two processes saving `runs.json` over each other). Report only: nothing removes them.
+/// record of `records` names, by folder or by run id: a run whose record was not saved, one removed from
+/// the list with its files kept, or one an earlier version lost (two processes saving `runs.json` over each
+/// other). Report only: nothing removes them.
 pub fn unlisted_run_dirs(training_dir: &Path, records: &[RunRecord]) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(training_dir) else {
         return Vec::new();

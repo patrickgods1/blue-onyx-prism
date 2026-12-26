@@ -415,8 +415,10 @@ pub fn read_known<T: DeserializeOwned>(path: &Path) -> Known<T> {
         asides.sort();
         let names: Vec<String> = asides.iter().map(|p| p.display().to_string()).collect();
         known.unknown = Some(format!(
-            "records that could not be read were set aside in {}",
-            names.join(", ")
+            "records that could not be read were set aside in {}; put them back into {} if they can be \
+             repaired, then move what was set aside to another folder",
+            names.join(", "),
+            path.display()
         ));
     }
     known

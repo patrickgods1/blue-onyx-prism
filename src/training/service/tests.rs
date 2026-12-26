@@ -1598,15 +1598,19 @@ fn stop_for_exit_cancels_the_running_job_before_it_writes() {
     std::thread::scope(|s| {
         let writing = svc.inner.persist_lock.lock_recover();
         let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + Duration::from_secs(10)));
-        // Its cancel is set, or it has already ended by it.
-        until("the job's cancel", || {
-            let cur = svc.inner.current.lock_recover();
-            cur.as_ref().is_none_or(|c| c.cancel.load(Ordering::SeqCst))
+        until("the job's end", || {
+            svc.inner.current.lock_recover().is_none()
         });
         drop(writing);
         assert!(stop.join().unwrap(), "the thread ended in time");
     });
-    assert_eq!(state(&svc, &id), RunState::Failed);
+    let r = svc.get_task(&id).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    let e = r.error.unwrap();
+    assert!(
+        e.starts_with("interrupted"),
+        "the job knew why it was cancelled: {e}"
+    );
 }
 
 /// Q2: a job that starts while the stop writes the queued ones is told too.

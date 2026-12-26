@@ -53,6 +53,19 @@ pub fn write(sources: &[Source], plan: &Plan, opts: &Options, out: &Path) -> Res
     write_reusing(sources, plan, opts, out, &[], &AtomicBool::new(false)).map(|(p, _)| p)
 }
 
+/// Refuses a folder `out` that has something in it: a dataset is never written over another.
+pub fn check_empty(out: &Path) -> Result<()> {
+    if out.exists()
+        && std::fs::read_dir(out)
+            .with_context(|| format!("reading {}", out.display()))?
+            .next()
+            .is_some()
+    {
+        bail!("{} is not empty", out.display());
+    }
+    Ok(())
+}
+
 /// `Err(Cancelled)` once `cancel` is set: [`write_reusing`] asks before every frame.
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
@@ -331,14 +344,7 @@ pub fn write_reusing(
         },
         ..Written::default()
     };
-    if out.exists()
-        && std::fs::read_dir(out)
-            .with_context(|| format!("reading {}", out.display()))?
-            .next()
-            .is_some()
-    {
-        bail!("{} is not empty", out.display());
-    }
+    check_empty(out)?;
     for d in ["images", "labels"] {
         std::fs::create_dir_all(out.join(d))
             .with_context(|| format!("creating {}", out.join(d).display()))?;

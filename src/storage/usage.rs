@@ -631,9 +631,9 @@ fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> O
         ),
         None => (
             "Run folders no record names",
-            "that runs.json does not list (an earlier version lost their record); the Train area \
-             does not show them and nothing deletes them: delete them by hand if you do not need \
-             them"
+            "with no record in runs.json: a finished run whose record was not saved, a run you \
+             removed from the list, or one an earlier version lost. Look at the Jobs tab first. \
+             Nothing deletes them: delete by hand only what you do not need"
                 .to_string(),
         ),
     };

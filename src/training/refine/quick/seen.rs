@@ -235,8 +235,8 @@ pub fn locate_in(config: &Config, m: &ModelConfig, dirs: &RunDirs) -> Result<Loc
     }
     let run_dir = run_folder(config, dirs, &r.run_id).ok_or_else(|| {
         let default = super::super::super::training_dir(config).join(&r.run_id);
-        let what = match &dirs.1 {
-            // Its record may name another folder.
+        let what = match dirs.1.as_ref().filter(|_| !dirs.0.contains_key(&r.run_id)) {
+            // It has a record that was not read, maybe, and that may name another folder.
             Some(why) => format!(
                 "{name} was trained in run {}, whose folder is not known: {} does not hold its data \
                  folder, and {why}",

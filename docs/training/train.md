@@ -698,7 +698,8 @@ run, and Compare scores every listed model on the frames none of them saw.
   every 5 minutes; runs are never dropped. `tasks.json` keeps the newest 200 finished tasks.
 - A damaged `runs.json` moves to `runs.json.corrupt-<time>` and is logged; a file that cannot be read is left
   alone and not saved over. `tasks.json` likewise. Do not delete run folders that `train list` or the Storage card
-  shows without a known record then: they may be finished runs.
+  shows without a known record then: they may be finished runs. To end that, put the records back into `runs.json`
+  if they can be repaired, then move the `runs.json.corrupt-<time>` file to another folder.
 - The working folder goes only after the model is registered.
 - A run interrupted by a stopped service is shown as failed.
 

@@ -454,6 +454,16 @@ fn a_model_whose_frames_cannot_be_known_is_refused_with_why() {
     let seen = seen_of(&c, &entry()).unwrap();
     assert_eq!(seen.located.unwrap().run_dir, moved);
     assert_eq!(std::fs::read(&runs).unwrap(), before, "read only");
+    // Its record is read, and the folder that names is gone: other records set aside change nothing.
+    let aside = runs.with_file_name("runs.json.corrupt-20261102-030405");
+    std::fs::write(&aside, "[{").unwrap();
+    std::fs::rename(&moved, &run_dir).unwrap();
+    std::fs::rename(run_dir.join("data"), f.root.join("data-elsewhere")).unwrap();
+    let e = refused(&c);
+    assert!(e.contains("whose folder is gone"), "{e}");
+    std::fs::remove_file(&aside).unwrap();
+    std::fs::rename(f.root.join("data-elsewhere"), run_dir.join("data")).unwrap();
+    std::fs::rename(&run_dir, &moved).unwrap();
     // The preview says it as a refusal (not an error), and a plan refuses.
     std::fs::remove_file(&runs).unwrap();
     let req = RefineRequest {

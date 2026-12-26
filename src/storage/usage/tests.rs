@@ -868,7 +868,7 @@ fn run_folders_are_kept_while_records_are_unknown() {
         assert_eq!(it.title, "Run folders without a known record", "{what}");
         assert!(it.note.contains(why), "{what}: {}", it.note);
         assert!(it.note.contains("Keep them"), "{what}: {}", it.note);
-        for wrong in ["by hand", "lost"] {
+        for wrong in ["do not need", "lost"] {
             assert!(!it.note.contains(wrong), "{what}: {}", it.note);
         }
     };
@@ -893,8 +893,16 @@ fn run_folders_are_kept_while_records_are_unknown() {
     unknown("set aside", &aside.display().to_string());
 
     std::fs::remove_file(&aside).unwrap();
+    let training = crate::storage::Busy::hold(&run);
+    unknown(
+        "in training",
+        &format!("a training is using {}", run.display()),
+    );
+    drop(training);
     let r = measure(&s, &[]);
     let it = row(&r, "unlisted-runs");
     assert_eq!(it.title, "Run folders no record names");
-    assert!(it.note.contains("delete them by hand"), "{}", it.note);
+    for part in ["was not saved", "you removed", "only what you do not need"] {
+        assert!(it.note.contains(part), "{}", it.note);
+    }
 }

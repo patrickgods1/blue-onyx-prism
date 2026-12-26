@@ -12,16 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-/// What `train list` says when it found no run.
-pub(super) fn no_runs_text(config: &Config) -> String {
-    super::super::folder_problem(config).unwrap_or_else(|| {
-        format!(
-            "no training runs in {}",
-            super::super::training_dir(config).display()
-        )
-    })
-}
-
 /// `train list`.
 pub(super) fn cmd_list(config: &Config) -> Result<bool> {
     print!("{}", list_text(config));
@@ -30,8 +20,11 @@ pub(super) fn cmd_list(config: &Config) -> Result<bool> {
 
 /// What `train list` prints. A reader: `runs.json` is never written, and a run another process trains
 /// shows running. Where not every record is known, it says why instead of "no training runs", and never
-/// that a run folder can go.
+/// that a run folder can go. A training folder that is not there is all it says.
 pub(super) fn list_text(config: &Config) -> String {
+    if let Some(why) = super::super::folder_problem(config) {
+        return format!("{why}\n");
+    }
     let dir = super::super::training_dir(config);
     let known = service::load_known(&super::super::runs_file(config));
     let unlisted = service::unlisted_runs(&dir, &known.records, &known);
@@ -67,12 +60,13 @@ pub(super) fn list_text(config: &Config) -> String {
         }
     } else {
         if known.records.is_empty() {
-            lines.push(no_runs_text(config));
+            lines.push(format!("no training runs in {}", dir.display()));
         }
         if folders {
             lines.push(
-                "run folders no record names (their record was lost by an earlier version; \
-                 delete them by hand if you do not need them):"
+                "run folders with no record in runs.json (a finished run whose record was not \
+                 saved, a run you removed from the list, or one an earlier version lost; if the \
+                 service is running, look at its Jobs tab first; delete only what you do not need):"
                     .into(),
             );
         }

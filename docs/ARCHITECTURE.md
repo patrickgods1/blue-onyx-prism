@@ -1989,7 +1989,9 @@ flowchart LR
   - `train list` and the Storage card's row of run folders without a record (`service::unlisted_runs`). They say
     that such a folder can be deleted only when every record is known. Otherwise it may be a finished run with
     its checkpoints. With no `runs.json` beside the folders, or one that names a folder the shown list does not,
-    the records count as not known too.
+    the records count as not known too, and so they do while a training uses one of the folders (its busy marker is
+    Live): a queue that cannot save keeps its records in memory. Why a folder has no record is never stated as a
+    fact, only what it may be.
   - the dataset check: the recipe it takes from the newest finished run, and the run folder of a model.
 - Runs are never dropped.
 
@@ -2699,14 +2701,15 @@ flowchart TD
 - Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
   also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
   names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training. When the lock
-  file cannot be opened or locked (`task::Holder::Unknown`), the folder counts as owned, but the answer names
-  that file and no other process.
+  file cannot be opened or locked (`task::Holder::Unknown`), the folder counts as owned for readers, until the
+  queue starts (it then owns the folder without the lock), but the answer names that file and no other process.
 - **A stop for the process's exit tells the running job first** (`TrainingService::stop_for_exit`), then writes
   the queued ones as interrupted: that write can hang on the folder's drive, and the job would lose the time it
   has to end in. The running job is told once more after it, for one that started in between.
-- A run that failed by itself before the stop keeps its own error, also when the stop comes while its
-  checkpoint is hashed (`run_job`). Until that is done the run shows as running: Cancel, Finish now and Pause then
-  say that it has ended (`TrainingService::ending`).
+- A run that failed by itself before the stop keeps its own error, also when the stop comes while its scratch is
+  deleted or its checkpoint hashed: what ended it is decided once, as it ends (`TrainError::interrupted`). Until
+  that is done the run shows as running: Cancel, Finish now and Pause then say that it has ended
+  (`TrainingService::ending`).
 - **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
   folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
   be made, a chosen `training.dir` when the folder above it is there and the process never saw it.

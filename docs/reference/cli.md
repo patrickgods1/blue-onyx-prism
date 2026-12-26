@@ -94,10 +94,11 @@ read: they never write or move the files, and they show a job interrupted only w
 lock (and, for a run, no process holds its busy marker `<training dir>/<run id>.busy`, which a run holds
 while it trains). Remove with files, Retry export and the Storage card's Remove of an export refuse a
 run whose busy marker another process holds. `train list` also names run folders (holding `train.log` or
-`history.jsonl`) that no record lists: an earlier version could lose the record of a run made beside the
-service; they are only listed, delete them by hand if not needed. When it cannot read every record (`runs.json`
-is missing, damaged, not readable or of a newer version, or a damaged one was set aside as
-`runs.json.corrupt-<time>`), it names that file instead. Keep the folders then: they may be finished runs.
+`history.jsonl`) with no record in `runs.json`: a finished run whose record was not saved, a run you removed
+from the list, or one an earlier version lost. They are only listed. If the service is running, look at its Jobs
+tab first, and delete only what you do not need. When not every record is known (`runs.json` is missing, damaged,
+not readable or of a newer version, a damaged one was set aside as `runs.json.corrupt-<time>`, or a training is
+using such a folder), it says so instead. Keep the folders then: they may be finished runs.
 
 ## Every command
 

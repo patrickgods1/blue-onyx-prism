@@ -71,6 +71,8 @@ pub(super) fn cmd_prepare(
     let Some(out) = out else {
         bail!("--out <folder> is required (or --dry-run)");
     };
+    // Before a large download, not only when it is written.
+    dataset::check_empty(&out)?;
     let allow_large = allow_large || config.allow_large_downloads;
     let (sources, opts) = read_sources(&config, data, scene, allow_large)?;
     let plan = preflight::planned(&sources, &opts)?;

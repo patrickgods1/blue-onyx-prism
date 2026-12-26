@@ -4,7 +4,7 @@
 use super::args::parse_scene;
 use super::prepare::{classes_json, classes_text};
 use super::run::{balance_note, queue_runs, seed_run_name};
-use super::runs::{list_text, no_runs_text};
+use super::runs::list_text;
 use super::tasks::{autolabel_dry_run_text, chain_ok, plan_import, task_shown};
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
@@ -1286,12 +1286,15 @@ fn prepare_and_list_say_that_the_training_folder_is_away() {
     .unwrap_err();
     assert!(e.to_string().starts_with("no dataset: "), "{e}");
 
-    assert_eq!(
-        Some(no_runs_text(&cfg)),
-        crate::training::folder_problem(&cfg)
-    );
+    let why = crate::training::folder_problem(&cfg).unwrap();
+    assert_eq!(list_text(&cfg), format!("{why}\n"));
     std::fs::create_dir_all(drive.join("training")).unwrap();
-    assert!(no_runs_text(&cfg).starts_with("no training runs in "));
+    assert!(list_text(&cfg).starts_with("no training runs in "));
+    // Not there in a way that reading `runs.json` calls an error (on Unix).
+    std::fs::write(tmp.join("file"), "x").unwrap();
+    cfg.training.dir = Some(tmp.join("file").join("training"));
+    let why = crate::training::folder_problem(&cfg).unwrap();
+    assert_eq!(list_text(&cfg), format!("{why}\n"));
 }
 
 #[test]
@@ -1435,14 +1438,22 @@ fn list_never_says_that_a_run_can_go_while_records_are_unknown() {
     unknown("not readable", &format!("{file} cannot be read"));
     std::fs::remove_dir(&store).unwrap();
 
-    // Every record is known: the folder has none.
+    // Its record is in the memory of the queue that trains it, which could not save the file.
     std::fs::write(&store, "[]").unwrap();
+    let training = crate::storage::Busy::hold(&run);
+    unknown("in training", &format!("a training is using {folder}"));
+    drop(training);
+
+    // Every record is known: the folder has none. Why is not known.
     let t = list_text(&cfg);
     assert!(t.starts_with("no training runs in "), "{t}");
     assert!(
-        t.contains("delete them by hand") && t.contains(&folder),
+        t.contains("delete only what you do not need") && t.contains(&folder),
         "{t}"
     );
+    for cause in ["was not saved", "you removed", "an earlier version lost"] {
+        assert!(t.contains(cause), "{t}");
+    }
     std::fs::write(&store, runs_json(&run, format)).unwrap();
     let t = list_text(&cfg);
     assert!(t.starts_with("20261101-a  mine  "), "{t}");
@@ -1472,6 +1483,7 @@ fn list_names_the_file_that_was_set_aside() {
         .expect("the damaged file is set aside");
     let t = list_text(&cfg);
     assert!(t.contains(&aside.display().to_string()), "{t}");
+    assert!(t.contains("put them back into"), "how to end it: {t}");
     assert!(t.contains(&run.display().to_string()), "{t}");
     assert!(t.contains("keep them") && !t.contains("delete"), "{t}");
 }
@@ -1496,4 +1508,15 @@ fn prepare_refuses_before_it_downloads_the_public_subset() {
     assert!(e.contains("does not exist") && e.contains(&gone), "{e}");
     let e = refused(&["--public", "--scene", "day", "--scene", "night"]);
     assert!(e.contains("one --scene"), "{e}");
+    // The folder to write into, with a dataset that can be read.
+    let export = tmp.join("export");
+    for d in ["images", "labels"] {
+        std::fs::create_dir_all(export.join(d)).unwrap();
+    }
+    std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    std::fs::create_dir(tmp.join("out")).unwrap();
+    std::fs::write(tmp.join("out").join("mine.txt"), "x").unwrap();
+    let export = export.display().to_string();
+    let e = refused(&["--public", "--dataset", &export]);
+    assert!(e.ends_with("is not empty"), "{e}");
 }
