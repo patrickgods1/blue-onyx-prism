@@ -546,6 +546,39 @@ async fn the_models_json_names_what_it_left_out() {
     assert!(m.starts_with("Saved to ") && !m.contains("left out"), "{m}");
 }
 
+/// A predictions file that cannot be read does not keep a removed model's results, and the answer
+/// says which of the two stayed.
+#[tokio::test]
+async fn a_removal_says_what_stays_of_the_benchmark_results() {
+    use crate::benchmark::{BenchmarkResults, ModelResult};
+    let state = test_state_with(|c| {
+        c.models.push(crate::config::ModelConfig {
+            name: Some("dfine-m".into()),
+            path: "models/dfine-m.onnx".into(),
+            enabled: false,
+            ..Default::default()
+        });
+    });
+    let results = crate::benchmark::results_path(&state.config_path);
+    let model = ModelResult::failed("dfine-m", "m.onnx", "x".into());
+    BenchmarkResults::new(Default::default(), Default::default(), vec![model])
+        .save(&results)
+        .unwrap();
+    // A folder in the file's place cannot be read on any system.
+    let preds = results.with_file_name(crate::benchmark::search::PREDS_FILE);
+    std::fs::create_dir(&preds).unwrap();
+    let post = post_form("/v1/models/remove", "name=dfine-m", false);
+    let (s, _, b) = call(&state, post).await;
+    let b: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let msg = b["message"].as_str().unwrap();
+    assert!(msg.contains("dropped its benchmark results"), "{msg}");
+    assert!(msg.contains("stored predictions of it stay"), "{msg}");
+    assert!(!msg.contains("could not all be dropped"), "{msg}");
+    let left = BenchmarkResults::load(&results).unwrap().unwrap();
+    assert!(left.models.is_empty());
+}
+
 /// `POST /v1/models/remove`: a disabled entry goes, an enabled one and an
 /// unknown name are refused, and only loopback peers (same-site) may call it.
 #[tokio::test]

@@ -226,7 +226,7 @@ impl std::error::Error for UnknownRun {}
 /// Save `edit` of the history (seeded from the saved results when there is no file yet). An
 /// [`UnknownRun`] from `edit` answers 404, any other error 500, also when the results it would be
 /// seeded from do not load: an empty history would be saved, and a model's saved result gets into it
-/// only when the model runs again ([`crate::benchmark::history::record`]).
+/// only when a run replaces or drops it ([`crate::benchmark::history::keep_replaced`]).
 fn edit_history(
     state: &AppState,
     what: &str,

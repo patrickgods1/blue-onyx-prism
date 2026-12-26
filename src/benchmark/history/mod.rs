@@ -830,47 +830,65 @@ pub fn add_goal(
     }
 }
 
+/// Why [`keep_replaced`] could not put the results at risk into the history.
+#[derive(Debug)]
+pub(crate) struct NotKept {
+    pub error: anyhow::Error,
+    /// The history was read and does not hold them; false: it could not be read, so it may.
+    pub read: bool,
+    /// Model and run id of each result at risk.
+    pub at_risk: Vec<(String, String)>,
+}
+
 /// Called before `merged` replaces the results file `results_file`: a saved result that the save
 /// would leave nowhere goes into the history first, so whatever ends the save after this, one of
 /// the two files holds it. `seeds` are the entries of the file as it is now ([`seed_entries`] of
 /// it); one is at risk when `merged` no longer holds that run of its model (another run replaced
 /// it, a failed one too, or the merge dropped it) and the history has no entry of the model at
-/// all. A run that is missing beside other runs of its model was deleted by a person, or its
-/// record failed and said so: it is not brought back. A new history file starts from every seed,
-/// as in [`record`]. Returns warnings (also logged); an error means that the results at risk are
-/// not in the history. Nothing is written when nothing is at risk.
+/// all. A run that is missing beside other runs of its model was deleted by a person, its record
+/// failed and said so, or the process ended between the results file and [`record`]: it is not
+/// brought back. A new history file starts from every seed, as in [`record`]. Returns warnings
+/// (also logged); an error means that the results at risk were not added. Nothing is written when
+/// nothing is at risk.
 pub(crate) fn keep_replaced(
     results_file: &Path,
     seeds: &[HistoryEntry],
     merged: &BenchmarkResults,
-) -> Result<Vec<String>> {
+) -> Result<Vec<String>, NotKept> {
     // By model: the models of one run share its id.
     let gone = |s: &HistoryEntry| merged.find(&s.model).is_none_or(|m| run_key(m) != s.run_id);
     let path = history_path(results_file);
     // Usually every model has its history and nothing is written. A file that does not load is
-    // the update's to deal with.
-    let at_risk = match History::load_with_warnings(&path) {
-        Ok((h, _)) => {
-            let h = h.unwrap_or_default();
-            seeds
-                .iter()
-                .any(|s| gone(s) && h.entries(&s.model).is_empty())
-        }
-        Err(_) => seeds.iter().any(gone),
+    // the update's to deal with; what it holds is not known.
+    let (history, read) = match History::load_with_warnings(&path) {
+        Ok((h, _)) => (h.unwrap_or_default(), true),
+        Err(_) => (History::default(), false),
     };
-    if !at_risk {
+    let at_risk: Vec<(String, String)> = seeds
+        .iter()
+        .filter(|s| gone(s) && history.entries(&s.model).is_empty())
+        .map(|s| (s.model.clone(), s.run_id.clone()))
+        .collect();
+    if at_risk.is_empty() {
         return Ok(Vec::new());
     }
     let fresh = !path.exists();
-    let ((), warnings) = History::update(&path, None, |h| {
+    let added = History::update(&path, None, |h| {
         for s in seeds {
             if (fresh || gone(s)) && h.entries(&s.model).is_empty() {
                 h.append(s.clone());
             }
         }
         Ok(())
-    })?;
-    Ok(warnings)
+    });
+    match added {
+        Ok(((), warnings)) => Ok(warnings),
+        Err(error) => Err(NotKept {
+            error,
+            read,
+            at_risk,
+        }),
+    }
 }
 
 /// Record the finished models `models` of `merged` (just saved to `results_file`) in the

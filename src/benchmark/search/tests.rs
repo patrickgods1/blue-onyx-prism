@@ -381,6 +381,9 @@ fn a_scene_filter_goes_by_the_computed_scene() {
         "any other tag is the manifest's"
     );
     assert_eq!(images(&["night", "yard"]), None);
+    // The page offers what a search finds: no `night`, which only the manifest says of b.jpg.
+    results.image_sets[0].images[0].scene = Some(Scene::Ir);
+    assert_eq!(options(&results, &preds).tags, ["day", "ir", "yard"]);
 }
 
 /// Frame ROC and the frame objectives from the stored predictions alone.

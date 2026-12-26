@@ -131,7 +131,9 @@ A results, history or predictions file, or the Your cameras labels snapshot `ben
 that cannot be read is never saved over; a damaged one is moved aside as `<name>.bad-<time>`, and a
 file with entries this version cannot read is copied aside the same way before a save drops them.
 A new run replaces a model's earlier result, and the first run after an update of OpenVINO or ONNX Runtime drops
-those of all models, because their times no longer compare. History keeps them.
+those of all models, because their times no longer compare. History keeps them. A run you deleted in History can
+come back when it was the model's only one there and is still its saved result: the next run that replaces it
+puts it into History again, so that it is not lost.
 
 While a results or history file does not load, the pages show the reason instead of results. A damaged one
 stays until the next run moves it aside; one another program holds shows again after a reload, once it

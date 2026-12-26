@@ -12,7 +12,7 @@ use crate::backend::{Runtimes, spec};
 use crate::benchmark::grade::AccuracyMetric;
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
-use crate::benchmark::save::{self, RunSnapshot, Save};
+use crate::benchmark::save::{self, Save, SaveState};
 use crate::benchmark::service::breadcrumb::Trail;
 use crate::benchmark::threshold::Objective;
 use crate::benchmark::{
@@ -370,7 +370,7 @@ impl RunCtx<'_> {
                 // After a Ctrl-C the finished models are still saved; a second one quits.
                 cancelled: None,
             },
-            &mut RunSnapshot::default(),
+            &mut SaveState::default(),
             BenchmarkResults::merge,
         )?;
         for w in saved.merge_warning.into_iter().chain(saved.warnings) {

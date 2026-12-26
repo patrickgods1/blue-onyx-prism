@@ -10,7 +10,7 @@ use crate::backend::spec::Device;
 use crate::backend::{CoreOptions, Runtimes};
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
-use crate::benchmark::save::{self, RunSnapshot, Save};
+use crate::benchmark::save::{self, Save, SaveState};
 use crate::benchmark::{
     Bench, BenchmarkResults, ModelResult, Phase, Progress, SweepOptions, configured_device,
     find_model, is_cancelled, job_for_config, no_pseudo_gt_device, pick_reference,
@@ -101,7 +101,7 @@ pub fn run(ctx: &RunContext, req: &RunRequest, h: &RunHandle) -> Result<String> 
         retain_sets: None,
         finalized: false,
         bookkeeping_ms: 0.0,
-        snapshot: RunSnapshot::default(),
+        state: SaveState::default(),
     };
 
     for (mi, (name, entry)) in entries.iter().enumerate() {
@@ -523,14 +523,17 @@ impl ServiceRun<'_> {
             threshold_objective: req.threshold_objective,
         };
         let run_id = self.run_id.clone();
-        let mut last = None;
+        let mut started: Vec<Started> = Vec::new();
         let mut r = super::super::sweep::sweep_with(
             &bench,
             &self.runtimes,
             &job,
             &opts,
             &mut |device| {
-                last = Some(*device);
+                started.push(Started {
+                    device: *device,
+                    busy_before: call_running(bench.reapers, device),
+                });
                 self.trail.note(&device.to_string(), &job.name);
             },
             &mut |partial| {
@@ -540,8 +543,13 @@ impl ServiceRun<'_> {
                 h.set_current(p);
             },
         )?;
-        if !left_busy(bench.reapers, last, &r) {
-            self.trail.step_done();
+        match (busy_device(bench.reapers, &started, &r), started.last()) {
+            // Its record says since when.
+            (Some(busy), Some(last)) if busy == last.device => {}
+            (Some(busy), _) => self.trail.note(&busy.to_string(), &job.name),
+            (None, Some(_)) => self.trail.step_done(),
+            // No device started: what is on record stays.
+            (None, None) => {}
         }
         r.run_id = Some(self.run_id.clone());
         r.left_out = left_out;
@@ -589,11 +597,9 @@ impl ServiceRun<'_> {
             weights: req.weights,
             cancelled: Some(self.h.cancel_flag()),
         };
-        let mut snapshot = std::mem::take(&mut saver.snapshot);
-        let saved = save::save(what, &mut snapshot, |prev, new| {
-            saver.merge(prev, new, last)
-        })?;
-        saver.snapshot = snapshot;
+        let mut state = std::mem::take(&mut saver.state);
+        let saved = save::save(what, &mut state, |prev, new| saver.merge(prev, new, last))?;
+        saver.state = state;
         if let Some(w) = saved.merge_warning {
             self.h.warn(w);
         }
@@ -635,19 +641,45 @@ impl ServiceRun<'_> {
     }
 }
 
-/// Whether something may still run on `last`, the device a sweep ended on, although the sweep
-/// returned `r`: a burst test leaves a worker behind that hangs or still compiles, and a crash
-/// while the results are saved can then be that device's doing. Any call that has not returned
-/// counts, also one that is not a hang yet. `last` None: no device started, so what is on record
-/// stays.
-fn left_busy(reapers: &crate::worker::Reapers, last: Option<Device>, r: &ModelResult) -> bool {
-    let later = Instant::now() + crate::backend::hang::WARM_UP_LIMIT;
-    let burst_failed = r
-        .devices
+/// A device a sweep started on.
+struct Started {
+    device: Device,
+    /// A call into its card ran already ([`call_running`]): another device of the sweep, if any
+    /// left it, is the one to name.
+    busy_before: bool,
+}
+
+/// The device something may still run on although the sweep over `started` (in that order)
+/// returned `r`; the latest of several. A burst test can leave a worker behind that hangs or still
+/// compiles, and a failed run a call that has not returned. A crash while the results are saved can
+/// then be that device's doing, not that of the last one.
+fn busy_device(
+    reapers: &crate::worker::Reapers,
+    started: &[Started],
+    r: &ModelResult,
+) -> Option<Device> {
+    let burst_left = |d: &Device| {
+        let spec = d.to_string();
+        r.devices
+            .iter()
+            .filter(|x| x.device == spec)
+            .filter_map(|x| x.run.as_ref()?.burst.as_ref())
+            .any(|b| b.left_behind)
+    };
+    started
         .iter()
-        .filter_map(|d| d.run.as_ref()?.burst.as_ref())
-        .any(|b| b.error.is_some());
-    burst_failed || last.is_none_or(|d| reapers.hung(&d, later).is_some())
+        .rev()
+        .find(|s| burst_left(&s.device) || !s.busy_before && call_running(reapers, &s.device))
+        // Left by an earlier model of the run, or by a serving one: the card is still busy.
+        .or_else(|| started.iter().find(|s| call_running(reapers, &s.device)))
+        .map(|s| s.device)
+}
+
+/// Whether a call into `device`'s card has not returned, also one that is not a hang yet.
+fn call_running(reapers: &crate::worker::Reapers, device: &Device) -> bool {
+    let later = Instant::now() + crate::backend::hang::WARM_UP_LIMIT;
+    // Not one that is only refused because no reaper is free.
+    reapers.hung(device, later).is_some_and(|h| h.hangs())
 }
 
 /// How a run merges its models into the results file one at a time (BM-11) so that the final
@@ -667,8 +699,8 @@ struct Saver {
     /// Wall time of every [`ServiceRun::save`] so far (reading and rewriting benchmark.json, the
     /// history and benchmark-preds.json), logged at the end of the run.
     bookkeeping_ms: f64,
-    /// The run's "Your cameras" snapshot, written by its first save.
-    snapshot: RunSnapshot,
+    /// What the run's saves share: its "Your cameras" snapshot, and the copy of the results file.
+    state: SaveState,
 }
 
 impl Saver {

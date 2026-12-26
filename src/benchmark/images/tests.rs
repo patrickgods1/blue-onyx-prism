@@ -389,6 +389,21 @@ fn a_file_that_is_no_image_is_left_out() {
     }
 }
 
+/// A folder whose only objects are on an image that does not read is still a labelled one: its
+/// other images have no objects, which is not the same as no labels.
+#[test]
+fn labels_of_a_left_out_image_still_make_the_folder_labelled() {
+    let dir = temp_set(&[("a.jpg", None), ("bad.jpg", Some(b"not an image"))]);
+    std::fs::create_dir_all(dir.join("labels")).unwrap();
+    std::fs::write(dir.join("labels/bad.txt"), "0 0.5 0.5 0.5 0.5\n").unwrap();
+    let (set, warnings) = load_dir(&dir, None, None).unwrap();
+    assert_eq!(set.ground_truth, GroundTruth::Yolo);
+    assert_eq!(set.images.len(), 1);
+    assert!(set.images[0].gt.as_ref().unwrap().is_empty());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The benchmark decodes by content, so a PNG named `.jpg` runs: its size is read the same way.
 #[test]
 fn an_image_under_another_extension_stays_in_the_set() {

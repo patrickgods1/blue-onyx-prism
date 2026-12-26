@@ -182,9 +182,12 @@ pub fn in_split(tags: &[String], computed: Option<crate::image_stats::Scene>, ke
 }
 
 /// Width and height from the header of the image `path`, whose content says which kind it is, as
-/// when it is decoded: a PNG named `.jpg` is an image.
+/// when it is decoded: a PNG named `.jpg` is an image. A file another program holds for a moment is
+/// tried again, so that it is not left out of the set.
 pub(super) fn image_size(path: &Path) -> image::ImageResult<(u32, u32)> {
-    image::ImageReader::open(path)?
+    let file = crate::json_aside::open_retrying(path)?
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    image::ImageReader::new(std::io::BufReader::new(file))
         .with_guessed_format()?
         .into_dimensions()
 }

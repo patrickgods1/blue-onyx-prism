@@ -14,11 +14,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 /// What [`forget_model`] dropped.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Forgotten {
     pub results: bool,
     pub preds: usize,
     pub history: usize,
+    /// Why the predictions file could not be looked at or saved (logged): it stays, the rest is
+    /// dropped. The next run that can read it drops the predictions of a model without results.
+    pub preds_left: Option<String>,
 }
 
 impl Forgotten {
@@ -37,8 +40,8 @@ pub fn configured_names(config: &crate::config::Config) -> HashSet<String> {
 /// entries whose full normalized name is not in `keep` (the models still in the config).
 /// Files without the model are not rewritten; a missing file is nothing to drop. What a rewrite
 /// would lose of the other models (an entry this version cannot read) is copied aside first. A
-/// results file that does not load stays as it is and fails the call, and so does a predictions
-/// file that cannot be read, once the model's history is dropped.
+/// results file that does not load stays as it is and fails the call; a predictions file that
+/// cannot be read stays too, but the rest is dropped ([`Forgotten::preds_left`]).
 pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> Result<Forgotten> {
     let key = normalize_name(name);
     let same = |m: &str| {
@@ -66,7 +69,13 @@ pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> 
     }
 
     let preds_file = results_file.with_file_name(super::search::PREDS_FILE);
-    let preds = forget_preds(&preds_file, same);
+    match forget_preds(&preds_file, same) {
+        Ok(n) => out.preds = n,
+        Err(e) => {
+            tracing::warn!("the stored predictions of '{name}' were not dropped: {e:#}");
+            out.preds_left = Some(format!("{e:#}"));
+        }
+    }
 
     let history_file = history::history_path(results_file);
     if history_file.is_file() {
@@ -77,7 +86,6 @@ pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> 
         })?;
         out.history = n;
     }
-    out.preds = preds?;
     Ok(out)
 }
 
@@ -264,12 +272,14 @@ mod tests {
                 // A folder in the file's place cannot be read on any system.
                 std::fs::create_dir(&preds).unwrap();
             }
-            let got = forget_model(&results, "gone", &HashSet::new());
+            let got = forget_model(&results, "gone", &HashSet::new()).unwrap();
+            assert!(got.results);
+            assert_eq!((got.preds, got.history), (0, 1));
             if damaged {
-                assert_eq!(got.unwrap().history, 1);
+                assert_eq!(got.preds_left, None);
                 assert_eq!(asides(&dir, super::super::search::PREDS_FILE).len(), 1);
             } else {
-                let e = format!("{:#}", got.unwrap_err());
+                let e = got.preds_left.unwrap();
                 assert!(e.contains("cannot be read"), "{e}");
                 assert!(preds.is_dir());
             }

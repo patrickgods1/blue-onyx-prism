@@ -508,11 +508,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A benchmark run no longer loses earlier results that History does not have.** After an update of the
   runtimes the first run drops the earlier results of every model. When History held none for a model, for
   instance because they came from 0.1.0, and that run failed, or was of another model, they were gone. Now they
-  go into History first, and when that cannot be written, a copy of the results file keeps them. A failed run of
+  go into History first, and when it cannot take them, a copy of the results file keeps them. A failed run of
   a model whose earlier result was not in History replaced it in the same way.
 - **Removing a model, or a Re-score of Your cameras, no longer loses results this version cannot read**, such as
   those a later version saved for another model. The file is copied aside first, as a benchmark run does.
-- **One damaged file in an image folder no longer fails the whole benchmark.** It is left out with a warning.
+- **A file in an image folder that does not read as an image no longer fails the benchmark.** It is left out with a
+  warning. (A damaged image whose first bytes are still good can fail it as before.)
   A PNG named `.jpg` in a folder with YOLO labels is no longer left out. A `manifest.json` that lists `objects` for
   only some images says that they are not used.
 - **A threshold search (`--threshold-search`, `POST /v1/benchmark/threshold-search`) with the tag `night`, `day` or

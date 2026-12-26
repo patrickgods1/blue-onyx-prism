@@ -130,7 +130,7 @@ pub fn load_dir(
         } else {
             let labels = match gt {
                 Some(p) if p.is_dir() => Some(p.to_path_buf()),
-                _ => find_yolo_labels(dir, &img_dir, &images),
+                _ => find_yolo_labels(dir, &img_dir, &stems),
             };
             if let Some(l) = labels {
                 warnings.extend(apply_yolo(&mut images, &stems, &l, dir)?);
@@ -336,14 +336,10 @@ fn apply_coco(images: &mut Vec<SetImage>, path: &Path) -> Result<Vec<String>> {
     Ok(warnings)
 }
 
-fn find_yolo_labels(dir: &Path, img_dir: &Path, images: &[SetImage]) -> Option<PathBuf> {
-    let has_txt = |d: &Path| {
-        images.iter().any(|i| {
-            Path::new(&i.file)
-                .file_stem()
-                .is_some_and(|s| d.join(format!("{}.txt", s.to_string_lossy())).is_file())
-        })
-    };
+/// The folder of the YOLO labels: one with a label file of any image. `stems`: of every image in
+/// the folder, the ones left out of the set too, whose labels still say that it is labelled.
+fn find_yolo_labels(dir: &Path, img_dir: &Path, stems: &HashSet<String>) -> Option<PathBuf> {
+    let has_txt = |d: &Path| stems.iter().any(|s| d.join(format!("{s}.txt")).is_file());
     [dir.join("labels"), img_dir.to_path_buf()]
         .into_iter()
         .find(|d| d.is_dir() && has_txt(d))

@@ -433,8 +433,8 @@ async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
 }
 
 /// N142: without a history file an edit starts from the saved results. When those do not load it is
-/// refused: an empty history would be saved, and a model's saved result gets into it only when the
-/// model runs again.
+/// refused: an empty history would be saved, and a model's saved result gets into it only when a
+/// run replaces or drops it.
 #[tokio::test]
 async fn an_edit_is_refused_when_the_results_it_starts_from_do_not_load() {
     let st = state();

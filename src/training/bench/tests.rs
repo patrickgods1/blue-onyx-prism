@@ -51,6 +51,38 @@ fn a_cancelled_benchmark_is_waited_for_until_it_stopped() {
     );
 }
 
+/// A cancelled benchmark that could not save its finished model says so to the training run too.
+#[test]
+fn what_a_cancelled_benchmark_did_not_save_is_passed_on() {
+    let ms = Duration::from_millis;
+    for (more, want) in [
+        (None, "cancelled"),
+        (
+            Some("m was not saved"),
+            "m was not saved: benchmark cancelled",
+        ),
+    ] {
+        let svc = BenchmarkService::new();
+        let req = RunRequest::defaults(&crate::config::Config::default().benchmark);
+        let ours = svc
+            .start_job_run(req, move |h| {
+                while !h.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let e = anyhow::Error::new(crate::benchmark::Cancelled);
+                Err(match more {
+                    Some(m) => e.context(m),
+                    None => e,
+                })
+            })
+            .unwrap();
+        let cancel = AtomicBool::new(true);
+        let e = wait_own(&svc, ours, &cancel, ms(10_000), ms(5), ms(50)).unwrap_err();
+        assert!(e.downcast_ref::<Cancelled>().is_some(), "{e:#}");
+        assert_eq!(e.to_string(), want);
+    }
+}
+
 #[test]
 fn the_wait_for_a_cancelled_benchmark_is_bounded() {
     let svc = BenchmarkService::new();

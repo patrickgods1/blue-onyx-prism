@@ -3151,13 +3151,15 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 
 - Results: models x devices into `benchmark.json` next to the config (preds in
   `benchmark-preds.json`).
-- The CLI and the service save through one `benchmark/save.rs::save`, under the results lock: load, labels
-  snapshot, merge, stamp, regrade, keep what the write takes away, write, history, predictions. The CLI saves
-  a run once, the service after each model.
+- The CLI and the service save through one `benchmark/save.rs::save`, under the results lock: load, merge, keep
+  what the write takes away, labels snapshot, stamp, regrade, write, history, predictions. The CLI saves a run
+  once, the service after each model.
 - A save never takes away the only saved result of a model: when History has no entry of the model, the result
   goes into it before `benchmark.json` is replaced (`history::keep_replaced`), also when the run that replaces it
-  failed. (A run missing beside others was deleted there, or its record failed with a warning.) When History
-  cannot take it, the file is copied aside (`.bad-<time>`), and without that copy nothing is saved.
+  failed. (A run missing beside others was deleted there, its record failed with a warning, or the process ended
+  between `benchmark.json` and the record.) When History cannot take it, the file is copied aside
+  (`.bad-<time>`, once per run while that copy holds what is at risk). Without that copy nothing is saved, the
+  labels snapshot included.
 - Removing a model (`forget.rs`) and a re-score of Your cameras copy the file aside before they save it when it
   holds entries of other models that this version cannot read.
 - A cancelled run's save waits 5 s more for another process that holds the results, then ends and says that its
@@ -3247,8 +3249,9 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   benchmarks, *Label with a model* and the dataset check's detection, not the Python jobs. A command such as
   `benchmark` is its own process and does not know the service's hangs ([Hung devices](#hung-devices)).
 - `benchmark-breadcrumb.json` names the last device after a hang. In the service it is empty between two
-  models, so a stop while the results are saved names no device, unless a burst test left a worker on it
-  that hangs or may still compile (`left_busy` in `benchmark/service/run.rs`).
+  models, so a stop while the results are saved names no device, unless the model left one busy: a burst
+  test's worker that hangs or still compiles, or a call that has not returned. Then it names that one, which
+  need not be the last (`busy_device` in `benchmark/service/run.rs`).
 
 ## Web UI
 

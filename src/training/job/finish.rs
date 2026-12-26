@@ -134,7 +134,11 @@ impl Finish<'_> {
                     cancel,
                 ) {
                     Ok(b) => (b, None),
-                    Err(e) if e.downcast_ref::<Cancelled>().is_some() => return Err(e),
+                    Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
+                        // Why its result is not saved, if so: the run itself only says cancelled.
+                        log.line(&format!("benchmark ended: {e}"));
+                        return Err(e);
+                    }
                     Err(e) => {
                         let msg = format!("{e:#}");
                         log.line(&format!("benchmark failed: {msg}"));
@@ -168,7 +172,10 @@ impl Finish<'_> {
                     }
                     b
                 }),
-                Err(e) if e.downcast_ref::<Cancelled>().is_some() => return Err(e),
+                Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
+                    log.line(&format!("comparison with the default model ended: {e}"));
+                    return Err(e);
+                }
                 Err(e) => {
                     let msg = format!("{e:#}");
                     log.line(&format!("comparison with the default model failed: {msg}"));

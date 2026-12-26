@@ -3,12 +3,13 @@
 //! `src/benchmark/service/run/tests.rs`.
 
 use super::*;
+use crate::benchmark::cameras::snapshot;
 use crate::benchmark::history::{History, history_path};
+use crate::benchmark::metrics::GtBox;
 use crate::benchmark::report::test_support::{dev, model, scene};
 use crate::benchmark::report::{ASIDE_TAG, HardwareSummary, RuntimeVersions};
 use crate::json_aside::asides;
 use crate::test_dirs::TempDir;
-use std::path::PathBuf;
 
 /// The run the saved results are of: one run of two models.
 const EARLIER: &str = "2026-10-01T10:00:00.000Z";
@@ -49,18 +50,27 @@ fn folder(tag: &str) -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-fn save_run(path: &Path, results: BenchmarkResults) -> Result<Saved> {
-    let run = Save {
+/// A save of `results` without image sets.
+fn what(path: &Path, results: BenchmarkResults) -> Save<'_> {
+    static GOAL: std::sync::LazyLock<Goal> = std::sync::LazyLock::new(Goal::default);
+    Save {
         path,
         results,
         sets: &[],
         cameras: None,
-        goal: &Goal::default(),
+        goal: &GOAL,
         metric: AccuracyMetric::default(),
         weights: Weights::default(),
         cancelled: None,
-    };
-    save(run, &mut RunSnapshot::default(), BenchmarkResults::merge)
+    }
+}
+
+fn save_run(path: &Path, results: BenchmarkResults) -> Result<Saved> {
+    save(
+        what(path, results),
+        &mut SaveState::default(),
+        BenchmarkResults::merge,
+    )
 }
 
 /// The run ids the history beside `path` has of model `name`.
@@ -159,24 +169,44 @@ fn a_damaged_history_does_not_cost_the_results() {
     assert_eq!(recorded(&path, "b"), [EARLIER]);
 }
 
-/// The history gets them before the results file is replaced: whatever ends the save in between,
-/// they are in one of the two. (A folder in the results' place stands in for that end.)
+/// "Your cameras" without frames: a set whose labels snapshot a save writes.
+fn cameras(dir: &Path) -> (ImageSet, CamerasLoaded) {
+    let mut set = ImageSet::sample();
+    set.id = crate::benchmark::cameras::ID.into();
+    let source = crate::benchmark::cameras::Source {
+        dir: dir.to_path_buf(),
+        classes: vec!["person".into()],
+        size_floor: None,
+        hidden: vec![],
+        problem: None,
+    };
+    let reviewed = Default::default();
+    (set, CamerasLoaded { source, reviewed })
+}
+
+/// The history gets them before the labels snapshot and the results file are written: whatever
+/// ends the save in between, they are in one of the two. (A snapshot that cannot be read, a folder
+/// in its place, stands in for that end.)
 #[test]
 fn the_history_comes_before_the_results_file() {
-    let dir = TempDir::new("save-order");
-    let path = dir.join("benchmark.json");
-    std::fs::create_dir(&path).unwrap();
-    let before = with("2026.0", vec![ran("a", EARLIER)]);
-    let seeds = history::seed_entries(&before);
-    let new = with("2026.4", vec![failed("a")]);
-    let merged = BenchmarkResults::merge(Some(before), new);
-    let e = replace(&path, &seeds, &merged).unwrap_err();
-    assert!(format!("{e:#}").contains("benchmark.json"), "{e:#}");
+    let (dir, path) = folder("save-order");
+    let before = std::fs::read(&path).unwrap();
+    std::fs::create_dir(snapshot::path_beside(&path)).unwrap();
+    let (set, loaded) = cameras(&dir);
+    let run = Save {
+        sets: std::slice::from_ref(&set),
+        cameras: Some(&loaded),
+        ..what(&path, with("2026.4", vec![failed("a")]))
+    };
+    let e = save(run, &mut SaveState::default(), BenchmarkResults::merge).unwrap_err();
+    assert!(format!("{e:#}").contains(snapshot::FILE), "{e:#}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(recorded(&path, "a"), [EARLIER]);
+    assert_eq!(recorded(&path, "b"), [EARLIER]);
 }
 
 /// A history that cannot take them: a copy of the results file keeps them, and the person is told
-/// where. Without a copy either, the file is not replaced.
+/// where.
 #[test]
 fn results_the_history_cannot_take_are_copied_aside() {
     let (_dir, path) = folder("save-aside");
@@ -199,6 +229,15 @@ fn results_the_history_cannot_take_are_copied_aside() {
         Some(NOW),
         "the run itself is saved"
     );
+    // It could not be looked at, so nobody knows whether they are in it.
+    assert!(
+        saved
+            .warnings
+            .iter()
+            .any(|w| w.contains("could not be read, so they may not be in it")),
+        "{:?}",
+        saved.warnings
+    );
     // And what this one misses is said in words that are true.
     assert!(
         saved
@@ -210,16 +249,79 @@ fn results_the_history_cannot_take_are_copied_aside() {
     );
 }
 
+/// The service saves after every model: the copy of the first save does for the later ones, as
+/// long as it holds what they replace and is there.
+#[test]
+fn a_run_copies_the_results_aside_once() {
+    let (_dir, path) = folder("save-aside-once");
+    std::fs::create_dir(history_path(&path)).unwrap();
+    let mut state = SaveState::default();
+    let mut next = |model| {
+        let run = what(&path, with("2026.0", vec![model]));
+        let saved = save(run, &mut state, BenchmarkResults::merge).unwrap();
+        let said = saved.warnings.iter().any(|w| w.contains("a copy of"));
+        (asides(&path, ASIDE_TAG).len(), said)
+    };
+    assert_eq!(next(ran("a", NOW)), (1, true));
+    assert_eq!(next(ran("b", NOW)), (1, false));
+    // A run of another process in between: its result is not in that copy.
+    with("2026.0", vec![ran("a", "2026-11-30T10:00:00.000Z")])
+        .save(&path)
+        .unwrap();
+    assert_eq!(next(ran("a", NOW)), (2, true));
+}
+
+/// Neither the history nor a copy can take them: nothing is replaced, not the labels snapshot
+/// either.
 #[test]
 fn nothing_is_replaced_when_the_results_can_be_kept_nowhere() {
-    let dir = TempDir::new("save-nowhere");
-    let path = dir.join("benchmark.json");
+    let (dir, path) = folder("save-nowhere");
     std::fs::create_dir(history_path(&path)).unwrap();
-    let before = with("2026.0", vec![ran("a", EARLIER)]);
-    let seeds = history::seed_entries(&before);
-    let merged = BenchmarkResults::merge(Some(before), with("2026.4", vec![failed("a")]));
-    // No file to copy: the copy fails as it does on a full disk.
-    let e = replace(&path, &seeds, &merged).unwrap_err();
-    assert!(format!("{e:#}").contains("not overwriting"), "{e:#}");
-    assert!(!path.exists());
+    let snap = snapshot::path_beside(&path);
+    std::fs::write(&snap, "the labels of the earlier run").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (set, loaded) = cameras(&dir);
+    let run = Save {
+        sets: std::slice::from_ref(&set),
+        cameras: Some(&loaded),
+        ..what(&path, with("2026.4", vec![failed("a")]))
+    };
+    let full = |_: &Path| Err(std::io::Error::other("the disk is full"));
+    let state = &mut SaveState::default();
+    let e = save_with(run, state, BenchmarkResults::merge, &full).unwrap_err();
+    let e = format!("{e:#}");
+    assert!(e.contains("not overwriting"), "{e}");
+    assert!(e.contains("they may not be in it"), "{e}");
+    assert!(e.contains("the disk is full"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let labels = std::fs::read_to_string(&snap).unwrap();
+    assert_eq!(labels, "the labels of the earlier run");
+    assert!(asides(&snap, ASIDE_TAG).is_empty());
+}
+
+/// The predictions of the saved models go beside the results: a threshold search and Compare read
+/// them.
+#[test]
+fn a_save_stores_the_predictions_of_its_models() {
+    use crate::benchmark::search::{PREDS_FILE, StoredPreds};
+    let (dir, path) = folder("save-preds");
+    let mut set = ImageSet::sample();
+    set.ground_truth = crate::benchmark::images::GroundTruth::Manifest;
+    set.images[0].gt = Some(vec![GtBox {
+        label: "person".into(),
+        bbox: [4.0, 4.0, 40.0, 40.0],
+        ignore: false,
+        crowd: false,
+    }]);
+    let (_, mut m) = crate::benchmark::cameras::tests::scored_results(&set);
+    m.model = "a".into();
+    m.run_id = Some(NOW.into());
+    save_run(&path, with("2026.0", vec![m])).unwrap();
+    let stored = StoredPreds::load(&dir.join(PREDS_FILE)).unwrap().unwrap();
+    let runs: Vec<(&str, usize)> = stored
+        .runs
+        .iter()
+        .map(|r| (r.model.as_str(), r.images[0].preds.len()))
+        .collect();
+    assert_eq!(runs, [("a", 1)]);
 }

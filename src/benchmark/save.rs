@@ -2,17 +2,18 @@
 //! whole run) and the service (one save per finished model, BM-11).
 //!
 //! [`save`] does everything a save is, under the results lock ([`super::results_io`]): it loads
-//! the results to merge into, writes the "Your cameras" labels snapshot (the run's first save),
-//! merges, stamps and regrades, puts into the history what the save would leave nowhere
-//! ([`super::history::keep_replaced`]), writes `benchmark.json`, then records the models in the
-//! history and saves their predictions. The callers keep the merge rule, the logs and the texts.
+//! the results to merge into, merges, puts into the history what the save would leave nowhere
+//! ([`super::history::keep_replaced`]), writes the "Your cameras" labels snapshot (the run's first
+//! save), stamps and regrades, writes `benchmark.json`, then records the models in the history and
+//! saves their predictions. The callers keep the merge rule, the logs and the texts.
 //!
 //! No save takes away the only saved result of a model: it is in the history before
 //! `benchmark.json` is replaced. When the history cannot take it, the whole file is copied aside
-//! first, and when that fails too, nothing is saved.
+//! first (once per run while that copy holds what is at risk), and when that fails too, nothing is
+//! saved: neither the results nor the labels snapshot.
 
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -45,12 +46,21 @@ pub(crate) struct Save<'a> {
     pub cancelled: Option<&'a AtomicBool>,
 }
 
-/// The labels snapshot of a run, which its first save writes and every save stamps into the
-/// results.
+/// What the saves of one run share.
 #[derive(Debug, Default)]
-pub(crate) struct RunSnapshot {
-    written: bool,
-    id: Option<SnapshotId>,
+pub(crate) struct SaveState {
+    /// The labels snapshot is written: by the first save; every save stamps it into the results.
+    snapshot_written: bool,
+    snapshot: Option<SnapshotId>,
+    /// The copy made of the results file because the history could not take what a save replaced.
+    copy: Option<Copied>,
+}
+
+/// A copy of the results file, and the runs in it (model, run id).
+#[derive(Debug)]
+struct Copied {
+    file: PathBuf,
+    runs: Vec<(String, String)>,
 }
 
 /// What [`save`] did.
@@ -68,10 +78,10 @@ pub(crate) struct Saved {
 /// How long the parts of a [`save`] took.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Took {
-    /// Waiting for the lock, reading, and the snapshot.
+    /// Waiting for the lock, and reading.
     pub load: Duration,
     pub merge: Duration,
-    /// `benchmark.json`, with [`history::keep_replaced`].
+    /// `benchmark.json`, with [`history::keep_replaced`] and the labels snapshot before it.
     pub write: Duration,
     pub history: Duration,
     pub preds: Duration,
@@ -87,8 +97,20 @@ impl Took {
 /// history or predictions write is only a warning.
 pub(crate) fn save(
     run: Save<'_>,
-    snapshot: &mut RunSnapshot,
+    state: &mut SaveState,
     merge: impl FnOnce(Option<BenchmarkResults>, BenchmarkResults) -> BenchmarkResults,
+) -> Result<Saved> {
+    save_with(run, state, merge, &|path| {
+        crate::json_aside::copy_aside(path, super::report::ASIDE_TAG).map(|(copy, _)| copy)
+    })
+}
+
+/// [`save`] with the copy of the results file given (tests make it fail, as a full disk does).
+fn save_with(
+    run: Save<'_>,
+    state: &mut SaveState,
+    merge: impl FnOnce(Option<BenchmarkResults>, BenchmarkResults) -> BenchmarkResults,
+    copy: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<Saved> {
     let path = run.path;
     let mut took = Took::default();
@@ -101,26 +123,32 @@ pub(crate) fn save(
         None => results_io::lock(path, Holder::Writer)?,
     };
     let (prev, mut warnings) = BenchmarkResults::load_for_merge(path)?;
-    if !snapshot.written {
-        // The labels Your cameras is scored against, before the results that leave them out;
-        // with the frames the kept runs of `prev` still score.
-        snapshot.id = super::cameras::write_snapshot(path, run.sets, run.cameras, prev.as_ref())?;
-        snapshot.written = true;
-    }
     took.load = lap();
 
     let merge_warning = BenchmarkResults::merge_warning(prev.as_ref(), &run.results);
     let names: Vec<String> = run.results.models.iter().map(|m| m.model.clone()).collect();
     let seeds = prev.as_ref().map(history::seed_entries).unwrap_or_default();
+    // The snapshot below keeps the frames the kept runs of `prev` still score.
+    let before = (!state.snapshot_written && run.cameras.is_some())
+        .then(|| prev.clone())
+        .flatten();
     let mut merged = merge(prev, run.results);
-    if let Some(id) = &snapshot.id {
+    took.merge = lap();
+
+    // Before anything is written: this can refuse the save.
+    warnings.extend(keep_replaced(path, &seeds, &merged, &mut state.copy, copy)?);
+    if !state.snapshot_written {
+        // The labels Your cameras is scored against, before the results that leave them out.
+        state.snapshot =
+            super::cameras::write_snapshot(path, run.sets, run.cameras, before.as_ref())?;
+        state.snapshot_written = true;
+    }
+    if let Some(id) = &state.snapshot {
         super::cameras::snapshot::stamp(&mut merged, id);
     }
     // Models kept from earlier runs are graded like this run's.
     merged.regrade(run.metric, run.weights);
-    took.merge = lap();
-
-    warnings.extend(replace(path, &seeds, &merged)?);
+    merged.save(path)?;
     took.write = lap();
 
     let goal = Some((run.goal, run.weights));
@@ -139,41 +167,50 @@ pub(crate) fn save(
     })
 }
 
-/// Write `merged` over the results file `path`, whose results `seeds` are of, once what that takes
-/// away is somewhere else.
-fn replace(path: &Path, seeds: &[HistoryEntry], merged: &BenchmarkResults) -> Result<Vec<String>> {
-    let warnings = keep_replaced(path, seeds, merged)?;
-    merged.save(path)?;
-    Ok(warnings)
-}
-
 /// [`history::keep_replaced`]; when the history cannot take the results at risk, a copy of the
-/// whole results file ([`crate::json_aside`]) keeps them. An error means that neither worked and
-/// the file must not be replaced.
+/// whole results file ([`crate::json_aside`]) keeps them, unless `copied`, the run's copy, holds
+/// them already. An error means that neither worked and the file must not be replaced.
 fn keep_replaced(
     path: &Path,
     seeds: &[HistoryEntry],
     merged: &BenchmarkResults,
+    copied: &mut Option<Copied>,
+    copy: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<Vec<String>> {
-    let e = match history::keep_replaced(path, seeds, merged) {
+    let not = match history::keep_replaced(path, seeds, merged) {
         Ok(warnings) => return Ok(warnings),
-        Err(e) => e,
+        Err(not) => not,
     };
-    let (copy, _) =
-        crate::json_aside::copy_aside(path, super::report::ASIDE_TAG).with_context(|| {
-            format!(
-                "not overwriting {}: this run replaces earlier results that are not in History, \
-                 they could not be added to it ({e:#}), and the file could not be copied aside \
-                 either; check the disk and the permissions of its folder",
-                path.display()
-            )
-        })?;
-    let w = format!(
+    if let Some(c) = copied
+        && c.file.is_file()
+        && not.at_risk.iter().all(|r| c.runs.contains(r))
+    {
+        return Ok(Vec::new());
+    }
+    let what = if not.read {
         "This run replaces earlier results that are not in History, and they could not be added \
-         to it ({e:#}). They are kept in {}, a copy of the results file.",
-        copy.display()
+         to it"
+    } else {
+        "This run replaces earlier results. History could not be read, so they may not be in it"
+    };
+    let what = format!("{what} ({:#}).", not.error);
+    let file = copy(path).with_context(|| {
+        format!(
+            "not overwriting {}. {what} The file could not be copied aside either; check the \
+             disk and the permissions of its folder",
+            path.display()
+        )
+    })?;
+    let w = format!(
+        "{what} The earlier results are kept in {}, a copy of the results file.",
+        file.display()
     );
     tracing::warn!("{w}");
+    let runs = seeds
+        .iter()
+        .map(|s| (s.model.clone(), s.run_id.clone()))
+        .collect();
+    *copied = Some(Copied { file, runs });
     Ok(vec![w])
 }
 

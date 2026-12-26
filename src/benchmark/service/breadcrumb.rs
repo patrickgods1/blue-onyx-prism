@@ -158,7 +158,7 @@ impl Trail {
     pub(crate) fn step_done(&self) {
         if let TrailState::Open(file, last) = &mut *self.state.lock_recover() {
             *last = None;
-            if let Err(e) = file.set_len(0) {
+            if let Err(e) = file.set_len(0).and_then(|()| file.sync_all()) {
                 self.warn(&e);
             }
         }
