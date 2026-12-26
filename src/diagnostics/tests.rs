@@ -532,7 +532,7 @@ fn a_closed_log_file_is_named() {
     let closed = d.join("blue_onyx_prism.log.2026-11-07");
     std::fs::write(&closed, "x\n").unwrap();
     std::fs::write(d.join("blue_onyx_prism.log.2026-11-06"), "y\n").unwrap();
-    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::File::open(&closed).is_ok() {
         return; // root may
     }
