@@ -1509,14 +1509,18 @@ space cannot be read, the download goes on. The SAM 3 route asks the same before
 
 A training run (`training::preflight`) and a footage import (`training::import::disk`) keep a larger margin,
 5 % of the volume between 1 and 5 GiB (`disk::margin`). Both ask before they are queued and again when they
-run. Before it is queued, a training run also counts the environment and base weights that are missing
-(`tools_needs`); an import counts its frames only.
+run; a size of 0 bytes, which some network mounts answer, counts as unknown and refuses nothing. Before it is
+queued, a training run also counts the environment and base weights that are missing (`tools_needs`); an import
+counts its frames only.
 
-**A Python environment is asked for in one place, `prepare_env` (`export/stages.rs`), just before it is built.**
-Every model export and every job of the training area comes through it, also one that waited in the queue. It
-keeps the same larger margin and refuses before anything is fetched, run or deleted. An outdated environment
-counts as free, because it is deleted before the new packages are written (`env_need`). A left-over
-`tools/uv-cache` does not count. When the free space cannot be read, nothing is refused.
+**The room for a Python environment is asked for in one place, `prepare_env` (`export/stages.rs`), just before
+it is built.** Every model export and every job of the training area comes through it, also one that waited in
+the queue. It uses the download manager's check and leaves the same 1 GB, not the larger margin: a setup that
+was interrupted has already deleted the environment it replaces, and has to fit again. It refuses before
+anything is fetched, run or deleted. An outdated environment counts as free, by its measured size, because it is
+deleted before the new packages are written; a left-over `tools/uv-cache` does not count. `tools_needs` does not
+measure: it counts nothing for an environment that was finished once (its marker is there), and the whole
+estimate for a missing or unfinished one.
 
 ### The user's own model files
 

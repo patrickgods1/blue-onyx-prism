@@ -161,7 +161,7 @@ fn an_export_that_ends_early_leaves_no_staging_or_work() {
         platform: catalog::Platform::MACOS_ARM64,
         timeouts: super::super::Timeouts::default(),
         system_dir: None,
-        space: |_| None,
+        free_space: |_| None,
         task: "export",
     };
     let fake = Fake::new();

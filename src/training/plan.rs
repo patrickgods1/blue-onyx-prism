@@ -12,7 +12,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::resources::catalog::Platform;
-use crate::resources::export::env_need;
+use crate::resources::export::ENV_MARKER;
 use crate::resources::export::train::TrainPaths;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
@@ -221,7 +221,9 @@ pub fn unreviewed_frames(config: &Config) -> Option<u64> {
 
 /// Disk the training environment and base weights still need under the tools folder, for
 /// `recipes` (one download per weights) on `lane` (None = no GPU, nothing can run). An outdated
-/// environment counts as free space (`env_need`).
+/// environment, which was finished once and so has its marker, needs nothing: the new one takes its place.
+/// The setup measures it (`prepare_env`); walking its tens of thousands of files takes too long here, where
+/// the Train form asks at every change.
 pub fn tools_needs(
     config: &Config,
     recipes: &[TrainRecipe],
@@ -232,9 +234,8 @@ pub fn tools_needs(
         .filter(|l| {
             !crate::resources::export::train::train_env_ready(&paths, Platform::current(), *l)
         })
-        .map_or(0, |l| {
-            env_need(l.estimate().1, std::slice::from_ref(&paths.export.env))
-        });
+        .filter(|_| !paths.export.env.join(ENV_MARKER).is_file())
+        .map_or(0, |l| l.estimate().1);
     let mut seen: Vec<&str> = Vec::new();
     for base in recipes.iter().filter_map(|r| r.base().ok()) {
         if !seen.contains(&base.id)

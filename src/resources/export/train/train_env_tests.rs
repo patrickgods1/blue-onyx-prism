@@ -1,7 +1,7 @@
 //! Tests of the training environment ([`super`]): the locks, shared paths, setup, removal and the
 //! Python command.
 
-use super::super::fake::{Fake, free};
+use super::super::fake::Fake;
 use super::*;
 
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
@@ -194,12 +194,19 @@ fn env_setup_installs_the_cuda_lock_with_its_torch_index() {
 }
 
 /// N124: every job of the training area sets its environment up here, and is refused before anything is
-/// fetched or run when the environment of its lane does not fit.
+/// fetched or run when the environment of its lane does not fit. The export's folders are not touched.
 #[test]
 fn an_env_setup_without_room_is_refused_by_the_size_of_its_lane() {
-    const ROOM: u64 = 6_500_000_000 + crate::training::import::disk::MIN_MARGIN;
+    const ROOM: u64 = 6_500_000_000 + manager::MIN_FREE;
     let root = tmp("no-room");
     let p = TrainPaths::new(&root, root.join("models"));
+    let e = Paths::new(&root, root.join("models"));
+    let mut kept = e.legacy_dirs();
+    kept.extend([e.env, e.weights, e.work, e.yolo_config, e.deimv2_src]);
+    for d in &kept {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("x"), b"x").unwrap();
+    }
     let fake = Fake::new();
     let res = catalog::export_model("yolo26n").unwrap();
     let mut job = env_job(&p, res, Platform::LINUX_X64);
@@ -208,15 +215,49 @@ fn an_env_setup_without_room_is_refused_by_the_size_of_its_lane() {
         prepare_train_env(job, TrainLane::Cu126, &fake, &fake, &mut |_| {}, &cancel)
     };
 
-    job.space = free::<{ ROOM - 1 }>;
+    job.free_space = |_| Some(ROOM - 1);
     let e = setup(&job).unwrap_err();
     assert_eq!((e.stage, e.cancelled), (None, false));
-    assert!(e.message.contains("needs about 6.5 GB"), "{}", e.message);
+    assert!(e.message.contains("(6.5 GB to write"), "{}", e.message);
+    assert!(!e.message.contains("uv package cache"), "{}", e.message);
     assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
 
-    job.space = free::<ROOM>;
+    job.free_space = |_| Some(ROOM);
     setup(&job).unwrap();
     assert!(train_env_ready(&p, Platform::LINUX_X64, TrainLane::Cu126));
+    for d in &kept {
+        assert!(d.join("x").is_file(), "{}", d.display());
+    }
+}
+
+/// N124: a setup that was interrupted has already deleted the environment it replaces. It can be tried again
+/// with 3 GB free, also when it left its download.
+#[test]
+fn an_interrupted_replacement_can_be_tried_again_with_3_gb_free() {
+    let root = tmp("retry");
+    let p = TrainPaths::new(&root, root.join("models"));
+    let res = catalog::export_model("yolo26n").unwrap();
+    let mut job = env_job(&p, res, Platform::MACOS_ARM64);
+    job.free_space = |_| Some(3_000_000_000);
+    let marker = p.export.env.join(ENV_MARKER);
+    std::fs::create_dir_all(&p.export.env).unwrap();
+    std::fs::write(&marker, b"{}").unwrap();
+    let cancel = AtomicBool::new(false);
+    let setup =
+        |fake: &Fake| prepare_train_env(&job, TrainLane::Mps, fake, fake, &mut |_| {}, &cancel);
+
+    let e = setup(&Fake {
+        fail_on: Some(" pip install "),
+        ..Fake::new()
+    })
+    .unwrap_err();
+    assert_eq!(e.stage, Some(Stage::Packages));
+    assert!(!marker.exists());
+    std::fs::create_dir_all(&p.export.uv_cache).unwrap();
+    std::fs::write(p.export.uv_cache.join("x"), b"x").unwrap();
+
+    setup(&Fake::new()).unwrap();
+    assert!(train_env_ready(&p, Platform::MACOS_ARM64, TrainLane::Mps));
 }
 
 /// QA-084: a full disk while the training environment's packages install is worded for the

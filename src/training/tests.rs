@@ -474,11 +474,11 @@ fn plan_job_resolves_the_install_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// N124: an outdated environment is deleted before the new one is written, so a run that is queued needs
-/// that much less; the base weights come on top.
+/// N124: the new environment takes the place of an outdated one, so a run that is queued needs no room for
+/// it. One that was never finished is not there yet; the base weights come on top.
 #[test]
-fn an_outdated_environment_counts_as_free_for_a_run() {
-    use crate::resources::export::train::TrainLane;
+fn an_outdated_environment_needs_no_room_for_a_run() {
+    use crate::resources::export::{ENV_MARKER, train::TrainLane};
     let root = crate::test_dirs::TempDir::new("tools-needs");
     let c = Config {
         download_dir: Some(root.to_path_buf()),
@@ -486,17 +486,18 @@ fn an_outdated_environment_counts_as_free_for_a_run() {
     };
     let recipe = request(TrainFamily::Yolo26, "n").recipe;
     let weights = recipe.base().unwrap().size();
-    let need = |recipes: &[TrainRecipe], lane| tools_needs(&c, recipes, lane)[0].bytes;
-    let full = TrainLane::Cu126.estimate().1;
-    assert_eq!(need(&[], Some(TrainLane::Cu126)), full);
+    let need = |lane| tools_needs(&c, std::slice::from_ref(&recipe), lane)[0].bytes;
+    let lane = TrainLane::Cu126;
+    let full = lane.estimate().1 + weights;
+    assert_eq!(need(Some(lane)), full);
 
     let env = TrainPaths::for_config(&c).export.env;
-    std::fs::create_dir_all(env.join("lib")).unwrap();
-    std::fs::write(env.join("lib/x"), b"1234567").unwrap();
-    assert_eq!(need(&[], Some(TrainLane::Cu126)), full - 7);
-    let with_weights = need(std::slice::from_ref(&recipe), Some(TrainLane::Cu126));
-    assert_eq!(with_weights, full - 7 + weights);
-    assert_eq!(need(&[recipe], None), weights);
+    std::fs::create_dir_all(&env).unwrap();
+    std::fs::write(env.join("x"), b"x").unwrap();
+    assert_eq!(need(Some(lane)), full, "never finished");
+    std::fs::write(env.join(ENV_MARKER), b"{}").unwrap();
+    assert_eq!(need(Some(lane)), weights, "finished once");
+    assert_eq!(need(None), weights);
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Unit tests of the export module (stage machine, installs, exporter queue) over the fakes.
 
-use super::fake::{Fake, arg_after, free};
+use super::fake::{Fake, arg_after};
 use super::*;
-use crate::training::import::disk::MIN_MARGIN;
 
 /// A scratch folder `bop-export-<tag>-<uuid>`, removed on drop (also when the test fails).
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
@@ -129,7 +128,7 @@ fn job(root: &Path, platform: Platform) -> ExportJob {
         platform,
         timeouts: Timeouts::default(),
         system_dir: None,
-        space: |_| None,
+        free_space: |_| None,
         task: "export",
     }
 }
@@ -1625,9 +1624,9 @@ fn legacy_toolchain_is_replaced() {
 /// stage is blamed. The environments it replaces count as free, the uv cache does not.
 #[test]
 fn an_export_without_room_for_its_toolchain_changes_nothing() {
-    const ROOM: u64 = 1_300_000_000 + MIN_MARGIN;
+    const ROOM: u64 = 1_300_000_000 + manager::MIN_FREE;
     let estimate = catalog::toolchain_estimate(MAC.os, MAC.arch).unwrap();
-    assert_eq!(estimate.disk + MIN_MARGIN, ROOM);
+    assert_eq!(estimate.disk + manager::MIN_FREE, ROOM);
     let root = tmp("no-room");
     let mut j = job(&root, MAC);
     let old = j.paths.env.join(ENV_MARKER);
@@ -1638,23 +1637,25 @@ fn an_export_without_room_for_its_toolchain_changes_nothing() {
         std::fs::write(file, vec![b'x'; bytes]).unwrap();
     }
 
-    j.space = free::<{ ROOM - 5 }>;
+    j.free_space = |_| Some(ROOM - 5);
     let fake = Fake::new();
     let e = run(&fake, &j).0.unwrap_err();
     assert_eq!((e.stage, e.cancelled), (None, false));
-    let start = "Not enough disk space: this needs about 1.3 GB under ";
+    let start = "setting up the Python environment needs more room: ";
     assert!(e.message.starts_with(start), "{}", e.message);
-    assert!(e.message.contains("download_dir"), "{}", e.message);
+    for part in ["(1.3 GB to write", "Clear on \"uv package cache\""] {
+        assert!(e.message.contains(part), "{}", e.message);
+    }
     assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
     assert!(old.is_file() && legacy.is_file() && cache.is_file());
 
     // Three bytes of the old environment and one of the older toolchain make it fit.
-    j.space = free::<{ ROOM - 4 }>;
+    j.free_space = |_| Some(ROOM - 4);
     run(&fake, &j).0.unwrap();
     assert!(!legacy.exists());
 
     // The environment is there: nothing to make room for.
-    j.space = free::<0>;
+    j.free_space = |_| Some(0);
     run(&fake, &j).0.unwrap();
 }
 
@@ -1663,12 +1664,25 @@ fn an_export_without_room_for_its_toolchain_changes_nothing() {
 fn an_environment_is_replaced_by_one_of_its_size_on_a_full_disk() {
     let root = tmp("same-size");
     let mut j = job(&root, MAC);
-    j.space = free::<0>;
+    j.free_space = |_| Some(0);
     std::fs::create_dir_all(j.paths.env.join("lib")).unwrap();
     std::fs::write(j.paths.env.join("lib/x"), b"xxx").unwrap();
-    assert_eq!(no_room(&j, 2, false), None);
-    assert_eq!(no_room(&j, 3, false), None);
-    assert!(no_room(&j, 4, false).is_some());
+    let lock = package_lock(MAC.os, MAC.arch).unwrap();
+    let fake = Fake::new();
+    let build = |estimate: u64| {
+        let mut cx = StageCtx {
+            job: &j,
+            runner: &fake,
+            fetcher: &fake,
+            report: &mut |_| {},
+            cancel: &AtomicBool::new(false),
+            stage: None,
+        };
+        prepare_env(&mut cx, &lock, estimate, false).map(|_| ())
+    };
+    build(4).unwrap_err();
+    assert!(fake.cmds().is_empty());
+    build(3).unwrap();
 }
 
 /// A System32 stand-in holding every pinned runtime DLL at `v` (msvcp140 family; minus `skip`).
