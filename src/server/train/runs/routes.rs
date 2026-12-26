@@ -19,7 +19,7 @@ use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::stop_file;
 use crate::training::retry;
-use crate::training::service::{RunRecord, TrainingService};
+use crate::training::service::{ForeignJobs, RunRecord, TrainingService};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -232,6 +232,24 @@ pub(in crate::server) async fn queue(
 /// What Ctrl+C does to the jobs of [`foreign_jobs`].
 const CTRL_C: &str = "Ctrl+C in that command cancels all of them";
 
+/// Why an action on the jobs `f` is not done, and `instead`, what to do in the command that has them (not
+/// when it is not known that there is one).
+fn not_ours(f: ForeignJobs, instead: &str) -> String {
+    if f.held {
+        format!("{}. {instead}", f.why)
+    } else {
+        f.why
+    }
+}
+
+/// Why nothing was done to job `id`: it has ended ([`TrainingService::ending`]), else `none`.
+fn nothing_done(not_done: &str, id: &str, none: String) -> String {
+    match started_queue().and_then(|s| s.ending(id)) {
+        Some(why) => format!("{not_done}: {why}."),
+        None => none,
+    }
+}
+
 /// How to finish early the run `id` of [`foreign_jobs`], one of `runs`: only Ctrl+C would lose the
 /// training.
 fn finish_there(runs: &[RunRecord], id: &str) -> String {
@@ -256,11 +274,15 @@ pub(in crate::server) async fn cancel(
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let done = match foreign_jobs(&state) {
-            Some(why) => Err(format!("Not cancelled: {why}. {CTRL_C}.")),
+            Some(f) => Err(format!("Not cancelled: {}.", not_ours(f, CTRL_C))),
             None if started_queue().is_some_and(|s| s.cancel(&id)) => {
                 Ok(format!("Cancelling run {id}."))
             }
-            None => Err(format!("No queued or running run {id}.")),
+            None => Err(nothing_done(
+                "Not cancelled",
+                &id,
+                format!("No queued or running run {id}."),
+            )),
         };
         flash_in(&state, tab, filter, done)
     })
@@ -279,7 +301,7 @@ pub(in crate::server) async fn finish(
         let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let r = match (foreign_jobs(&state), started_queue()) {
-            (Some(why), _) => Err(format!("{why}. {}", finish_there(&records(&state), &id))),
+            (Some(f), _) => Err(not_ours(f, &finish_there(&records(&state), &id))),
             (None, Some(s)) => s.finish(&id),
             (None, None) => Err(format!("no run {id}")),
         };
@@ -318,15 +340,19 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
         let id = field(&f, "id").unwrap_or_default().to_string();
         let act = |s: Arc<TrainingService>| if pause { s.pause(&id) } else { s.resume(&id) };
         let done = match (foreign_jobs(&state), pause) {
-            (Some(why), true) => Err(format!("Not paused: {why}. {CTRL_C}.")),
-            (Some(why), false) => Err(format!("Not resumed: {why}. {CTRL_C}.")),
+            (Some(f), true) => Err(format!("Not paused: {}.", not_ours(f, CTRL_C))),
+            (Some(f), false) => Err(format!("Not resumed: {}.", not_ours(f, CTRL_C))),
             (None, _) => match (started_queue().is_some_and(act), pause) {
                 (true, true) => Ok(format!(
                     "Paused {id}: its processes are suspended (models stay loaded and GPU memory \
                      stays in use); nothing else starts until you resume or cancel it."
                 )),
                 (true, false) => Ok(format!("Resumed {id}.")),
-                (false, true) => Err(format!("No running job {id}.")),
+                (false, true) => Err(nothing_done(
+                    "Not paused",
+                    &id,
+                    format!("No running job {id}."),
+                )),
                 (false, false) => Err(format!("No paused job {id}.")),
             },
         };

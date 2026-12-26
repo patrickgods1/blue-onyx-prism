@@ -30,9 +30,6 @@ pub(super) fn cmd_prepare(
     {
         bail!("not prepared: {why}");
     }
-    if data.public && !dry_run {
-        fetch_public(config, allow_large || config.allow_large_downloads)?;
-    }
     let [scene] = data.scenes()[..] else {
         bail!("prepare takes one --scene (train run compares several)");
     };
@@ -74,7 +71,10 @@ pub(super) fn cmd_prepare(
     let Some(out) = out else {
         bail!("--out <folder> is required (or --dry-run)");
     };
-    let (sources, opts) = read_sources(&config, data, scene)?;
+    // Before a large download, not only when it is written.
+    dataset::check_empty(&out)?;
+    let allow_large = allow_large || config.allow_large_downloads;
+    let (sources, opts) = read_sources(&config, data, scene, allow_large)?;
     let plan = preflight::planned(&sources, &opts)?;
     let prepared = dataset::write(&sources, &plan, &opts, &out)?;
     if let Some(note) = dataset::static_cap_note(&plan.stats, opts.static_cap) {
@@ -369,10 +369,13 @@ pub fn dry_run_text(
     out
 }
 
+/// The sources and options of `train prepare`. The public subset comes last: a large download
+/// (`allow_large`) must not come before a refusal of what is read here.
 fn read_sources(
     config: &Config,
     data: &DataArgs,
     scene: SceneFilter,
+    allow_large: bool,
 ) -> Result<(Vec<dataset::Source>, dataset::Options)> {
     let dirs: Vec<PathBuf> = if data.datasets.is_empty() {
         config.training.datasets.clone()
@@ -385,17 +388,6 @@ fn read_sources(
     let mut sources = Vec::new();
     for d in dirs {
         sources.push(dataset::read_export(&config.data_path(&d))?);
-    }
-    if data.public {
-        let m =
-            catalog::lila_night_manifest().context("the public subset manifest does not parse")?;
-        if catalog::lila_night().is_none() {
-            bail!("the public night subset is not pinned in this build");
-        }
-        sources.push(dataset::read_public_set(
-            &super::super::public_subset_dir(&config.data_root()),
-            m,
-        )?);
     }
     let t = &config.training;
     let opts = dataset::Options {
@@ -415,5 +407,17 @@ fn read_sources(
         imgsz: None,
         ..dataset::Options::default()
     };
+    if data.public {
+        let m =
+            catalog::lila_night_manifest().context("the public subset manifest does not parse")?;
+        if catalog::lila_night().is_none() {
+            bail!("the public night subset is not pinned in this build");
+        }
+        fetch_public(config, allow_large)?;
+        sources.push(dataset::read_public_set(
+            &super::super::public_subset_dir(&config.data_root()),
+            m,
+        )?);
+    }
     Ok((sources, opts))
 }

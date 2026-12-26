@@ -201,7 +201,11 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
     train.run_dir = first;
     train.id = format!("{id}-fold1");
     // The folds are not recorded in `runs.json`, but learn their worker count from the runs that are.
-    train.past_runs = runs.into_iter().filter(|r| r.resources.is_some()).collect();
+    train.past_runs = runs
+        .records
+        .into_iter()
+        .filter(|r| r.resources.is_some())
+        .collect();
     Ok(RefineJob {
         dataset_dir: dir,
         classes: config.collect.classes.clone(),

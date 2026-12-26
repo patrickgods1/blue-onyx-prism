@@ -35,7 +35,7 @@ use crate::collect::config::{Absent, CollectSettings, folder_problem};
 use crate::collect::labels::export::export_when;
 use crate::resources::catalog::format_size;
 use crate::sync::LockExt;
-use crate::training::service::RunRecord;
+use crate::training::service::{self, RunRecord};
 use count::{Disk, Kind, Used};
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
@@ -601,9 +601,11 @@ fn tools_items(config: &crate::config::Config, disk: &mut Disk, out: &mut Vec<It
 }
 
 /// The report-only row of folders under `training` with a run's files that no record of `runs`
-/// names ([`crate::training::service::unlisted_run_dirs`], also listed by `train list`).
+/// names ([`service::unlisted_runs`], also listed by `train list`). It says that they can go only when
+/// every record of `runs.json` is known.
 fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> Option<Item> {
-    let dirs = crate::training::service::unlisted_run_dirs(training, runs);
+    let known = crate::training::task::read_known(&training.join(service::RUNS_FILE));
+    let service::Unlisted { dirs, unknown } = service::unlisted_runs(training, runs, &known);
     if dirs.is_empty() {
         return None;
     }
@@ -619,23 +621,32 @@ fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> O
             Part::new(name, d, bytes.freed)
         })
         .collect();
-    Some(
-        Item::new(
-            "unlisted-runs",
+    let (title, what) = match unknown {
+        Some(why) => (
+            "Run folders without a known record",
+            format!(
+                "that the Train area does not show: {why}. Nothing deletes them. Keep them until that \
+                 is solved, they may be finished runs, with their checkpoints"
+            ),
+        ),
+        None => (
             "Run folders no record names",
-            training,
-            used.freed,
-        )
-        .note(format!(
-            "{} folder(s) with a run's log or history that runs.json does not list (an earlier \
-             version lost their record); the Train area does not show them and nothing deletes \
-             them: delete them by hand if you do not need them (`blue-onyx-prism train list` \
-             lists them too){}",
-            dirs.len(),
-            shared_note(&used)
-        ))
-        .parts(parts)
-        .dirs(&dirs),
+            "with no record in runs.json: a finished run whose record was not saved, a run you \
+             removed from the list, or one an earlier version lost. Look at the Jobs tab first. \
+             Nothing deletes them: delete by hand only what you do not need"
+                .to_string(),
+        ),
+    };
+    Some(
+        Item::new("unlisted-runs", title, training, used.freed)
+            .note(format!(
+                "{} folder(s) with a run's log or history {what} (`blue-onyx-prism train list` lists \
+                 them too){}",
+                dirs.len(),
+                shared_note(&used)
+            ))
+            .parts(parts)
+            .dirs(&dirs),
     )
 }
 

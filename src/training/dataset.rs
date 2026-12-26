@@ -129,7 +129,7 @@ pub use tags::{
     HELDOUT_TAG, cell_tag, heldout_tags, is_cell_tag,
 };
 pub use valid::{VALID_CLASS_FLOORS, valid_groups_text};
-pub use write::{OWN_FRAMES_LICENSE, Reused, Summary, write, write_reusing};
+pub use write::{OWN_FRAMES_LICENSE, Reused, Summary, check_empty, write, write_reusing};
 
 /// A box, normalized to the image (YOLO: center, size).
 #[derive(Debug, Clone, PartialEq, Serialize)]

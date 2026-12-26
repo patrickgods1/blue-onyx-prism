@@ -301,6 +301,7 @@ fn run_training_with(
                 None => format!("{e:#}{}", kept_note(job, &work)),
             },
             cancelled,
+            interrupted: exiting,
         }
     })
 }

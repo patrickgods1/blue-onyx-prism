@@ -560,3 +560,52 @@ fn an_unusable_ledger_refuses_retries_and_lets_runs_train() {
     nothing_loaded(&fake);
     assert_eq!(std::fs::read(&path).unwrap(), newer);
 }
+
+/// Q5, N152: a run that failed by itself, and the service stops while what it left is being checked: the
+/// record keeps the run's own error. Until it is written the run shows as running, and Finish now says that
+/// it has ended.
+#[test]
+fn a_run_that_failed_before_the_stop_keeps_its_own_error() {
+    let t = tmp("retry-failed-then-stop");
+    let j = own_job(&t.0);
+    let fake = TrainFake {
+        checkpoint: true,
+        hang: true,
+        needs_work: true,
+        ..TrainFake::new()
+    };
+    let (svc, _) = start(&t.0, fake);
+    svc.enqueue(j.clone()).unwrap();
+    until("the checkpoint", || j.run_dir.join(BEST).is_file());
+    // The run writes nothing more after its epoch.
+    until("the run's epoch", || {
+        std::fs::read_to_string(j.run_dir.join("history.jsonl")).is_ok_and(|t| t.ends_with('\n'))
+    });
+    // Another process has the ledger, so the run's end waits there, before its record is written.
+    let ledger = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(t.0.join(ledger::LOCK_FILE))
+        .unwrap();
+    fs4::FileExt::try_lock(&ledger).unwrap();
+    let work = j.run_dir.join("work");
+    until("the work folder's removal", || {
+        std::fs::remove_dir_all(&work).is_ok() || !work.exists()
+    });
+    until("the run's end", || svc.ending(&j.id).is_some());
+    assert_eq!(svc.finish(&j.id).unwrap_err(), svc.ending(&j.id).unwrap());
+    assert!(!svc.cancel(&j.id), "nothing is left to cancel");
+    std::thread::scope(|s| {
+        let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + WAIT));
+        until("the stop", || svc.stopped());
+        fs4::FileExt::unlock(&ledger).unwrap();
+        assert!(stop.join().unwrap());
+    });
+    let saved = service::load_records(&training(&t.0).join(RUNS_FILE));
+    for r in [svc.record(&j.id).unwrap(), saved[0].clone()] {
+        assert_eq!(r.state, RunState::Failed);
+        let e = r.error.unwrap();
+        assert!(e.contains("last.pt") && !e.contains("interrupted"), "{e}");
+    }
+    assert_eq!(svc.ending(&j.id), None);
+}

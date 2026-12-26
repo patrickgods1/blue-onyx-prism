@@ -7,7 +7,6 @@ use crate::collect::labels::export::{self, ExportFrame};
 use crate::config::{Config, ModelConfig};
 use crate::training::dataset::names;
 use crate::training::recipe::TrainRecipe;
-use crate::training::service::RunRecord;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,23 +144,20 @@ fn plain(id: &str) -> bool {
 }
 
 /// The `run_dir` of every run in `runs.json` of the training folder (read only, once per caller):
-/// run id -> folder. Empty when the file is missing or does not read.
+/// run id -> folder, and why others may be missing ([`crate::training::task::Known::unknown`]).
 #[derive(Debug, Clone, Default)]
-pub struct RunDirs(BTreeMap<String, PathBuf>);
+pub struct RunDirs(BTreeMap<String, PathBuf>, Option<String>);
 
 impl RunDirs {
     /// `runs.json` of `config`'s training folder ([`super::super::read_runs`]).
     pub fn read(config: &Config) -> Self {
-        Self::of(&super::super::read_runs(config))
-    }
-
-    /// The folders of the runs `runs` (the first record of an id counts).
-    pub fn of(runs: &[RunRecord]) -> Self {
+        let known = super::super::read_runs(config);
         let mut out = BTreeMap::new();
-        for r in runs {
-            out.entry(r.id.clone()).or_insert_with(|| r.run_dir.clone());
+        // The first record of an id counts.
+        for r in known.records {
+            out.entry(r.id).or_insert(r.run_dir);
         }
-        Self(out)
+        Self(out, known.unknown)
     }
 }
 
@@ -238,17 +234,23 @@ pub fn locate_in(config: &Config, m: &ModelConfig, dirs: &RunDirs) -> Result<Loc
         );
     }
     let run_dir = run_folder(config, dirs, &r.run_id).ok_or_else(|| {
-        refusal(
-            &name,
-            format!(
+        let default = super::super::super::training_dir(config).join(&r.run_id);
+        let what = match dirs.1.as_ref().filter(|_| !dirs.0.contains_key(&r.run_id)) {
+            // It has a record that was not read, maybe, and that may name another folder.
+            Some(why) => format!(
+                "{name} was trained in run {}, whose folder is not known: {} does not hold its data \
+                 folder, and {why}",
+                r.run_id,
+                default.display()
+            ),
+            None => format!(
                 "{name} was trained in run {}, whose folder is gone (neither the runs list's \
                  run_dir nor {} holds its data folder)",
                 r.run_id,
-                super::super::super::training_dir(config)
-                    .join(&r.run_id)
-                    .display()
+                default.display()
             ),
-        )
+        };
+        refusal(&name, what)
     })?;
     let recipe_full = r
         .recipe

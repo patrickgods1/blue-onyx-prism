@@ -543,3 +543,71 @@ fn a_reader_keeps_a_live_owners_busy_record_and_never_writes() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A reader that says what it does not know names the file, or the asides an earlier load left: what it did
+/// not get may exist. It moves and writes nothing.
+#[test]
+fn a_known_read_says_why_records_may_be_missing() {
+    let dir = crate::test_dirs::TempDir::new("records-known");
+    let p = dir.join(TASKS_FILE);
+    let shown = p.display().to_string();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(!k.there && k.unknown.is_none() && k.records.is_empty());
+
+    save_records(&p, &[record("a")]);
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there && k.unknown.is_none());
+    assert_eq!(k.records, [record("a")]);
+
+    let mut newer = serde_json::to_value(record("b")).unwrap();
+    newer[FORMAT_KEY] = (RECORD_FORMAT + 1).into();
+    let list = [serde_json::to_value(record("a")).unwrap(), newer];
+    std::fs::write(&p, serde_json::to_vec(&list).unwrap()).unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert_eq!(k.records, [record("a")]);
+    let why = k.unknown.unwrap();
+    assert!(why.contains("holds 1 record(s) this version cannot read") && why.contains(&shown));
+
+    std::fs::write(&p, "[{\"id\":").unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there && k.records.is_empty());
+    assert!(
+        k.unknown
+            .unwrap()
+            .starts_with(&format!("{shown} is damaged"))
+    );
+    assert!(asides(&p).is_empty(), "a reader only reads");
+
+    // Set aside by the owner's load: the next file is whole, and still not everything.
+    assert!(open_records(&p).records.is_empty());
+    save_records(&p, &[record("c")]);
+    let k = read_known::<TaskRecord>(&p);
+    assert_eq!(k.records, [record("c")]);
+    let aside = asides(&p)[0].display().to_string();
+    assert!(k.unknown.unwrap().contains(&aside));
+
+    // A folder in its place fails every read, on every system.
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    let k = read_known::<TaskRecord>(&p);
+    assert!(k.there);
+    assert!(k.unknown.unwrap().contains("cannot be read"));
+}
+
+/// A lock file that cannot be opened tells nothing: the folder counts as owned, and nobody is named.
+#[test]
+fn a_lock_file_that_cannot_be_opened_has_an_unknown_holder() {
+    let dir = crate::test_dirs::TempDir::new("records-holder");
+    let lock = queue_lock_file(&dir.join(TASKS_FILE));
+    assert!(matches!(queue_holder(&lock), Holder::Nobody));
+    let held = QueueLock::try_take(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .expect("free");
+    assert!(matches!(queue_holder(&lock), Holder::Queue));
+    drop(held);
+    assert!(matches!(queue_holder(&lock), Holder::Nobody));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(matches!(queue_holder(&lock), Holder::Unknown(_)));
+    assert!(queue_owned(&lock));
+}

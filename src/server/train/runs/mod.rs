@@ -35,7 +35,7 @@
 
 use crate::server::{AppState, Shared};
 use crate::sync::LockExt;
-use crate::training::service::{RunRecord, TrainingService};
+use crate::training::service::{ForeignJobs, RunRecord, TrainingService};
 use hooks::{RunFetcher, ServerHooks, Target};
 use std::sync::Arc;
 
@@ -315,7 +315,7 @@ fn started_fresh() -> Option<Arc<TrainingService>> {
 
 /// Why Cancel, Finish now, Pause and Resume do nothing for the jobs the page shows: they are another
 /// process's. Asked before this process's queue has started too, when the page shows the files.
-fn foreign_jobs(state: &AppState) -> Option<String> {
+fn foreign_jobs(state: &AppState) -> Option<ForeignJobs> {
     match started_fresh() {
         Some(s) => s.foreign_jobs(),
         None => crate::training::service::foreign_jobs_in(&crate::training::runs_file(
