@@ -1,4 +1,4 @@
-//! Read ahead (`run.rs`): the pipelined timed loop gives bit-identical predictions, the same
+//! Read ahead (`run/timed_loop.rs`): the pipelined timed loop gives bit-identical predictions, the same
 //! per-image results in the same order, the same `on_image` order, the same errors and the same
 //! cancel behaviour as the serial loop. Driven through the fake backend (`backend::fake`) whose
 //! synchronous inference is a function of each frame's pixels, over real JPEG and PNG files.

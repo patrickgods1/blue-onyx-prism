@@ -1,6 +1,7 @@
 //! Loading what a run measures ([`Bench::run_candidates`]): the model compiled on its device
 //! candidates with its worker's tuning, then its companions ([`Companions`]: the verifier, the
-//! night model of an As served run), and what the run records of the load (cache, tuning).
+//! night model of an As served run), and what the run records of the load (cache, tuning). It hands
+//! them to `Bench::time` and then runs the burst test.
 
 use super::cache::{cache_files, cache_status};
 use super::{Bench, Phase, lock, ms};

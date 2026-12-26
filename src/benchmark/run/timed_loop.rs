@@ -67,7 +67,7 @@ impl Bench<'_> {
     }
 
     /// [`Self::timed_runs`] with the frames read and decoded ahead on a scoped helper thread
-    /// (see the module docs); the serial loop when the thread cannot start.
+    /// (see the docs of [`super`]); the serial loop when the thread cannot start.
     pub(super) fn timed_runs_ahead(
         &self,
         job: &Job,
