@@ -431,8 +431,9 @@ pub(super) fn write_benchmark(
     if list.is_empty() {
         warnings.push(
             "the benchmark set was not written: no frame is in the chosen split (a share of \
-             0 holds nothing out; else the lines on held-out days say why); hold out some cameras or \
-             days, review more days, or choose another set"
+             0, or cameras or days that are not in this export, hold nothing out; a line on held-out \
+             days may say more); hold out some cameras or days, review more days, or choose another \
+             set"
                 .into(),
         );
         return Ok(());

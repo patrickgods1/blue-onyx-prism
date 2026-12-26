@@ -150,7 +150,7 @@ with something for you to decide. It waits while the folder under review is unav
 drive is not mounted. The work folder goes once every frame is written. While some cannot be, it stays with
 the proposals of those alone, and each later sweep tries only them; the log says why. If that cannot be put
 right, delete the folder by hand to drop them. When the folder under review goes while a labelers run writes
-its frames, the run fails and names the folder; the sweep writes the rest once it is back.
+its frames, the run names the folder and keeps its proposals; run the same auto-label again once it is back.
 
 **Frames it cannot read.** A frame whose image is gone or cannot be read gets no result. It is left as it was,
 without a marker, so the next run takes it again; the other frames are labelled. The summary says how many

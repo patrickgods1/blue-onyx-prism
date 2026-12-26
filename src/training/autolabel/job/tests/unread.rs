@@ -252,8 +252,8 @@ fn a_model_run_whose_folder_goes_before_the_writes_names_it() {
 }
 
 /// The folder goes while a labelers run writes its label files, before the first or after ten, also
-/// when the labelers failed: the error names the folder, what was saved, and where the proposals of
-/// the others wait. They are written once it is back.
+/// when the labelers failed: the error names the folder, what was saved and where the proposals are
+/// kept, and running again labels the others, as it says.
 #[test]
 fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
     for (at, saved, fail_after) in [
@@ -305,15 +305,24 @@ fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
         let kept = job.proposals_file();
         assert!(kept.is_file(), "{e}");
         assert!(e.contains(&format!("kept in {}", kept.display())), "{e}");
+        assert!(
+            e.contains("run the same auto-label again: it labels only the frames not saved"),
+            "{e}"
+        );
+        assert_eq!(e.contains("not queued for review"), saved > 0, "{e}");
         assert!(!dir.exists(), "nothing is made in its place");
-        // Back: the sweep writes the rest.
+        // The kept folder is nobody's to finish: a storage sweep only lists it.
+        assert!(!crate::storage::busy::marker_of(&job.work).exists());
         crate::fsx::rename_waiting(&away, &dir).unwrap();
-        recover_crashed(&job.work, &cfg).unwrap();
+        let req = AutolabelRequest::new(FrameFilter::default());
+        let again = plan_autolabel(&cfg, req, &host()).unwrap();
+        let out = run_job(&again, &LabelFake::default()).unwrap();
+        assert_eq!(out.result["frames"], 12 - saved, "{}", out.summary);
         let labelled = rels
             .iter()
             .filter(|r| labels_of_opt(&dir, r).is_some_and(|l| l.auto_run.is_some()))
             .count();
-        assert_eq!(labelled, fail_after.unwrap_or(12));
+        assert_eq!(labelled, 12);
     }
 }
 

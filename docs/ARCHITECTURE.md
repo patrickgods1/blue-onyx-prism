@@ -3005,8 +3005,8 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
   Else the frames finished keep their results (`relabel::PassFailed`), the images that cannot be read are left
   out, and only the rest run again. After `MAX_PASSES` the rest counts as without a result.
 - When the folder under review goes during the run, the run names it (`check_folder`). When it goes during the
-  writes, the error also says how many frames were saved and where the proposals wait for the storage sweep
-  (`folder_went`).
+  writes, the error also says how many frames were saved (nothing queues them for review), where the proposals
+  are kept, and to run again (`folder_went`). The storage sweep does not write them: that is for a crash.
 - What the selection cannot read is counted (`preview::unread_text`), in the preview and in the run's summary.
 
 ### Auto-label reruns

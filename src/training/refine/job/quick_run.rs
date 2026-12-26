@@ -101,6 +101,10 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
+        // The run folder read next can be on the same drive.
+        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
+            bail!("{why}");
+        }
         // What the model saw, read again: its run folder may have gone since it was planned.
         let seen = quick::seen_of(&self.config, &q.entry)?;
         let qs = quick::select(
