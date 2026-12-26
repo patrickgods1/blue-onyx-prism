@@ -168,8 +168,8 @@ and its context are in the linked section.
   predictions[{x_min,y_min,x_max,y_max,confidence,label}], count, command, moduleId, executionProvider, canUseGPU,
   inferenceMs, processMs, analysisRoundTripMs`.
 - A new config key needs a `| `key` |` row in `docs/reference/config.md`: tests in `src/config/tests.rs`,
-  `src/training/config.rs` and `src/collect/config/tests.rs` fail on a missing one. A new route needs a row in
-  `docs/reference/http-api.md`'s "Routes" table (`server::tests::api_doc_names_every_route`). A new or changed
+  `src/training/config/tests.rs` and `src/collect/config/tests.rs` fail on a missing one. A new route needs a row
+  in `docs/reference/http-api.md`'s "Routes" table (`server::tests::api_doc_names_every_route`). A new or changed
   command or option: `BOP_UPDATE_DOCS=1 cargo test --lib cli_reference` regenerates `docs/reference/cli.md`; a
   changed `assets/glossary.js`: `node scripts/docs/gen_glossary.mjs`. A moved or renamed doc heading or
   source file: run `python3 -I scripts/docs/check_refs.py --check` (CI runs it) and keep what names it working.
