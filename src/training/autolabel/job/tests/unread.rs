@@ -104,10 +104,11 @@ fn a_model_run_labels_the_frames_it_can_read() {
         "{rep}"
     );
     assert_eq!(rep["frames_failed"], 0, "{rep}");
+    // The newest frame is first in the run.
     assert!(
         out.summary.contains(&format!(
             "2 of 3 frames got no result and were left as they were (first: {})",
-            rels[0]
+            rels[1]
         )),
         "{}",
         out.summary

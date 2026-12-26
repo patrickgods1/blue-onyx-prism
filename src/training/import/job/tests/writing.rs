@@ -194,6 +194,8 @@ fn a_cancelled_write_says_what_it_kept_and_a_full_disk_stays_an_error() {
 /// the steps after an import do not run.
 #[test]
 fn a_cancel_of_the_task_keeps_the_frames_written() {
+    // Both imports read the time in the file names in one zone, whatever another test sets meanwhile.
+    let _zone = ZoneSet::new("utc");
     let t = TempDir::new("import-task-cancel");
     // Three of the twelve are in the dataset already: the import passes over them.
     run(&snaps(&t, 3), &ImportFake::new(0, 0)).0.unwrap();
