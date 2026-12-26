@@ -416,6 +416,41 @@ pub(super) fn no_result_text(without: &[String], total: usize) -> String {
 }
 
 impl AutolabelJob {
+    /// What to say when the folder under review went while the label files were written: its own
+    /// sentence, the frames saved before, and where the proposals wait ([`super::recover_crashed`]
+    /// writes the others and queues them; nothing queues the frames of a run with a model). None
+    /// when every frame was saved or the folder is there.
+    pub(super) fn folder_went(&self, rep: &AutolabelReport) -> Option<String> {
+        if rep.frames_failed == 0 {
+            return None;
+        }
+        let mut s = self.check_folder().err()?.to_string();
+        let kept = self.proposals_file();
+        let is_kept = kept.is_file();
+        if rep.frames_saved > 0 {
+            let (n, them) = match rep.frames_saved {
+                1 => ("1 frame was".to_string(), "it"),
+                n => (format!("{n} frames were"), "them"),
+            };
+            s.push_str(&format!(" {n} labelled and saved before it went"));
+            if !is_kept {
+                s.push_str(&format!(
+                    ", but not queued for review: find {them} with the frame filters on the Review tab"
+                ));
+            }
+            s.push_str(&rep.reopened_note());
+            s.push('.');
+        }
+        if is_kept {
+            s.push_str(&format!(
+                " The proposals are kept in {}: once the folder is back, the service writes the frames \
+                 not saved and queues them for review.",
+                kept.display()
+            ));
+        }
+        Some(s)
+    }
+
     /// What became of the frames [`AutolabelReport::count_write`] could not save and what to do
     /// about them, for the end of an outcome's text (empty when every frame was saved). A run with
     /// a model has no proposals file: those frames have no marker, so the same run looks at them

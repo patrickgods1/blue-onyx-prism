@@ -378,9 +378,13 @@ impl AutolabelJob {
         *keep_work = rep.frames_failed > 0;
         // A Cancel keeps its outcome: the record of a cancelled task takes no error, and this says
         // what happened to the frames.
-        if rep.frames_failed > 0 && rep.frames_saved == 0 && !stopped {
-            self.check_folder()?;
-            bail!("{}", self.write_note(&rep).trim_start_matches("; "));
+        if rep.frames_failed > 0 && !stopped {
+            if let Some(why) = self.folder_went(&rep) {
+                bail!("{why}");
+            }
+            if rep.frames_saved == 0 {
+                bail!("{}", self.write_note(&rep).trim_start_matches("; "));
+            }
         }
         let (queued, not_queued) = match append_review(&self.dataset_dir, &changed) {
             Ok(q) => (q, String::new()),

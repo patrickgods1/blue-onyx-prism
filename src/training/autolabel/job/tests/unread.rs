@@ -3,8 +3,7 @@
 use super::*;
 use crate::collect::layout::{REVIEW_QUEUE_FILE, before_queueing};
 use crate::test_dirs::TempDir;
-use crate::training::autolabel::relabel::{Detections, readable};
-use anyhow::Context as _;
+use crate::training::autolabel::relabel::{Detections, PassFailed, readable};
 
 /// A detector like the real one: one pass over the images, failed whole by one it cannot read.
 struct ReadingDetector {
@@ -43,8 +42,14 @@ impl Detector for ReadingDetector {
         }
         let mut frames = BTreeMap::new();
         for i in images {
-            if self.reads {
-                readable(i).with_context(|| format!("image {}", i.frame))?;
+            if self.reads
+                && let Err(e) = readable(i)
+            {
+                return Err(e.context(PassFailed {
+                    model: "m".into(),
+                    device: "openvino:cpu".into(),
+                    finished: frames,
+                }));
             }
             let dets = self.dets.get(&i.frame).cloned().unwrap_or_default();
             frames.insert(i.frame.clone(), dets);
@@ -243,6 +248,72 @@ fn a_model_run_whose_folder_goes_before_the_writes_names_it() {
         "{e}"
     );
     assert!(!dir.exists(), "nothing is made in its place");
+}
+
+/// The folder goes while a labelers run writes its label files, before the first or after ten, also
+/// when the labelers failed: the error names the folder, what was saved, and where the proposals of
+/// the others wait. They are written once it is back.
+#[test]
+fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
+    for (at, saved, fail_after) in [
+        ("0 of 12", 0, None),
+        ("10 of 12", 10, None),
+        ("10 of 12", 10, Some(11)),
+    ] {
+        let t = TempDir::new("autolabel-labelers-writes");
+        let rels = frames(&t, 12, false);
+        let (dir, away) = (t.join("dataset"), t.join("away"));
+        let mut cfg = config(&t);
+        cfg.collect.review_dir = Some(dir.clone());
+        let req = AutolabelRequest::new(FrameFilter::default());
+        let job = plan_autolabel(&cfg, req, &host()).unwrap();
+        let fake = LabelFake {
+            fail_after,
+            ..LabelFake::default()
+        };
+        let e = job
+            .run(
+                TaskContext {
+                    runner: &fake,
+                    fetcher: &fake,
+                },
+                &mut |p| {
+                    if let TaskReport::Stage {
+                        step: 5, detail, ..
+                    } = p
+                        && detail == at
+                    {
+                        crate::fsx::rename_waiting(&dir, &away).unwrap();
+                    }
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("The folder under review is not available"),
+            "{e}"
+        );
+        assert_eq!(
+            e.contains("10 frames were labelled and saved before it went"),
+            saved == 10,
+            "{e}"
+        );
+        assert_eq!(e.contains("the GPU fell off the bus"), fail_after.is_some());
+        assert!(!e.contains("free disk space"), "{e}");
+        let kept = job.proposals_file();
+        assert!(kept.is_file(), "{e}");
+        assert!(e.contains(&format!("kept in {}", kept.display())), "{e}");
+        assert!(!dir.exists(), "nothing is made in its place");
+        // Back: the sweep writes the rest.
+        crate::fsx::rename_waiting(&away, &dir).unwrap();
+        recover_crashed(&job.work, &cfg).unwrap();
+        let labelled = rels
+            .iter()
+            .filter(|r| labels_of_opt(&dir, r).is_some_and(|l| l.auto_run.is_some()))
+            .count();
+        assert_eq!(labelled, fail_after.unwrap_or(12));
+    }
 }
 
 /// *Find missing labels*: the reviewed and unreviewed frames of the summary are those checked, so

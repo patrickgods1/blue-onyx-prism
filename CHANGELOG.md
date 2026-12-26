@@ -285,7 +285,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   find them.
 - **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
   under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
-  folder. The overlap check also says how many files it could not read, before it starts and at the end.
+  folder. The exception is a Linux mount point used as the folder itself, which stays behind empty. The
+  overlap check also says how many files it could not read, before it starts and at the end.
 - **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
   button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
   of the button did nothing; now it starts the run.

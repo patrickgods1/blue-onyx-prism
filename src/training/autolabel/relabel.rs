@@ -45,8 +45,9 @@ pub struct Detections {
     pub load_s: Option<f64>,
 }
 
-/// The context of a [`Detector`]'s error that is no cancel: the frames finished before it
-/// ([`skipping_unreadable`] keeps them).
+/// The context of a [`Detector`]'s error of the pass itself (loading the model, an image, an
+/// inference; not a cancel): the frames finished before it ([`skipping_unreadable`] keeps them). An
+/// error without it came before the pass (no runtime, no model file).
 #[derive(Debug)]
 pub struct PassFailed {
     pub model: String,
@@ -313,13 +314,14 @@ const NAMED: usize = 5;
 /// Most passes of [`skipping_unreadable`]: each loads the model again.
 const MAX_PASSES: usize = 10;
 
-/// `detect` over `images`, surviving frames the pipeline cannot read. The detector fails a whole pass
-/// on one bad image, so after a failure (not a cancel) the frames it finished ([`PassFailed`]) are
-/// kept, every other image is checked with `readable`, those that fail are left out of the answer (the
-/// caller counts a frame without a result, never judging it as "nothing found") and the rest run
-/// again. While each look finds another bad image (retention deletes frames during a run), at most
-/// [`MAX_PASSES`] times; else the failure is the error. A cancel during a look answers the frames
-/// finished, [`Detections::cancelled`]. The good case costs nothing extra. `log` gets what happened.
+/// `detect` over `images`, surviving frames the pipeline cannot read. The detector takes the images in
+/// order and fails the whole pass at one it cannot read, so that is the first without a result
+/// ([`PassFailed`]). When that one can be read, the model itself failed, and its failure is the error
+/// (no other image is read). Else the frames finished are kept, every image left is checked with
+/// `readable`, those that fail are left out of the answer (the caller counts a frame without a result,
+/// never judging it as "nothing found") and the rest run again (retention deletes frames during a
+/// run). After [`MAX_PASSES`] the answer is what finished. A cancel during a look answers that too,
+/// [`Detections::cancelled`]. The good case costs nothing extra. `log` gets what happened.
 pub fn skipping_unreadable(
     images: &[Image],
     detect: &mut dyn FnMut(&[Image]) -> Result<Detections>,
@@ -340,17 +342,32 @@ pub fn skipping_unreadable(
             Err(e) if crate::training::pyenv::is_cancel(&e) => return Err(e),
             Err(e) => e,
         };
-        if let Some(f) = e.downcast_ref::<PassFailed>() {
-            done.extend(f.finished.clone());
-            device.clone_from(&f.device);
-            left.retain(|i| !done.contains_key(&i.frame));
-        }
+        let Some(f) = e.downcast_ref::<PassFailed>() else {
+            return Err(e);
+        };
+        done.extend(f.finished.clone());
+        device.clone_from(&f.device);
+        left.retain(|i| !done.contains_key(&i.frame));
+        let known = bad.len();
+        let mut rest = left.into_iter();
+        let first = rest
+            .next()
+            .and_then(|i| Some(format!("{}: {:#}", i.frame, readable(&i).err()?)));
+        let Some(first) = first else {
+            return Err(if known == 0 {
+                e
+            } else {
+                e.context(format!(
+                    "running again without the {known} frame(s) that cannot be read"
+                ))
+            });
+        };
         log(&format!(
             "the pass over the frames failed ({e:#}); looking for images that cannot be read"
         ));
-        let known = bad.len();
+        bad.push(first);
         let mut good = Vec::new();
-        for i in left {
+        for i in rest {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(Detections {
                     frames: done,
@@ -365,15 +382,6 @@ pub fn skipping_unreadable(
         }
         left = good;
         let found = bad.len() - known;
-        if found == 0 || pass == MAX_PASSES {
-            return Err(if known == 0 {
-                e
-            } else {
-                e.context(format!(
-                    "running again without the {known} frame(s) that cannot be read"
-                ))
-            });
-        }
         let named: Vec<&str> = bad
             .iter()
             .skip(known)
@@ -389,6 +397,13 @@ pub fn skipping_unreadable(
         if left.is_empty() {
             break;
         }
+        if pass == MAX_PASSES {
+            log(&format!(
+                "images went during each of {MAX_PASSES} passes: the {} frames left get no result",
+                left.len()
+            ));
+            break;
+        }
     }
     Ok(Detections {
         frames: done,
@@ -401,7 +416,6 @@ pub fn skipping_unreadable(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use anyhow::Context as _;
     use std::sync::atomic::AtomicUsize;
 
     /// A queued job's detector asks for the runtimes when it detects, once per detection, and
@@ -487,11 +501,15 @@ mod tests {
             calls
                 .borrow_mut()
                 .push(imgs.iter().map(|i| i.frame.clone()).collect::<Vec<_>>());
+            let mut finished = BTreeMap::new();
             for i in imgs {
-                readable(i).with_context(|| format!("image {}", i.frame))?;
+                if let Err(e) = readable(i) {
+                    return Err(pass_failed(e, finished));
+                }
+                finished.insert(i.frame.clone(), Vec::new());
             }
             Ok(Detections {
-                frames: imgs.iter().map(|i| (i.frame.clone(), Vec::new())).collect(),
+                frames: finished,
                 device: "ort:cpu".into(),
                 cancelled: false,
                 load_s: None,
@@ -521,6 +539,18 @@ mod tests {
         let e = skipping_unreadable(&ok, &mut broken_model, &readable, &mut |_| {}, &cancel)
             .unwrap_err();
         assert_eq!(e.to_string(), "no device");
+        // The model's own failure during the pass costs one look: the image it stopped at.
+        let looked = std::cell::Cell::new(0);
+        let look = |i: &Image| {
+            looked.set(looked.get() + 1);
+            readable(i)
+        };
+        let mut fails = |_: &[Image]| -> Result<Detections> {
+            Err(pass_failed(anyhow::anyhow!("no device"), BTreeMap::new()))
+        };
+        let e = skipping_unreadable(&ok, &mut fails, &look, &mut |_| {}, &cancel).unwrap_err();
+        assert_eq!(format!("{e:#}"), "running m on the frames: no device");
+        assert_eq!(looked.get(), 1);
         // Nothing readable: no answer, no error (the caller says so of every frame).
         let none = [images[1].clone(), images[2].clone()];
         assert!(
@@ -529,6 +559,46 @@ mod tests {
                 .frames
                 .is_empty()
         );
+    }
+
+    fn pass_failed(e: anyhow::Error, finished: BTreeMap<String, Vec<Det>>) -> anyhow::Error {
+        e.context(PassFailed {
+            model: "m".into(),
+            device: "auto".into(),
+            finished,
+        })
+    }
+
+    /// The real detector hands back the frames it finished before an image it cannot read.
+    #[test]
+    fn the_local_detector_keeps_the_frames_it_finished() {
+        let dir = crate::test_dirs::TempDir::new("relabel-local");
+        let images = on_disk(&dir, 4);
+        std::fs::remove_file(&images[2].path).unwrap();
+        let model = dir.join("fake.onnx");
+        std::fs::write(&model, b"").unwrap();
+        let script = crate::backend::fake::FakeScript::new(1, (64, 64));
+        let detector = LocalDetector {
+            config: Config::default(),
+            runtimes: Some(Arc::new(Mutex::new(Runtimes::fake(script)))),
+            no_cache: true,
+        };
+        let entry = ModelConfig {
+            path: model,
+            family: crate::model::ModelFamilyKind::Yolo26,
+            device: Some("openvino:cpu".into()),
+            ..ModelConfig::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut detect =
+            |i: &[Image]| detector.detect(&Config::default(), &entry, None, i, 0.5, &cancel);
+        let e = detect(&images).unwrap_err();
+        let f = e.downcast_ref::<PassFailed>().unwrap();
+        let finished: Vec<&String> = f.finished.keys().collect();
+        assert_eq!(finished, [&images[0].frame, &images[1].frame], "{e:#}");
+        assert_eq!(f.device, "openvino:cpu");
+        let d = skipping_unreadable(&images, &mut detect, &readable, &mut |_| {}, &cancel).unwrap();
+        assert_eq!(d.frames.len(), 3);
     }
 
     /// A detector that finishes its frames up to the first whose image is gone, and loses one more
@@ -546,11 +616,7 @@ mod tests {
             let mut finished = BTreeMap::new();
             for i in imgs {
                 if let Err(e) = readable(i) {
-                    return Err(e.context(PassFailed {
-                        model: "m".into(),
-                        device: "auto".into(),
-                        finished,
-                    }));
+                    return Err(pass_failed(e, finished));
                 }
                 finished.insert(i.frame.clone(), Vec::new());
             }
@@ -624,22 +690,36 @@ mod tests {
         assert_eq!(*asked.borrow(), [3]);
     }
 
-    /// Passes without an end are not tried: each loads the model again.
+    /// Passes without an end are not tried (each loads the model again); what finished is kept.
     #[test]
     fn the_passes_are_bounded() {
         let dir = crate::test_dirs::TempDir::new("relabel-bounded");
-        let images = on_disk(&dir, MAX_PASSES + 3);
-        let goes: Vec<PathBuf> = images.iter().map(|i| i.path.clone()).collect();
+        // Every second image goes, one per pass, and two pairs are left.
+        let images = on_disk(&dir, 2 * MAX_PASSES + 4);
+        let goes: Vec<PathBuf> = images
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|i| i.path.clone())
+            .collect();
         let asked = std::cell::RefCell::new(Vec::new());
-        let e = skipping_unreadable(
+        let mut log = Vec::new();
+        let d = skipping_unreadable(
             &images,
             &mut losing(&goes, &asked),
             &readable,
-            &mut |_| {},
+            &mut |l| log.push(l.to_string()),
             &AtomicBool::new(false),
         )
-        .unwrap_err();
-        assert_eq!(asked.borrow().len(), MAX_PASSES, "{e:#}");
+        .unwrap();
+        assert_eq!(asked.borrow().len(), MAX_PASSES);
+        assert_eq!((d.frames.len(), d.device.as_str()), (MAX_PASSES, "auto"));
+        assert!(!d.cancelled);
+        assert!(
+            log.last()
+                .unwrap()
+                .contains("the 4 frames left get no result")
+        );
     }
 
     /// A cancel neither starts the look at every image nor waits for its end.
@@ -655,7 +735,7 @@ mod tests {
             looked.fetch_add(1, Ordering::Relaxed);
             // Cancel pressed during the look.
             cancel.store(true, Ordering::Relaxed);
-            Ok(())
+            bail!("gone")
         };
         let mut stopped =
             |_: &[Image]| -> Result<Detections> { Err(crate::benchmark::Cancelled.into()) };
@@ -663,7 +743,9 @@ mod tests {
             skipping_unreadable(&images, &mut stopped, &look, &mut |_| {}, &cancel).unwrap_err();
         assert!(crate::benchmark::is_cancelled(&e), "{e:#}");
         assert_eq!(looked.load(Ordering::Relaxed), 0);
-        let mut failing = |_: &[Image]| -> Result<Detections> { bail!("a bad image") };
+        let mut failing = |_: &[Image]| -> Result<Detections> {
+            Err(pass_failed(anyhow::anyhow!("a bad image"), BTreeMap::new()))
+        };
         let d = skipping_unreadable(&images, &mut failing, &look, &mut |_| {}, &cancel).unwrap();
         assert!(d.cancelled && d.frames.is_empty(), "{d:?}");
         assert_eq!(looked.load(Ordering::Relaxed), 1);

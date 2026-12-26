@@ -202,8 +202,10 @@ When an import stops for space, in both cases (the helpers stopped below half th
 
 If a source video is gone, or one of its kept frames cannot be found again, that frame is skipped with a
 warning; a downscaled candidate is never written to the dataset. An image that is gone or cannot be read when
-it is written is left out too, and the summary counts it. If the imported folder itself went, or no frame
-could be written, the import fails.
+it is written is left out too, and the summary counts it. The import fails if the imported folder itself went,
+or if no frame could be written and none was imported before. On Linux a mount point stays behind as an empty
+folder when its drive is unmounted. If you import the mount point itself, that does not count as gone: choose
+a folder on the drive.
 
 A Cancel while the frames are written keeps those already in the dataset. They are queued for review, and the
 summary says how many there are.
