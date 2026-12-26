@@ -32,6 +32,7 @@ use axum::extract::{ConnectInfo, Form, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -203,19 +204,26 @@ pub(in crate::server) fn lockout_base(
 }
 
 /// Whether `password` is `u`'s, checked with `permit` (on the blocking pool). A stored hash
-/// that cannot be checked is logged with the way out and counts as wrong.
+/// that cannot be checked is logged with the way out (for the config file `config`) and counts as wrong.
 pub(in crate::server) fn verify_logged(
     u: &accounts::User,
     password: &str,
     permit: &password::Permit<'_>,
+    config: &Path,
 ) -> bool {
     match password::verify(&u.hash, password, permit) {
         Ok(good) => good,
         Err(e) => {
-            error!(user = %u.name, "the stored password of this account cannot be checked: {e:#}; reset it with `blue-onyx-prism user reset-password NAME`");
+            let reset = shown::shown_for(config, "user reset-password NAME").command;
+            error!(user = %u.name, "the stored password of this account cannot be checked: {e:#}; reset it with: {reset}");
             false
         }
     }
+}
+
+/// The command that ends an account's wait, for the config file `config`.
+fn unlock_command(config: &Path) -> String {
+    shown::shown_for(config, "user unlock NAME").command
 }
 
 /// Reserve an attempt for `peer` in the password bucket.
@@ -347,12 +355,13 @@ pub(in crate::server) async fn login_submit(
         }
     };
     let logins = Arc::clone(&state.login);
+    let config = state.config_path.clone();
     let user = account.clone();
     let verified = blocking(move || {
         let hashing = logins.acquire(peer)?;
         logins.hashed.fetch_add(1, Ordering::Relaxed);
         Some(match &user {
-            Some(u) => verify_logged(u, &password, &hashing.permit),
+            Some(u) => verify_logged(u, &password, &hashing.permit, &config),
             None => password::dummy_verify(&password, &hashing.permit),
         })
     })
@@ -396,7 +405,8 @@ pub(in crate::server) async fn login_submit(
                 }
                 match accounts::Store::open(st.auth.data_root()).record_failure(&u.name, now) {
                     Ok(Some(s)) if s.failures >= lockout::DELAY_AFTER => {
-                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt (`blue-onyx-prism user unlock NAME` on the server clears it)")
+                        let unlock = unlock_command(&st.config_path);
+                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt (`{unlock}` on the server clears it)")
                     }
                     Ok(_) => {
                         warn!(peer = %who, user = %u.name, "wrong password for a web UI account")

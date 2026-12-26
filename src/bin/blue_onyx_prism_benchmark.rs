@@ -27,17 +27,17 @@
 #![deny(unsafe_code)]
 
 use blue_onyx_prism::benchmark::cli::{BenchArgs, main as bench_main};
-use blue_onyx_prism::cli;
+use blue_onyx_prism::cli::{self, Cli, Command};
 use clap::Parser;
 use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "blue-onyx-prism-benchmark",
-    version = blue_onyx_prism::cli::long_version_str(),
+    version = cli::long_version_str(),
     about = "Benchmark Blue Onyx Prism models with the production pre/post-processing pipeline"
 )]
-struct Cli {
+struct Program {
     #[command(flatten)]
     args: BenchArgs,
 }
@@ -46,41 +46,15 @@ fn main() -> ExitCode {
     blue_onyx_prism::panic::install();
     // Before any thread starts (Linux glibc: arena cap, fixed mmap threshold).
     blue_onyx_prism::backend::memory::tune_allocator();
-    let args = Cli::parse().args;
-    // S1d: this binary loads the runtimes only (not to list the image sets); an elevated run
-    // checks their folders first.
-    use blue_onyx_prism::backend::load_guard::{self, Class};
-    let class = Class::of(!args.list_datasets, false);
-    // First of all: root stays out of folders another account owns.
-    if let Err(e) = cli::check_root_run(
-        "blue-onyx-prism-benchmark",
-        &cli::benchmark_writes(&args),
-        args.config.as_deref(),
-        cli::RootRun::current(),
-    ) {
-        eprintln!("error: {e:#}");
-        return ExitCode::FAILURE;
-    }
-    if load_guard::install("blue-onyx-prism-benchmark", class).is_elevated() {
-        let file = args
-            .config
-            .clone()
-            .unwrap_or_else(blue_onyx_prism::config::Config::default_config_path);
-        let checked = blue_onyx_prism::config::Config::load_or_default(&file)
-            .map_err(|e| format!("{e:#}"))
-            .and_then(|c| blue_onyx_prism::cli::guard_preflight(&c, class, false));
-        if let Err(e) = checked {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
-    let code = bench_main(args, None);
-    let refusals = load_guard::refusals();
-    if refusals.is_empty() {
-        return code;
-    }
-    for r in refusals {
-        eprintln!("error: {r}");
-    }
-    ExitCode::FAILURE
+    blue_onyx_prism::main_thread::run(|| {
+        let args = Program::parse().args;
+        // The same run as `blue-onyx-prism benchmark`, under this program's name.
+        let cli = Cli {
+            command: Some(Command::Benchmark(Box::new(args.clone()))),
+            ..Cli::default()
+        };
+        cli::start(Some("blue-onyx-prism-benchmark"), cli, |_| {
+            bench_main(args, None)
+        })
+    })
 }

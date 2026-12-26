@@ -3,6 +3,7 @@
 //! Its parts, all reached through this module (`cli::...`):
 //! - `args`: [`Cli`] and every [`Command`] with its options (their doc comments are the help text);
 //! - `access`: what a command may load, start and write, and the config its preflight reads;
+//! - `entry`: what both programs do before and after a command;
 //! - `root_run`: the check of a run as root;
 //! - `resolve`: the config a start runs with: the file, the options over it, the default model, the
 //!   warnings about it;
@@ -13,6 +14,7 @@
 
 mod access;
 mod args;
+mod entry;
 pub(crate) mod log_files;
 mod logging;
 mod resolve;
@@ -20,11 +22,10 @@ mod root_run;
 mod service_config;
 pub mod shown;
 
-pub use access::{
-    benchmark_writes, command_class, command_writes, config_arg, guard_preflight, preflight_config,
-};
+pub use access::{command_class, command_writes, config_arg, guard_preflight, preflight_config};
 pub(crate) use args::family_parser;
 pub use args::{Cli, Command, ServiceCommand, UserCommand, long_version_str};
+pub use entry::start;
 pub use logging::{
     ExtraLogLayer, LogBase, LogReloadHandle, MAX_LOG_ERROR_RESERVE_BYTES, MAX_LOG_FILE_BYTES,
     MAX_LOG_FILES, MAX_LOG_TOTAL_BYTES, file_log_capped, flush_logs, init_logging,

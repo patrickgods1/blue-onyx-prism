@@ -763,6 +763,43 @@ pub(crate) fn default_id(sets: &[(CompareSet<'_>, ComboSet<'_>)]) -> Option<Stri
     default_set(&candidates).map(str::to_string)
 }
 
+/// How the figures of `rows` were counted ([`super::assess`]), and what the ± and a shared rank say:
+/// the note under the page's table and the command line's. None when no row has a figure. For a goal that
+/// needs no threshold it speaks of the figures that do.
+pub(crate) fn counted_note(goal: &GoalView, rows: &[Row]) -> Option<String> {
+    let folds: Vec<usize> = rows
+        .iter()
+        .filter(|r| r.metric.is_some())
+        .map(|r| r.folds)
+        .collect();
+    if folds.is_empty() {
+        return None;
+    }
+    let what = if goal.rank_only {
+        "Recall, precision and false alerts"
+    } else {
+        "Figures"
+    };
+    const VALIDATED: &str = "are cross-validated over camera days (single images on other sets): the \
+                             threshold is picked on the other folds and counted on each fold";
+    let how = match (folds.iter().any(|&k| k > 0), folds.contains(&0)) {
+        (true, false) => VALIDATED.to_string(),
+        (true, true) => format!(
+            "{VALIDATED}. In the rows with too little data for that they are counted on the frames \
+             the threshold was picked on, which flatters them"
+        ),
+        (false, _) => {
+            "are not cross-validated (too little data): they are counted on the frames the \
+                       threshold was picked on, which flatters them"
+                .to_string()
+        }
+    };
+    Some(format!(
+        "{what} {how}. \u{b1} is the 95% interval of a cluster bootstrap. Rows sharing a rank are not \
+         clearly different, or cannot be told apart (no \u{b1})."
+    ))
+}
+
 /// The Compare view (see the module docs).
 pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
     let started = std::time::Instant::now();
@@ -1013,13 +1050,9 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
             objective_short(goal.tune_for)
         ));
     }
-    view.notes.push(
-        "Figures are cross-validated over camera days (single images on other sets): the \
-         threshold is picked on the other folds and counted on each fold; \u{b1} is the 95% \
-         interval of a cluster bootstrap. Rows sharing a rank are not clearly different, or \
-         cannot be told apart (no \u{b1})."
-            .to_string(),
-    );
+    if let Some(note) = counted_note(&view.goal, &view.rows) {
+        view.notes.push(note);
+    }
     if view.rows.iter().any(|r| !r.pick_informative) {
         view.notes.push(FLAT_NOTE.to_string());
     }

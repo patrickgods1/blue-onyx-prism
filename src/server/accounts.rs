@@ -475,7 +475,7 @@ async fn reauth<T: Send + 'static>(
         };
         st.login.hashed.fetch_add(1, Ordering::Relaxed);
         let permit = &hashing.permit;
-        let good = auth::verify_logged(&user, &current, permit);
+        let good = auth::verify_logged(&user, &current, permit, &st.config_path);
         let store = Store::open(st.auth.data_root());
         if good {
             auth::refund(&st, reserved);

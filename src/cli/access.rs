@@ -193,8 +193,8 @@ pub fn command_writes(cmd: Option<&Command>) -> Writes {
     }
 }
 
-/// [`command_writes`] of the benchmark, also as its own program (`blue-onyx-prism-benchmark`).
-pub fn benchmark_writes(args: &crate::benchmark::cli::BenchArgs) -> Writes {
+/// [`command_writes`] of the benchmark.
+fn benchmark_writes(args: &crate::benchmark::cli::BenchArgs) -> Writes {
     if args.list_datasets {
         return Writes::Nothing;
     }
@@ -231,11 +231,7 @@ pub fn config_arg(cli: &Cli) -> Option<PathBuf> {
 /// and `--openvino-dir` for `list-devices`, its only runtime flag. So the preflight checks the
 /// folders the run loads from, never the config file's or the exe dir's instead.
 pub fn preflight_config(cli: &Cli) -> Result<Config> {
-    let file = match &cli.command {
-        Some(Command::Benchmark(a)) => a.config.clone().or_else(|| cli.config.clone()),
-        _ => cli.config.clone(),
-    }
-    .unwrap_or_else(Config::default_config_path);
+    let file = config_arg(cli).unwrap_or_else(Config::default_config_path);
     let mut config = Config::load_or_default(&file)?;
     match &cli.command {
         None => merge_runtime_dirs(&mut config, cli),

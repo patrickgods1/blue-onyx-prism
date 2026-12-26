@@ -192,10 +192,11 @@ pub enum Command {
         config: Option<PathBuf>,
     },
     /// Write a diagnostics zip for a bug report: version, OS, devices, resources, the config,
-    /// the newest 5 MB of logs, metrics and a benchmark summary (devices and metrics from the
-    /// service running on this machine, when it answers). Never frames, labels, datasets or
-    /// tokens; camera names and paths stay. `--config` (before the subcommand) names the
-    /// service's config.
+    /// the newest 5 MB of logs, metrics and a benchmark summary. It is the zip of the service
+    /// running on this machine; when that gives none, one made from the files, which lacks the
+    /// recent log, the device options and the metrics (the command says why). Never frames, labels,
+    /// datasets or tokens; camera names and paths stay. `--config` (before the subcommand) names
+    /// the service's config.
     Diagnostics {
         /// Folder for the zip (default: the current directory).
         #[arg(long)]
@@ -369,7 +370,8 @@ impl Cli {
     /// the command, whereas relative paths in the JSON config file resolve against the exe dir
     /// (`crate::resolve_path`); absolutizing here keeps the two rules apart, and the merged
     /// config is written back with absolute paths. An empty `--cache-dir` (disable caching)
-    /// stays empty.
+    /// stays empty. The benchmark does it itself for `--dataset dir:`, `--images` and `--gt`
+    /// (`benchmark::cli`), which its own program takes too.
     pub fn absolutized(&self, base: &Path) -> Cli {
         let abs = |p: &Option<PathBuf>| p.as_deref().map(|p| absolutize(p, base));
         let mut c = self.clone();

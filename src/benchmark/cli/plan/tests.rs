@@ -8,7 +8,7 @@ fn dataset_precedence() {
     let mut config = Config::default();
     config.benchmark.datasets = vec![DatasetRef::Id("sample".into())];
     let a = parse(&["x"]).unwrap();
-    assert_eq!(dataset_refs(&a, &config), config.benchmark.datasets);
+    assert_eq!(dataset_refs(&a, &config, None), config.benchmark.datasets);
     let a = parse(&[
         "x",
         "--dataset",
@@ -19,13 +19,36 @@ fn dataset_precedence() {
         "/srv/g.json",
     ])
     .unwrap();
-    let refs = dataset_refs(&a, &config);
+    let refs = dataset_refs(&a, &config, None);
     assert_eq!(refs[0], DatasetRef::Id("coco-cctv".into()));
     assert_eq!(refs[1].dir().unwrap().1, Some(PathBuf::from("/srv/g.json")));
     // An unknown dataset is a clear error before any runtime is loaded.
     let a = parse(&["x", "--dataset", "nope", "--model", "m.onnx"]).unwrap();
     let err = load_sets(&a, &config).unwrap_err();
     assert!(format!("{err:#}").contains("valid ids"), "{err:#}");
+}
+
+/// C3: a folder typed on the command line is under the folder the person stands in, a set's id is no
+/// folder, and a folder of the config stays under the data root.
+#[test]
+fn a_typed_folder_is_under_the_current_one() {
+    let base = std::env::temp_dir();
+    let mut config = Config::default();
+    config.benchmark.datasets = vec![DatasetRef::Id("dir:own".into())];
+    let refs = |argv: &[&str]| dataset_refs(&parse(argv).unwrap(), &config, Some(&base));
+    assert_eq!(refs(&["x"]), config.benchmark.datasets);
+    let got = refs(&["x", "--images", "pics", "--gt", "./labels"]);
+    let want = (base.join("pics"), Some(base.join("labels")), None);
+    assert_eq!(got[0].dir().unwrap(), want);
+    let got = refs(&["x", "--dataset", "dir:pics", "--dataset", "sample"]);
+    assert_eq!(got[0].dir().unwrap().0, base.join("pics"));
+    assert_eq!(got[1], DatasetRef::Id("sample".into()));
+    // An absolute one stays as it is, and so does the id of its set.
+    let there = format!("dir:{}", base.join("a").display());
+    assert_eq!(
+        refs(&["x", "--dataset", &there])[0],
+        DatasetRef::Id(there.clone())
+    );
 }
 
 fn selection_of(opts: &[(&str, bool)]) -> crate::backend::Selection {

@@ -1,26 +1,26 @@
 //! The steps of a run once its runtimes are open ([`RunCtx`]): the pseudo ground truth, every job, and
-//! after a sweep the ranking, saving the results, `--apply` and `--report`.
+//! after a sweep the ranking, saving the results and what the options ask of them ([`super::apply`]).
 
+use super::apply::{Done, Found, asked, earlier_preds};
 use super::plan::{OwnSets, Planned};
 use super::print::{
     ModelReport, Report, model_report, print_all_devices, print_compare, print_frame_roc,
     print_model, print_ranking, print_thresholds,
 };
-use super::search::{apply_thresholds, threshold_search_cli};
+use super::search::threshold_search;
 use super::{BenchArgs, compare_view};
 use crate::backend::{Runtimes, spec};
 use crate::benchmark::grade::AccuracyMetric;
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
+use crate::benchmark::search::StoredPreds;
 use crate::benchmark::service::breadcrumb::Trail;
 use crate::benchmark::threshold::Objective;
 use crate::benchmark::{
-    Bench, BenchmarkResults, Job, ModelResult, SweepOptions, configured_device, export,
-    job_for_config, no_pseudo_gt_device, pick_reference, pseudo_ground_truth, pseudo_gt_device,
-    results_path,
+    Bench, BenchmarkResults, Job, ModelResult, SweepOptions, configured_device, job_for_config,
+    no_pseudo_gt_device, pick_reference, pseudo_ground_truth, pseudo_gt_device, results_path,
 };
 use crate::config::{Config, ModelConfig};
-use crate::config_form::{DeviceChange, apply_model_devices};
 use crate::sync::LockExt;
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -109,7 +109,6 @@ impl RunCtx<'_> {
     pub(super) fn run_jobs<'b>(
         &self,
         bench: &mut Bench<'b>,
-        progress: &'b (dyn Fn(&crate::benchmark::Progress) + Sync),
         jobs: &[Planned],
         (sets, own_sets): (&'b [ImageSet], &'b [OwnSets]),
         all_devices: bool,
@@ -145,8 +144,7 @@ impl RunCtx<'_> {
                 );
             }
             if all_devices {
-                let mut result = match self.sweep_job(bench, progress, job, entry.as_ref(), report)
-                {
+                let mut result = match self.sweep_job(bench, job, entry.as_ref(), report) {
                     Ok(r) => r,
                     // Ctrl-C: the models finished so far are the run's.
                     Err(e) if crate::benchmark::is_cancelled(&e) => break,
@@ -179,10 +177,9 @@ impl RunCtx<'_> {
     }
 
     /// `--all-devices` for one job: sweep its devices, print and record the model report.
-    fn sweep_job<'b>(
+    fn sweep_job(
         &self,
-        bench: &mut Bench<'b>,
-        progress: &'b (dyn Fn(&crate::benchmark::Progress) + Sync),
+        bench: &Bench,
         job: &Job,
         entry: Option<&ModelConfig>,
         report: &mut Report,
@@ -196,7 +193,6 @@ impl RunCtx<'_> {
             configured,
             threshold_objective: self.objective,
         };
-        bench.progress = Some(progress);
         let mut result = crate::benchmark::sweep::sweep_with(
             bench,
             self.runtimes,
@@ -205,7 +201,6 @@ impl RunCtx<'_> {
             &mut |device| self.trail.note(&device.to_string(), &job.name),
             &mut |_| {},
         )?;
-        bench.progress = None;
         if let Some(m) = entry {
             let files = bench
                 .sets
@@ -278,9 +273,8 @@ impl RunCtx<'_> {
         Some(model_report)
     }
 
-    /// After an `--all-devices` sweep: rank, print the summaries, save the results, apply
-    /// devices / thresholds, write the report. Some(outcome) when `--threshold-search` ends the
-    /// run.
+    /// After an `--all-devices` sweep: rank, print the summaries, save the results, compare, then what
+    /// `--apply`, `--apply-threshold`, `--report` and `--threshold-search` ask.
     pub(super) fn finish_sweep(
         &self,
         sets: &[ImageSet],
@@ -288,7 +282,7 @@ impl RunCtx<'_> {
         versions: RuntimeVersions,
         swept: &[ModelResult],
         report: &mut Report,
-    ) -> Result<Option<bool>> {
+    ) -> Result<()> {
         let args = self.args;
         let results = BenchmarkResults::new(HardwareSummary::current(), versions, swept.to_vec())
             .with_sets(sets);
@@ -301,46 +295,54 @@ impl RunCtx<'_> {
             print_frame_roc(swept);
         }
         let merged = self.save_results(results, swept, sets, cameras, report)?;
-        let view = self.compare(&merged, swept);
+        let (earlier, warning) = earlier_preds(self.config_path, args.no_save);
+        if let Some(w) = warning {
+            report.warn(args.json, w);
+        }
+        let preds = StoredPreds::merge(earlier, &merged, swept);
+        let device = |config: &Config, m: &ModelConfig| {
+            let sel = self.selection(&config.data_path(&m.path));
+            configured_device(config, m, &sel)
+        };
+        let now = crate::benchmark::current::from_config(
+            self.config,
+            &|m| device(self.config, m),
+            &|_| None,
+        );
+        let view = compare_view(self.config, &merged, &preds, &now, self.goal, self.weights);
         if !args.json {
             print_compare(&view);
         }
         report.compare = Some(view);
         // Variants are measurements only: the config gets the plain pipeline's picks.
-        let plain: Vec<ModelResult> = swept
+        let plain = swept
             .iter()
-            .filter(|m| !self.variant_names.contains(&m.model))
-            .cloned()
-            .collect();
-        if args.apply {
-            report.applied = self.apply_devices(&plain)?;
+            .filter(|m| !self.variant_names.contains(&m.model));
+        let Done {
+            applied,
+            applied_thresholds,
+            suggested,
+            warnings,
+        } = Found {
+            args,
+            config: self.config,
+            config_path: self.config_path,
+            results: &merged,
+            preds: &preds,
+            plain: asked(args, plain),
+            goal: self.goal,
+            weights: self.weights,
+            device: &device,
         }
-        if args.apply_threshold {
-            let preds = crate::benchmark::search::StoredPreds::merge(None, &merged, swept);
-            let names: Vec<String> = plain.iter().map(|m| m.model.clone()).collect();
-            let suggested = crate::benchmark::eval::tune::suggestions(
-                &merged,
-                &preds,
-                self.goal,
-                self.weights,
-                Some(&names),
-            );
-            report.applied_thresholds = apply_thresholds(&suggested, self.config_path, args.json)?;
-        }
-        if let Some(out) = &args.report {
-            self.write_report(&merged, swept, out)?;
-        }
+        .apply_and_report()?;
+        report.applied = applied;
+        report.applied_thresholds = applied_thresholds;
+        report.suggested = suggested;
+        report.warnings.extend(warnings);
         if args.threshold_search {
-            let preds = crate::benchmark::search::StoredPreds::merge(None, &merged, swept);
-            if args.json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            }
-            return Ok(Some(
-                threshold_search_cli(args, self.config, &merged, &preds)?
-                    && report.errors.is_empty(),
-            ));
+            report.search = Some(threshold_search(args, self.config, &merged, &preds)?);
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Merge `results` into `benchmark.json` (and the stored predictions) beside the config
@@ -405,107 +407,5 @@ impl RunCtx<'_> {
         }
         report.results_file = Some(path.display().to_string());
         Ok(merged)
-    }
-
-    /// The Compare view of `merged` on its default set for the run's goal (the stored
-    /// predictions of the file beside the config, with this run's).
-    fn compare(
-        &self,
-        merged: &BenchmarkResults,
-        swept: &[ModelResult],
-    ) -> crate::benchmark::eval::compare::CompareView {
-        let preds = crate::benchmark::search::StoredPreds::merge(
-            crate::benchmark::search::StoredPreds::load(&crate::benchmark::search::preds_path(
-                self.config_path,
-            ))
-            .ok()
-            .flatten(),
-            merged,
-            swept,
-        );
-        let device = |m: &crate::config::ModelConfig| {
-            let sel = self.selection(&self.config.data_path(&m.path));
-            configured_device(self.config, m, &sel)
-        };
-        let now = crate::benchmark::current::from_config(self.config, &device, &|_| None);
-        compare_view(self.config, merged, &preds, &now, self.goal, self.weights)
-    }
-
-    /// `--apply`: write the recommended devices of `swept` into the config file.
-    fn apply_devices(&self, swept: &[ModelResult]) -> Result<Vec<DeviceChange>> {
-        let config_path = self.config_path;
-        let picks: Vec<(String, Option<String>)> = swept
-            .iter()
-            .filter_map(|m| m.recommended.clone().map(|d| (m.model.clone(), Some(d))))
-            .collect();
-        // Under the config lock (QA-016): a page save of a running service is never undone.
-        let edited = crate::config_file::edit_file(
-            config_path,
-            crate::config_file::Missing::Error,
-            |cfg| apply_model_devices(cfg, &picks),
-        )?;
-        let (cfg, changes) = (edited.config, edited.value);
-        if !self.args.json {
-            println!();
-            if changes.is_empty() {
-                println!(
-                    "--apply: {} already uses the recommended devices; nothing changed",
-                    config_path.display()
-                );
-            } else {
-                println!("--apply: updated {}:", config_path.display());
-                for c in &changes {
-                    println!("  {}", c.describe());
-                }
-                println!("Restart the server to load the models on their new devices.");
-            }
-            for m in swept.iter().filter(|m| m.recommended.is_none()) {
-                println!("  {}: unchanged ({})", m.model, m.recommendation);
-            }
-            if cfg.force_cpu {
-                println!(
-                    "note: force_cpu is on in the config and overrides every per-model device"
-                );
-            }
-        }
-        Ok(changes)
-    }
-
-    /// `--report`: write the standalone report of `merged`, compared with the config as it is
-    /// now (after `--apply` / `--apply-threshold`).
-    fn write_report(
-        &self,
-        merged: &BenchmarkResults,
-        swept: &[ModelResult],
-        out: &Path,
-    ) -> Result<()> {
-        let config_path = self.config_path;
-        // After --apply / --apply-threshold: the report compares with the config as it is
-        // when written (the config file, else the config this run used).
-        let now_cfg = Config::load(config_path)
-            .ok()
-            .filter(|_| config_path.exists())
-            .unwrap_or_else(|| self.config.clone());
-        let preds = crate::benchmark::search::StoredPreds::merge(
-            crate::benchmark::search::StoredPreds::load(&crate::benchmark::search::preds_path(
-                config_path,
-            ))
-            .ok()
-            .flatten(),
-            merged,
-            swept,
-        );
-        let device = |m: &crate::config::ModelConfig| {
-            let sel = self.selection(&now_cfg.data_path(&m.path));
-            configured_device(&now_cfg, m, &sel)
-        };
-        let now = crate::benchmark::current::from_config(&now_cfg, &device, &|_| None);
-        let mut view = merged.clone();
-        crate::benchmark::current::rebase(&mut view, Some(&preds), &now);
-        export::write(&view, out)?;
-        if !self.args.json {
-            println!("report written to {}", out.display());
-        }
-        Ok(())
     }
 }

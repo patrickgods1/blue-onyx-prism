@@ -19,7 +19,7 @@
 #![deny(unsafe_code)]
 
 use anyhow::{Context, Result};
-use blue_onyx_prism::backend::{CoreOptions, DeviceSpec, OrtOptions, Runtimes, load_guard, select};
+use blue_onyx_prism::backend::{CoreOptions, DeviceSpec, OrtOptions, Runtimes, select};
 use blue_onyx_prism::cli::{self, Cli, Command};
 use blue_onyx_prism::config::{Config, LogLevel, ModelConfig};
 use blue_onyx_prism::{
@@ -42,37 +42,14 @@ fn main() -> ExitCode {
 
 fn cli_main() -> ExitCode {
     // Paths typed on the command line are relative to the cwd (config-file paths are
-    // relative to the exe dir), so make them absolute before anything uses them.
+    // relative to the exe dir), so make them absolute before anything uses them (the dataset
+    // folders of a benchmark: when it plans its run).
     let cli = Cli::parse();
     let cli = match std::env::current_dir() {
         Ok(cwd) => cli.absolutized(&cwd),
         Err(_) => cli,
     };
-    let mut printed = String::new();
-    let mut code = match run(cli) {
-        Ok(code) => code,
-        Err(e) => {
-            error!("{e:#}");
-            printed = format!("{e:#}");
-            eprintln!("error: {printed}");
-            ExitCode::FAILURE
-        }
-    };
-    // S1d: a load or tool start the guard refused fails the run, also when the command went on
-    // without it (`list-devices` shows "not available").
-    for r in load_guard::refusals() {
-        if !printed.contains(&r) {
-            eprintln!("error: {r}");
-        }
-        code = ExitCode::FAILURE;
-    }
-    // Commands that never set up logging still show what config handling had to say (CO-11).
-    for (level, msg) in blue_onyx_prism::logbuf::take_early() {
-        eprintln!("{level}: {msg}");
-    }
-    // The file log's last lines (RA-024): nothing else drops its writer guard.
-    cli::flush_logs();
-    code
+    cli::start(None, cli, run)
 }
 
 /// `service start|stop|restart|status`: prints the resulting state. The exit code (`Ok`) is
@@ -215,36 +192,11 @@ fn sweep_orphans(cli: &Cli) {
     }
 }
 
-/// [`cli::guard_preflight`] for this run, over [`cli::preflight_config`] (the config the command
-/// reads, with the server's `--openvino-dir` / `--onnxruntime-dir`). Nothing for a command that
-/// loads and starts nothing. The console server checks its runtime folders before it starts (its
-/// tools only when a job starts one: the choke point refuses that job).
-fn guard_preflight(cli: &Cli, class: load_guard::Class) -> Result<()> {
-    use load_guard::{Class, Use};
-    if !(class.allows(Use::Runtime) || class.allows(Use::Tools)) {
-        return Ok(());
-    }
-    let config = cli::preflight_config(cli)?;
-    let class = if cli.command.is_none() {
-        Class::LoadsRuntime
-    } else {
-        class
-    };
-    let training = matches!(cli.command, Some(Command::Train(_)));
-    cli::guard_preflight(&config, class, training).map_err(anyhow::Error::msg)
-}
-
 /// `--config` or the default config path.
 fn config_path(cli: &Cli) -> PathBuf {
     cli.config
         .clone()
         .unwrap_or_else(Config::default_config_path)
-}
-
-/// The config file a command works with: its own `--config` (the commands acting on a service),
-/// else the global one, else the default path.
-fn command_config_path(cli: &Cli) -> PathBuf {
-    cli::config_arg(cli).unwrap_or_else(Config::default_config_path)
 }
 
 /// The config file (`--config` or the default path) if it exists, else defaults. Read-only.
@@ -425,27 +377,8 @@ fn list_devices(cli: &Cli, models: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Run the command line's subcommand (or the service); the process's exit code.
+/// Run the command line's subcommand (or the service), inside [`cli::start`]; the process's exit code.
 fn run(cli: Cli) -> Result<ExitCode> {
-    let (name, class) = cli::command_class(cli.command.as_ref());
-    // Before anything is read or made there: root stays out of folders another account owns.
-    cli::check_root_run(
-        &name,
-        &cli::command_writes(cli.command.as_ref()),
-        cli::config_arg(&cli).as_deref(),
-        cli::RootRun::current(),
-    )?;
-    // Every command (training, benchmark, accounts, diagnostics, the server) shows times and
-    // names files in the config's `timezone`, from its first log line on. A file that does not
-    // parse leaves `local`; the command itself reports it when it reads the config.
-    if let Some(c) = Config::parse_file(&command_config_path(&cli)) {
-        blue_onyx_prism::clock::set(c.timezone);
-    }
-    // S1d: what this command may load or start, before anything does; an elevated run checks
-    // the folders first.
-    if load_guard::install(&name, class).is_elevated() {
-        guard_preflight(&cli, class)?;
-    }
     match cli.command.clone() {
         Some(Command::SetupOpenvino {
             dest,
@@ -524,19 +457,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             warn_of_folders(&cfg);
             let root = resources::download_root(&cfg);
             let installed = resources::detect_installed(&cfg, &root, None);
-            print!(
-                "{}",
-                resources::commands::list_resources(
-                    &cfg,
-                    blue_onyx_prism::backend::detect::hardware(),
-                    &installed
-                )
+            let text = resources::commands::list_resources(
+                &cfg,
+                blue_onyx_prism::backend::detect::hardware(),
+                &installed,
             );
+            print!("{text}");
+            cli::shown::explain(&text, cli.config.as_deref());
             say_no_config(&cli);
         }
         Some(Command::Benchmark(args)) => {
             // Sets up its own stderr logging (warn, or info with --verbose).
-            let code = blue_onyx_prism::benchmark::cli::main(*args, cli.config.clone());
+            let code = blue_onyx_prism::benchmark::cli::main(*args, cli.config.clone())?;
             return Ok(success_or_one(code));
         }
         Some(Command::Train(args)) => {
@@ -550,8 +482,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
             list_devices(&cli, &model)?;
         }
-        Some(Command::HfLogin) => resources::hf_token::login(&read_config(&cli)?)?,
-        Some(Command::HfLogout) => resources::hf_token::logout(&read_config(&cli)?)?,
+        Some(Command::HfLogin) => {
+            // Before the token is asked for: it is saved beside the program then, not for a service.
+            say_no_config(&cli);
+            resources::hf_token::login(&read_config(&cli)?)?;
+        }
+        Some(Command::HfLogout) => {
+            say_no_config(&cli);
+            resources::hf_token::logout(&read_config(&cli)?)?;
+        }
         Some(Command::AdminToken {
             rotate,
             metrics,
@@ -561,21 +500,34 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Command::User { action, config }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
+            let file = config.clone().or_else(|| cli.config.clone());
             let config = service_config(&cli, config, "accounts")?;
-            blue_onyx_prism::accounts::commands::user(
-                &config,
-                &action,
-                &mut blue_onyx_prism::accounts::commands::Terminal,
-                &mut std::io::stdout(),
-            )?;
+            let run = |out: &mut dyn std::io::Write| {
+                blue_onyx_prism::accounts::commands::user(
+                    &config,
+                    &action,
+                    &mut blue_onyx_prism::accounts::commands::Terminal,
+                    out,
+                )
+            };
+            if matches!(action, cli::UserCommand::List) {
+                // Asks nothing, so it can be read before it is printed.
+                let mut out = Vec::new();
+                run(&mut out)?;
+                let text = String::from_utf8_lossy(&out);
+                print!("{text}");
+                cli::shown::explain(&text, file.as_deref());
+            } else {
+                run(&mut std::io::stdout())?;
+            }
         }
         Some(Command::SetupCode { config }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
+            let file = config.clone().or_else(|| cli.config.clone());
             let config = service_config(&cli, config, "accounts")?;
-            print!(
-                "{}",
-                blue_onyx_prism::accounts::commands::setup_code(&config)?
-            );
+            let text = blue_onyx_prism::accounts::commands::setup_code(&config)?;
+            print!("{text}");
+            cli::shown::explain(&text, file.as_deref());
         }
         Some(Command::TlsFingerprint { config }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
@@ -589,8 +541,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Command::Diagnostics { out }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
-            let path = blue_onyx_prism::diagnostics::command(&config_path(&cli), out.as_deref())?;
-            println!("{}", path.display());
+            let zip = blue_onyx_prism::diagnostics::command(&config_path(&cli), out.as_deref())?;
+            for note in &zip.notes {
+                eprintln!("note: {note}");
+            }
+            println!("{}", zip.path.display());
             eprintln!(
                 "Wrote the diagnostics zip. It holds no frames, labels, datasets or tokens, but \
                  camera names and file paths are in it: look through it before sharing it \

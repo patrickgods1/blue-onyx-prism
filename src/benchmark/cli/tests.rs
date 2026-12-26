@@ -1,13 +1,13 @@
 //! Tests of the benchmark command ([`super`]): its flags and the goal they give, as served or not, the
-//! stored predictions, saving thresholds, the breadcrumb. The parts have their own.
+//! stored predictions, the progress, the breadcrumb. The parts have their own.
 
 use super::plan::served_mode;
-use super::search::apply_thresholds;
 use super::*;
 use crate::benchmark::grade::AccuracyMetric;
 use crate::benchmark::images::ImageSet;
 use crate::benchmark::threshold::Objective;
 use crate::config::ModelConfig;
+use crate::test_dirs::TempDir;
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -18,6 +18,77 @@ struct Cli {
 
 pub(super) fn parse(argv: &[&str]) -> Result<BenchArgs, clap::Error> {
     Cli::try_parse_from(argv).map(|c| c.args)
+}
+
+/// A run saved in `dir`: the config file, the results and the predictions of "ipcam-general" (on
+/// ort:coreml and openvino:cpu) and "dfine-s" (ort:coreml), both in the config.
+pub(super) fn stored_run(
+    dir: &Path,
+) -> (
+    PathBuf,
+    BenchmarkResults,
+    crate::benchmark::search::StoredPreds,
+) {
+    let path = dir.join("cfg.json");
+    Config {
+        models: ["ipcam-general", "dfine-s"]
+            .iter()
+            .map(|n| ModelConfig {
+                name: Some(n.to_string()),
+                path: format!("models/{n}.onnx").into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .save(&path)
+    .unwrap();
+    let (results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    results.save(&results_path(&path)).unwrap();
+    preds
+        .save(&crate::benchmark::search::preds_path(&path))
+        .unwrap();
+    (path, results, preds)
+}
+
+/// B7: every inference of a run says how far it is, one on a single device too.
+#[test]
+fn every_bench_of_a_run_reports_its_progress() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let progress = |_: &crate::benchmark::Progress| {
+        calls.fetch_add(1, Ordering::SeqCst);
+    };
+    let cancel = AtomicBool::new(false);
+    let shared = Shared {
+        cache_dir: None,
+        cancel: &cancel,
+        progress: &progress,
+        priority: None,
+    };
+    let params = PostParams {
+        confidence_threshold: 0.5,
+        nms_iou: 0.5,
+    };
+    let bench = shared.bench(&[], 0, 1, params);
+    let say = bench.progress.expect("a callback");
+    say(&crate::benchmark::Progress {
+        model: "m",
+        device: "openvino:cpu",
+        phase: Phase::Loading,
+        done: 0,
+        total: 1,
+        image: "",
+        priority: None,
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(bench.cancel.is_some());
+}
+
+/// C7: `--rescore` measures nothing, so it has no report to write.
+#[test]
+fn rescore_with_a_report_is_refused() {
+    assert!(parse(&["x", "--rescore"]).is_ok());
+    assert!(parse(&["x", "--rescore", "--report", "r.html"]).is_err());
 }
 
 /// S2: `--goal`, `--tune-for` and `--threshold-objective` refuse a 100% target.
@@ -297,7 +368,7 @@ fn device_all_devices_and_apply_flags() {
 
 #[test]
 fn apply_needs_an_existing_config() {
-    let dir = std::env::temp_dir().join(format!("bop-bcli-{}", uuid::Uuid::new_v4()));
+    let dir = TempDir::unmade("bcli");
     let a = parse(&[
         "x",
         "--apply",
@@ -320,6 +391,17 @@ fn apply_needs_an_existing_config() {
     let err = run(a).unwrap_err();
     assert!(
         format!("{err:#}").contains("--apply-threshold needs a config file"),
+        "{err:#}"
+    );
+    // B3: checked also when stored predictions are there to search.
+    let dir = TempDir::new("bcli-search");
+    let (path, ..) = stored_run(&dir);
+    std::fs::remove_file(&path).unwrap();
+    let file = path.to_str().unwrap();
+    let a = parse(&["x", "--threshold-search", "--apply", "--config", file]).unwrap();
+    let err = run(a).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("needs a config file"),
         "{err:#}"
     );
 }
@@ -347,8 +429,7 @@ fn threshold_search_uses_stored_predictions() {
     assert_eq!((a.tag.len(), a.class.len(), a.iou), (1, 1, Some(0.6)));
     assert_eq!(a.threshold_objective, Some(Objective::Recall(0.9)));
 
-    let dir = std::env::temp_dir().join(format!("bop-bsearch-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("bsearch");
     let cfg = dir.join("cfg.json");
     Config::default().save(&cfg).unwrap();
     let (results, preds) = crate::benchmark::search::tests::fixture();
@@ -388,79 +469,13 @@ fn threshold_search_uses_stored_predictions() {
         .unwrap())
         .unwrap()
     );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-/// `--apply-threshold` writes the suggestions (the Tune view's picks, the web UI's rule) of
-/// the configured models into their profiles; an unsavable one stays as it was.
-#[test]
-fn apply_thresholds_writes_the_suggestions() {
-    use crate::benchmark::eval::tune::{Suggested, suggestions};
-    let dir = std::env::temp_dir().join(format!("bop-bthr-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("cfg.json");
-    let cfg = Config {
-        models: ["ipcam-general", "dfine-s"]
-            .iter()
-            .map(|n| ModelConfig {
-                name: Some(n.to_string()),
-                path: format!("models/{n}.onnx").into(),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    };
-    cfg.save(&path).unwrap();
-    let (results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
-    let goal = crate::benchmark::eval::Goal::default();
-    let mut s = suggestions(&results, &preds, &goal, Default::default(), None);
-    assert_eq!(s.len(), 3, "every stored combo");
-    assert!(
-        s.iter()
-            .all(|x| x.threshold.is_some() && x.refusal.is_none()),
-        "{s:?}"
-    );
-    // One the page would refuse, and one of a model that is not configured.
-    s[2].refusal = Some("not savable: a flat curve".into());
-    s.push(Suggested {
-        model: "removed".into(),
-        device: "ort:cpu".into(),
-        threshold: Some(0.4),
-        refusal: None,
-        low_confidence: None,
-        recommended: true,
-        figures: None,
-    });
-    let changes = apply_thresholds(&s, &path, true).unwrap();
-    let want: Vec<(String, String, Option<f32>, Option<f32>)> = s[..2]
-        .iter()
-        .map(|x| (x.model.clone(), x.device.clone(), None, x.threshold))
-        .collect();
-    assert_eq!(
-        changes
-            .iter()
-            .map(|c| (c.model.clone(), c.device.clone(), c.from, c.to))
-            .collect::<Vec<_>>(),
-        want
-    );
-    let saved = Config::load(&path).unwrap();
-    assert_eq!(saved.models[0].device_thresholds.len(), 2);
-    assert!(
-        saved.models[1].device_thresholds.is_empty(),
-        "refused: unchanged"
-    );
-    assert_eq!(saved.models[0].confidence_threshold, None);
-    // Again: nothing to change (and printing works).
-    assert!(apply_thresholds(&s, &path, false).unwrap().is_empty());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A sweep's breadcrumb is the service's: noted before a device starts, held while the CLI
 /// lives (so the service never reports it), left behind when the process dies there.
 #[test]
 fn the_cli_trail_is_the_service_breadcrumb() {
-    let dir = std::env::temp_dir().join(format!("bop-bcrumb-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("bcrumb");
     let file = dir.join(breadcrumb::BREADCRUMB_FILE);
     let trail = Trail::new(&dir);
     trail.note("ort:cuda:0", "IPcam-general");
@@ -472,7 +487,6 @@ fn the_cli_trail_is_the_service_breadcrumb() {
     );
     drop(trail);
     assert!(!file.exists(), "a run that ends leaves nothing");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

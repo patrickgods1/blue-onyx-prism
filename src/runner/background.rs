@@ -66,7 +66,8 @@ pub(super) fn prepare_sign_in(config: &Config, config_path: &std::path::Path) {
         Ok(false) => {}
         Err(e) => warn!(
             "the API token could not be rotated after the upgrade from allow_remote_admin \
-             ({e:#}); rotate it by hand with `blue-onyx-prism admin-token --rotate`"
+             ({e:#}); rotate it by hand with: {}",
+            crate::cli::shown::shown_for(config_path, "admin-token --rotate").command
         ),
     }
     use crate::accounts::setup::{Ensured, ensure_code};

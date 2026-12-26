@@ -1,7 +1,7 @@
 //! The tables about confidence thresholds: `--threshold-search`, the best threshold per model with its
 //! curve, the frame ROC, and the cross-validated pick.
 
-use super::compare::estimate_text;
+use super::compare::{Checked, checked, estimate_text};
 use super::pct1;
 use crate::benchmark::ModelResult;
 use crate::benchmark::threshold::{Objective, ThresholdAdvice};
@@ -182,8 +182,8 @@ pub(in crate::benchmark::cli) fn print_search_detail(r: &crate::benchmark::searc
 /// How the server threshold relates to Blue Iris's own confidence settings.
 pub(crate) const BLUE_IRIS_NOTE: &str = "note: Blue Iris can send its own min_confidence with each request (it then replaces the server threshold for that request), and each camera's minimum confidence filters the returned objects again on top.";
 
-/// "91.0/6.2" (frame TPR / FPR in %), "-" without frame rates.
-/// Frame TPR / FPR over one sample per frame (`ThresholdPoint::alert_rates`).
+/// "91.0/6.2": frame TPR / FPR in %, over one sample per frame (`ThresholdPoint::alert_rates`); "-"
+/// without frame rates.
 pub(super) fn tpr_fpr(p: &crate::benchmark::metrics::ThresholdPoint) -> String {
     p.alert_rates()
         .map_or("-".into(), |f| format!("{}/{}", pct1(f.tpr), pct1(f.fpr)))
@@ -397,15 +397,21 @@ pub(super) fn print_threshold_table(a: &ThresholdAdvice) {
     }
 }
 
-/// One line per searched combo: the cross-validated pick and the out-of-fold figure with its
-/// interval ([`crate::benchmark::eval::tune`]).
-pub(in crate::benchmark::cli) fn print_cv_pick(t: &crate::benchmark::eval::tune::TuneView) {
+/// One line per searched combo ([`crate::benchmark::eval::tune`]): the pick, its figure with the interval,
+/// and on which frames the figure was counted (in the words of the page's Tune view).
+pub(in crate::benchmark::cli) fn cv_pick_line(
+    t: &crate::benchmark::eval::tune::TuneView,
+) -> String {
     let Some(s) = &t.suggested else {
-        println!(
-            "  {} on {} ({}): no cross-validated pick for {}",
+        return format!(
+            "  {} on {} ({}): no suggested confidence for {}",
             t.model, t.device, t.set_title, t.objective_name
         );
-        return;
+    };
+    let checked = match checked(t.folds, t.partly_in_sample) {
+        Checked::InSample => "counted on the frames it was picked on".to_string(),
+        Checked::Partly => format!("checked partly on frames the pick saw, {} folds", t.folds),
+        Checked::Unseen => format!("checked on frames the pick never saw, {} folds", t.folds),
     };
     let mut extra = Vec::new();
     if let Some(l) = &t.low_confidence {
@@ -417,14 +423,13 @@ pub(in crate::benchmark::cli) fn print_cv_pick(t: &crate::benchmark::eval::tune:
     if !t.pick_informative {
         extra.push("pick not informative (flat curve)".to_string());
     }
-    println!(
-        "  {} on {} ({}, {} frames, {} folds): cross-validated pick {:.2} (plateau {:.2}-{:.2}), \
-         {} {} out of fold{}",
+    format!(
+        "  {} on {} ({}, {} frames): suggested confidence {:.2} (plateau {:.2}-{:.2}), {} {} \
+         ({checked}){}",
         t.model,
         t.device,
         t.set_title,
         t.frames,
-        t.folds,
         s.threshold,
         s.plateau[0],
         s.plateau[1],
@@ -435,5 +440,5 @@ pub(in crate::benchmark::cli) fn print_cv_pick(t: &crate::benchmark::eval::tune:
         } else {
             format!("; {}", extra.join("; "))
         }
-    );
+    )
 }

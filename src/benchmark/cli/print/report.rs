@@ -1,6 +1,8 @@
 //! The report of a run that `--json` prints ([`Report`], one [`ModelReport`] per model), its warnings
 //! and errors, and the banner before the tables.
 
+use crate::benchmark::cli::apply::SuggestedRow;
+use crate::benchmark::cli::search::SearchFound;
 use crate::benchmark::images::ImageSet;
 use crate::benchmark::report::RuntimeVersions;
 use crate::benchmark::threshold::ThresholdAdvice;
@@ -67,6 +69,12 @@ pub(in crate::benchmark::cli) struct Report {
     /// ([`crate::benchmark::eval::compare`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::benchmark::cli) compare: Option<crate::benchmark::eval::compare::CompareView>,
+    /// `--apply-threshold`: every suggestion, saved or not, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::benchmark::cli) suggested: Vec<SuggestedRow>,
+    /// `--threshold-search` of a run (nothing was stored before it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::benchmark::cli) search: Option<SearchFound>,
 }
 
 /// The banner of a table run: versions, devices, cache, datasets, iterations, then the
@@ -138,6 +146,8 @@ impl Report {
             warnings,
             ranking: Vec::new(),
             compare: None,
+            suggested: Vec::new(),
+            search: None,
         }
     }
 

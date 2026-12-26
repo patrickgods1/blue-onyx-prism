@@ -48,7 +48,8 @@ blue-onyx-prism benchmark --list-datasets
   card counts (`openvino:gpu` and `ort:directml` on the same UHD 630 are two), because the spec does
   not say which share a card. Such a sweep hung a GTX 1070 Ti + UHD 630 machine twice. The web UI
   asks the same question before it starts.
-- `--apply`, `--apply-threshold`, `--threshold-search` and `--report` sweep every device.
+- `--apply`, `--apply-threshold` and `--report` sweep every device. So does `--threshold-search` when there
+  are no stored predictions; with them it runs nothing, also together with the other three.
 - Like a run from the web page, the command line benchmarks at most 2000 images in total (spread
   over the datasets, with a warning when it cuts); `--no-image-cap` lifts that for a deliberate
   large run, which holds every result in memory until it ends.
@@ -205,7 +206,8 @@ while you keep reviewing.
 | `sample` | the embedded test image, offline |
 | a folder | `dir:<path>` or `{"dir": "...", "gt": "...", "name": "..."}`, or on the CLI the option below |
 
-- A folder from the CLI: `--images <dir> [--gt <file|dir>]`.
+- A folder from the CLI: `--images <dir> [--gt <file|dir>]`. A relative path typed on the command line is
+  under the current folder; one in the config is under the data folder.
 - The three built-in sets are pinned and SHA-256-checked, downloaded on demand to
   `<data root>/bench/<id>/` (resource `bench:<id>`, also on the Config page's Resources card).
   Their sources, licences and manifests: [Benchmark image sets](../reference/bench-images.md).
@@ -283,6 +285,16 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:
 
 `--apply-threshold`, like Tune's *Save all*, writes the Tune view's suggestion:
 [One rule for saving](#one-rule-for-saving).
+
+`--threshold-search` reads the stored predictions of the last runs, and runs the benchmark only when there are
+none. `--apply`, `--apply-threshold` and `--report` then use the stored results too:
+
+- `--search-model` says which models are saved.
+- `--dataset`, `--tag`, `--class`, `--search-device` and `--iou` narrow only the search that is shown. The
+  suggested confidences stay those of the Tune view.
+- Each model that was not changed is listed with the reason.
+- `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
+  `cross_validated` (the search's pick per model and device). After a run the search is under `search`.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
 request (when it does, it replaces the server threshold for that request), and each camera's
@@ -700,7 +712,8 @@ is there one against a run saved before 0.3.1, which did not record the refused 
 show, with the reason. A burst without an answer shows "no answer".
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
-combo's cross-validated pick and interval.
+combo's cross-validated pick and interval. A `-` instead of a rank means that the row is not ranked, with the
+reason beside it. The line under the table says when there was too little data to cross-validate.
 
 #### One rule for saving
 

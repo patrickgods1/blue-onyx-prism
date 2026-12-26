@@ -1,4 +1,4 @@
-//! Tests of the printed tables ([`super`]): the agreement text.
+//! Tests of the printed tables ([`super`]): the agreement text, the burst lines.
 
 use super::*;
 
@@ -73,4 +73,25 @@ fn agreement_texts() {
         agreement_text(&r),
         format!("minor ({}/{})", usize::MAX, usize::MAX)
     );
+}
+
+/// B10: no gap inside a line.
+#[test]
+fn the_burst_lines_have_no_gaps() {
+    let mut r = crate::benchmark::report::test_support::dev("cpu", 10.0, Vec::new())
+        .run
+        .unwrap();
+    r.burst = Some(crate::benchmark::burst::BurstResult {
+        requests: 96,
+        answered: 96,
+        triggers: 24,
+        frames: 12,
+        frame_sets: vec!["cameras".into()],
+        ..Default::default()
+    });
+    let lines = burst_lines(&r);
+    assert!(lines.len() > 1, "{lines:?}");
+    for l in lines {
+        assert!(!l.trim_start().contains("  "), "{l:?}");
+    }
 }

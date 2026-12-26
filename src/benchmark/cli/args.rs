@@ -37,8 +37,9 @@ pub struct BenchArgs {
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu"])]
     pub all_devices: bool,
     /// Implies --all-devices: write each benchmarked config model's recommended device into its
-    /// `device` in the config file and print what changed (restart the server to apply). Two or
-    /// more GPUs need --confirm-gpus.
+    /// `device` in the config file and print what changed (a running server applies it within
+    /// seconds, or says that it waits for a restart). Two or more GPUs need --confirm-gpus. With
+    /// --threshold-search and stored predictions: the stored recommendation, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu", "model"])]
     pub apply: bool,
     /// Implies --all-devices: write each benchmarked config model's best confidence threshold
@@ -46,7 +47,8 @@ pub struct BenchArgs {
     /// (`device_thresholds` in the config file: the threshold used when the model runs on that
     /// device) and print one line per device. The model's `confidence_threshold` (used on
     /// devices without a profile) is left alone; a running server applies the profiles without
-    /// a restart. Independent of --apply (devices); both may be given.
+    /// a restart. Independent of --apply (devices); both may be given. With --threshold-search and
+    /// stored predictions: picked on those, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu", "model", "min_confidence"])]
     pub apply_threshold: bool,
     /// What the best confidence threshold optimizes: f1 (balance), f2 (favor recall: fewer
@@ -110,7 +112,7 @@ pub struct BenchArgs {
     #[arg(long, requires = "threshold_search", value_parser = parse_unit_f32)]
     pub iou: Option<f32>,
     /// Implies --all-devices: also write a standalone report of the saved results (`.html` or
-    /// `.md`).
+    /// `.md`). With --threshold-search and stored predictions: of the stored results, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu"])]
     pub report: Option<PathBuf>,
     /// Run a device sweep (--all-devices, also implied by --apply, --apply-threshold,
@@ -130,16 +132,16 @@ pub struct BenchArgs {
     pub image: Option<PathBuf>,
     /// Dataset, repeatable: `cameras` (Your cameras: the reviewed frames of the config's review
     /// folder, each trained model without the frames it trained or validated on), a built-in set
-    /// id (see --list-datasets), `sample` (the embedded image) or `dir:<path>`. Default:
-    /// `benchmark.datasets` of the config.
+    /// id (see --list-datasets), `sample` (the embedded image) or `dir:<path>` (a relative path is
+    /// under the current folder). Default: `benchmark.datasets` of the config.
     #[arg(long)]
     pub dataset: Vec<String>,
     /// A directory of images (same as `--dataset dir:<path>`), with optional COCO JSON / YOLO
-    /// ground truth (see --gt) and manifest.json tags.
+    /// ground truth (see --gt) and manifest.json tags. A relative path is under the current folder.
     #[arg(long)]
     pub images: Option<PathBuf>,
     /// Ground truth for --images: a COCO instances JSON file or a YOLO labels directory
-    /// (default: found in the directory).
+    /// (default: found in the directory). A relative path is under the current folder.
     #[arg(long, requires = "images")]
     pub gt: Option<PathBuf>,
     /// Images per dataset, evenly spread (0 = all). Default: benchmark.max_images_per_dataset.
@@ -156,7 +158,7 @@ pub struct BenchArgs {
     /// Score the stored predictions of the last run on Your cameras (`cameras`) again against the
     /// labels as they are now, without inference, and replace its ground-truth snapshot
     /// (`benchmark-gt.json`); frames reviewed since the run need a run. Then exit.
-    #[arg(long, conflicts_with_all = ["list_datasets", "threshold_search", "all_devices", "apply", "apply_threshold"])]
+    #[arg(long, conflicts_with_all = ["list_datasets", "threshold_search", "all_devices", "apply", "apply_threshold", "report"])]
     pub rescore: bool,
     /// Model whose detections are the pseudo ground truth of datasets without ground truth
     /// (default: benchmark.reference_model, else the most accurate installed model).

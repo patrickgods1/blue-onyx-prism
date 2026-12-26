@@ -1,7 +1,8 @@
 //! The commands the pages, the log and the errors show to a person: the whole line for this install
 //! ([`shown`], [`shown_for`]) and how to run it there, worded once per system ([`ShownCommand::note`]).
 //! For an error of a command run without the service's rights, which knows no config file and no
-//! subcommand, [`if_refused`] says what to run it with.
+//! subcommand, [`if_refused`] says what to run it with. Under the short names in a command's own output,
+//! [`explain`] says once what they stand for.
 //!
 //! The people who read these install a service for their cameras and are no programmers: a note names
 //! the window to open and what is asked there. Every note here has to hold for what the command line
@@ -259,6 +260,97 @@ fn account_here() -> Option<String> {
     None
 }
 
+/// Where a command that names others in its output runs ([`explain`]).
+#[derive(Debug, Clone, Copy)]
+struct ThisRun<'a> {
+    os: &'a str,
+    exe_dir: &'a str,
+    container: bool,
+    /// The program as it was typed (`argv[0]`), if known.
+    typed: Option<&'a str>,
+    /// The config file named on the command line; None: the one beside the program.
+    config: Option<&'a str>,
+}
+
+/// One line on stderr under `text`, printed by a command to the person who ran it, when it names commands
+/// in passing (`` `blue-onyx-prism setup-code` ``): what the name stands for here, since no installer puts
+/// the program on the PATH. `config` is the config file that was named on the command line.
+pub fn explain(text: &str, config: Option<&Path>) {
+    let typed = std::env::args_os().next();
+    let config = config.map(|c| std::path::absolute(c).unwrap_or_else(|_| c.to_path_buf()));
+    let exe_dir = crate::exe_dir();
+    let exe_dir = exe_dir.to_string_lossy();
+    let run = ThisRun {
+        os: std::env::consts::OS,
+        exe_dir: &exe_dir,
+        container: crate::system_info::in_container(),
+        typed: typed.as_deref().and_then(|t| t.to_str()),
+        config: config.as_deref().and_then(Path::to_str),
+    };
+    if let Some(line) = explained(text, &run) {
+        eprintln!("{line}");
+    }
+}
+
+/// The line of [`explain`]; None when `text` names no command, or the short name works as it is.
+fn explained(text: &str, run: &ThisRun<'_>) -> Option<String> {
+    if !text.contains(&format!("`{CLI_NAME} ")) {
+        return None;
+    }
+    let start = stands_for(run)?;
+    let how = if run.container {
+        "Run them on the machine that runs Docker."
+    } else {
+        "Run them as you ran this one: in the same window, as the same account."
+    };
+    Some(format!(
+        "In the commands above, {CLI_NAME} stands for: {start}\n{how}"
+    ))
+}
+
+/// The start of a command line for `run`, before the subcommand; None when it is the bare name.
+fn stands_for(run: &ThisRun<'_>) -> Option<String> {
+    if run.container {
+        let exe = format!("{}/{CLI_NAME}", run.exe_dir.trim_end_matches('/'));
+        let config = run
+            .config
+            .map_or_else(String::new, |c| format!(" --config {}", quote_if_needed(c)));
+        // `-it`: some of the commands ask for something.
+        return Some(format!(
+            "docker exec -it {CONTAINER_NAME} {}{config}",
+            quote_if_needed(&exe)
+        ));
+    }
+    let windows = run.os == "windows";
+    let quote = |s: &str| {
+        if windows {
+            powershell_quote(s)
+        } else {
+            quote_if_needed(s)
+        }
+    };
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let program = match run.typed.filter(|t| !t.is_empty()) {
+        Some(typed) => {
+            let (dir, name) = typed.split_at(typed.rfind(separators).map_or(0, |i| i + 1));
+            // The benchmark's own program has no other command: the main one is beside it.
+            format!(
+                "{dir}{}",
+                name.replacen("blue-onyx-prism-benchmark", CLI_NAME, 1)
+            )
+        }
+        None => format!("{}/{CLI_NAME}", run.exe_dir),
+    };
+    if run.config.is_none() && !program.contains(separators) {
+        return None;
+    }
+    let call = if windows { "& " } else { "" };
+    let config = run
+        .config
+        .map_or_else(String::new, |c| format!(" --config {}", quote(c)));
+    Some(format!("{call}{}{config}", quote(&program)))
+}
+
 /// The end of the sentence of an error about a file of the service: `; ` and [`rights_hint`] when the
 /// system refused it, nothing for any other error.
 pub fn if_refused(e: &std::io::Error) -> String {
@@ -497,6 +589,88 @@ mod tests {
         for q in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
             assert_eq!(powershell_quote(&format!("a{q}b")), format!("'a{q}{q}b'"));
         }
+    }
+
+    /// N73: the short names in a command's own output are explained once, with the program as it was
+    /// typed and the config file that was named; where the short name works, nothing is said.
+    #[test]
+    fn the_short_names_of_a_commands_output_are_explained() {
+        let text = "no accounts yet; run `blue-onyx-prism setup-code`";
+        let sh = ThisRun {
+            os: "linux",
+            exe_dir: "/opt/blue-onyx-prism",
+            container: false,
+            typed: Some("/opt/blue-onyx-prism/blue-onyx-prism"),
+            config: Some("/var/lib/my cams/c.json"),
+        };
+        let docker = ThisRun {
+            exe_dir: "/app",
+            container: true,
+            typed: Some("/app/blue-onyx-prism"),
+            config: Some("/app/config/c.json"),
+            ..sh
+        };
+        let windows = ThisRun {
+            os: "windows",
+            exe_dir: r"C:\Prism",
+            typed: Some(r"C:\Program Files\Prism\blue-onyx-prism-benchmark.exe"),
+            config: Some(r"C:\Data\c.json"),
+            ..sh
+        };
+        for (run, want) in [
+            (
+                sh,
+                Some("/opt/blue-onyx-prism/blue-onyx-prism --config '/var/lib/my cams/c.json'"),
+            ),
+            (
+                ThisRun {
+                    typed: Some("./blue-onyx-prism-benchmark"),
+                    config: None,
+                    ..sh
+                },
+                Some("./blue-onyx-prism"),
+            ),
+            (
+                ThisRun {
+                    typed: Some("blue-onyx-prism"),
+                    config: None,
+                    ..sh
+                },
+                None,
+            ),
+            (
+                ThisRun {
+                    typed: Some("blue-onyx-prism"),
+                    config: Some("/c.json"),
+                    ..sh
+                },
+                Some("blue-onyx-prism --config /c.json"),
+            ),
+            (
+                docker,
+                Some(
+                    "docker exec -it blue-onyx-prism /app/blue-onyx-prism --config /app/config/c.json",
+                ),
+            ),
+            (
+                windows,
+                Some(r"& 'C:\Program Files\Prism\blue-onyx-prism.exe' --config 'C:\Data\c.json'"),
+            ),
+        ] {
+            let got = explained(text, &run);
+            match want {
+                None => assert_eq!(got, None, "{run:?}"),
+                Some(w) => assert!(
+                    got.as_deref()
+                        .is_some_and(|g| g.contains(&format!("stands for: {w}\n"))),
+                    "{got:?}, want {w}"
+                ),
+            }
+        }
+        assert_eq!(explained("nothing to run", &sh), None);
+        // A text with the whole line needs nothing more.
+        let whole = "run `sudo -u blueonyx '/opt/blue-onyx-prism/blue-onyx-prism' setup-code`";
+        assert_eq!(explained(whole, &sh), None);
     }
 
     /// The fetch command is not done until the service is started again.

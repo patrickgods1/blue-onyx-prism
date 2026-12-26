@@ -1,5 +1,5 @@
 //! Tests of `fetch` and `list-resources` ([`super`]): the variable that keeps OpenVINO out, gated
-//! downloads, and the errors of two steps.
+//! downloads, the errors of two steps, and what `list-resources` ends with.
 
 use super::*;
 
@@ -109,4 +109,28 @@ fn the_check_covers_the_gated_pins() {
     for g in catalog::GATED {
         assert!(url_check_resources().any(|r| r.id == g.id), "{}", g.id);
     }
+}
+
+/// N76: a model whose file is not there and that nothing offers needs no download, and does not run.
+#[test]
+fn nothing_to_download_is_not_everything_installed() {
+    let config = Config {
+        models: vec![crate::config::ModelConfig {
+            path: "models/mine.onnx".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let hw = HardwareInfo::new("linux", "x86_64", Vec::new());
+    let installed = Installed {
+        ort_in_build: true,
+        ..Installed::default()
+    };
+    let text = list_resources(&config, &hw, &installed);
+    assert!(text.contains("model 'mine': "), "{text}");
+    assert!(!text.contains("Everything the config needs"), "{text}");
+    assert!(
+        text.contains("1 model(s) cannot run as configured"),
+        "{text}"
+    );
 }

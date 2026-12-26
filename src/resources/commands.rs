@@ -244,30 +244,40 @@ fn variable_note(config: &Config, root: &Path, req: &FetchRequest) -> Option<Str
 }
 
 /// Run `fetch`: resolve, download with progress bars, mark the wanted ORT flavor active, then run
-/// the model exports that were named.
+/// the model exports that were named. What it does is said on stdout.
 pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
+    fetch_saying(config, req, &|line| println!("{line}"))
+}
+
+/// [`fetch`], with what it does said through `say`, line by line: for a command whose stdout is for
+/// something else. (A model export that was named still says its own on stdout.)
+pub fn fetch_saying(config: &Config, req: &FetchRequest, say: &dyn Fn(&str)) -> Result<()> {
     let root = resolve::download_root(config);
     let hw = crate::backend::detect::hardware();
     let installed = resolve::detect_installed(config, &root, None);
     let exports = requested_exports(req, &hw.os, &hw.arch);
     let (jobs, notes) = fetch_jobs(config, hw, &installed, &root, req)?;
     for n in notes.iter().chain(&variable_note(config, &root, req)) {
-        println!("note: {n}");
+        say(&format!("note: {n}"));
     }
     let mut end = Ok(());
     if jobs.is_empty() {
         if exports.is_empty() {
-            println!("Nothing to download.");
+            say("Nothing to download.");
         }
     } else {
         let total: u64 = jobs.iter().map(|j| j.resource.size()).sum();
-        println!(
+        say(&format!(
             "Fetching {} resource(s), up to {}:",
             jobs.len(),
             catalog::format_size(total)
-        );
+        ));
         for j in &jobs {
-            println!("  {} -> {}", j.resource.describe(), j.target.display());
+            say(&format!(
+                "  {} -> {}",
+                j.resource.describe(),
+                j.target.display()
+            ));
         }
         let mut opts = ManagerOptions::new(&root);
         opts.on_progress = Some(manager::cli_progress());
@@ -279,12 +289,12 @@ pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
         };
         for j in jobs.iter().filter(came) {
             if let Some(note) = super::extract::install_note(j.resource) {
-                println!("note: {note}");
+                say(&format!("note: {note}"));
             }
         }
     }
     // A download that failed does not keep the rest from being done.
-    both(end, after_downloads(config, req, hw, &root, exports))
+    both(end, after_downloads(config, req, hw, &root, exports, say))
 }
 
 /// The errors of two steps of a command, the second of which ran although the first had failed.
@@ -302,6 +312,7 @@ fn after_downloads(
     hw: &HardwareInfo,
     root: &Path,
     exports: Vec<&'static Resource>,
+    say: &dyn Fn(&str),
 ) -> Result<()> {
     // The config's ORT flavor may already be installed but inactive.
     if req.for_config || (req.resources.is_empty() && !req.all_for_platform) {
@@ -312,7 +323,9 @@ fn after_downloads(
         };
         let r = resolve::needed(&cfg, hw, &installed);
         if let Some(f) = manager::apply_ort_activation(&r, root)? {
-            println!("ONNX Runtime flavor '{f}' marked active (used from the next start)");
+            say(&format!(
+                "ONNX Runtime flavor '{f}' marked active (used from the next start)"
+            ));
         }
     }
     let allow_large = req.allow_large || config.allow_large_downloads;
@@ -363,7 +376,13 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
         ""
     };
     if r.needs.is_empty() {
-        let _ = writeln!(out, "Everything the config needs is installed.");
+        let _ = match r.models.iter().filter(|m| m.error.is_some()).count() {
+            0 => writeln!(out, "Everything the config needs is installed."),
+            n => writeln!(
+                out,
+                "Nothing to download; {n} model(s) cannot run as configured (see above)."
+            ),
+        };
     }
     if !missing.is_empty() {
         let _ = writeln!(
