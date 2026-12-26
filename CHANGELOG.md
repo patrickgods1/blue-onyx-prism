@@ -392,7 +392,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   drive or a network share in *Install the model in*, the model could end up on the system disk below the mount
   point, out of sight once the drive was back. Now the run fails and says that the folder is not available
   ([Install](docs/training/train.md#install-register-and-benchmark) has the one exception, on Linux). The command
-  `train run --install-dir` makes a new folder outside the data folder only when the one above it exists.
+  `train run --install-dir` makes a new folder outside the data folder only when the one above it exists, and so
+  does a run for a `models_dir` that is set to a folder outside it.
 - **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
   shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
   another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.

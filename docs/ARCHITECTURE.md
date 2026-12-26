@@ -2642,7 +2642,11 @@ flowchart TD
   without them, with an empty file of its own that the model file then replaces. So a file that comes at any
   moment stays, and of two installs of one name the second is refused.
 - An install that fails takes back only the files it put there itself, and only while they hold what it wrote
-  (`install::put_all`). The run keeps its checkpoint for *Retry export*.
+  (`install::put_all`). The run keeps its checkpoint for *Retry export*. When its class file or its own empty
+  file cannot be removed, the provenance stays with it and says whose it is.
+- The class file and the `.onnx` are written out to the disk before they get their names (`fsx::sync_written`)
+  and the folder after (`fsx::sync_dir`): the checkpoint goes once the model is registered. A file system that
+  cannot do that fails no install.
 - Files that a crash left of the run's own install do not stop its *Retry export*: the provenance, written first,
   names the run. A class file beside it counts as the run's only with the content the export writes again.
 - **An install folder outside the data root follows the dataset folder's rule for a missing drive**

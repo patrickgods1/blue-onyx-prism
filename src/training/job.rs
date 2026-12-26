@@ -91,7 +91,7 @@ use failure::{
 };
 use finish::Finish;
 #[cfg(test)]
-use install::{Part, move_file, place, put_all};
+use install::{ClaimLeft, Files, claim, move_file, place, put_all, put_in_place};
 use install::{install, make_install_folder};
 use log::Log;
 #[cfg(test)]

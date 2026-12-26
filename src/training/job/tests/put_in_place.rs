@@ -164,31 +164,34 @@ fn a_file_that_comes_during_the_training_is_not_replaced() {
     }
 }
 
-// The three files of an install in their order, each holding its owner's name and its own.
+// The three files of an install, each holding its owner's name and its own.
 
-const SMALL: [&str; 2] = ["provenance.json", "yaml"];
+const ORDER: [&str; 3] = ["provenance.json", "yaml", "onnx"];
 
 fn staged(root: &Path, who: &str) -> PathBuf {
     let dir = root.join(format!("staging-{who}"));
     std::fs::create_dir(&dir).unwrap();
-    for ext in ["provenance.json", "yaml", "onnx"] {
+    for ext in ORDER {
         std::fs::write(file(&dir, ext), format!("{who} {ext}")).unwrap();
     }
     dir
 }
 
+/// The files of `who`, as [`staged`] left them in `from`, on their way into `to`.
+fn with_files<R>(to: &Path, who: &str, from: &Path, f: impl FnOnce(&Files<'_>) -> R) -> R {
+    let text = |ext: &str| format!("{who} {ext}");
+    f(&Files {
+        staging: from,
+        models: to,
+        name: NAME,
+        provenance: Some(text("provenance.json").as_bytes()),
+        yaml: Some(text("yaml").as_bytes()),
+    })
+}
+
 /// The install of `who` into `to`.
 fn put(to: &Path, who: &str, from: &Path, how: impl Fn(&Path, &Path) -> Result<()>) -> Result<()> {
-    let files = SMALL.map(|e| (file(from, e), file(to, e), format!("{who} {e}")));
-    let parts: Vec<Part<'_>> = files
-        .iter()
-        .map(|(from, to, text)| Part {
-            from: from.as_path(),
-            to: to.as_path(),
-            bytes: text.as_bytes(),
-        })
-        .collect();
-    put_all(&parts, (&file(from, "onnx"), &file(to, "onnx")), how)
+    with_files(to, who, from, |files| put_all(files, how))
 }
 
 /// [`place`] on a file system with hard links, and on one without.
@@ -206,6 +209,70 @@ fn placing(links: bool) -> impl Fn(&Path, &Path) -> Result<()> + Copy {
 
 fn read(dir: &Path, ext: &str) -> String {
     std::fs::read_to_string(file(dir, ext)).unwrap()
+}
+
+/// What the install itself does: the provenance, which tells whose the files are, before the class file,
+/// the model last; and no name that is taken.
+#[test]
+fn an_install_puts_its_files_in_order_and_only_where_nothing_is() {
+    let t = TempDir::new("order");
+    let from = staged(&t, "run");
+    let order = std::cell::RefCell::new(Vec::new());
+    let note = |a: &Path, b: &Path| {
+        order.borrow_mut().push((a.to_path_buf(), b.to_path_buf()));
+        Ok(())
+    };
+    put(&t.join("models"), "run", &from, note).unwrap();
+    let to = t.join("models");
+    assert_eq!(
+        order.into_inner(),
+        ORDER.map(|e| (file(&from, e), file(&to, e)))
+    );
+
+    std::fs::create_dir(&to).unwrap();
+    for ext in ORDER {
+        std::fs::write(file(&to, ext), "mine").unwrap();
+        with_files(&to, "run", &from, put_in_place).unwrap_err();
+        assert_eq!(read(&to, ext), "mine");
+        assert_eq!(listing(&to), [format!("{NAME}.{ext}")]);
+        std::fs::remove_file(file(&to, ext)).unwrap();
+    }
+    with_files(&to, "run", &from, put_in_place).unwrap();
+    assert_eq!(
+        ORDER.map(|e| read(&to, e)),
+        ORDER.map(|e| format!("run {e}"))
+    );
+}
+
+/// After a power cut a file can have its name but not its contents, and by then the checkpoint is gone:
+/// both files are on the disk before they get their names, and the names before the model counts.
+#[test]
+fn an_installed_model_is_on_the_disk() {
+    let t = TempDir::new("on-the-disk");
+    let j = yolo(&t);
+    go(&j, &TrainFake::new(), &NoHooks).unwrap();
+    let models = t.join("models");
+    let staging = format!(".{NAME}.train-staging");
+    let seen = crate::fsx::watch::under(&models);
+    let at = |what: String| seen.iter().position(|s| *s == what).unwrap();
+    let last = at("folder ".into());
+    assert!(at(format!("sync {staging}/{NAME}.yaml")) < last, "{seen:?}");
+    assert!(at(format!("sync {staging}/{NAME}.onnx")) < last, "{seen:?}");
+
+    // The disk is full when the model is written out: nothing is installed, the checkpoint stays.
+    let t = TempDir::new("not-on-the-disk");
+    let mut j = yolo(&t);
+    let full = crate::fsx::watch::DISK_FULL;
+    j.name = full.strip_suffix(".onnx").unwrap().into();
+    let fake = TrainFake {
+        checkpoint: true,
+        ..TrainFake::new()
+    };
+    let e = go(&j, &fake, &NoHooks).unwrap_err();
+    assert_eq!(e.stage, Some(TrainStage::Install), "{}", e.message);
+    assert!(e.message.contains("the disk filled up"), "{}", e.message);
+    assert!(e.message.contains("Retry export"), "{}", e.message);
+    assert_eq!(listing(&t.join("models")), Vec::<String>::new());
 }
 
 /// N125: an install that fails half way takes back what it put there and nothing else.
@@ -248,7 +315,7 @@ fn an_install_that_fails_takes_back_only_its_own_files() {
         assert_eq!(listing(&to), [format!("{NAME}.yaml")], "links: {links}");
 
         // Each name taken by someone else: refused there, and nothing of ours is left.
-        for ext in ["provenance.json", "yaml", "onnx"] {
+        for ext in ORDER {
             let t = TempDir::new("undo-each");
             let to = t.join("models");
             std::fs::create_dir(&to).unwrap();
@@ -283,13 +350,105 @@ fn what_cannot_be_taken_back_keeps_its_provenance() {
     assert_eq!(read(&to, "provenance.json"), "run provenance.json");
 }
 
+/// The same when our own empty file cannot be removed (a scanner holds it): without the provenance it
+/// would be nobody's and block the name. An empty file of someone else is no reason to leave ours.
+#[test]
+fn an_empty_file_that_stays_keeps_its_provenance() {
+    for ours in [true, false] {
+        let t = TempDir::new("claim-stays");
+        let to = t.join("models");
+        std::fs::create_dir(&to).unwrap();
+        let r = put(&to, "run", &staged(&t, "run"), |a, b| {
+            if b != file(&to, "onnx") {
+                return placing(false)(a, b);
+            }
+            std::fs::write(b, b"").unwrap();
+            let e = anyhow!("the disk is gone");
+            Err(if ours {
+                e.context(ClaimLeft {
+                    path: b.to_path_buf(),
+                    why: ErrorKind::PermissionDenied.into(),
+                })
+                .context("one level up")
+            } else {
+                e
+            })
+        });
+        r.unwrap_err();
+        let left: &[&str] = if ours {
+            &["onnx", "provenance.json", "yaml"]
+        } else {
+            &["onnx"]
+        };
+        let left: Vec<String> = left.iter().map(|e| format!("{NAME}.{e}")).collect();
+        assert_eq!(listing(&to), left, "ours: {ours}");
+    }
+}
+
+/// [`claim`] says that its empty file is still there. It is held on Windows; elsewhere its folder has lost
+/// the right to remove it.
+#[test]
+fn a_claim_that_cannot_be_removed_is_reported() {
+    let t = TempDir::new("claim-held");
+    let to = t.join("models");
+    std::fs::create_dir(&to).unwrap();
+    let dst = to.join("m.onnx");
+    #[cfg(unix)]
+    let mode = |m| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    #[cfg(unix)]
+    {
+        mode(0o555);
+        let root = std::fs::write(to.join("probe"), b"").is_ok();
+        mode(0o755);
+        if root {
+            // Permissions do not hold root back: nothing to test then.
+            return;
+        }
+    }
+    #[cfg(windows)]
+    let held = std::cell::RefCell::new(None);
+    let r = claim(&dst, || {
+        #[cfg(unix)]
+        mode(0o555);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut open = std::fs::OpenOptions::new();
+            *held.borrow_mut() = Some(open.read(true).share_mode(0).open(&dst).unwrap());
+        }
+        bail!("the disk is gone")
+    });
+    #[cfg(unix)]
+    mode(0o755);
+    #[cfg(windows)]
+    drop(held);
+    let e = r.unwrap_err();
+    let left = e.downcast_ref::<ClaimLeft>().map(|c| c.path.as_path());
+    assert_eq!(left, Some(dst.as_path()), "{e:#}");
+    assert!(format!("{e:#}").contains("the disk is gone"), "{e:#}");
+    assert_eq!(std::fs::read(&dst).unwrap(), b"");
+
+    // Filled by someone else meanwhile: theirs, and no claim of ours.
+    let other = to.join("other.onnx");
+    let e = claim(&other, || {
+        std::fs::write(&other, b"mine").unwrap();
+        bail!("the disk is gone")
+    })
+    .unwrap_err();
+    assert!(e.downcast_ref::<ClaimLeft>().is_none(), "{e:#}");
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+}
+
 /// N125: two installs of one name meet at any step. The second one is refused and touches nothing of the
 /// first, which ends whole.
 #[test]
 fn of_two_installs_of_one_name_only_the_first_is_done() {
     for links in [true, false] {
         let real = placing(links);
-        for at in ["provenance.json", "yaml", "onnx"] {
+        for at in ORDER {
             let t = TempDir::new("two-installs");
             let to = t.join("models");
             std::fs::create_dir(&to).unwrap();
@@ -302,7 +461,7 @@ fn of_two_installs_of_one_name_only_the_first_is_done() {
                 Ok(())
             })
             .unwrap();
-            for ext in ["provenance.json", "yaml", "onnx"] {
+            for ext in ORDER {
                 assert_eq!(read(&to, ext), format!("a {ext}"), "{at}, links: {links}");
             }
             assert_eq!(listing(&to).len(), 3);
@@ -325,7 +484,7 @@ fn of_two_installs_of_one_name_only_the_first_is_done() {
                 all.into_iter().filter_map(|h| h.join().unwrap()).collect()
             });
             assert_eq!(done.len(), 1, "{done:?}, links: {links}");
-            for ext in ["provenance.json", "yaml", "onnx"] {
+            for ext in ORDER {
                 assert_eq!(read(&to, ext), format!("{} {ext}", done[0]));
             }
             assert_eq!(listing(&to).len(), 3);
@@ -423,7 +582,8 @@ fn what_a_crash_left_of_the_run_itself_is_used_again() {
     leave(None, Some(b"NAMES: [mine]\n"));
     let e = go(&retry, &TrainFake::new(), &NoHooks).unwrap_err();
     assert!(
-        e.message.contains("is not the class file this run wrote"),
+        e.message
+            .contains("differs from the class file this run writes now"),
         "{}",
         e.message
     );
@@ -446,8 +606,12 @@ fn what_a_crash_left_of_the_run_itself_is_used_again() {
     );
     std::fs::write(file(&models, "xml"), b"<net/>").unwrap();
     assert!(refused(&retry).contains(&format!("{NAME}.xml")));
-    // A provenance that does not say whose it is, is not this run's.
-    std::fs::remove_file(file(&models, "xml")).unwrap();
+    // A provenance of another version says whose it is by the run alone.
+    let v2 = serde_json::json!({"version": 2, "run_id": j.id});
+    leave(None, None);
+    std::fs::write(file(&models, "provenance.json"), v2.to_string()).unwrap();
+    assert_eq!(in_the_way(&models, NAME, Some(&j.id)).unwrap(), None);
+    // One that does not say it is not this run's.
     std::fs::write(file(&models, "provenance.json"), b"{\"run_id\": 1}").unwrap();
     refused(&retry);
 }
@@ -542,6 +706,34 @@ fn an_install_drive_that_goes_before_the_training_is_not_made_anew() {
     assert!(listing(&t.join("drive")).is_empty());
     let trained = runner.fake.train_cmds.lock().unwrap().len();
     assert_eq!(trained, 1, "only the self-check ran");
+}
+
+/// The same for a Retry export, which makes its staging folder at another place in the code.
+#[test]
+fn an_install_drive_that_goes_before_the_export_is_not_made_anew() {
+    let t = TempDir::new("install-drive-goes-retry");
+    let j = on_a_drive(&t);
+    let models = j.install_dir().to_path_buf();
+    std::fs::create_dir_all(&models).unwrap();
+    let fake = TrainFake {
+        checkpoint: true,
+        export_fails: vec!["RuntimeError: disagree"],
+        ..TrainFake::new()
+    };
+    go(&j, &fake, &NoHooks).unwrap_err();
+    let retry = retry_of(&j);
+    let act = || std::fs::remove_dir(&models).unwrap();
+    let runner = Meanwhile {
+        fake: TrainFake::new(),
+        after_self_check: true,
+        act: &act,
+    };
+    let e = go(&retry, &runner, &NoHooks).unwrap_err();
+    assert!(e.message.contains(GONE), "{}", e.message);
+    assert!(e.message.contains("Retry export"), "{}", e.message);
+    assert!(listing(&t.join("drive")).is_empty());
+    let ran = runner.fake.train_cmds.lock().unwrap().len();
+    assert_eq!(ran, 1, "only the self-check ran");
 }
 
 /// The drive goes while the run trains: the run fails and keeps its checkpoint. (Unix: Windows does not

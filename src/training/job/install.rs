@@ -70,11 +70,16 @@ fn is_empty_file(meta: &std::fs::Metadata) -> bool {
     meta.is_file() && meta.len() == 0
 }
 
-/// Whether `provenance` is the one an install of the run `id` wrote. One that cannot be read is not.
+/// Whether `provenance` is the one an install of the run `id` wrote, by whichever version. One that cannot
+/// be read is not.
 fn is_of_run(provenance: &Path, id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Whose {
+        run_id: String,
+    }
     std::fs::read(provenance)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Provenance>(&b).ok())
+        .and_then(|b| serde_json::from_slice::<Whose>(&b).ok())
         .is_some_and(|p| p.run_id == id)
 }
 
@@ -183,85 +188,136 @@ pub(super) fn move_file(
 
 /// Put the finished file `src` at `dst`, which must not exist: what is there stays, also when it came
 /// just now. `link` (`std::fs::hard_link`) does both in one step and leaves `src` to the caller. Where the
-/// file system has no hard links, an empty file of our own takes the name first, and only that one is
-/// replaced. `dst` is complete, absent, or after a crash that empty file.
+/// file system has no hard links, an empty file of our own takes the name first ([`claim`]). So `dst` is
+/// complete, absent, or after a crash that empty file. Not [`crate::fsx::link_or_copy`]: a crash in its
+/// copy leaves a part of the `.onnx` under the final name, where it passes for the model.
 pub(super) fn place(
     src: &Path,
     dst: &Path,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
-    let not_put = |e: std::io::Error| match e.kind() {
+    match link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(not_put(dst, e)),
+        Err(_) => claim(dst, || {
+            move_file(src, dst, |from, to| std::fs::copy(from, to))
+        }),
+    }
+}
+
+fn not_put(dst: &Path, e: std::io::Error) -> anyhow::Error {
+    match e.kind() {
         ErrorKind::AlreadyExists => anyhow!(
             "{} already exists, it came during the run; move it to another folder or rename it",
             dst.display()
         ),
         _ => anyhow::Error::new(e).context(format!("creating {}", dst.display())),
-    };
-    match link(src, dst) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(not_put(e)),
-        Err(_) => {}
     }
+}
+
+/// Our empty file of [`claim`] is still there, and its name taken.
+#[derive(Debug, thiserror::Error)]
+#[error("{}, an empty file, could not be removed again ({why})", .path.display())]
+pub(super) struct ClaimLeft {
+    pub(super) path: PathBuf,
+    pub(super) why: std::io::Error,
+}
+
+/// Take the name `dst`, which must not exist, with an empty file that `fill` then replaces. When that
+/// fails the empty file goes again; the error has a [`ClaimLeft`] in it when it cannot.
+pub(super) fn claim(dst: &Path, fill: impl FnOnce() -> Result<()>) -> Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dst)
-        .map_err(not_put)?;
-    move_file(src, dst, |from, to| std::fs::copy(from, to)).inspect_err(|_| {
-        if std::fs::symlink_metadata(dst).is_ok_and(|m| is_empty_file(&m)) {
-            let _ = std::fs::remove_file(dst);
+        .map_err(|e| not_put(dst, e))?;
+    fill().map_err(|e| {
+        let gone = match std::fs::symlink_metadata(dst) {
+            Ok(m) if is_empty_file(&m) => std::fs::remove_file(dst),
+            // Someone else's by now.
+            Ok(_) => Ok(()),
+            Err(why) => Err(why),
+        };
+        match gone {
+            Err(why) if why.kind() != ErrorKind::NotFound => e.context(ClaimLeft {
+                path: dst.to_path_buf(),
+                why,
+            }),
+            _ => e,
         }
     })
 }
 
-/// A small file of an install: where the finished one is, where it goes and what it holds.
-pub(super) struct Part<'a> {
-    pub(super) from: &'a Path,
-    pub(super) to: &'a Path,
-    pub(super) bytes: &'a [u8],
+/// The files of one install.
+pub(super) struct Files<'a> {
+    /// Where the finished ones are.
+    pub(super) staging: &'a Path,
+    /// Where they go.
+    pub(super) models: &'a Path,
+    pub(super) name: &'a str,
+    /// What the provenance holds; None when it is in `models` already.
+    pub(super) provenance: Option<&'a [u8]>,
+    /// What the class file holds; None when it is in `models` already.
+    pub(super) yaml: Option<&'a [u8]>,
 }
 
-/// `put` ([`place`]) the `parts` in their order and then the `onnx` (from, to), all or none: when one
-/// fails, those put there before it are removed again. Only those, and only while they hold what we
-/// wrote: by then a file can be another one, someone else's. The `.onnx` is the last, so never removed.
-pub(super) fn put_all(
-    parts: &[Part<'_>],
-    onnx: (&Path, &Path),
-    put: impl Fn(&Path, &Path) -> Result<()>,
-) -> Result<()> {
-    let mut done = 0;
+/// `put` ([`place`]) the `files`, all or none: the provenance first (after a crash it tells whose the files
+/// are), then the class file, the `.onnx` (what makes the model present) last. When one fails, those put
+/// there before it are removed again. Only those, and only while they hold what we wrote: by then a file
+/// can be another one, someone else's.
+pub(super) fn put_all(files: &Files<'_>, put: impl Fn(&Path, &Path) -> Result<()>) -> Result<()> {
+    let at = |ext: &str| {
+        let file = format!("{}.{ext}", files.name);
+        (files.staging.join(&file), files.models.join(&file))
+    };
+    let small = [("provenance.json", files.provenance), ("yaml", files.yaml)];
+    let mut done = Vec::new();
     let mut all = || -> Result<()> {
-        for p in parts {
-            put(p.from, p.to)?;
-            done += 1;
+        for (ext, bytes) in small {
+            let Some(bytes) = bytes else { continue };
+            let (from, to) = at(ext);
+            put(&from, &to)?;
+            done.push((to, bytes));
         }
-        put(onnx.0, onnx.1)
+        let (from, to) = at("onnx");
+        put(&from, &to)
     };
     let Err(e) = all() else {
         return Ok(());
     };
-    for p in parts[..done].iter().rev() {
-        let removed = match std::fs::read(p.to) {
-            Ok(b) if b == p.bytes => std::fs::remove_file(p.to),
+    // Whatever stays keeps what was put there before it: the provenance tells a Retry export whose it is.
+    if e.downcast_ref::<ClaimLeft>().is_some() {
+        return Err(e);
+    }
+    for (to, bytes) in done.iter().rev() {
+        let removed = match std::fs::read(to) {
+            Ok(b) if b == *bytes => std::fs::remove_file(to),
             Ok(_) => Ok(()),
             Err(e) => Err(e),
         };
         if let Err(why) = removed
             && why.kind() != ErrorKind::NotFound
         {
-            // Those before it stay too: the provenance tells a Retry export whose the class file is.
             return Err(e.context(format!(
                 "{} could not be removed again ({why})",
-                p.to.display()
+                to.display()
             )));
         }
     }
     Err(e)
 }
 
+/// [`put_all`] with [`place`] and hard links: how [`install`] does it.
+pub(super) fn put_in_place(files: &Files<'_>) -> Result<()> {
+    put_all(files, |from, to| {
+        place(from, to, |a, b| std::fs::hard_link(a, b))
+    })
+}
+
 /// What a crash left of this run's own install (its provenance is there), made ready for the next one:
-/// an empty file ([`place`]) goes. Whether the class file `yaml` is there already, holding `text`; one
-/// that holds anything else is not ours and refuses the install.
+/// an empty file ([`claim`]) goes. Whether the class file `yaml` is there already, holding `text`; one
+/// that holds anything else refuses the install. It can be someone's own or edited, or of a version that
+/// wrote other lines (0.3.0: the class names only).
 fn own_leftovers(onnx: &Path, yaml: &Path, text: &[u8]) -> Result<bool> {
     for f in [onnx, yaml] {
         if std::fs::symlink_metadata(f).is_ok_and(|m| is_empty_file(&m)) {
@@ -271,7 +327,8 @@ fn own_leftovers(onnx: &Path, yaml: &Path, text: &[u8]) -> Result<bool> {
     match std::fs::read(yaml) {
         Ok(b) if b == text => Ok(true),
         Ok(_) => bail!(
-            "{} is not the class file this run wrote; move it to another folder or rename it",
+            "{} differs from the class file this run writes now; move it to another folder or rename \
+             it",
             yaml.display()
         ),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -347,6 +404,11 @@ pub(super) fn install(
         blue_onyx_prism: crate::long_version(),
     };
     let prov = serde_json::to_vec_pretty(&prov)?;
+    // On the disk before they get their names: once the model is registered, its checkpoint goes.
+    for f in [&src_yaml, &src_onnx] {
+        crate::fsx::sync_written(f)
+            .with_context(|| format!("writing {} to the disk", f.display()))?;
+    }
     let dst_onnx = models.join(&onnx_name);
     let dst_yaml = models.join(&yaml_name);
     let dst_prov = provenance_path(models, name);
@@ -354,33 +416,24 @@ pub(super) fn install(
     if let Some(what) = in_the_way(models, name, Some(&job.id))? {
         bail!("{what}");
     }
-    // The provenance first (after a crash it tells whose the files are), the `.onnx` (what makes the
-    // model present) last.
     let again = is_of_run(&dst_prov, &job.id);
     let has_yaml = again && own_leftovers(&dst_onnx, &dst_yaml, yaml_text.as_bytes())?;
-    let src_prov = provenance_path(staging, name);
-    let written = if again { &dst_prov } else { &src_prov };
-    crate::collect::layout::write_atomic(written, &prov)
+    let written = if again {
+        dst_prov.clone()
+    } else {
+        provenance_path(staging, name)
+    };
+    crate::collect::layout::write_atomic(&written, &prov)
         .with_context(|| format!("writing {}", written.display()))?;
-    let mut parts = Vec::new();
-    if !again {
-        parts.push(Part {
-            from: &src_prov,
-            to: &dst_prov,
-            bytes: &prov,
-        });
-    }
-    if !has_yaml {
-        parts.push(Part {
-            from: &src_yaml,
-            to: &dst_yaml,
-            bytes: yaml_text.as_bytes(),
-        });
-    }
-    put_all(&parts, (&src_onnx, &dst_onnx), |from, to| {
-        place(from, to, |a, b| std::fs::hard_link(a, b))
+    put_in_place(&Files {
+        staging,
+        models,
+        name,
+        provenance: (!again).then_some(prov.as_slice()),
+        yaml: (!has_yaml).then_some(yaml_text.as_bytes()),
     })
     .with_context(|| format!("{onnx_name} was not installed into {}", models.display()))?;
+    crate::fsx::sync_dir(models);
     Ok(TrainOutput {
         name: name.clone(),
         onnx: dst_onnx,
