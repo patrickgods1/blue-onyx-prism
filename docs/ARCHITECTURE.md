@@ -2417,8 +2417,9 @@ runs as a job on the training queue and writes only the suggestion field. User v
 [Refine tab](training/dataset-check.md#refine-tab); the field format in
 [Label file (version 1)](reference/file-formats.md#label-file-version-1).
 
-Key files: `src/training/refine/` (`judge.rs`, `quick.rs`, `tighten.rs`, `job.rs`, `report.rs`),
-`collect/labels/refine.rs`, `src/server/refine/`, `assets/train-refine.js`.
+Key files: `src/training/refine/` (`request.rs`, `selection.rs`, `pace.rs` and `outlook.rs`: the request, its
+frames, the time and the preview; `judge.rs`, `quick.rs` with `quick/seen.rs`, `tighten.rs`, `job.rs` with its
+parts in `job/`, `report.rs`), `collect/labels/refine.rs`, `src/server/refine/`, `assets/train-refine.js`.
 
 ### Fold and quick-check judging
 
@@ -2595,8 +2596,10 @@ the model, and benchmarks it on its held-out frames. Switching the default model
 step you take. The user view is [training/train.md](training/train.md); the dataset steps are in
 [training/export.md, "Dataset"](training/export.md#dataset).
 
-Key files: `src/training/`, `scripts/train_model.py`, `training/job.rs`, `training/job/stages.rs`,
-`training/dataset.rs`, `training/service.rs`, `training/ledger.rs`, `training/switch.rs`.
+Key files: `src/training/`, `scripts/train_model.py`, `training/plan.rs`, `training/job.rs` with `job/stages.rs`,
+`job/stages/attempts.rs`, `job/install.rs` and `job/failure.rs`, `training/dataset.rs` with its parts in
+`training/dataset/`, `training/service.rs` with `service/store.rs`, `service/worker.rs` and `service/settle.rs`,
+`training/ledger.rs`, `training/switch.rs`.
 
 From a camera frame to a model in use: frames enter the dataset folder, labels are written under the
 label write lock, reviewed frames leave as a review export, and a training run reads exports, trains,
@@ -2827,8 +2830,8 @@ their proposals as pending `auto` boxes into each frame's label file, deciding p
 label write lock. The user views are [training/import.md](training/import.md) and
 [training/autolabel.md](training/autolabel.md).
 
-Key files: `training/import/`, `training/autolabel/`, `training/autolabel/triage.rs`,
-`catalog/autolabel.rs`, `server/train/sam3_access.rs`.
+Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `job.rs` with its parts in `job/`,
+`triage.rs` with its parts in `triage/`), `catalog/autolabel.rs`, `server/train/sam3_access.rs`.
 
 ### Footage import selection
 

@@ -76,8 +76,8 @@ impl OpenCounts {
 }
 
 /// The open suggestions a check of `frames` replaces, and the frames holding them: unanswered
-/// ones that a reviewer would see now ([`refine::live`] with `wanted`, as the check and the Review
-/// tab judge them) of the kinds the folds write ([`write::KINDS`]), and the open `tighten` a check
+/// ones that a reviewer would see now ([`crate::collect::labels::refine::live`] with `wanted`, as
+/// the check and the Review tab judge them) of the kinds the folds write ([`write::KINDS`]), and the open `tighten` a check
 /// with the closer look may replace. Stale ones are replaced too but nobody sees them, so they are
 /// not counted.
 pub fn open_to_replace(frames: &[ExportFrame], wanted: &Wanted<'_>) -> OpenCounts {

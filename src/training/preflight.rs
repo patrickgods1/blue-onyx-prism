@@ -55,7 +55,7 @@ pub const MIN_HELDOUT_FRAMES: usize = 10;
 /// [`MIN_CLASS_BOXES`], for the same reason; a few night frames among many day frames teach little.
 pub const MIN_SCENE_FRAMES: usize = 50;
 
-/// [`dataset::plan`] with the warnings of [`advice`]: what every run and preview goes by.
+/// [`dataset::plan()`] with the warnings of [`advice`]: what every run and preview goes by.
 pub fn planned(sources: &[Source], opts: &Options) -> Result<Plan> {
     let mut plan = dataset::plan(sources, opts)?;
     let more = advice(&plan, sources);
@@ -127,7 +127,7 @@ pub fn advice(plan: &Plan, sources: &[Source]) -> Vec<String> {
 }
 
 /// Why a run must not start on `plan`, each with the next action. A plan with no training box at
-/// all never gets here ([`dataset::plan`] refuses it). Held-out frames are what the run's result is
+/// all never gets here ([`dataset::plan()`] refuses it). Held-out frames are what the run's result is
 /// measured on, so no frame held out means no way to tell whether the model is any good.
 /// `training.heldout_share` 0 opts out of that and stays a warning.
 pub fn refusals(plan: &Plan, sources: &[Source], opts: &Options) -> Vec<String> {

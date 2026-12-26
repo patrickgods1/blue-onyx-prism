@@ -113,7 +113,7 @@ pub(super) fn probe_dir(run_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Bytes of the plan's frames that cannot be hard-linked into `run_dir`
-/// ([`dataset::write`] then copies them), each frame once.
+/// ([`dataset::write()`] then copies them), each frame once.
 pub(super) fn copied_bytes(plan: &Plan, sources: &[Source], run_dir: &Path) -> u64 {
     let frames: BTreeSet<FrameRef> = plan
         .train

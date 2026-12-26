@@ -519,7 +519,7 @@ impl Inner {
     }
 
     /// Mark every run and task whose state `pick` selects interrupted ([`interrupt`],
-    /// [`interrupt_task`]) and write both files; returns how many.
+    /// [`task::interrupt`]) and write both files; returns how many.
     pub(super) fn interrupt_where(&self, pick: impl Fn(RunState) -> bool) -> usize {
         let _order = self.persist_lock.lock_recover();
         let stamp = now();

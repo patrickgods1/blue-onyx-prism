@@ -117,8 +117,8 @@ pub use image_files::{PREPARED_JPEG_QUALITY, jpeg_without_end, prepare_image, pr
 pub use inventory::{ClassCount, SceneCounts, inventory};
 pub use plan::{background_warning, plan};
 pub use prepared::{
-    IMAGE_SOURCES_FILE, Prepared, SeenSources, read_heldout_fingerprint, read_image_sources,
-    read_prepared, read_summary_sources, seen_sources,
+    IMAGE_SOURCES_FILE, Prepared, SeenSources, SourceSummary, read_heldout_fingerprint,
+    read_image_sources, read_prepared, read_summary_sources, seen_sources,
 };
 pub use read::{MAX_FRAMES, parse_labels, read_classes, read_export, read_public_set};
 pub use scope::{Excluded, IgnoreMode, SceneFilter};
@@ -127,7 +127,7 @@ pub use tags::{
     HELDOUT_TAG, cell_tag, heldout_tags, is_cell_tag,
 };
 pub use valid::{VALID_CLASS_FLOORS, valid_groups_text};
-pub use write::{OWN_FRAMES_LICENSE, Reused, SourceSummary, Summary, write, write_reusing};
+pub use write::{OWN_FRAMES_LICENSE, Reused, Summary, write, write_reusing};
 
 /// A box, normalized to the image (YOLO: center, size).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -248,10 +248,6 @@ fn file_name(p: &Path) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
-
-// ---------------------------------------------------------------------------------------------
-// Plan
-// ---------------------------------------------------------------------------------------------
 
 /// One `from=to` class merge (CLI `--rename`, the Train tab's Merge classes): both sides trimmed,
 /// `from` not empty, an empty `to` drops the label.

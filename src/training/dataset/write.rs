@@ -5,12 +5,12 @@ use super::super::file_id;
 use super::image_files::link_or_copy;
 use super::{
     BalanceReport, Frame, FrameRef, Frames, IMAGE_SOURCES_FILE, Options, Plan, Prepared, Source,
-    Stats, YoloBox, at_run_input, file_name, heldout_tags, mapped, mapped_boxes, names,
-    prepare_image, reuse,
+    SourceSummary, Stats, YoloBox, at_run_input, file_name, heldout_tags, mapped, mapped_boxes,
+    names, prepare_image, reuse,
 };
 use crate::benchmark::images::{self, Manifest, ManifestObject};
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,18 +37,6 @@ pub struct Summary<'a> {
     pub prepared_short_side: Option<u32>,
     /// Train / valid images written downscaled to it (the others are links or copies).
     pub resized_images: usize,
-}
-
-/// One source in `dataset.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SourceSummary {
-    pub dir: PathBuf,
-    /// `review` or the public set's id.
-    pub kind: String,
-    pub license: String,
-    pub frames: usize,
-    pub used_train: usize,
-    pub used_heldout: usize,
 }
 
 /// Licence noted for the user's own frames.

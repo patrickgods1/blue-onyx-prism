@@ -2,7 +2,7 @@
 //! each image ([`read_image_sources`], [`seen_sources`]), its inputs ([`read_summary_sources`])
 //! and its held-out fingerprint ([`read_heldout_fingerprint`]).
 
-use super::{SourceSummary, names};
+use super::names;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -176,6 +176,18 @@ pub fn seen_sources(data: &Path) -> Result<SeenSources> {
         valid,
         notes,
     })
+}
+
+/// One source in `dataset.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceSummary {
+    pub dir: PathBuf,
+    /// `review` or the public set's id.
+    pub kind: String,
+    pub license: String,
+    pub frames: usize,
+    pub used_train: usize,
+    pub used_heldout: usize,
 }
 
 /// Read `dataset.json` sources of a prepared dataset (provenance).

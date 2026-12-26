@@ -1,6 +1,6 @@
-//! What a check would do, before it starts: [`preview`] (the page's question and `--dry-run`'s),
-//! its words ([`preview_text`]), and the warnings of a start ([`start_warnings`]): open suggestions
-//! it replaces, fold models too short to judge, too little memory ([`commit_need`]).
+//! What a check would do, before it starts: [`preview`] (the page's question and `--dry-run`'s; it
+//! also says when memory is short, [`commit_need`]), its words ([`preview_text`]), and the warnings
+//! of a start ([`start_warnings`]).
 
 use super::super::capability::Capability;
 use super::super::commit::Need;

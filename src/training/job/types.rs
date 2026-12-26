@@ -111,7 +111,7 @@ pub struct TrainRequest {
     /// What a train / valid frame with a box of an untrained label becomes.
     #[serde(default)]
     pub excluded: dataset::Excluded,
-    /// Balance the training frames (step 7 of [`dataset::plan`]); off by default.
+    /// Balance the training frames (step 7 of [`dataset::plan()`]); off by default.
     #[serde(default, skip_serializing_if = "dataset::Balance::is_off")]
     pub balance: dataset::Balance,
     /// Runs queued together to be compared (one per scene filter x model): the first run's id
