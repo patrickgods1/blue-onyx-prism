@@ -3,6 +3,7 @@
 //! from the runs, and the sentences on what a run shared the machine with ([`shared_load_text`])
 //! and on its first load ([`first_load_text`]). The order of the fields is the order in the file.
 
+use super::super::burst::{refused_text, refused_too_many};
 use super::super::grade::Grades;
 use super::super::threshold::{Objective, ThresholdAdvice};
 use super::super::{Bench, Job, REFERENCE_DEVICES, RunResult};
@@ -65,6 +66,15 @@ impl DeviceResult {
             .as_ref()
             .filter(|_| self.ok())
             .and_then(|r| r.grades.as_ref())
+    }
+
+    /// "refused 126 of 144 burst requests" when its burst test refused too many
+    /// ([`refused_too_many`]; also when none was answered). None without a burst test and with one
+    /// that sent nothing: that says nothing about the device.
+    pub fn burst_refusal(&self) -> Option<String> {
+        let b = self.run.as_ref()?.burst.as_ref()?;
+        let refused = b.unanswered();
+        refused_too_many(refused, b.requests).then(|| refused_text(refused, b.requests))
     }
 
     /// Ran, and may be recommended among `devices` (its model's sweep, this one included): its
@@ -333,12 +343,15 @@ impl ModelResult {
             self.recommended.as_deref(),
             self.threshold_objective,
         );
-        if self.recommended.is_some()
-            && let Some(t) = self.threshold.as_ref().and_then(ThresholdAdvice::summary)
-        {
-            self.recommendation.push_str("; ");
-            self.recommendation.push_str(&t);
-        }
+    }
+
+    /// [`Self::recommendation`] without the threshold sentence versions before 0.3.1 wrote at its
+    /// end: that is the best of the curve on every frame, not the threshold a save writes
+    /// ([`super::super::eval::tune::suggestions`]).
+    pub fn recommendation_text(&self) -> &str {
+        self.recommendation
+            .split_once("; P/R at the best confidence threshold ")
+            .map_or(self.recommendation.as_str(), |(text, _)| text)
     }
 
     /// What the run shared the machine with, one sentence per device that ran beside live

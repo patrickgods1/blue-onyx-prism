@@ -137,8 +137,8 @@ pub fn rebase_model(
 /// Fill [`ThresholdAdvice::now`] of `model`'s advice for `n`, at the threshold the config gives
 /// the advice's device ([`ModelNow::threshold_for`] of [`ThresholdAdvice::device`]: its
 /// confidence profile, else the model's / global threshold), since the curves are that
-/// device's; returns `recommendation` (which ends with the advice's summary, see
-/// `ModelResult::finish`) with that summary rewritten.
+/// device's; returns `recommendation` with the advice's summary rewritten where it ends with one
+/// (results of versions before 0.3.1).
 pub fn rebase_advice(
     a: &mut ThresholdAdvice,
     model: &str,

@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 pub const ID: &str = "cameras";
 /// Its title on the pages.
 pub const TITLE: &str = "Your cameras";
-/// Fewer camera days than this: the figures are low confidence (the plan's rule, shared with the
-/// threshold pick of a later phase).
+/// Fewer camera days than this: the figures are low confidence (also those of the threshold pick,
+/// [`crate::benchmark::eval::assess::MIN_GROUPS`]).
 pub const MIN_CAMERA_DAYS: usize = 4;
 /// Fewer labelled objects than this: the figures are low confidence.
 pub const MIN_OBJECTS: usize = 50;
@@ -256,8 +256,8 @@ impl Load {
     }
 }
 
-/// The camera day of the tags of an image (`camera:<c>`, `date:<d>`) as `<camera>/<date>`: its
-/// cross-validation group. None for an image without both (built-in sets: folded by image).
+/// The camera day of the tags of an image (`camera:<c>`, `date:<d>`) as `<camera>/<date>`; None for
+/// an image without both. What images are grouped by: [`super::report::ImageInfo::group_key`].
 pub fn group_of(tags: &[String]) -> Option<String> {
     let find = |p: &str| tags.iter().find_map(|t| t.strip_prefix(p));
     Some(format!("{}/{}", find("camera:")?, find("date:")?))

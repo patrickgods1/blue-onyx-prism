@@ -11,11 +11,12 @@
 //! frames no listed model saw, [`ComboSet::frames_left_out`]; a model whose training lists do not
 //! read is shown, never ranked among the fair rows). Rescoring the stored predictions against the
 //! set's recorded labels makes a slice of a larger run (one dataset of three, an export's
-//! held-out frames) as exact as a run on it alone. On other sets a model that trained on some of
-//! the frames (its training record's frame list, else its stored `trained_on_share`) is shown,
-//! never ranked fairly. The reference model of a relative set (another model's detections as
-//! labels) is never on it, nor are its As served and variant results. A result's training
-//! records, what it saw and its threshold now are those of the configured model that owns it
+//! held-out frames) as exact as a run on it alone. A model that trained on some of the judged
+//! frames, whichever dataset they are from (its training record's frame list, else its stored
+//! `trained_on_share`), is shown, never ranked fairly. The reference model of a relative set
+//! (another model's detections as labels) is never on it, nor are its As served and variant
+//! results. A result's training records, what it saw and its threshold now are those of the
+//! configured model that owns it
 //! ([`owner_key`]: `<model>+served` and `<model>+<variant>` are `<model>`'s). Pure except for the
 //! inputs handed in.
 
@@ -228,18 +229,33 @@ fn why_not(
     }
 }
 
-/// Which `blocked` reason a run of `model` on `set` has.
+/// Which `blocked` reason a run of the result `model` on `set` has: its model's own
+/// ([`owner_key`]), a folder that cannot be read, or, for an As served or variant result, that
+/// the button runs a model as it is and how to run this one.
 fn blocked_for(set: &CompareSet<'_>, model: &str, inputs: &Inputs<'_>) -> Option<String> {
-    let key = normalize_name(model);
-    match inputs
+    let key = owner_key(inputs, model);
+    let owner = inputs
         .configured
         .iter()
-        .find(|c| normalize_name(&c.name) == key)
-    {
-        None => return Some("it is no longer in the config".into()),
-        Some(c) if c.blocked.is_some() => return c.blocked.clone(),
-        Some(_) => {}
+        .find(|c| normalize_name(&c.name) == key);
+    let Some(owner) = owner else {
+        return Some("it is no longer in the config".into());
+    };
+    if owner.blocked.is_some() {
+        return owner.blocked.clone();
     }
+    let how = || {
+        if normalize_name(model) == key {
+            None
+        } else if super::variant::is_served(model) {
+            Some(format!("run {} with As served ticked", owner.name))
+        } else {
+            Some(format!(
+                "run {} with this variant (benchmark --variants)",
+                owner.name
+            ))
+        }
+    };
     set.datasets
         .iter()
         .find(|d| d.kind == SetKind::Dir && !(inputs.reachable)(d))
@@ -251,14 +267,13 @@ fn blocked_for(set: &CompareSet<'_>, model: &str, inputs: &Inputs<'_>) -> Option
                     .map_or_else(|| d.id.clone(), |p| p.display().to_string())
             )
         })
+        .or_else(how)
 }
 
 fn seen_of<'i>(inputs: &Inputs<'i>, model: &str) -> Option<&'i Seen> {
     inputs.seen.get(&owner_key(inputs, model))
 }
 
-/// The set's view, or None when no model is on it. On "Your cameras" each model is required to
-/// have the frames it did not see, and the view holds the frames no listed model saw.
 /// One model on one device on a set ([`combos_on`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Combo<'a> {
@@ -270,8 +285,8 @@ pub(crate) struct Combo<'a> {
     pub(crate) share: Option<f64>,
     /// On "Your cameras": why what it saw cannot be told.
     pub(crate) unknown_seen: Option<&'a str>,
-    /// Shown, never ranked among the fair rows: it trained on some of the frames, or (on "Your
-    /// cameras") what it saw cannot be told.
+    /// Shown, never ranked among the fair rows: it trained on some of the frames (of any dataset
+    /// of the set), or (on "Your cameras") what it saw cannot be told.
     pub(crate) excluded: bool,
 }
 
@@ -292,8 +307,9 @@ pub(crate) struct ComboSet<'a> {
 }
 
 /// The combos on `full` (see [`ComboSet`]); None when no combo holds the set: a run holds the
-/// set when it has every frame its model did not see; the reference model of a relative set is
-/// never on it (see the module docs).
+/// set when it has every frame its model did not see (on "Your cameras" the view holds the frames
+/// no listed model saw); the reference model of a relative set is never on it (see the module
+/// docs).
 pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Option<ComboSet<'a>> {
     let (relative, reference) = labels_of(full);
     let cams = full.datasets.iter().any(|d| d.id == super::cameras::ID);
@@ -349,11 +365,11 @@ pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Optio
             Some(Seen::Unknown(why)) => Some(why.as_str()),
             _ => None,
         };
-        let excluded = if cams {
-            unknown_seen.is_some()
-        } else {
-            share.is_some_and(|s| s > 0.0)
-        };
+        // The share stored with a run is of all its frames: it says nothing about the ones of
+        // "Your cameras" left here, which no listed model saw.
+        let of_these = inputs.trained.contains_key(&owner_key(inputs, &e.m.model))
+            || full.datasets.iter().any(|d| d.id != super::cameras::ID);
+        let excluded = unknown_seen.is_some() || (of_these && share.is_some_and(|s| s > 0.0));
         for &(device, run, stored) in &e.runs {
             combos.push(Combo {
                 m: e.m,

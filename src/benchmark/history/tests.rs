@@ -1766,3 +1766,57 @@ fn refused_burst_requests_are_compared() {
     assert_eq!(none.burst_load.as_deref(), Some("8 x 4 x 500 ms"));
     assert_eq!(none.burst_p95_ms, None, "nothing was answered: no p95");
 }
+
+/// Before 0.3.1 every frame of a held-out or exported set was a group of its own, so the 95%
+/// intervals of those entries are too narrow to call a run better or worse. Entries on Your
+/// cameras and on the built-in sets keep their verdict, and so do two entries that say on how many
+/// camera days their objects are.
+#[test]
+fn an_old_entry_on_a_held_out_set_is_not_judged() {
+    use crate::benchmark::eval::tune::GoalSnap;
+    let run = |id: &str, set: &str, value: f64, object_days: Option<usize>| {
+        let goal = GoalSnap {
+            optimize_for: "f1".into(),
+            tuning: "f1".into(),
+            value,
+            low: Some(value - 0.02),
+            high: Some(value + 0.02),
+            confidence: Some(0.4),
+            low_confidence: false,
+            object_days,
+            frames: 500,
+            objects: 400,
+            classes: Vec::new(),
+        };
+        let mut e = entry(
+            id,
+            vec![DeviceSnap {
+                goal: Some(goal),
+                ..snap("ort:cpu", 20.0, Some(0.8), 400)
+            }],
+        );
+        e.settings.datasets = vec!["coco-cctv".into(), set.into()];
+        e
+    };
+    for (set, old, new, want) in [
+        ("cameras", None, None, Verdict::Better),
+        ("sample", None, Some(6), Verdict::Better),
+        ("exdark-ir", None, Some(6), Verdict::Better),
+        ("dir:/data/heldout", None, None, Verdict::NotComparable),
+        ("dir:/data/heldout", None, Some(6), Verdict::NotComparable),
+        ("dir:/data/heldout", Some(6), Some(6), Verdict::Better),
+    ] {
+        let c = compare(&run("r1", set, 0.7, old), &run("r2", set, 0.9, new));
+        let goal = c.metrics.iter().find(|m| m.metric == "goal").unwrap();
+        assert_eq!(goal.verdict, want, "{set} {old:?} {new:?}: {}", goal.why);
+        assert_eq!((goal.before, goal.after), (Some(0.7), Some(0.9)));
+        if want == Verdict::NotComparable {
+            assert!(goal.why.contains("not judged"), "{}", goal.why);
+            assert!(
+                c.summary.contains("the goal metric is not judged"),
+                "{}",
+                c.summary
+            );
+        }
+    }
+}

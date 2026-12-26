@@ -41,6 +41,7 @@ fn sweep_image(dets: &[(f32, bool)]) -> SweepImage {
             .map(|&(c, tp)| SweepPred {
                 confidence: c,
                 after: f32::NEG_INFINITY,
+                score: c,
                 class: "person".into(),
                 tp,
                 small: false,

@@ -57,7 +57,7 @@ pub(crate) use load::{
     ASIDE_TAG, Load, is_unreadable, load_or_move_aside, parse_lenient, read_if_exists, unreadable,
 };
 use rank::ranked;
-pub use rank::{RankRow, follow_order};
+pub use rank::{RankRow, best_text, follow_order};
 pub use recommend::{ACCURACY_TIE, Recommendation, auto_orders, recommend, speed_order};
 pub use results::{
     DeviceResult, LeftOut, ModelResult, SHOWN_DECODE_PCT, ServedSettings, first_load_text,
@@ -118,7 +118,6 @@ impl BenchmarkResults {
         }
     }
 
-    /// With the datasets the models ran on.
     /// The results with `sets` as their image sets, each image's computed scene taken from the
     /// runs ([`super::ImageRun::scene`]: every run of the same frame computes the same one).
     pub fn with_sets(mut self, sets: &[ImageSet]) -> Self {

@@ -25,8 +25,9 @@
 //!   flagged), per class (objects, P, R, F2, AP50, false alerts per 100 frames without the
 //!   class), per camera on "Your cameras" (frames, objects, recall, FA/100, worst scene).
 
-use super::assess::{FLAT_NOTE, Input, assess};
+use super::assess::{FLAT_NOTE, TooFew, assess};
 use super::cv::Groups;
+use super::frames::Frames;
 use super::goal::{Goal, Optimize, ms_text, objective_short};
 use super::pick::{bound, target, value};
 use super::rank::{Block, Place, Rankable, rank};
@@ -39,6 +40,7 @@ use crate::benchmark::combos::{Combo, ComboSet, Inputs, Missing, RunHint, combos
 use crate::benchmark::grade::Weights;
 use crate::benchmark::images::in_split;
 use crate::benchmark::metrics::{ClassMap, EvalImage, SweepScope, sweep_counts};
+use crate::benchmark::report::ImageInfo;
 use crate::benchmark::threshold::grid;
 use crate::registry::normalize_name;
 use serde::Serialize;
@@ -131,9 +133,11 @@ pub struct SetInfo {
     pub scored_classes: Vec<String>,
     /// Classes the goal names that no combo here is scored on.
     pub ignored_classes: Vec<String>,
-    /// Cross-validation groups (camera days on Your cameras, single images elsewhere).
+    /// Cross-validation groups ([`crate::benchmark::report::ImageInfo::group_key`]).
     pub groups: usize,
     pub run: RunHint,
+    /// What the groups are: `camera days`, `images`, or `camera days and single images`.
+    pub group_unit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -495,51 +499,25 @@ fn pct_of(v: &[f64], p: f64) -> Option<f64> {
     Some(crate::benchmark::percentile(&s, p))
 }
 
-/// The frames' counted-class evaluation inputs of one combo.
-struct Frames {
-    images: Vec<EvalImage>,
-    frame_classes: Vec<Vec<String>>,
-    groups: Vec<String>,
-    tags: Vec<Vec<String>>,
-    scenes: Vec<Option<crate::image_stats::Scene>>,
-    /// Per image: [`crate::benchmark::report::ImageInfo::camera_day`].
-    days: Vec<Option<String>>,
-}
-
-fn frames_of(set: &CompareSet<'_>, map: &ClassMap, c: &Combo<'_>, classes: &[String]) -> Frames {
+/// The frames of one combo on `set`, counted classes only, and per frame its image.
+fn frames_of<'a>(
+    set: &CompareSet<'a>,
+    map: &ClassMap,
+    c: &Combo<'_>,
+    classes: &[String],
+) -> (Frames, Vec<&'a ImageInfo>) {
     let index = score::index_of(c.stored);
-    let mut f = Frames {
-        images: Vec::new(),
-        frame_classes: Vec::new(),
-        groups: Vec::new(),
-        tags: Vec::new(),
-        scenes: Vec::new(),
-        days: Vec::new(),
-    };
+    let mut frames = Frames::default();
+    let mut infos = Vec::new();
     for img in &set.images {
         let Some(&k) = index.get(&(img.set.id.as_str(), img.info.file.as_str())) else {
             continue;
         };
-        let mut e = score::eval_of(img, map, c.stored, k);
-        e.gt.retain(|g| classes.contains(&g.label));
-        e.preds.retain(|p| classes.contains(&p.label));
-        if let Some(a) = &mut e.annotated {
-            a.retain(|x| classes.contains(x));
-        }
-        let fc: Vec<String> = classes.iter().filter(|x| e.annotates(x)).cloned().collect();
-        f.images.push(e);
-        f.frame_classes.push(fc);
-        f.days.push(img.info.camera_day());
-        f.groups.push(
-            img.info
-                .group
-                .clone()
-                .unwrap_or_else(|| format!("{}/{}", img.set.id, img.info.file)),
-        );
-        f.tags.push(img.info.tags.clone());
-        f.scenes.push(img.info.scene);
+        let eval = score::eval_of(img, map, c.stored, k);
+        frames.push(&img.set.id, img.info, eval, classes);
+        infos.push(img.info);
     }
-    f
+    (frames, infos)
 }
 
 /// The one-at-a-time request times (ms) of `per_image` on the frames `frames` names (set id,
@@ -597,18 +575,20 @@ fn speed_of(set: &CompareSet<'_>, c: &Combo<'_>) -> Speed {
 }
 
 /// The scene breakdown of an assessment.
-fn scene_rows(a: &super::assess::Assessment, f: &Frames, goal: &Goal) -> Vec<SceneRow> {
+fn scene_rows(
+    a: &super::assess::Assessment,
+    f: &Frames,
+    infos: &[&ImageInfo],
+    goal: &Goal,
+) -> Vec<SceneRow> {
     SCENES
         .iter()
         .filter_map(|scene| {
-            let keep: Vec<usize> = (0..f.images.len())
-                .filter(|&i| {
-                    in_split(
-                        f.tags.get(i).map_or(&[][..], Vec::as_slice),
-                        f.scenes.get(i).copied().flatten(),
-                        scene,
-                    )
-                })
+            let keep: Vec<usize> = infos
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| in_split(&i.tags, i.scene, scene))
+                .map(|(k, _)| k)
                 .collect();
             if keep.is_empty() {
                 return None;
@@ -697,13 +677,13 @@ fn class_rows(a: &super::assess::Assessment, f: &Frames, classes: &[String]) -> 
 }
 
 /// The per-camera breakdown (Your cameras: `camera:` tags).
-fn camera_rows(a: &super::assess::Assessment, f: &Frames) -> Vec<CameraRow> {
+fn camera_rows(a: &super::assess::Assessment, infos: &[&ImageInfo]) -> Vec<CameraRow> {
     let camera = |i: usize| {
-        f.tags
+        infos
             .get(i)
-            .and_then(|t| t.iter().find_map(|x| x.strip_prefix("camera:")))
+            .and_then(|f| f.tags.iter().find_map(|x| x.strip_prefix("camera:")))
     };
-    let mut names: Vec<&str> = (0..f.images.len()).filter_map(camera).collect();
+    let mut names: Vec<&str> = (0..infos.len()).filter_map(camera).collect();
     names.sort_unstable();
     names.dedup();
     let mut rows: Vec<CameraRow> = names
@@ -715,12 +695,7 @@ fn camera_rows(a: &super::assess::Assessment, f: &Frames) -> Vec<CameraRow> {
                 .iter()
                 .filter_map(|s| {
                     let sa = a.pooled_where(|i| {
-                        mine(i)
-                            && in_split(
-                                f.tags.get(i).map_or(&[][..], Vec::as_slice),
-                                f.scenes.get(i).copied().flatten(),
-                                s,
-                            )
+                        mine(i) && infos.get(i).is_some_and(|f| in_split(&f.tags, f.scene, s))
                     });
                     Some((*s, sa.recall()?, sa.objects()))
                 })
@@ -728,7 +703,7 @@ fn camera_rows(a: &super::assess::Assessment, f: &Frames) -> Vec<CameraRow> {
                 .map(|(s, _, _)| s.to_string());
             CameraRow {
                 camera: (*name).to_string(),
-                frames: (0..f.images.len()).filter(|&i| mine(i)).count(),
+                frames: (0..infos.len()).filter(|&i| mine(i)).count(),
                 objects: at.objects(),
                 recall: at.recall(),
                 fa100: at.fa100(),
@@ -846,24 +821,20 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
     let default_key = inputs.default_model.map(normalize_name);
     let mut rows = Vec::new();
     let mut assessed = Vec::new();
-    let mut first_frames: Option<(usize, usize, usize)> = None;
+    let mut first_frames: Option<(usize, usize, usize, &'static str)> = None;
     let mut too_few = None;
     for c in &combo_set.combos {
-        let f = frames_of(&set, &map, c, &classes);
+        let (f, infos) = frames_of(&set, &map, c, &classes);
         let speed = speed_of(&set, c);
-        let a = assess(Input {
-            images: &f.images,
-            frame_classes: &f.frame_classes,
-            groups: &f.groups,
-            days: &f.days,
-            classes: &classes,
+        let a = assess(f.input(
+            &classes,
             goal,
-            p50_ms: speed.p50_ms,
-            weights: req.weights,
-            relative: combo_set.relative,
-        });
+            speed.p50_ms,
+            req.weights,
+            combo_set.relative,
+        ));
         if first_frames.is_none() {
-            first_frames = Some((a.objects, a.pooled.empty, a.groups.len()));
+            first_frames = Some((a.objects, a.pooled.empty, a.groups.len(), f.group_unit()));
             // The same for every combo: the frames and labels are.
             too_few = a.too_few;
         }
@@ -944,10 +915,10 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
                 video_decode: c.run.video_decode_pct.as_ref().map(|v| v.mean),
                 flat: !a.pick_informative(),
             },
-            scenes: scene_rows(&a, &f, goal),
+            scenes: scene_rows(&a, &f, &infos, goal),
             classes: class_rows(&a, &f, &classes),
             cameras: if set.id == crate::benchmark::cameras::ID {
-                camera_rows(&a, &f)
+                camera_rows(&a, &infos)
             } else {
                 Vec::new()
             },
@@ -991,7 +962,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         .iter()
         .filter_map(|&i| by_index.get_mut(i).and_then(Option::take))
         .collect();
-    let (objects, empty, groups) = first_frames.unwrap_or_default();
+    let (objects, empty, groups, group_unit) = first_frames.unwrap_or_default();
     let no_objects = objects == 0 && !classes.is_empty();
     view.headline = headline(&view.rows, goal, too_few, no_objects);
     view.headline_parts = headline_parts(&view.rows, goal, too_few);
@@ -1006,6 +977,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
             goal.optimize_for.short()
         ));
     }
+    view.notes.extend(classes_note(&classes, !named.is_empty()));
     if goal.optimize_for.rank_only() {
         view.notes.push(format!(
             "{} needs no threshold; each row's threshold is picked for {}.",
@@ -1013,11 +985,15 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
             objective_short(goal.tune_for)
         ));
     }
+    if view.rows.iter().any(|r| r.folds > 1) {
+        view.notes.push(format!(
+            "Figures are cross-validated over {group_unit}: the threshold is picked on the other \
+             folds and counted on each fold."
+        ));
+    }
     view.notes.push(
-        "Figures are cross-validated over camera days (single images on other sets): the \
-         threshold is picked on the other folds and counted on each fold; \u{b1} is the 95% \
-         interval of a cluster bootstrap. Rows sharing a rank are not clearly different, or \
-         cannot be told apart (no \u{b1})."
+        "\u{b1} is the 95% interval of a cluster bootstrap. Rows sharing a rank are not clearly \
+         different, or cannot be told apart (no \u{b1})."
             .to_string(),
     );
     if view.rows.iter().any(|r| !r.pick_informative) {
@@ -1061,10 +1037,33 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
                 .max()
                 .unwrap_or(0),
         },
+        group_unit: group_unit.to_string(),
     });
     view.missing = combo_set.missing.clone();
     view.elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
     view
+}
+
+/// Which classes Compare counts and why these ("Counted: person, vehicle: the classes every model
+/// here has."); `limited`: the goal names classes. None when none is counted.
+fn classes_note(classes: &[String], limited: bool) -> Option<String> {
+    if classes.is_empty() {
+        return None;
+    }
+    let limit = if limited {
+        ", limited to the goal's"
+    } else {
+        ""
+    };
+    let vehicle = if classes.iter().any(|c| c == "vehicle") {
+        " Car, truck and bus count as one vehicle."
+    } else {
+        ""
+    };
+    Some(format!(
+        "Counted: {}: the classes every model here has{limit}.{vehicle}",
+        classes.join(", ")
+    ))
 }
 
 /// One combo of the headline with its goal metric.
@@ -1184,11 +1183,7 @@ fn among(rows: &[Row], goal: &Goal) -> String {
 
 /// [`HeadlineParts`] of `rows` (best first); None when the first row does not meet the goal.
 /// `too_few`: [`super::assess::Assessment::too_few`] of their frames.
-pub fn headline_parts(
-    rows: &[Row],
-    goal: &Goal,
-    too_few: Option<&'static str>,
-) -> Option<HeadlineParts> {
+pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Option<HeadlineParts> {
     let best = rows.first().filter(|r| r.block == Block::Ok)?;
     let ties: Vec<&Row> = if too_few.is_some() {
         Vec::new()
@@ -1229,12 +1224,7 @@ pub fn headline_parts(
 /// with ties, which the page words from [`HeadlineParts`] (`BenchCore.headlineText`: twin).
 /// `too_few`: see [`headline_parts`]; `no_objects`: the counted classes have no labelled object on
 /// these frames.
-pub fn headline(
-    rows: &[Row],
-    goal: &Goal,
-    too_few: Option<&'static str>,
-    no_objects: bool,
-) -> String {
+pub fn headline(rows: &[Row], goal: &Goal, too_few: Option<TooFew>, no_objects: bool) -> String {
     let first = match headline_parts(rows, goal, too_few) {
         Some(p) => best_sentence(&p, too_few, ok_rows(rows) > 1),
         None => nothing_sentence(rows, goal, no_objects),
@@ -1243,7 +1233,7 @@ pub fn headline(
 }
 
 /// The first sentence of [`headline`] with a best row; `others`: it is not the only ok one.
-fn best_sentence(p: &HeadlineParts, too_few: Option<&'static str>, others: bool) -> String {
+fn best_sentence(p: &HeadlineParts, too_few: Option<TooFew>, others: bool) -> String {
     let so_far = if too_few.is_some() && others {
         " so far"
     } else {
@@ -1260,8 +1250,8 @@ fn best_sentence(p: &HeadlineParts, too_few: Option<&'static str>, others: bool)
         .map(|c| format!("{} on {}", c.model, c.device))
         .collect();
     let rest = match (too_few, ties.as_slice()) {
-        (Some(unit), _) if others => {
-            format!("; too few {unit} with labelled objects to tell it from the others")
+        (Some(few), _) if others => {
+            format!("; too few {} to tell it from the others", few.text())
         }
         (_, [tie]) => format!("; {tie} is not clearly different"),
         (_, [_, ..]) => format!("; {} are not clearly different", ties.join(", ")),
@@ -1271,9 +1261,7 @@ fn best_sentence(p: &HeadlineParts, too_few: Option<&'static str>, others: bool)
     };
     let low = match too_few {
         _ if !p.low_confidence => String::new(),
-        Some(unit) if !others => {
-            format!(" (low confidence: too few {unit} with labelled objects)")
-        }
+        Some(few) if !others => format!(" (low confidence: too few {})", few.text()),
         _ => " (low confidence)".to_string(),
     };
     format!(

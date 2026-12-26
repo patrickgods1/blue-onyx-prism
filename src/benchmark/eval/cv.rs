@@ -1,11 +1,12 @@
 //! Cross-validated confidence picks: how well the pick procedure does on frames it did not see.
 //!
-//! Groups are each image's cross-validation group ([`crate::benchmark::report::ImageInfo::group`]:
-//! its camera day on "Your cameras") or, without one, the image itself (built-in sets are
-//! independent photos). [`folds`] assigns them to K = min([`MAX_FOLDS`], groups) folds, stable
-//! and balanced: groups sorted by the SHA-256 of their id, dealt round-robin (fold sizes differ
-//! by at most one group; the same groups always land in the same folds, whatever order they
-//! come in). For each fold the confidence is picked ([`super::pick::pick`]) on the other folds
+//! Groups are each image's camera day on every set whose images name one ("Your cameras",
+//! held-out and exported sets), else the image itself (built-in sets are independent photos):
+//! [`crate::benchmark::report::ImageInfo::group_key`]. [`folds`] assigns them to
+//! K = min([`MAX_FOLDS`], groups) folds, stable and balanced: groups sorted by the SHA-256 of
+//! their id, dealt round-robin (fold sizes differ by at most one group; the same groups always
+//! land in the same folds, whatever order they come in). For each fold the confidence is picked
+//! ([`super::pick::pick`]) on the other folds
 //! and that fold is counted at it; the images' counts at their fold's pick, pooled, are the
 //! out-of-fold figures ([`Cv::oof`]). The suggested confidence is the pick on every frame
 //! ([`Cv::all`]): cross-validation measures the procedure, the suggestion uses all the data.

@@ -700,7 +700,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         c.verdict = Verdict::NotComparable;
         c.why = format!(
             "{} without an interval in at least one of the runs (too few camera days or images with \
-             labelled objects): not judged",
+             labelled objects, or without any): not judged",
             name(x)
         );
         return Some(c);
@@ -730,6 +730,30 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         );
     }
     Some(c)
+}
+
+/// Whether the goal metric of `d` in `e` may rest on camera days taken apart: an entry of a
+/// version before 0.3.1 (no [`crate::benchmark::eval::tune::GoalSnap::object_days`]) on images
+/// other than "Your cameras" and the built-in sets. That version took each frame of a held-out or
+/// exported set as a group of its own, so near copies counted as independent and the 95% interval
+/// came out too narrow.
+fn folded_by_image(e: &HistoryEntry, d: &DeviceSnap) -> bool {
+    use crate::benchmark::{cameras, images};
+    let known = |id: &String| {
+        id == cameras::ID || id == images::SAMPLE_ID || images::KNOWN_SET_IDS.contains(&id.as_str())
+    };
+    d.goal.as_ref().is_some_and(|g| g.object_days.is_none())
+        && !e.settings.datasets.iter().all(known)
+}
+
+/// The goal change `c` of a pair with an entry [`folded_by_image`]: shown, not judged.
+fn not_judged(c: &mut MetricChange) {
+    c.verdict = Verdict::NotComparable;
+    c.why =
+        "a run of a version before 0.3.1 counted each frame of these images on its own, not by \
+             camera day, so its 95% interval may be too narrow: not judged. Benchmark the model \
+             again to compare"
+            .to_string();
 }
 
 /// The burst test of two runs of one device (one of them had one). Not comparable when the other
@@ -944,7 +968,15 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
     let mut metrics: Vec<MetricChange> = common_devices(a, b)
         .into_iter()
-        .flat_map(|(x, y)| device_changes(x, y))
+        .flat_map(|(x, y)| {
+            let mut v = device_changes(x, y);
+            if folded_by_image(a, x) || folded_by_image(b, y) {
+                v.iter_mut()
+                    .filter(|c| c.metric == "goal" && c.delta.is_some())
+                    .for_each(not_judged);
+            }
+            v
+        })
         .collect();
     metrics.extend(threshold_change(a.threshold.as_ref(), b.threshold.as_ref()));
     let summary = summary(b, &metrics);

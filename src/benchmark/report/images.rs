@@ -24,22 +24,35 @@ pub struct ImageInfo {
     /// [`super::super::images::in_split`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<crate::image_stats::Scene>,
-    /// The image's cross-validation group: its camera day (`<camera>/<date>`) on "Your cameras"
-    /// ([`super::super::cameras::group_of`]); None on every other set (folded image by image).
+    /// The image's camera day (`<camera>/<date>`) on "Your cameras"
+    /// ([`super::super::cameras::group_of`]); None on every other set, whose images are grouped
+    /// by their tags when they are read ([`Self::group_key`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
 }
 
 impl ImageInfo {
     /// The camera day (`<camera>/<date>`) the image is from: its [`Self::group`], else its
-    /// `camera:` and `date:` tags (held-out and exported sets, which are folded image by image);
-    /// None without both, or with the date the trainer writes for one it does not know.
+    /// `camera:` and `date:` tags (held-out and exported sets); None without both, or where the
+    /// camera or the date is the word the trainer writes for one it does not know: such images
+    /// have nothing in common.
     pub fn camera_day(&self) -> Option<String> {
-        let undated =
-            |t: &String| t.strip_prefix("date:") == Some(crate::training::dataset::UNKNOWN);
+        let unknown = |t: &String| {
+            t.strip_prefix("camera:")
+                .or_else(|| t.strip_prefix("date:"))
+                == Some(crate::training::dataset::UNKNOWN)
+        };
         self.group.clone().or_else(|| {
-            super::super::cameras::group_of(&self.tags).filter(|_| !self.tags.iter().any(undated))
+            super::super::cameras::group_of(&self.tags).filter(|_| !self.tags.iter().any(unknown))
         })
+    }
+
+    /// The image's cross-validation group in the set `set`, on every set: its camera day (frames
+    /// of one camera on one day look alike, so they stay in one fold and are drawn together), else
+    /// the image itself.
+    pub fn group_key(&self, set: &str) -> String {
+        self.camera_day()
+            .unwrap_or_else(|| format!("{set}/{}", self.file))
     }
 }
 

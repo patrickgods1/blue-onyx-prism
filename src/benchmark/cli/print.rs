@@ -18,8 +18,8 @@ pub(super) use report::{ModelReport, Report, model_report, print_header};
 pub(crate) use thresholds::BLUE_IRIS_NOTE;
 use thresholds::print_threshold_table;
 pub(super) use thresholds::{
-    class_aucs, print_cv_pick, print_frame_roc, print_search_detail, print_search_summary,
-    print_thresholds,
+    class_aucs, print_cv_pick, print_frame_roc, print_saves, print_search_detail,
+    print_search_summary, print_thresholds,
 };
 
 use crate::benchmark::report::Verdict;
@@ -65,8 +65,8 @@ pub(super) fn print_all_devices(result: &ModelResult, m: &ModelReport) {
         }
     }
     match &m.recommended {
-        Some(d) => println!("  recommended: {d} ({})", result.recommendation),
-        None => println!("  recommended: none ({})", result.recommendation),
+        Some(d) => println!("  recommended: {d} ({})", result.recommendation_text()),
+        None => println!("  recommended: none ({})", result.recommendation_text()),
     }
     let p = &m.primary;
     print_accuracy_breakdown(p);

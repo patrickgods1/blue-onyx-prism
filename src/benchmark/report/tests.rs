@@ -1045,13 +1045,19 @@ fn threshold_advice_from_the_recommended_device() {
     assert_eq!(a.by_dataset[0].key, "exdark-night");
     assert_eq!(a.per_class[0].key, "person");
     assert!(!a.exact.is_empty() && a.curve.len() == 19);
+    // The best of the curve is not what a save writes: the recommendation does not name it, and a
+    // text of an older version, which did, is shown without it.
     assert!(
-        m.recommendation
-            .contains("P/R at the best confidence threshold 0.28 (F1)"),
+        !m.recommendation.contains("confidence threshold"),
         "{}",
         m.recommendation
     );
-    assert!(m.recommendation.contains("at the configured 0.50"));
+    let reason = m.recommendation.clone();
+    let mut old = m.clone();
+    old.recommendation = format!("{reason}; {}", a.summary().unwrap());
+    assert!(old.recommendation.contains("0.28 (F1)"));
+    assert_eq!(old.recommendation_text(), reason);
+    assert_eq!(m.recommendation_text(), reason);
     // Polling summary: no per-device curves, the advice stays.
     let s = m.summary();
     assert!(s.devices.iter().all(|d| {

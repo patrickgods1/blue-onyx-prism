@@ -845,3 +845,109 @@ fn a_variant_result_on_your_cameras_is_judged_by_what_its_model_saw() {
     );
     assert!(v.missing.iter().all(|m| m.model != "tuned+filters"));
 }
+
+/// F4: a set of "Your cameras" and an export: the frames a model saw of the cameras are left out,
+/// but the export's are not, so a model that trained on one of those is not ranked fairly.
+#[test]
+fn training_frames_of_an_export_count_beside_your_cameras() {
+    use crate::benchmark::cameras::ID;
+    const EXPORT: &str = "dir:export";
+    let names = |day: u32| -> Vec<String> {
+        (0..4)
+            .map(|i| format!("day.cam.2026-11-0{day}.f{i}.jpg"))
+            .collect()
+    };
+    let (own, export) = (names(1), names(2));
+    let images = |v: &[String]| -> Vec<ImageInfo> {
+        v.iter().map(|f| img(f, &["day"], &["person"])).collect()
+    };
+    let run = |name: &str| {
+        let on = |set: &str, v: &[String]| {
+            let preds = v
+                .iter()
+                .map(|f| (f.as_str(), vec![(0, 0.9, BOX)]))
+                .collect();
+            stored(name, "ort:coreml", &["person"], set, preds)
+        };
+        let mut r = on(ID, &own);
+        r.images.extend(on(EXPORT, &export).images);
+        r
+    };
+    let mut r = results();
+    r.image_sets = vec![
+        set(ID, SetKind::Dir, images(&own)),
+        set(EXPORT, SetKind::Dir, images(&export)),
+    ];
+    r.models = ["plain", "tuned"]
+        .iter()
+        .map(|n| {
+            let d = dev("ort:coreml", 1.0, Vec::new());
+            model(n, &[ID, EXPORT], vec![d])
+        })
+        .collect();
+    let mut w = World::new(r, vec![run("plain"), run("tuned")]);
+    let frame = crate::training::autolabel::frame_of_file(&export[0]).unwrap();
+    w.trained.insert("tuned".into(), [frame].into());
+    let both = format!("{ID}+{EXPORT}");
+    let v = w.compare(Some(&both));
+    let t = row(&v, "tuned");
+    assert_eq!(t.flags.trained_on_share, Some(0.125));
+    assert!(t.flags.trained_here);
+    assert_eq!(t.block, Block::Unfair);
+    assert_eq!(row(&v, "plain").block, Block::Ok);
+    // On the cameras alone it saw nothing.
+    assert_eq!(row(&w.compare(Some(ID)), "tuned").block, Block::Ok);
+    // Without the frame list, the share stored with the run counts on both, not on the cameras
+    // alone.
+    w.trained.clear();
+    w.results.models[1].trained_on_share = Some(0.125);
+    assert_eq!(row(&w.compare(Some(&both)), "tuned").block, Block::Unfair);
+    assert_eq!(row(&w.compare(Some(ID)), "tuned").block, Block::Ok);
+}
+
+/// B9: an As served or variant result that is not on the images belongs to a model that is in the
+/// config: the reason says how to run it, after what blocks the model itself.
+#[test]
+fn a_derived_result_off_the_set_says_how_to_run_it() {
+    let mut w = pair();
+    for (name, rest) in [("good+served", 10), ("good+filters", 12)] {
+        let mut m = w.results.models[0].clone();
+        m.model = name.into();
+        w.results.models.push(m);
+        let mut run = w.preds.runs[0].clone();
+        run.model = name.into();
+        run.images.truncate(rest);
+        w.preds.runs.push(run);
+    }
+    let mut gone = w.results.models[0].clone();
+    gone.model = "old+served".into();
+    w.results.models.push(gone);
+    let blocked = |w: &World, reachable: bool, name: &str| {
+        let inputs = Inputs {
+            reachable: &|_| reachable,
+            ..w.inputs()
+        };
+        let v = compare_on(&inputs, Some("own"));
+        let m = v.missing.iter().find(|m| m.model == name).unwrap();
+        m.blocked.clone().unwrap()
+    };
+    assert_eq!(
+        blocked(&w, true, "good+served"),
+        "run good with As served ticked"
+    );
+    assert_eq!(
+        blocked(&w, true, "good+filters"),
+        "run good with this variant (benchmark --variants)"
+    );
+    assert_eq!(
+        blocked(&w, true, "old+served"),
+        "it is no longer in the config"
+    );
+    // What keeps the model itself from running comes first.
+    assert!(blocked(&w, false, "good+served").starts_with("its folder cannot be read now"));
+    w.configured[0].blocked = Some("the model file is missing".into());
+    assert_eq!(
+        blocked(&w, false, "good+served"),
+        "the model file is missing"
+    );
+}

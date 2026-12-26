@@ -3189,14 +3189,23 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   and paired bootstrap (fixed seed), rank groups, speed budget (user view
   [Benchmark, "Goal, cross-validation and ranks"](guides/benchmark.md#goal-cross-validation-and-ranks)).
 - `compare.rs` / `tune.rs` build `GET /v1/benchmark/compare` and `/tune`.
+- Groups are camera days on every set whose frames name one (`ImageInfo::group_key`: Your cameras, held-out
+  and exported sets), else single images; a frame of an unknown camera or date is its own group. Compare,
+  Tune and the history build their frames through one place (`eval/frames.rs`), so a pick is never judged on
+  near copies of the frames it was picked on.
 - No interval, and so no "clearly" anything, with labelled objects on fewer than 2 camera days
-  (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it). Days count by `ImageInfo::camera_day`, also
-  on held-out and exported sets, which are folded image by image; a frame of an unknown date counts for
-  itself.
+  (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it), nor, for ROC AUC and Youden's J, with the frames
+  without an object on fewer than 2. A grade without a labelled object is no goal figure.
+- History does not judge the goal metric of an entry before 0.3.1 on a held-out or exported set
+  (`history/compare.rs`, `folded_by_image`): it took each frame as a group, so its interval is too narrow.
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
-- `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`.
+- `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`. The report
+  (`export/saves.rs`) and the command line print its value beside the command; the sweep's own best
+  (`ThresholdAdvice`) is shown as the curve's only.
+- The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
+  an as accurate one did not. The measured `auto` order (`speed_order`) does not look at the burst.
 
 ### Threshold picks
 

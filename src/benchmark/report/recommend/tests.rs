@@ -415,3 +415,113 @@ fn auto_order_needs_the_same_gpus() {
     }
     assert!(!recorded.same_gpus(&HardwareInfo::new("linux", "x86_64", hw.gpus.clone())));
 }
+
+/// `d` with a burst test of `requests` requests, `refused` of them without an answer.
+fn bursted(mut d: DeviceResult, requests: usize, refused: usize) -> DeviceResult {
+    d.run.as_mut().unwrap().burst = Some(crate::benchmark::burst::BurstResult {
+        requests,
+        answered: requests - refused,
+        ..Default::default()
+    });
+    d
+}
+
+/// N60: the fastest as accurate device is not recommended while it refuses over 5% of the burst
+/// requests and another as accurate one does not; a device that sent none was not tested.
+#[test]
+fn a_device_that_refuses_a_burst_is_not_recommended() {
+    let sweep = |gpu: (usize, usize), cpu: (usize, usize)| {
+        vec![
+            bursted(graded("ort:directml:0", 10.0, Some(0.9)), gpu.0, gpu.1),
+            bursted(graded("openvino:cpu", 20.0, Some(0.9)), cpu.0, cpu.1),
+        ]
+    };
+    let m = model(sweep((144, 126), (144, 7)), None);
+    assert_eq!(m.recommended.as_deref(), Some("openvino:cpu"));
+    // The faster one is as accurate: the text says what it did.
+    assert!(
+        m.recommendation.contains(
+            "; ort:directml:0 is 2.00x faster (10.0 ms) but refused 126 of 144 burst requests"
+        ),
+        "{}",
+        m.recommendation
+    );
+    assert!(!m.recommendation.contains("less accurate"));
+    // None answered is a refusal too.
+    let m = model(sweep((96, 96), (96, 0)), None);
+    assert_eq!(m.recommended.as_deref(), Some("openvino:cpu"));
+    // No burst requests on either, or exactly 5%: as without a burst test.
+    for gpu in [(0, 0), (100, 5)] {
+        let m = model(sweep(gpu, (0, 0)), None);
+        assert_eq!(m.recommended.as_deref(), Some("ort:directml:0"), "{gpu:?}");
+        assert!(
+            !m.recommendation.contains("refused"),
+            "{}",
+            m.recommendation
+        );
+    }
+    // Both refuse: the fastest, and the text says that it was no choice.
+    let m = model(sweep((144, 126), (144, 20)), None);
+    assert_eq!(m.recommended.as_deref(), Some("ort:directml:0"));
+    assert!(
+        m.recommendation.contains(
+            "; ort:directml:0 refused 126 of 144 burst requests, and every other device as \
+             accurate refused over 5% of them too"
+        ),
+        "{}",
+        m.recommendation
+    );
+    // The other one keeps up but finds less: still the accurate one, with its refusals.
+    let m = model(
+        vec![
+            bursted(graded("ort:directml:0", 10.0, Some(0.9)), 144, 126),
+            bursted(graded("openvino:cpu", 20.0, Some(0.5)), 144, 0),
+        ],
+        None,
+    );
+    assert_eq!(m.recommended.as_deref(), Some("ort:directml:0"));
+    assert!(
+        m.recommendation
+            .contains("refused 126 of 144 burst requests, and no other device is as accurate"),
+        "{}",
+        m.recommendation
+    );
+}
+
+/// N60: the configured device within the noise margin is not kept when it refuses a burst the
+/// best device answers; it is when that one refuses too.
+#[test]
+fn a_configured_device_that_refuses_a_burst_is_not_kept() {
+    let sweep = |refused: usize| {
+        vec![
+            bursted(graded("ort:directml:0", 41.0, Some(0.9)), 144, 126),
+            bursted(graded("openvino:cpu", 40.0, Some(0.9)), 144, refused),
+        ]
+    };
+    let m = model(sweep(0), Some("ort:directml:0"));
+    assert_eq!(m.recommended.as_deref(), Some("openvino:cpu"));
+    let m = model(sweep(126), Some("ort:directml:0"));
+    assert_eq!(m.recommended.as_deref(), Some("ort:directml:0"));
+    assert!(
+        m.recommendation.contains("the configured device")
+            && m.recommendation
+                .contains("; ort:directml:0 refused 126 of 144 burst requests"),
+        "{}",
+        m.recommendation
+    );
+}
+
+/// The measured `auto` order goes by speed and accuracy alone: a refused burst does not move a
+/// device in it.
+#[test]
+fn a_refused_burst_does_not_change_the_auto_order() {
+    let m = model(
+        vec![
+            bursted(graded("ort:directml:0", 10.0, Some(0.9)), 144, 126),
+            bursted(graded("openvino:cpu", 20.0, Some(0.9)), 144, 0),
+        ],
+        None,
+    );
+    assert_eq!(m.recommended.as_deref(), Some("openvino:cpu"));
+    assert_eq!(speed_order(&m.devices), ["ort:directml:0", "openvino:cpu"]);
+}

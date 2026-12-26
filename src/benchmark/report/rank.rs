@@ -146,6 +146,40 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
         .collect()
 }
 
+/// What a ranking (`rows`, the results `models`) says of its first row: the best one only when the
+/// ranked models ran on the same images and trained on none of them; else their figures do not
+/// compare, and it says where they do.
+pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
+    let Some(best) = rows.first() else {
+        return String::new();
+    };
+    let ran: Vec<&ModelResult> = rows
+        .iter()
+        .filter_map(|r| models.iter().find(|m| m.model == r.model))
+        .collect();
+    let on = |m: &ModelResult| {
+        let mut sets = m.datasets.clone();
+        sets.sort();
+        (sets, m.images)
+    };
+    let same = ran.windows(2).all(|w| match w {
+        [a, b] => on(a) == on(b) && a.left_out == b.left_out,
+        _ => true,
+    });
+    let trained = ran.iter().any(|m| {
+        m.trained_on_share.is_some_and(|s| s > 0.0)
+            || m.left_out.as_ref().is_some_and(|l| l.unknown.is_some())
+    });
+    if rows.len() > 1 && (!same || trained) {
+        "These models were scored on different images or on frames they trained on, so their order \
+         here does not say which is best; Compare on the Benchmark page judges them on the same \
+         frames."
+            .to_string()
+    } else {
+        format!("Best: {} on {}.", best.model, best.device)
+    }
+}
+
 /// Rank `rows` (best first, [`Grades::rank_cmp`]) and mark the best trade-offs among them.
 pub(super) fn ranked(mut rows: Vec<(RankRow, Grades)>) -> Vec<RankRow> {
     rows.sort_by(|a, b| Grades::rank_cmp(&a.1, &b.1));

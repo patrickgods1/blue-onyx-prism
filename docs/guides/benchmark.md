@@ -97,7 +97,9 @@ them, see *What is timed*).
 
 **Save report** on **2 Compare** writes the same standalone HTML report as `--report` into a folder you
 choose (Browse...) as `benchmark-report-<YYYYMMDD-HHMMSS>.html` (wall time in `timezone`); a folder
-added as a dataset must also be browsable or picked.
+added as a dataset must also be browsable or picked. Its *Confidence threshold to save* lists, per model
+and device, the value a save writes or why there is none ([One rule for saving](#one-rule-for-saving)); the
+*Threshold curve on all frames* below it is for reading.
 
 The Benchmark is three steps at their own addresses, with the goal chip and the run's progress on
 each:
@@ -237,14 +239,18 @@ every device on one image set for the goal.
   confidence.
 - Optional columns (remembered in the browser), and details per row with links to Tune and Images,
   the frames left out and why.
-- Models not run on these images (folded away past three, with a button to run them).
+- Models not run on these images (folded away past three, with a button to run them). An As served or
+  variant result is run from its model: the list says how.
+- Which classes are counted, under the table: the ones every model here has, with car, truck and bus as
+  one *vehicle*. Tune counts the model's own classes, so its figures can differ.
 - A scatter of the goal metric against p95 and the Day / Night / IR, Classes, Cameras and Speed
   breakdowns.
 - Save report and Download CSV. In the CSV `p95_ms` is one image at a time; the burst test is in
   `burst_p95_ms`, `burst_requests` and `burst_refused` at the end of each row.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
-rank the models ("best model for this machine"). How the ranks, grades and the device
+rank the models ("best model for this machine"); the report names a best one only when all of them ran on
+the same images and trained on none of those. How the ranks, grades and the device
 recommendation are computed: [How results are computed](#how-results-are-computed).
 
 ## Confidence profiles
@@ -539,7 +545,10 @@ Without a CPU device in the run (the default: each model on the device it runs o
 - An unchecked device is recommended only when it is the only device of its model that ran (so a
   default run still recommends the configured device), never over or beside another device; the
   measured `auto` order follows the same rule.
-- Within 5% of the best p50 the configured device is kept.
+- A device that refused more than 5% of its burst test's requests is passed over while another one that is
+  as accurate did not; the recommendation says so. Without a burst test nothing changes. The measured
+  `auto` order goes by speed and accuracy alone.
+- Within 5% of the best p50 the configured device is kept, unless it refuses the burst and the best does not.
 - The page and the report also rank the models ("best model for this machine").
 
 ### Confidence threshold
@@ -548,7 +557,10 @@ The same low-threshold (0.05) predictions are scored at every confidence thresho
 inference: TP/FP/FN, precision, recall, F1, F2, false positives per image and false alerts per 100
 empty frames, overall, per dataset, per tag (day, night, small objects) and per class.
 
-**The pick.** The best threshold per model is chosen on the 0.01 grid: every step from 0.05 to 1.00
+This is the curve on all frames of the run. The threshold a save writes is picked for the goal instead
+([One rule for saving](#one-rule-for-saving)).
+
+**The curve's best.** The best threshold per model is chosen on the 0.01 grid: every step from 0.05 to 1.00
 is scored exactly (filtering 0.05-threshold output at a higher threshold equals running at it, NMS
 included). The steps scoring within 0.002 of the best one form runs, and the middle of the widest run
 is taken (the lower middle for an even count; equally wide runs: the higher one), so the pick is
@@ -574,7 +586,6 @@ always a step that scores within 0.002 of the best.
   out), scored by its most confident such detection outside every unsure region. The TPR / FPR shown
   beside their picks are these rates (the ROC curve and ROC AUC keep one sample per frame and
   class).
-- The recommendation text adds P/R (and frame TPR / FPR) at the best threshold.
 - On a dataset without ground truth the reference model is not scored at all (its detections are
   the labels), and a best threshold fitted on such a dataset is shown but never applied ("fitted on
   another model's detections, not on labels"); a value you type is.
@@ -602,9 +613,11 @@ empty frames. Youden, `fpr:<x>` and ROC AUC use one sample per frame.
 
 #### Cross-validation
 
-The frames are grouped by camera day on Your cameras (single images on other sets) and dealt into
-K = min(5, groups) folds by the SHA-256 of the group (stable: the same day always lands in the same
-fold). Each fold's confidence is picked on the other folds and counted on it; the pooled counts are
+The frames are grouped by camera day: on Your cameras, and on held-out and exported sets, whose frames
+name their camera and date. Frames of one camera on one day look alike, so a fold must not see some and be
+judged on others. An image without a known camera and date (every image of the built-in sets) is a group of
+its own. The groups are dealt into K = min(5, groups) folds by the SHA-256 of the group (stable: the same
+day always lands in the same fold). Each fold's confidence is picked on the other folds and counted on it; the pooled counts are
 the reported figures (P, R, F1 / F2 / F0.5, FA/100, frame TPR / FPR). The suggested confidence is the
 pick on every frame.
 
@@ -638,9 +651,8 @@ the difference excludes 0.
 With labelled objects of the counted classes on fewer than 2 camera days there is no interval: every
 resample would know the objects of one day only, so the interval would be far too narrow or have no
 width. The figures then show without a ±, no combo is called clearly better or worse, and the headline
-says so. Camera days count wherever the frames name their camera and date: on Your cameras, and on the
-held-out and exported sets, which are folded image by image. A frame without a known date counts for
-itself, as each image does on the other sets.
+says so. ROC AUC and `youden` rest on the frames without an object as much: for them those must be from
+2 camera days too. An image that is a group of its own counts for itself.
 
 #### Ranks
 
@@ -663,12 +675,12 @@ goal it says why.
 
 #### Low confidence
 
-- Under 4 groups or 50 labelled objects of the counted classes the figures are in-sample (at the
+- Under 4 groups (camera days, or images where none is known) or 50 labelled objects of the counted classes the figures are in-sample (at the
   pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed
   (from 2 camera days with labelled objects on) and Save asks to confirm.
 - Labelled objects on fewer than 2 camera days ([Intervals](#intervals)) are low confidence too, however
-  many frames there are. A held-out set of one camera day therefore asks before its threshold is saved,
-  also when a trained model becomes the default.
+  many frames there are. A held-out set of fewer than 4 camera days therefore asks before its threshold is
+  saved, also when a trained model becomes the default.
 - A fold whose other folds hold no counted object is counted at the pick on every frame: the figures
   are partly in-sample and flagged the same way.
 - A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
@@ -692,7 +704,9 @@ History records per run and device the goal metric with its interval (`goal`), t
 overlap, and none when a run has no interval. Runs saved before 0.3.1 hold one also from a single camera
 day. Where that interval has no width (both ends equal, with low confidence) it is read as none; one
 with a width cannot be told from a real one. Newer runs record on how many days their labelled objects
-are (`goal.object_days`), so an interval without width counts there.
+are (`goal.object_days`), so an interval without width counts there. On held-out and exported sets runs saved
+before 0.3.1 counted each frame on its own, so their intervals may be too narrow: the goal metric shows, but
+is not judged against them.
 
 Burst tests compare only when both runs have a burst result, under the same load. A run that refused
 more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
@@ -712,7 +726,9 @@ frame for the saved goal, its target judged on the 95% bound).
   alone and named.
 - A low-confidence one is asked about on the page, needs `confirm=1` in the API and is written and
   marked by the CLI.
-- The run's own `threshold` advice in `benchmark.json` is kept for the report and older readers.
+- The report and the command line name the same value ("Confidence threshold to save"). The run's own
+  `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
+  readers; it is marked as that and never saved.
 
 ## Reference
 

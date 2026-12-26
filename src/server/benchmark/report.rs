@@ -104,7 +104,14 @@ fn save_blocking(state: &AppState, raw: &str) -> Response {
     .flatten();
     crate::benchmark::current::rebase(&mut r, preds.as_deref(), &now);
     let path = report_path(&dir, crate::clock::zone(), chrono::Utc::now());
-    let html = crate::benchmark::export::html(&r);
+    let saves = crate::benchmark::export::Saves::of(
+        &r,
+        preds.as_deref(),
+        &now_cfg.benchmark.goal,
+        now_cfg.benchmark.weights,
+        &now_cfg,
+    );
+    let html = crate::benchmark::export::html(&r, &saves);
     if let Err(e) = crate::collect::layout::write_atomic(&path, html.as_bytes()) {
         return json_fail(
             StatusCode::INTERNAL_SERVER_ERROR,

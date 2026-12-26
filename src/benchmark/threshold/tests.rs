@@ -117,6 +117,7 @@ fn random_frames(seed: u64, n: usize, coarse: bool) -> Vec<super::super::metrics
                     img.preds.push(SweepPred {
                         confidence: score,
                         after: f32::NEG_INFINITY,
+                        score,
                         class: class.into(),
                         tp: positive,
                         small: false,
@@ -462,6 +463,7 @@ fn random_breakpoints(seed: u64, n: usize) -> Breakpoints {
         img.preds.push(SweepPred {
             confidence: c,
             after: f32::NEG_INFINITY,
+            score: c,
             class: "person".into(),
             tp,
             small: false,
@@ -700,6 +702,7 @@ fn sp(class: &str, confidence: f32, tp: bool) -> super::super::metrics::SweepPre
     super::super::metrics::SweepPred {
         confidence,
         after: f32::NEG_INFINITY,
+        score: confidence,
         class: class.into(),
         tp,
         small: false,
