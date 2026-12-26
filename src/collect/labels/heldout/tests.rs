@@ -245,9 +245,9 @@ fn without_the_runs_lists_no_day_is_added_for_a_camera() {
     assert!(nook.iter().all(|x| d.splits[x] == Split::Train));
     assert_eq!(d.short.len(), 2);
     assert!(
-        d.short.iter().all(|s| s
-            .why
-            .starts_with("the frame lists of past training runs, or the exports a queued run")),
+        d.short.iter().all(|s| s.why.starts_with(
+            "the list of training runs, their frame lists or the exports a queued run"
+        )),
         "{:?}",
         d.short
     );
