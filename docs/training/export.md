@@ -492,7 +492,9 @@ and what it writes.
 
 The Train tab lists the folders in `training.datasets` and the Dataset tab's exports under
 `<training dir>/exports/`. A missing label file means "no objects" (the Ultralytics convention). `ignore.json`
-beside the labels lists [ignore regions](#ignore-regions); no file means none. Two layouts are read:
+beside the labels lists [ignore regions](#ignore-regions); no file means none. A file or folder that is there
+but cannot be read stops the run, and the message names it; for `frames.json` and `hard_negatives.json`, which
+only rank and mark frames, it is a warning. Two layouts are read:
 
 1. **The Dataset tab's YOLO export** (`src/collect/labels/export.rs`, layout in [What an export
    holds](#what-an-export-holds)). The run reads `classes.txt` (class id = line number), `data.yaml`,
@@ -509,6 +511,10 @@ beside the labels lists [ignore regions](#ignore-regions); no file means none. T
    image, `classes.txt` or `data.yaml` (`names`), optionally `heldout.txt` / `test.txt` listing the held-out
    images, and a `manifest.json` in the benchmark format whose tags (`day` | `night` | `ir` | `grayscale`,
    `camera:<c>`, `date:<YYYY-MM-DD>`, `hard-negative`) give scene, camera and day.
+   - `heldout.txt` holds one image file name per line, with its ending. `test.txt` is read only when there is no
+     `heldout.txt`. Names that match no image hold nothing out, and the run warns how many there are.
+   - Save the text files as UTF-8, with or without a byte-order mark. The run stops at any other encoding: `>` in
+     Windows PowerShell 5.1 writes UTF-16, so use `Out-File -Encoding utf8` there.
 
 **Camera days held out for good.** A run reads the same `heldout-days.json` the export does ([Camera days held
 out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else the dataset folder

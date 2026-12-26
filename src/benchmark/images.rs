@@ -1005,7 +1005,11 @@ pub fn yolo_class_names(dirs: &[&Path]) -> Result<Vec<String>> {
     for d in dirs {
         let txt = d.join("classes.txt");
         if txt.is_file() {
-            return Ok(std::fs::read_to_string(&txt)?
+            let text = std::fs::read_to_string(&txt)?;
+            // A UTF-8 byte-order mark is not part of the first name.
+            return Ok(text
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&text)
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
@@ -1663,6 +1667,15 @@ mod tests {
             let e = parse_yolo_yaml(&format!("names:\n  {huge}: x\n")).unwrap_err();
             assert!(format!("{e:#}").contains("too large"), "{huge}: {e:#}");
         }
+    }
+
+    /// The first class of such a list matched no detection.
+    #[test]
+    fn a_byte_order_mark_is_no_part_of_the_first_class() {
+        let dir = crate::test_dirs::TempDir::new("bench-class-mark");
+        let dir: &Path = &dir;
+        std::fs::write(dir.join("classes.txt"), "\u{feff}person\r\ncar\r\n").unwrap();
+        assert_eq!(yolo_class_names(&[dir]).unwrap(), ["person", "car"]);
     }
 
     /// A dataset's `data.yaml` is a file someone chose: its errors do not repeat it.

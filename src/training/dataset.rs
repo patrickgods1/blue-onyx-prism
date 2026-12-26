@@ -13,7 +13,9 @@
 //!      there is one.
 //!
 //!    A missing label file means "no objects" (the Ultralytics convention), except in a review
-//!    export, which writes one per image; a file that cannot be read is an error. `ignore.json`
+//!    export, which writes one per image. A file or folder that is there and cannot be read stops
+//!    the read and is named, a list of held-out images that is no UTF-8 text too: never taken for
+//!    one that is not there. `ignore.json`
 //!    ([`IgnoreFile`]) lists real objects not to train on (unsure, too small) and the frames with
 //!    nothing but parked-spot boxes; no file = none. `frames.json` ([`FrameNotes`]) names the
 //!    frames confirmed empty or accepted in bulk and the Review queue's random picks (held out,

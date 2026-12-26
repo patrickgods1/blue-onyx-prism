@@ -9,6 +9,7 @@ use super::{
     names, prepare_image, reuse,
 };
 use crate::benchmark::images::{self, Manifest, ManifestObject};
+use crate::collect::labels::export::sync_tree;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,8 +50,14 @@ pub(super) fn yolo_line(class: usize, b: &YoloBox) -> String {
 /// Write `plan` into `out` (created; must not exist or be empty). The frames as the plan read them
 /// ([`at_run_input`]: size floor regions a run at `opts.imgsz` can learn are boxes). Not
 /// cancellable (`train prepare`; a training run uses [`write_reusing`] with its cancel flag).
+///
+/// The folder is on the disk when this returns (`export::sync_tree`): nothing builds it again, and after a
+/// power cut an empty label file would read as "no objects". A run's own folder is not synced: a run
+/// that was cut off is not trained on, and thousands of syncs per run would be for nothing.
 pub fn write(sources: &[Source], plan: &Plan, opts: &Options, out: &Path) -> Result<Prepared> {
-    write_reusing(sources, plan, opts, out, &[], &AtomicBool::new(false)).map(|(p, _)| p)
+    let (prepared, _) = write_reusing(sources, plan, opts, out, &[], &AtomicBool::new(false))?;
+    sync_tree(out, &|| false)?;
+    Ok(prepared)
 }
 
 /// `Err(Cancelled)` once `cancel` is set: [`write_reusing`] asks before every frame.

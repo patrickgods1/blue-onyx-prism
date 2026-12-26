@@ -79,7 +79,8 @@ fn prepared_format(name: &Path) -> Option<::image::ImageFormat> {
 /// its name says (JPEG at [`PREPARED_JPEG_QUALITY`], PNG lossless), through a temporary file in
 /// the same folder and a rename; anything else (at or under the size, another format, a JPEG
 /// whose EXIF orientation is not the identity, which the encoder would drop, a file that does not
-/// decode, which the trainer reports as before) is linked or copied as it is. Returns the written size when it was downscaled, else None (the source's).
+/// decode) is linked or copied as it is. Returns the written size when it was downscaled, else None
+/// (the source's).
 pub fn prepare_image(src: &Path, dst: &Path, short: u32) -> Result<Option<(u32, u32)>> {
     let Some(format) = prepared_format(dst) else {
         link_or_copy(src, dst)?;
@@ -110,7 +111,9 @@ pub fn prepare_image(src: &Path, dst: &Path, short: u32) -> Result<Option<(u32, 
             false,
         ),
     };
-    // An unreadable header is linked too: the trainer reports the damaged file, as before.
+    // An unreadable header is linked too. The assembly then stops at the size it needs for the COCO
+    // file and names the image, unless the source gave the size: then the trainer meets the damaged
+    // file.
     let Some(size) = dims
         .filter(|_| !oriented)
         .and_then(|d| prepared_size(d, short))
@@ -118,7 +121,7 @@ pub fn prepare_image(src: &Path, dst: &Path, short: u32) -> Result<Option<(u32, 
         link_or_copy(src, dst)?;
         return Ok(None);
     };
-    // A body that does not decode (or is over the decode limit) likewise.
+    // A body that does not decode (or is over the decode limit) is linked for the trainer to judge.
     let Ok(img) = crate::image::decode(&bytes) else {
         link_or_copy(src, dst)?;
         return Ok(None);
@@ -165,16 +168,17 @@ fn resize_rgb(img: &crate::image::RgbImage, (w, h): (u32, u32)) -> Result<crate:
     })
 }
 
-/// Write `bytes` to `path` through `.<name>.tmp` beside it and a rename: a crash never leaves a
-/// half-written image under the name the lists give (the next run rebuilds the folder anyway, so
-/// no fsync).
+/// Write `bytes` to `path` through `.<name>.tmp` beside it and a rename, which waits for a program
+/// that holds the new file for a moment ([`crate::fsx::rename_waiting`]): a crash never leaves a
+/// half-written image under the name the lists give. Not synced: a training run cut off by a power cut
+/// builds its folder again, and `train prepare` syncs the whole folder at its end ([`super::write()`]).
 fn write_renamed(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let r = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let r = std::fs::write(&tmp, bytes).and_then(|()| crate::fsx::rename_waiting(&tmp, path));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
