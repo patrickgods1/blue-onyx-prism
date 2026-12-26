@@ -17,8 +17,8 @@
 // suggestion (`picks=1`: saved, suggested, the goal and FA/100 at both, why it cannot be saved), as
 // the card shows it: Compare's own suggestion is picked on the classes all its models know. Save
 // all / Save thresholds only post those values. Run on: the device each model is set to; a save posts
-// `use=` only for a device chosen here that is another one (`newDevice`), and the choice is gone once
-// saved. Every save answers with Undo (the server's `undo` pairs) and, when a device change waits
+// `use=` only for a device chosen here that is another one (`newDevice`), Save all only one its table
+// has a row for (else it is named as not saved), and the choice is gone once saved. Every save answers with Undo (the server's `undo` pairs) and, when a device change waits
 // for one, Restart now.
 (function () {
   "use strict";
@@ -150,7 +150,7 @@
   $("t-model").addEventListener("change", function (e) { st.model = e.target.value; st.device = ""; loadTune(); });
   $("t-device").addEventListener("change", function (e) { st.device = e.target.value; loadTune(); });
   // A set change: the tune answer in flight is of the set before (it would pull the page back).
-  $("t-set").addEventListener("change", function (e) { st.set = e.target.value; tuneLoads.stop(); loadSet(false); });
+  $("t-set").addEventListener("change", function (e) { st.set = e.target.value; $("t-all-confirm").hidden = true; tuneLoads.stop(); loadSet(false); });
 
   // ---- chart ----------------------------------------------------------------------------------------
   var chartSvg = null;
@@ -309,15 +309,20 @@
     var m = configModel(model);
     return m && m.enabled !== false ? (m.running && m.running.device) || m.resolvedDevice || null : null;
   }
-  // A device saved for a model is no choice any more: the config says it from now on.
+  // A device saved for a model is no choice any more: the config says it from now on. One chosen
+  // since the save was sent stays a choice.
   function afterSave(pairs) {
-    pairs.forEach(function (p) { if (p[0] === "use") delete st.useDev[p[1].slice(p[1].indexOf("|") + 1)]; });
+    pairs.forEach(function (p) {
+      var i = p[1].indexOf("|"), m = p[1].slice(i + 1);
+      if (p[0] === "use" && st.useDev[m] === p[1].slice(0, i)) delete st.useDev[m];
+    });
     window.PrismLive.poll();
     refresh();
   }
   // The single save's answer: one node, kept through the card's re-renders.
   var resultBox = el("div", {class: "bn-result", role: "status", "aria-live": "polite"});
-  function post(pairs, label, box, button) {
+  // `suggested`: the thresholds among `pairs` are suggestions, not values of the slider.
+  function post(pairs, label, box, button, suggested) {
     var b = new URLSearchParams(); pairs.forEach(function (p) { b.append(p[0], p[1]); });
     if (button) button.disabled = true;
     box.replaceChildren(el("p", {class: "muted small", text: "Saving…"}));
@@ -341,7 +346,7 @@
         r.addEventListener("click", function () { confirmRestart(box, r); });
         extra.push(r);
       }
-      var tried = S.triedGoal();
+      var set = j.changes && j.changes.profiles, tried = suggested && set && set.length ? S.triedGoal() : null;
       say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : ""), "ok", extra);
       afterSave(pairs);
       return j;
@@ -363,6 +368,11 @@
       el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "Config > Models"}), ".");
     box.hidden = false;
   }
+  // The card again after what it shows changed: not while its question is open (that would close it
+  // unread), then once it is answered.
+  var cardWaits = false;
+  function redrawCard() { if ($("t-save-confirm").hidden) renderSave(); else cardWaits = true; }
+  function cardAnswered() { if (cardWaits) renderSave(); }
   // The card holds what is saved now and where the model runs; the bar under the strips (sticky
   // while they scroll) holds Save, one line on what it replaces, and its confirmation.
   function renderSave() {
@@ -371,7 +381,7 @@
     var btn = el("button", {type: "button", id: "t-save-one", text: "Save " + fmt.n2(st.t) + " for " + t.model + " on " + t.device});
     btn.disabled = !t.savable;
     var conf = $("t-save-confirm");
-    conf.hidden = true; conf.replaceChildren();
+    conf.hidden = true; conf.replaceChildren(); cardWaits = false;
     $("t-save-btns").replaceChildren(btn);
     $("t-save-bar").appendChild(resultBox);
     $("t-save-bar").hidden = false;
@@ -381,7 +391,7 @@
     var radios = el("div", {role: "radiogroup", "aria-label": "Run " + t.model + " on"});
     devs.forEach(function (d) {
       var r = el("input", {type: "radio", name: "t-runon", value: d}); r.checked = !!on && BC.sameDevice(d, on);
-      r.addEventListener("change", function () { if (r.checked) { st.useDev[t.model] = d; renderAllTable(); } });
+      r.addEventListener("change", function () { if (r.checked) { st.useDev[t.model] = d; conf.hidden = true; cardAnswered(); renderAllTable(); } });
       radios.appendChild(el("label", {class: "check"}, [r, " ", el("code", {text: d}), BC.has(serving) && BC.sameDevice(d, serving) ? el("span", {class: "muted small", text: " in use"}) : null]));
     });
     radios.addEventListener("change", updateSave);
@@ -391,18 +401,18 @@
     updateSave();
     btn.addEventListener("click", function () {
       var pairs = [["profile", t.device + "|" + st.t.toFixed(2) + "|" + t.model]];
-      var to = newDevice(t.model);
+      var to = newDevice(t.model), sug = !!t.suggested && t.suggested.threshold.toFixed(2) === st.t.toFixed(2);
       if (to) pairs.push(["use", to + "|" + t.model]);
       if (t.confirm) {
         conf.hidden = false;
         conf.replaceChildren(el("p", {text: cap(t.lowConfidence || "This pick rests on little data.") + " Save " + fmt.n2(st.t) + " anyway?"}));
         var yes = el("button", {type: "button", text: "Save anyway"}), no = el("button", {type: "button", class: "secondary", text: "Cancel"});
-        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, btn); });
-        no.addEventListener("click", function () { conf.hidden = true; btn.focus(); });
+        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, btn, sug).then(cardAnswered); });
+        no.addEventListener("click", function () { conf.hidden = true; cardAnswered(); $("t-save-btns").firstChild.focus(); });
         conf.appendChild(el("div", {class: "actions"}, [yes, no])); yes.focus();
         return;
       }
-      post(pairs, "Saved.", resultBox, btn);
+      post(pairs, "Saved.", resultBox, btn, sug);
     });
   }
 
@@ -422,10 +432,13 @@
   function notSavable(r) {
     var p = pickOf(r);
     if (p && p.notSavable) return p.notSavable;
+    // Removed since the results were read: one such name would make the server refuse the whole save.
+    if (st.cfg && !configModel(r.model)) return "not savable: this model is no longer in the config";
     if (!p || !BC.has(p.threshold)) return "not savable: no suggestion";
     return r.flags && r.flags.trainedHere ? "not savable: trained on these frames" : null;
   }
   function renderAllTable() {
+    $("t-all-confirm").hidden = true; // it asks about the table before
     var rows = (st.compare && st.compare.rows) || [], tbl = $("t-all");
     var head = el("tr", {}, [["Model", "model"], ["Device", "device"], ["Saved", "saved", 1], ["Suggested", "sug", 1], ["Goal now → new", "goal", 1], ["FA/100 now → new", "fa", 1], ["Run on", "-"]].map(function (h) {
       var c = el("th", {scope: "col", class: h[2] ? "num" : null, text: h[0], "data-sort-col": h[1]}); if (h[1] === "-") c.setAttribute("data-sort-off", ""); return c;
@@ -438,7 +451,7 @@
       BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
       var radio = el("input", {type: "radio", name: "use-" + r.model, value: r.device, "aria-label": "Run " + r.model + " on " + r.device});
       var on = chosenDevice(r.model); radio.checked = !!on && BC.sameDevice(on, r.device);
-      radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; if (st.tune && st.tune.model === r.model) renderSave(); } });
+      radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; $("t-all-confirm").hidden = true; if (st.tune && st.tune.model === r.model) renderSave(); } });
       var current = st.tune && st.tune.model === r.model && BC.sameDevice(st.tune.device, r.device);
       return el("tr", {class: current ? "top" : null, "data-best": String(r.position || 0)}, [
         el("td", {class: "bn-lead rc-title", "data-label": "Model"}, [name]),
@@ -461,35 +474,37 @@
       if (p.lowConfidence && !includeLow) { low.push(r); return; }
       pairs.push(["profile", r.device + "|" + p.threshold.toFixed(2) + "|" + r.model]);
     });
-    if (useDevices) {
-      var models = {};
-      rows.forEach(function (r) { models[r.model] = true; });
-      Object.keys(models).forEach(function (m) { var to = newDevice(m); if (to) pairs.push(["use", to + "|" + m]); });
-    }
+    // A chosen device without a row here (chosen on other images, or on the card) shows nowhere in
+    // the table: named, not posted.
+    if (useDevices) Object.keys(st.useDev).forEach(function (m) {
+      var to = newDevice(m); if (!to) return;
+      if (rows.some(function (r) { return r.model === m && BC.sameDevice(r.device, to); })) pairs.push(["use", to + "|" + m]);
+      else skipped.push(to + " as the device of " + m + " (not measured on these images)");
+    });
     return {pairs: pairs, skipped: skipped, low: low};
   }
   function doSaveAll(useDevices, button) {
     var box = $("t-result"), conf = $("t-all-confirm");
     if (tableSet() !== st.set) { say(box, "The table of these images is still loading: save once it shows.", "error"); return; }
-    var plan = saveAll(useDevices, false);
-    var go = function (includeLow) {
+    // What the question is about is what its answer saves.
+    var plan = saveAll(useDevices, false), whole = saveAll(useDevices, true);
+    var go = function (p) {
       conf.hidden = true;
-      var p = saveAll(useDevices, includeLow);
       if (!p.pairs.length) { say(box, "Nothing to save: " + (p.skipped.join("; ") || "no suggestion") + ".", "error"); return; }
-      post(p.pairs, "Saved.", box, button).then(function (j) {
+      post(p.pairs, "Saved.", box, button, true).then(function (j) {
         if (j && j.success && p.skipped.length) box.firstChild.appendChild(el("span", {class: "small", text: " Not saved: " + p.skipped.join("; ") + "."}));
       });
     };
     if (plan.low.length) {
       $("t-all-confirm-text").textContent = plan.low.length + " suggestion" + (plan.low.length === 1 ? " rests" : "s rest") + " on too little data (" + plan.low.map(function (r) { return r.model + " on " + r.device; }).join(", ") + "). Save " + (plan.low.length === 1 ? "it" : "them") + " too?";
       conf.hidden = false;
-      $("t-all-yes").onclick = function () { go(true); };
-      $("t-all-skip").onclick = function () { go(false); };
+      $("t-all-yes").onclick = function () { go(whole); };
+      $("t-all-skip").onclick = function () { go(plan); };
       $("t-all-no").onclick = function () { conf.hidden = true; button.focus(); };
       $("t-all-yes").focus();
       return;
     }
-    go(false);
+    go(plan);
   }
   $("t-save-all").addEventListener("click", function () { doSaveAll(true, $("t-save-all")); });
   $("t-save-conf").addEventListener("click", function () { doSaveAll(false, $("t-save-conf")); });
@@ -502,7 +517,7 @@
     loadSet(false);
     PB.getJSON(api("/v1/benchmark/tune", {model: st.model, device: st.device, set: st.set})).then(function (j) {
       // Only onto the same combo and set, and never over a choice still loading.
-      if (j.success && st.tune && !tuneLoads.busy() && j.tune.model === st.tune.model && j.tune.device === st.tune.device && j.tune.set === st.tune.set) { st.tune = j.tune; drawChart(); setT(st.t, false); renderSave(); }
+      if (j.success && st.tune && !tuneLoads.busy() && j.tune.model === st.tune.model && j.tune.device === st.tune.device && j.tune.set === st.tune.set) { st.tune = j.tune; drawChart(); setT(st.t, false); redrawCard(); }
     });
   }
   // Where the models are set to run and run: only a change of it redraws the card and the table.
@@ -511,7 +526,7 @@
     var same = st.cfg && placesOf(st.cfg) === placesOf(p); st.cfg = p;
     noteDisabled();
     if (same) return;
-    if (st.tune) renderSave();
+    if (st.tune) redrawCard();
     if (st.compare) renderAllTable();
   });
   var rt = null, lastW = 0;

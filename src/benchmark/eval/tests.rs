@@ -289,6 +289,50 @@ fn a_pick_is_its_tune_view() {
     assert_eq!((none.saved, none.at_saved), (None, None));
 }
 
+/// The pick of a goal that only ranks is the pick of its tuning objective: Compare's `picks` ask for
+/// the latter, without the ranking's intervals.
+#[test]
+fn a_ranking_goal_picks_like_its_tuning_objective() {
+    let (r, p) = two_label_spaces();
+    let pick = |optimize_for, tune_for, model| {
+        let goal = Goal {
+            optimize_for,
+            tune_for,
+            speed_budget_ms: Some(1.0),
+            ..Goal::default()
+        };
+        let view = tune::build(
+            &r,
+            &p,
+            tune::Request {
+                model,
+                device: Some("ort:coreml"),
+                set: Some("own"),
+                goal: &goal,
+                weights: Weights::default(),
+                saved: Some((0.5, "global")),
+            },
+        );
+        tune::Pick::of(&view.unwrap())
+    };
+    for model in ["ipcam-general", "dfine-s"] {
+        for tune_for in [Objective::F1, Objective::F2, Objective::Precision(0.9)] {
+            let tuned = pick(Optimize::Threshold(tune_for), tune_for, model);
+            let target = matches!(tune_for, Objective::Precision(_));
+            assert!(target || tuned.threshold.is_some(), "{model} {tune_for:?}");
+            for ranks in [
+                Optimize::Ap50,
+                Optimize::Ap5095,
+                Optimize::RocAuc,
+                Optimize::Grade,
+            ] {
+                let ranked = pick(ranks, tune_for, model);
+                assert_eq!(ranked, tuned, "{model} {ranks:?} {tune_for:?}");
+            }
+        }
+    }
+}
+
 struct World {
     results: BenchmarkResults,
     preds: StoredPreds,

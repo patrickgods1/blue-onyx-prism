@@ -5,7 +5,8 @@
 //   Esc closes it, the focus goes back to the chip). "Try without saving" reloads the page with
 //   the goal in its query (`?goal=f2&budget=500`); every view sends it (BenchShell.withGoal(url)) and
 //   the shell shows the "trying" banner with Save / Back. Save posts POST /v1/benchmark/goal, the
-//   grade's accuracy weight with it (one save: both or nothing).
+//   grade's accuracy weight with it (one save: both or nothing); the page loads again and shows the
+//   answer (kept in PrismDraft meanwhile).
 // - The status area: the run's progress from the run poll (GET /v1/benchmark?only=run, BenchPoll:
 //   every 1.5 s while a run goes, every 20 s otherwise; PrismPoll runs nothing while the tab is
 //   hidden), Cancel, and the "labels changed" banner with Re-score (POST /v1/benchmark/rescore).
@@ -52,6 +53,10 @@
   // ---- messages ----------------------------------------------------------------------------------
   var msg = $("bn-shell-msg");
   function say(text, kind) { PrismDom.say(msg, kind, text); }
+  // The answer to a saved goal: the page loads again for it, and says it then.
+  var GOAL_SAID = "goal-saved", goalSaid = PrismDraft.load(GOAL_SAID);
+  PrismDraft.drop(GOAL_SAID);
+  if (goalSaid) say(goalSaid, "ok");
 
   // ---- events ------------------------------------------------------------------------------------
   var pollListeners = [], viewListeners = [];
@@ -230,7 +235,8 @@
     if (weight !== null) body.append("accuracy_weight", String(weight));
     PB.post("/v1/benchmark/goal", body).then(function (j) {
       if (j.success) {
-        say("Goal saved.", "ok");
+        var told = j.message || "Goal saved.";
+        say(told, "ok"); PrismDraft.save(GOAL_SAID, told);
         PrismPoll.navigate(BC.withoutTry(location.pathname + location.search + location.hash));
         return;
       }

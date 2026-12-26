@@ -10,7 +10,7 @@
 //   (BenchCore.estimate), with the burst test's time per combo when it is ticked
 //   (BenchCore.burstSeconds; its three numbers are off while it is unticked).
 // - While a run goes: its combos and their state from the run poll (BenchCore.comboStates); Start
-//   is off; at the end "Compare results".
+//   is off; at the end "Compare results". Its warnings (`run.warnings`) stay listed after it ended.
 // Downloads (POST /v1/resources/download) follow GET /v1/resources until done, then reload.
 (function () {
   "use strict";
@@ -193,13 +193,13 @@
   var live = $("run-live"), list = $("run-combos"), lastKey = "";
   var CHIP = {done: "ok", failed: "bad", skipped: "same", queued: "same"};
   S.onPoll(function (st) {
-    var items = BC.comboStates(st.run), show = st.running || (st.ended && items.length);
-    live.hidden = !items.length || (!show && !(st.state === "done" || st.state === "failed" || st.state === "cancelled"));
+    var items = BC.comboStates(st.run), warned = (st.run && st.run.warnings) || [], show = st.running || (st.ended && items.length);
+    live.hidden = !(items.length || warned.length) || (!show && !(st.state === "done" || st.state === "failed" || st.state === "cancelled"));
     start.disabled = !!st.running;
     start.textContent = st.running ? "Running…" : "Start benchmark";
     $("run-done").hidden = st.running || !(st.state === "done" || st.state === "cancelled" || st.state === "failed");
     $("run-live-note").textContent = st.running ? "Compare keeps showing the previous results until this run ends." : (st.run && st.run.error ? "The run stopped: " + st.run.error : st.run && st.run.message ? st.run.message : "");
-    var key = JSON.stringify(items);
+    var key = JSON.stringify([items, warned]);
     if (key === lastKey) return;
     lastKey = key;
     list.replaceChildren();
@@ -209,6 +209,10 @@
         el("span", {class: "chip " + (CHIP[it.state] || "warn"), text: it.text})
       ]));
     });
+    // What the run could not do as asked (images left out, no entry in the History, ...).
+    var warn = $("run-warnings");
+    warn.hidden = !warned.length;
+    warn.replaceChildren.apply(warn, warned.map(function (w) { return el("li", {text: w}); }));
   });
 
   deviceRules(); estimate();

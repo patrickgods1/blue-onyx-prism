@@ -616,7 +616,8 @@
     var was = same ? fmt.n2(value) + " is already saved (" + t.saved.source + ")"
       : t.saved ? "Replaces " + fmt.n2(t.saved.threshold) + " (" + t.saved.source + ")" : "Nothing saved for " + t.device + " yet";
     var where = on ? "; " + t.model + " runs on " + on : "", then = to || on;
-    if (to) where += on ? ", saving moves it to " + to : "; saving moves " + t.model + " to " + to;
+    // It can run on `to` already without being set to it (its own device does not work).
+    if (to) where += !on ? "; saving moves " + t.model + " to " + to : sameDevice(on, to) ? ", saving keeps it there" : ", saving moves it to " + to;
     if (then && !sameDevice(then, t.device)) where += ", so it applies only once it runs on " + t.device;
     return was + where + ".";
   }
@@ -657,7 +658,7 @@
     var on = (entries || []).filter(function (e) { return (e.devices || []).some(function (d) { return sameDevice(d.device, device); }); });
     if (!device || !on.length) return {text: "No run of " + model + " on " + (device || "any device") + " yet.", action: "run"};
     if (kind === "goal") return {text: "Its runs on " + device + " had no labelled images, so there is no goal metric to draw.", action: "p95"};
-    if (kind === "conf") return {text: "No saved threshold was recorded with its runs.", action: "p95"};
+    if (kind === "conf") return {text: "Its runs recorded no saved threshold for " + device + ".", action: "p95"};
     return {text: "Its runs on " + device + " recorded no p95.", action: null};
   }
   // The runs of a trend of `n` that get a date under them, at most `room`: every k-th, counted

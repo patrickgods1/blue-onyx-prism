@@ -23,7 +23,7 @@
 
 use crate::benchmark::combos::{Inputs, Parts};
 use crate::benchmark::current::ModelNow;
-use crate::benchmark::eval::{Goal, compare, tune};
+use crate::benchmark::eval::{Goal, Optimize, compare, tune};
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::search::{CACHE_IDLE, IdleCache, StoredPreds, preds_path};
 use crate::benchmark::service::{RunRequest, parse_accuracy_weight};
@@ -180,9 +180,15 @@ impl Loaded {
         Ok(view)
     }
 
-    /// The suggestion of every row of `view`, from its Tune view on the same set and goal.
+    /// The suggestion of every row of `view`, from its Tune view on the same set and goal. A goal
+    /// that only ranks (AP50, the grade, ...) is asked with its tuning objective alone: the picks are
+    /// the same, without the intervals of the ranking, which no pick holds.
     fn picks(&self, view: &compare::CompareView, goal: &Goal) -> Vec<tune::Pick> {
         let set = view.set.as_ref().map(|s| s.id.as_str());
+        let goal = &Goal {
+            optimize_for: Optimize::Threshold(goal.tuning()),
+            ..goal.clone()
+        };
         view.rows
             .iter()
             .map(|r| match self.tune(goal, &r.model, Some(&r.device), set) {

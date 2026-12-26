@@ -188,6 +188,7 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
     let (_, plain) = call(&st, get("/v1/benchmark/compare?set=own")).await;
     assert!(plain.get("picks").is_none(), "only for who asks");
     let mut differs = false;
+    let mut figures = Vec::new();
     for goal in ["f1", "f2", "ap50&tune_for=f2"] {
         let (s, v) = call(
             &st,
@@ -215,6 +216,26 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
             assert_eq!(pick["plateau"], t["suggested"]["plateau"], "{goal} {m}");
             assert_eq!(pick["notSavable"], t["notSavable"], "{goal} {m}");
             assert_eq!(pick["lowConfidence"], t["lowConfidence"], "{goal} {m}");
+            // The figures are the tried goal's too: the same pick can suit two goals.
+            let row_at = |x: &serde_json::Value| {
+                let x = x.as_f64().unwrap();
+                t["grid"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|g| (g["threshold"].as_f64().unwrap() - x).abs() < 1e-6)
+                    .unwrap_or_else(|| panic!("{x} is on the grid"))
+            };
+            for (at, x) in [("atSuggested", "threshold"), ("atSaved", "saved")] {
+                if pick[x].is_null() {
+                    assert!(pick[at].is_null(), "{goal} {m}: {at}");
+                    continue;
+                }
+                let g = row_at(&pick[x]);
+                assert_eq!(pick[at]["value"], g["value"], "{goal} {m}: {at}");
+                assert_eq!(pick[at]["fa100"], g["fa100"], "{goal} {m}: {at}");
+                figures.push((goal, m.to_string(), d.to_string(), at, g["value"].clone()));
+            }
             differs |= pick["threshold"] != row["confidence"];
             let why = pick["notSavable"].as_str().unwrap_or_default();
             match m {
@@ -233,6 +254,17 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
         }
     }
     assert!(differs, "the fixture must tell the two class lists apart");
+    // Picks for the saved goal (F1) instead of the tried one must not pass: some F2 differs.
+    let apart = figures.iter().any(|a| {
+        let same = |b: &&(&str, String, String, &str, serde_json::Value)| {
+            (a.0, b.0) == ("f1", "f2") && (&a.1, &a.2, a.3) == (&b.1, &b.2, b.3)
+        };
+        figures.iter().filter(same).any(|b| a.4 != b.4)
+    });
+    assert!(
+        apart,
+        "the fixture must tell the two goals apart: {figures:?}"
+    );
 }
 
 /// P4: the goal and the grade's accuracy weight are one save: both or nothing. The dialog posted

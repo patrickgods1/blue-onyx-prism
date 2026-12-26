@@ -3202,7 +3202,8 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   suggestion: that one is picked on the classes every compared model has, so another model in the table would
   change it.
 - A save writes a device only for a model whose device a person changed on the page (`newDevice` in
-  `bench-tune.js`): one written without that would stop following the global device.
+  `bench-tune.js`): one written without that would stop following the global device. *Save all* writes only one
+  that its table has a row for, and names the others.
 - An "As served" row and a model that is not in the config are never saved (`no_model_of`,
   `src/server/benchmark/eval.rs`).
 

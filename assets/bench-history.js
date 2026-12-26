@@ -6,7 +6,8 @@
 // of the goal metric (with its interval), p95 or the saved threshold on one device; runs not
 // comparable with the newest (`history/compare.rs` `comparable`: images, labels, hardware,
 // runtimes, a device in common) are hollow and marked "not comparable", as is a goal metric of
-// another goal (`otherGoal`). A run without the shown device has no figure. Opens on `?model=`, else
+// another goal (`otherGoal`). A run without the shown device has no figure; its saved threshold
+// counts for the one device it was recorded for (`threshold.device`), not named in some old runs. Opens on `?model=`, else
 // the default model (`defaultModel`), else the model with the newest run
 // (BenchCore.historyModel). A / B open on the server's `pairs` (the newest comparable pair), else
 // the newest run against the pinned baseline or the run before it.
@@ -193,7 +194,7 @@
       var other = kind === "goal" ? otherGoal(e) : null, no = !c.comparable ? "not comparable" : other ? "another goal: " + other : "";
       if (kind === "goal" && d && d.goal) { y = d.goal.value; lo = d.goal.low; hi = d.goal.high; }
       else if (kind === "p95" && d) y = d.total_p95_ms;
-      else if (kind === "conf" && e.threshold) y = e.threshold.configured;
+      else if (kind === "conf" && e.threshold && BC.sameDevice(e.threshold.device, st.device)) y = e.threshold.configured;
       return {x: i, y: BC.has(y) ? y : null, low: lo, high: hi, hollow: !!no, no: no, label: when(e.timestamp) + ": " + (kind === "p95" ? fmt.ms(y) : fmt.n2(y)) + (no ? " (" + no + ")" : ""), ts: e.timestamp};
     });
     var have = pts.filter(function (p) { return BC.has(p.y); });

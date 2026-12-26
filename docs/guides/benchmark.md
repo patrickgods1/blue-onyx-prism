@@ -302,7 +302,7 @@ One model:
 
 All models at once, in the table *All models and devices* below it:
 
-1. Pick each model's device under *Run on*. It starts at the device the model runs on now, not at the
+1. Pick each model's device under *Run on*. It starts at the device the model is set to, not at the
    benchmark's recommendation. That one is on the Config page, in the model's row ("benchmark recommends
    ..."). A model whose device you do not change keeps its device setting.
 2. Press **Save all suggested and use chosen devices**, or **Save thresholds only** to leave the devices
