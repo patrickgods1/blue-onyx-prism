@@ -65,12 +65,12 @@ use serde::{Deserialize, Serialize};
 mod advice;
 mod objective;
 
-#[cfg(test)]
-pub(crate) use advice::test_advice;
 pub use advice::{
     DevicePick, GroupPick, NowSource, NowThreshold, SMALL_KEY, SWEEP_TAGS, ThresholdAdvice,
-    ThresholdSweep, advise, frame_rates, objectives, prf, table_points,
+    ThresholdSweep, advise, objectives, table_points,
 };
+#[cfg(test)]
+pub(crate) use advice::{frame_rates, test_advice};
 pub use objective::Objective;
 use objective::{num0, pct0};
 
