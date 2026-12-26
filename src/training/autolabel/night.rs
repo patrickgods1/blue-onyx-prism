@@ -5,9 +5,8 @@
 //! - **The enhanced view** ([`AutolabelRequest::night_enhance`], default [`DEFAULT_NIGHT_ENHANCE`]):
 //!   every labeler also runs on a copy enhanced by a [`Preprocess`] mode; the script's
 //!   `enhance_array` is the byte-for-byte twin of [`crate::model::enhance::apply`] (the parity test
-//!   in `night/tests.rs`).
-//!   Its boxes join the original's per labeler (one object of one kind found on both is one
-//!   box, the higher score kept), the geometry is the same, so boxes map 1:1; the VLM and SigLIP 2
+//!   in `night/tests.rs`). Its boxes join the original's per labeler (one object of one kind found on
+//!   both is one box, the higher score kept), the geometry is the same, so boxes map 1:1; the VLM and SigLIP 2
 //!   crop the original, the stored frame. The copy is added, never put in the original's place:
 //!   `docs/NIGHT_IR.md` measured CLAHE and gamma on every frame lowering the service models' person
 //!   recall by 3 to 13 points on ExDark, so the union keeps every box the original gives and only

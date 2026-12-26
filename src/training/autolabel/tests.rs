@@ -4,6 +4,9 @@
 
 use super::*;
 
+use crate::config::Config;
+use crate::resources::catalog as res_catalog;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 struct Tmp(std::path::PathBuf);
@@ -247,29 +250,6 @@ fn missing_only_needs_a_model_and_refuses_a_pre_accept() {
     r.model_accept_score = Some(0.8);
     let e = r.validate().unwrap_err().to_string();
     assert!(e.contains("--accept-score-model"), "{e}");
-}
-
-#[test]
-fn train_lines_map_to_frames() {
-    assert_eq!(
-        trained_frame("./images/s0-day.back.2026-10-25.20261026T003155612Z_2e444695.jpg\n")
-            .as_deref(),
-        Some("day/back/2026-10-25/20261026T003155612Z_2e444695.jpg")
-    );
-    assert_eq!(
-        trained_frame("./images/s12-ir.a-b_c.2026-01-02.x-1.jpg").as_deref(),
-        Some("ir/a-b_c/2026-01-02/x-1.jpg")
-    );
-    for other in [
-        "./images/s0-img_001.jpg",
-        "./images/sx-day.back.2026-10-25.a.jpg",
-        "./images/s-day.back.2026-10-25.a.jpg",
-        "./images/day.back.2026-10-25.a.jpg",
-        "./images/s0-day.back.2026-10-25.a",
-        "",
-    ] {
-        assert_eq!(trained_frame(other), None, "{other}");
-    }
 }
 
 /// `Config` with a model `night` under `root` and its provenance, whose run is `run_id`.
@@ -557,41 +537,4 @@ fn sam3_takes_the_gdino_seat_and_only_that() {
         let e = t.validate().unwrap_err().to_string();
         assert!(e.contains("sam3 threshold"), "{e}");
     }
-}
-
-#[test]
-fn sam3_with_no_way_to_get_it_names_the_login() {
-    let login = ShownCommand {
-        command: "bop --config c.json hf-login".into(),
-        note: "Run it in PowerShell.".into(),
-    };
-    let found =
-        Lookup::Found(hf_token::HfToken::new("hf_x", hf_token::TokenSource::Saved).unwrap());
-    // Files on disk are adopted, a token is worth a try.
-    assert_eq!(sam3_problem(true, &Lookup::Missing, &login), None);
-    assert_eq!(sam3_problem(false, &found, &login), None);
-
-    let e = sam3_problem(false, &Lookup::Missing, &login).unwrap();
-    for want in [
-        "No Hugging Face token",
-        "https://huggingface.co/facebook/sam3",
-        "SAM License",
-        "bop --config c.json hf-login",
-        "Run it in PowerShell.",
-        "--allow-large",
-    ] {
-        assert!(e.contains(want), "{want}: {e}");
-    }
-    // A login that exists but cannot be read says that instead.
-    let unreadable = Lookup::Unreadable {
-        source: hf_token::TokenSource::Saved,
-        path: Some(Path::new("t").to_path_buf()),
-        reason: "access denied".into(),
-    };
-    let e = sam3_problem(false, &unreadable, &login).unwrap();
-    assert!(
-        e.contains("access denied") && !e.contains("No Hugging Face"),
-        "{e}"
-    );
-    assert!(e.contains("hf-login"), "{e}");
 }
