@@ -679,8 +679,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A command's error is shown once**, not a second time as a log line. When it names another command
   (`blue-onyx-prism setup-code`), a line below says how to type it on your system. So do the log lines about
   signing in and the API token.
-- **`benchmark` shows what went wrong while it saved the results once**, not a second time after a log line with
-  the same text.
+- **A problem while `benchmark` saves its results is shown once in the terminal**, not as a log line and again
+  as a warning.
 - **`list-resources` no longer says that everything is installed when something is missing that it cannot
   download.** It says that there is nothing to download, and the list above it has the reason.
 
