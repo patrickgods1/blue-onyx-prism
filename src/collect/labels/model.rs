@@ -406,8 +406,9 @@ impl LabelBox {
     /// The class the model gave, when a person gave the box another one (by hand or by accepting a
     /// suggestion). None without a [`Self::model_label`], with a blank one, and for another
     /// spelling of the same class ([`same_class`]: the pre-fill's or a run's `motorbike` to
-    /// `motorcycle`), which nobody decided. Not what deletion asks: [`Self::has_human_decision`] takes
-    /// a blank name for another class.
+    /// `motorcycle`), which nobody decided. With a class list that holds both spellings, a person's
+    /// change between them reads as a respelling too. Not what deletion asks:
+    /// [`Self::has_human_decision`] takes a blank name for another class.
     pub fn relabelled_from(&self) -> Option<&str> {
         let m = self.model_label.as_deref()?.trim();
         (!m.is_empty() && !same_class(m, self.label.trim())).then_some(m)

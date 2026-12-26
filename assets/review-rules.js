@@ -380,8 +380,9 @@
 
   // The class the model gave (trimmed), when the box now has another one; null without a name, with a
   // blank one, and for another spelling of the same class (`motorbike` on a `motorcycle` box), which
-  // the pre-fill or a labelers run wrote and nobody decided. Twin of LabelBox::relabelled_from
-  // (labels/model.rs).
+  // the pre-fill or a labelers run wrote and nobody decided. With a class list that holds both
+  // spellings, a person's change between them reads as a respelling too. Twin of
+  // LabelBox::relabelled_from (labels/model.rs).
   function relabelledFrom(b) {
     if (b.model_label == null) return null;
     var m = rtrim(b.model_label);

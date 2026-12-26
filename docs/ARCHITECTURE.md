@@ -2265,7 +2265,8 @@ frame it was made on, never lands on the next one, and an error always belongs t
   a model's box changed to another class is one (`LabelBox::has_human_decision`).
 - Every other rule that asks whether a person gave a box another class goes by `LabelBox::relabelled_from` (JS
   twin `relabelledFrom`): the keeper of a stack, the dataset check, the parked spots of an export, a save's
-  slivers and the classes a model proposed. A blank `model_label` is no name there; for deletion it counts
+  slivers and the classes a model proposed. With a class list that holds both spellings, a person's change
+  between them reads as a respelling too. A blank `model_label` is no name there; for deletion it counts
   as another class, so the frame stays. The guard of an overlap suggestion (`overlaps::guarded`) asks the class
   list instead.
 - Retention deletes through `labels::unless_protected`, which checks under the label write lock, so a save

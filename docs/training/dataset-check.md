@@ -507,8 +507,7 @@ label, else *the better-fitting box* (larger or shifted; `ReviewRules.tightenWor
 Your own edits end a suggestion without an answer (`refine::live`, computed when the file is read):
 
 - A `relabel`, `tighten` or `verify` is stale once its box is rejected (also as too small), marked unsure
-  (`t`), deleted, moved (`tighten`, `verify`) or given another class (`relabel`; another spelling of its class,
-  `motorbike` that became `motorcycle`, is none).
+  (`t`), deleted, moved (`tighten`, `verify`) or given another class (`relabel`).
 - An unsure or too-small box is an ignore region, which the judge never judges either; taking the unsure mark
   back makes an unanswered suggestion about it live again.
 - An `add` is stale once a box of its object or an ignore box covers it, or a judged reject of its object lies
