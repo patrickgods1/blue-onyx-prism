@@ -253,12 +253,16 @@ fn an_attempt_over_its_hashing_share_waits_for_its_turn() {
     assert_eq!(l.per_address(), 1);
     let at = |s: &str| Some(SocketAddr::new(s.parse().unwrap(), 9));
     let first = l.acquire(at("10.0.0.5")).unwrap();
+    let (started, starts) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
         let second = s.spawn(|| {
             let t = Instant::now();
+            started.send(()).unwrap();
             let got = l.acquire(at("::ffff:10.0.0.5")).map(|_| ());
             (got, t.elapsed())
         });
+        // Its clock runs from here on: a busy machine can start a thread late.
+        starts.recv().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(!second.is_finished(), "the second attempt waits");
         // Another address takes the free permit meanwhile, and gives it back.
