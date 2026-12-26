@@ -492,6 +492,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   can be read; before, that took a change of the file or a restart.
 - **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
   stopped on such an error, the next frame and the counts could come from the part read so far.
+- **RT-DETRv2 and D-FINE train on the GPU you chose.** On a machine with two or more NVIDIA GPUs they took all of
+  them, whatever the choice. This is not yet tried on such a machine.
+- **A video URL whose title ends in half an emoji can be imported.** After the whole download the import failed
+  with "yt-dlp reported no downloaded file", at every try. A video length that is not a number did the same.
+- ***Finish now* is no longer lost when you click it just as a training restarts after running out of memory.**
+- **Retry export works for a run that was given a certain GPU which was since taken out or got another number**, as
+  long as the machine still has one it can train on. The export itself runs on the CPU. When no training environment
+  for a GPU of this machine is installed, it asks for `allow_large_downloads` instead of downloading several GB.
+- **The batch suggested from an earlier run on an NVIDIA GPU counts all the memory it needs.** On some cards it was
+  twice what fits, and the training then ran out of memory and started again with half of it.
 
 ### Security
 

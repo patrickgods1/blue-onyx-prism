@@ -319,6 +319,62 @@ fn small_cards_hide_the_sizes_that_cannot_fit() {
     assert!(yolo.sizes[0].fits);
 }
 
+/// A machine with one NVIDIA card of `vram` MB.
+fn card(vram: u64) -> Capability {
+    let gpu = nvidia("RTX 2080 Ti", (7, 5), vram, 0);
+    let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]).with_cuda_driver(12, 6);
+    capability(&hw, None)
+}
+
+/// The batch `c` suggests for RF-DETR nano after a run there peaked at `peak_mb` with 8 images.
+fn after_8_images(mut c: Capability, peak_mb: f64) -> Option<u32> {
+    c.apply_measured(&[MeasuredPeak {
+        family: TrainFamily::Rfdetr,
+        size: "nano".into(),
+        imgsz: TrainFamily::Rfdetr.default_imgsz("nano"),
+        multi_scale: true,
+        device: c.accelerator.as_ref().unwrap().describe(),
+        batch: 8,
+        peak_mb,
+        finished: true,
+    }]);
+    let nano = &c.family(TrainFamily::Rfdetr).unwrap().sizes[0];
+    assert_eq!((nano.size, nano.measured), ("nano", true));
+    nano.suggested_batch
+}
+
+/// The suggestion from a measured peak counts what PyTorch's peak leaves out (the CUDA context) and
+/// the fixed part of this kind of GPU: RF-DETR nano peaked at 5800 MB with 8 images, so 16 need
+/// 1000 + 16 x 650 = 11400 MB, more than an 11 GB card has.
+#[test]
+fn a_measured_cuda_peak_does_not_suggest_a_batch_that_runs_out_of_memory() {
+    let on = |vram: u64| after_8_images(card(vram), 5800.0);
+    assert_eq!(on(11264), Some(8));
+    // 11400 MB are 90% of 12667 MB.
+    assert_eq!((on(12666), on(12667)), (Some(8), Some(16)));
+}
+
+/// The 10% kept free are for batches nobody tried: one that trained on this card stays the
+/// suggestion while its peak and the CUDA context (400 MB) fit the whole card.
+#[test]
+fn a_batch_that_trained_here_is_not_lowered_while_it_fits() {
+    let on = |peak: f64| after_8_images(card(8192), peak);
+    assert_eq!((on(7300.0), on(7792.0)), (Some(8), Some(8)));
+    assert_eq!(on(7793.0), Some(4));
+}
+
+/// On Apple silicon the measured peak is all there is: 16 images need 1500 + 2 x (5660 - 1500) =
+/// 9820 MB of the 9830 MB a 16 GB Mac has for it. A CUDA context on top would not fit.
+#[test]
+fn a_measured_peak_on_a_mac_has_no_cuda_context_on_top() {
+    let mac = || {
+        let hw = HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]);
+        capability(&hw, Some(16.0))
+    };
+    assert_eq!(after_8_images(mac(), 5660.0), Some(16));
+    assert_eq!(after_8_images(mac(), 5670.0), Some(8));
+}
+
 #[test]
 fn apple_silicon_trains_what_passed_the_mps_smoke_test() {
     let hw = HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]);

@@ -91,6 +91,46 @@ fn measured_peaks_replace_the_table_batch() {
     assert!(!size(&cap).measured);
 }
 
+/// An 8 GB card that peaked at 7600 MB with 8 images: they stay the suggestion after a training that
+/// ended with them. One that ran out of memory after a few epochs suggests the 4 that keep 10% free,
+/// also once Retry export has made it a finished run.
+#[test]
+fn a_batch_that_ran_out_of_memory_is_not_suggested_again() {
+    use crate::backend::detect::{ComputeCapability, CudaInfo, GpuAdapter, GpuVendor};
+    use service::RunState;
+    let gpu = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "RTX 2080".into(),
+        vram_mb: 8192,
+        index: 0,
+        discrete: true,
+        cuda: Some(CudaInfo {
+            ordinal: 0,
+            compute_capability: ComputeCapability::new(7, 5),
+        }),
+    };
+    let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]).with_cuda_driver(12, 6);
+    let mut recipe = TrainRecipe::new(TrainFamily::Rfdetr, "nano").unwrap();
+    recipe.batch = 8;
+    recipe.multi_scale = recipe::MultiScale::On;
+    let suggested = |state: RunState, training_ended: bool| {
+        let mut cap = capability::capability(&hw, None);
+        let accel = cap.accelerator.clone().unwrap();
+        let peak = [7600.0 / 1024.0; 4];
+        let mut r = record("2026-12-26T10:00:00Z", &recipe, &accel.describe(), &peak);
+        r.state = state;
+        r.progress.as_mut().unwrap().phase = training_ended.then(|| "export".into());
+        cap.apply_measured(&measured_peaks(&[r], &accel));
+        let nano = &cap.family(TrainFamily::Rfdetr).unwrap().sizes[0];
+        assert_eq!((nano.size, nano.measured), ("nano", true));
+        nano.suggested_batch
+    };
+    assert_eq!(suggested(RunState::Done, true), Some(8));
+    assert_eq!(suggested(RunState::Failed, false), Some(4));
+    assert_eq!(suggested(RunState::Failed, true), Some(4), "failed export");
+    assert_eq!(suggested(RunState::Done, false), Some(4), "retried export");
+}
+
 fn request(family: TrainFamily, size: &str) -> TrainRequest {
     TrainRequest {
         recipe: TrainRecipe {

@@ -302,10 +302,10 @@ impl Capability {
         }
         // MPS: the measured peak is the driver's allocation (with the allocator's cache), the
         // memory already a conservative share of the RAM: no further 10% slack. CUDA: 90% of the
-        // VRAM, the CUDA context is not in the peak.
-        let budget = match accel {
-            Accelerator::Mps { .. } => mem.saturating_mul(10) / 9,
-            Accelerator::Cuda { .. } => mem,
+        // VRAM, and the CUDA context, which the fixed part counts, is not in the peak.
+        let (budget, beside_peak) = match accel {
+            Accelerator::Mps { .. } => (mem.saturating_mul(10) / 9, 0),
+            Accelerator::Cuda { .. } => (mem, estimate::CUDA_CONTEXT_MB),
         };
         for f in &mut self.families {
             for s in &mut f.sizes {
@@ -321,11 +321,16 @@ impl Capability {
                 }) else {
                     continue;
                 };
-                let Some(cost) = estimate::cost(f.family, s.size) else {
+                let Some((base, _)) = estimate::memory_cost(f.family, s.size, accel.target())
+                else {
                     continue;
                 };
-                if let Some(b) = estimate::batch_from_peak(cost.base_mb, p.batch, p.peak_mb, budget)
-                {
+                let used = p.peak_mb + f64::from(beside_peak);
+                // A batch a training finished with is not lowered while it fits the whole memory: the
+                // slack is for the others, one that ran out of memory after some epochs included.
+                let trained = (p.finished && used <= mem as f64).then_some(p.batch);
+                let fits = estimate::batch_from_peak(base, p.batch, used, budget);
+                if let Some(b) = fits.max(trained) {
                     s.suggested_batch = Some(b);
                     s.fits = true;
                     s.why = None;
@@ -377,6 +382,8 @@ pub struct MeasuredPeak {
     pub device: String,
     pub batch: u32,
     pub peak_mb: f64,
+    /// The run finished, and its training ended with this batch (it did not fail after some epochs).
+    pub finished: bool,
 }
 
 /// The by-hand path, appended to "not available" answers. The scripts ship in `scripts/` of the

@@ -66,6 +66,7 @@ import errno
 import gc
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -78,12 +79,40 @@ from pathlib import Path
 
 
 def log(msg: str) -> None:
-    print(f"[import_footage] {msg}", flush=True)
+    # `jsonable`: a site's text in it may hold half of a surrogate pair, which print refuses.
+    print(jsonable(f"[import_footage] {msg}"), flush=True)
+
+
+def jsonable(v):
+    """`v` as plain JSON for a line the service reads: a NaN or an infinity as None, half of a
+    surrogate pair in a text (a title cut inside an emoji, a file name that is not UTF-8) as
+    U+FFFD (the service drops a whole line holding one of them), a numpy / torch scalar or array
+    as its Python value (`tolist`), dicts, lists and tuples item by item, anything else as its
+    text (a Path). Three scripts hold a copy (scripts/ci/test_parent_watch.py compares them)."""
+    if v is None or isinstance(v, (bool, int)):
+        return v
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {jsonable(str(k)): jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [jsonable(x) for x in v]
+    tolist = getattr(v, "tolist", None)
+    if callable(tolist):
+        try:
+            return jsonable(tolist())
+        except Exception:
+            pass
+    return jsonable(str(v))
 
 
 def event(kind: str, **fields) -> None:
+    """One `@import {json}` event: fields through `jsonable` (what a site reports can be anything),
+    `allow_nan=False` so a NaN that slips past it fails here, not as a line the service drops."""
     fields["event"] = kind
-    print("\n@import " + json.dumps(fields, separators=(",", ":"), default=str), flush=True)
+    print("\n@import " + json.dumps(jsonable(fields), separators=(",", ":"), allow_nan=False), flush=True)
 
 
 def fail(msg: str) -> None:
@@ -655,6 +684,31 @@ def self_test_addresses() -> None:
         os.environ.update(saved)
 
 
+def self_test_events() -> None:
+    """An event is one line the service can read, whatever a site reports."""
+    import contextlib
+    import io
+
+    def no_constant(c):
+        raise ValueError(f"bare {c} in an event")
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        event("fetched", file=Path("video.mp4"), duration=float("nan"), rates=[1.5, float("inf")],
+              title="cat \ud83d", uploader="\ude00 x \ud83d y", channel="\ud83d\ude00", id="\ufeffcaf\u00e9",
+              more={"\ud83d": float("-inf")})
+    text = buf.getvalue()
+    assert text.startswith("\n@import ") and text.count("\n") == 2, text
+    # json.loads takes half a surrogate pair, the service does not: compared by value.
+    assert json.loads(text.split(" ", 1)[1], parse_constant=no_constant) == {
+        "event": "fetched", "file": "video.mp4", "duration": None, "rates": [1.5, None], "title": "cat \ufffd",
+        "uploader": "\ufffd x \ufffd y", "channel": "\U0001f600", "id": "\ufeffcaf\u00e9", "more": {"\ufffd": None}}, text
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        log("yt-dlp: cat \ud83d")
+    assert buf.getvalue() == "[import_footage] yt-dlp: cat \ufffd\n", buf.getvalue()
+
+
 def self_test_redactor() -> None:
     secret = "tok/en.AbC+9%3D"
     url = f"https://cdn.example.com/a/v.mp4?sig={secret}&t=3#frag-{secret}"
@@ -688,7 +742,7 @@ def self_test_redactor() -> None:
 
 
 def self_test() -> int:
-    """The pure helpers (no PyAV): sizes, disk-full errors, target planning, addresses, redaction."""
+    """The pure helpers (no PyAV): sizes, disk-full errors, target planning, events, addresses, redaction."""
     assert scaled_size(1920, 1080, 640) == (640, 360)
     assert scaled_size(1080, 1920, 640) == (360, 640)
     assert scaled_size(3840, 2160, 640) == (640, 360)
@@ -743,6 +797,7 @@ def self_test() -> int:
     assert not any(t.name == "embed-prefetch" for t in threading.enumerate()), "the thread stops on close"
     assert list(prefetched([])) == []
 
+    self_test_events()
     self_test_addresses()
     self_test_redactor()
 

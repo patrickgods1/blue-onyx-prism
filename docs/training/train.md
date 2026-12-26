@@ -786,7 +786,10 @@ One process trains and exports. So that a failure late in a run does not take th
 
 1. When `work` holds the best checkpoint the run left, the run's row (or `train retry-export <run>`) offers
    **Retry export**: a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install,
-   config and benchmark as usual, under the run's own name.
+   config and benchmark as usual, under the run's own name. When the run was given a certain GPU that is not
+   there any more, the retry uses the training environment of another GPU of the machine, one that is installed if
+   there is any. If none is, the retry is refused with the size of the download, unless `allow_large_downloads` is
+   on. A run with the automatic GPU takes the one the machine would pick now, with its environment.
 2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size once it is
    measured.
 3. Cancelling a retry returns the run to its failure. You can retry a run as often as you need.
@@ -906,9 +909,11 @@ each RF-DETR size). Multi-scale is an augmentation: off may cost some accuracy.
 
 **Measured batches.** Once a run reported `mem_gb`, the suggested batch of that family, size and default input
 size (and RF-DETR multi-scale setting) on the same GPU comes from the measured peak (`measured: true` in
-`GET /v1/train`): linear in the batch above the table's fixed part (at most half the peak), 90% of the VRAM on
-CUDA, the whole MPS share on a Mac (the driver's allocation includes the allocator's cache, the share is
-already 60% of the RAM against PyTorch's own 74%).
+`GET /v1/train`): linear in the batch above the fixed part for this kind of GPU (at most half the peak), 90% of
+the VRAM on CUDA (400 MB are added to the peak there, for the CUDA context it leaves out), the whole MPS share
+on a Mac (the driver's allocation includes the allocator's cache, the share is already 60% of the RAM against
+PyTorch's own 74%). A batch measured by a run that finished is not lowered while it fits the whole memory.
+A run whose training failed does not count as finished here, even when Retry export made its model.
 
 **Time**: `epoch = images / (images per second x GPU factor) x (imgsz / default)^2`.
 
@@ -985,8 +990,9 @@ tests (`src/training/workers/tests.rs`) use the measured runs ([Measured](#measu
 - The CUDA locks install on Linux (`cu126`) and with a Blackwell card (`cu130`); `cu126` on Windows installs
   and its self-check kernel passes on a GTX 1070 Ti (`sm_61`).
 - **The GPU picker on a multi-GPU PC**: `cuda:N` of the service's probe is PyTorch's `cuda:N` (same
-  `CUDA_DEVICE_ORDER`), a second-GPU run lands on that GPU (`nvidia-smi`), and switching between a `cu126` and
-  a `cu130` GPU rebuilds the environment once each way.
+  `CUDA_DEVICE_ORDER`), a second-GPU run lands on that GPU and no other (`nvidia-smi`; RT-DETRv2 and D-FINE
+  go through `CUDA_VISIBLE_DEVICES`, tested only without a GPU), and switching between a `cu126` and a `cu130`
+  GPU rebuilds the environment once each way.
 - 1-epoch runs of every family (D-FINE only trains there), and the estimate table against the real memory use
   (`nvidia-smi` during a run); adjust the constants.
 - RF-DETR base (patch 14, 560 px) through the transformers export (the other sizes use patch 16).
