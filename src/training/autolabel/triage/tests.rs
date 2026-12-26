@@ -680,15 +680,26 @@ fn a_detection_on_a_box_a_person_rejected_sends_no_frame_back() {
         d("dog", [200.0, 201.0, 260.0, 260.0]),
         d("Car", [401.0, 10.0, 500.0, 60.0]),
     ];
-    for reason in [
-        None,
-        Some(labels::REST_REASON),
-        Some(labels::repeats::REPEAT_SPOT_REASON),
+    let rest = Some(labels::REST_REASON);
+    for (origin, reason) in [
+        (labels::Origin::Prediction, None),
+        (labels::Origin::Prediction, rest),
+        (
+            labels::Origin::Prediction,
+            Some(labels::repeats::REPEAT_SPOT_REASON),
+        ),
+        // A hint: "Reject the rest" marks it as a person's, saving the frame does not.
+        (labels::Origin::BelowThreshold, rest),
     ] {
         let mut f = reviewed();
+        f.boxes[2].origin = Some(origin);
         f.boxes[2].reason = reason.map(String::from);
         let (rep, why) = relabel(&mut f, &found, "m", &classes());
-        assert_eq!((rep.added, rep.dropped, why), (0, 3, None), "{reason:?}");
+        assert_eq!(
+            (rep.added, rep.dropped, why),
+            (0, 3, None),
+            "{origin:?} {reason:?}"
+        );
         assert_eq!((f.status, &f.disagreement), (Status::Reviewed, &None));
         let states: Vec<BoxState> = f.boxes.iter().map(|b| b.state).collect();
         assert_eq!(

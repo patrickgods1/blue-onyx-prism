@@ -2066,7 +2066,8 @@ flowchart LR
   pending box, or waits for review. So no other day is added in its place, and the report names the day while its
   camera has fewer than two held-out days in the export. Skipped or deleted frames do not come back: such a day
   does not count, or its camera would lose its testing for good. Nor does a day the class filter left a frame
-  out of. An export that names a class adds no day, so it counts none of these and holds out a day of its own.
+  out of. An export that names a class adds no day, so it counts none of these. When it would hold out none (two
+  or more camera days, none of them listed or held out by its hash), it holds out one of its own.
 - `heldout::decide` never adds a day that a run trained or validated on, or that a queued run may
   (`training::seen_days`): the days in the lists of every run, and for a run whose dataset is not written yet
   every day of its exports, held out there or not (a run may split them again). They come from the `splits` of

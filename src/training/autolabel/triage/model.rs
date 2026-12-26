@@ -6,8 +6,8 @@ use super::merge::{ApplyReport, FloorAt, apply, undismiss_found, vote};
 use super::propose::{Boxes, Proposal, night_review, to_boxes_counted};
 use super::{ACCEPT_SCORE, LabelersPath, labelers_path, map_label};
 use crate::collect::labels::{
-    BoxState, LabelBox, LabelFile, MATCH_IOU, RejectReason, Status, Triage, best_match, bulk, iou,
-    unjudged_reject,
+    BoxState, LabelBox, LabelFile, MATCH_IOU, REST_REASON, RejectReason, Status, Triage,
+    best_match, bulk, iou, unjudged_reject,
 };
 use crate::model::coco::same_class;
 use std::collections::BTreeMap;
@@ -92,7 +92,8 @@ pub fn disagreement(
 /// - a box a person drew, moved or relabelled that then went with its class
 ///   ([`bulk::OTHER_CLASS_REASON`]) or as a duplicate;
 /// - a reject nobody judged ([`unjudged_reject`]), such as a model hint the save default rejected. A hint
-///   a person rejected without a reason is stored the same, so it counts as one too.
+///   a person rejected by itself without a reason is stored the same, so it counts as one too. One rejected
+///   with "Reject the rest" is not: [`REST_REASON`] says that a person pressed it.
 fn on_persons_reject(f: &LabelFile, label: &str, bbox: &[f32; 4]) -> bool {
     best_match(f.boxes.iter(), bbox).is_some_and(|b| {
         b.state == BoxState::Rejected
@@ -100,7 +101,7 @@ fn on_persons_reject(f: &LabelFile, label: &str, bbox: &[f32; 4]) -> bool {
             && b.has_human_decision()
             && b.reason.as_deref() != Some(bulk::OTHER_CLASS_REASON)
             && b.reject_reason != Some(RejectReason::Duplicate)
-            && !unjudged_reject(b)
+            && (b.reason.as_deref() == Some(REST_REASON) || !unjudged_reject(b))
     })
 }
 

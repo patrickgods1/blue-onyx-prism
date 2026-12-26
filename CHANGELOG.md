@@ -281,8 +281,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Self-training no longer sends a frame back to review for a box you already rejected.** When a newly trained
   model found that box again, the frame went back as "1 new box" and left your exports, with nothing on it to
   decide. A box that was rejected as a duplicate, by a rule, by score or class in bulk, or by saving the frame
-  still brings the frame back. So does a model's hint (such as a box below the threshold) that you rejected
-  without a reason: it is stored like one that saving rejected.
+  can still bring the frame back. So can a model's hint (such as a box below the threshold) that you rejected by
+  itself without a reason: it is stored like one that saving rejected.
 - **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds

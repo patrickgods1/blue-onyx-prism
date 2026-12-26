@@ -20,7 +20,8 @@
 //!   as held out: none is added in its place. While its camera has fewer than two held-out days in the
 //!   export, the report names the day. Skipped frames and deleted images are not coming back: a day
 //!   left with only those counts for nothing. An export that names a class adds none, so it asks for no
-//!   such day and holds out one of its own.
+//!   such day. When it would hold out none (two or more camera days, none of them listed or held out by
+//!   its hash), it holds out one of its own.
 //! - The file only grows. A file of a later version refuses the export as "newer"; a file that does
 //!   not parse refuses it as "damaged" and is never moved aside or replaced: a shorter list would
 //!   let held-out days flip to training.
@@ -181,8 +182,8 @@ pub fn adds_days(cfg: &SplitConfig, filter: &ClassFilter) -> bool {
 /// The split of `groups` (see the module doc): [`assign_splits`] with `cfg`, every `listed` day
 /// held out, and for the default split the days `growth` allows ([`Growth`]). `label_days` are the
 /// camera days with a label file that may give a frame again
-/// ([`super::export::Selection::label_days`]; none of an export that adds no day): a listed one that is
-/// not in `groups` counts as held out.
+/// ([`super::export::Selection::label_days`]; empty for an export that may not add days, [`adds_days`]):
+/// a listed one that is not in `groups` counts as held out.
 ///
 /// When no day hashes under the default fraction, [`assign_splits`] holds out the lowest-hash one, so
 /// that there is a held-out side. Here that comes last, and only when no listed day and no top-up is
