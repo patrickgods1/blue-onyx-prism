@@ -83,11 +83,10 @@ pub use variant::PipelineVariant;
 
 use crate::api::Prediction;
 use crate::backend::spec::{self, Device, Runtime, Target};
-use crate::backend::{Backend, Candidate, LoadRequest, Runtimes, Selection};
+use crate::backend::{Backend, Candidate, Runtimes, Selection};
 use crate::model::PostParams;
-use crate::model::preprocess::Preprocessor;
 use crate::sync::LockExt;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use grade::{Grades, Weights};
 use images::{GroundTruth, ImageSet};
 use metrics::{ApBasis, ClassMap, Counts, EvalImage, GtBox, PredBox, Summary};

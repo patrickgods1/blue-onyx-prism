@@ -2,6 +2,7 @@
 //! has its test in `src/benchmark/run/cache/tests.rs`, the read-ahead loop in
 //! `src/benchmark/run_tests.rs`.
 
+use super::timings::Timings;
 use super::*;
 use crate::image_stats::Scene;
 

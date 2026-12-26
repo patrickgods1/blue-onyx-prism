@@ -1,14 +1,12 @@
 //! What the timed loop collects: one request's stage times ([`Sample`]), the stages overall and per
-//! resolution bucket ([`Timings`]), one image's record ([`image_run`]), and the figures a run
-//! records beside them ([`per_minute`], [`run_tuning`]).
+//! resolution bucket ([`Timings`]), one image's record ([`image_run`]), and the rate a run records
+//! beside them ([`per_minute`]).
 
 use super::to_pred;
 use crate::api::Prediction;
-use crate::backend::Backend;
-use crate::backend::spec::Runtime;
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::metrics::PredBox;
-use crate::benchmark::{BucketSpeed, ImagePred, ImageRun, RunTuning, StageStats, Stats};
+use crate::benchmark::{BucketSpeed, ImagePred, ImageRun, StageStats, Stats};
 use crate::image_stats::Scene;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -31,17 +29,6 @@ pub(in crate::benchmark) fn per_minute(n: u64, over: Duration) -> f64 {
     if min > 0.0 { n as f64 / min } else { 0.0 }
 }
 
-/// What a compiled backend records of its tuning ([`super::RunResult::tuning`]): OpenVINO's hint as it
-/// compiled, the in-flight requests it created (after its clamps) and the ONNX Runtime sessions.
-pub(super) fn run_tuning(backend: &Backend, tuning: &crate::profile::DeviceTuning) -> RunTuning {
-    let ov = backend.info().device.runtime == Runtime::OpenVino;
-    RunTuning {
-        hint: ov.then(|| backend.hint_and_streams().0.as_str().to_string()),
-        inflight: backend.slots(),
-        ort_sessions: if ov { 1 } else { tuning.ort_sessions },
-    }
-}
-
 /// What the timed runs of [`super::Bench::time`] collect.
 pub(super) struct Timings {
     /// Per run: decode, preprocess, infer, postprocess, total (ms).
@@ -54,7 +41,7 @@ pub(super) struct Timings {
     pub(super) eval_preds: Vec<Vec<PredBox>>,
     pub(super) total_iters: usize,
     /// Time of the timed iterations (throughput): each run's wait for its frame plus its served
-    /// stages, at least its frame's decode ([`super::iteration_time`]; B6).
+    /// stages, at least its frame's decode ([`super::frames::iteration_time`]; B6).
     pub(super) loop_time: Duration,
     /// The frames were read and decoded ahead ([`super::Bench::timed_runs_ahead`]).
     pub(super) pipelined: bool,

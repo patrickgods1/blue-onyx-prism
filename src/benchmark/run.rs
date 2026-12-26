@@ -53,14 +53,22 @@
 //!
 //! Its parts:
 //! - `cache`: whether a compile came from the runtime's compile cache ([`RunResult::cache`]);
+//! - `load`: the compile of the model on its device candidates, with its verifier and its night
+//!   model ([`Companions`]);
+//! - `pipeline`: one compiled model with the per-request stages ([`Pipeline`]), how a run builds
+//!   it, its verifier, and the untimed evaluation;
+//! - `timed_loop`: the warm-up and the timed runs, serially or with read ahead;
 //! - `frames`: reading and decoding the images, serially or ahead ([`Source`]);
-//! - `pipeline`: one compiled model with the per-request stages ([`Pipeline`]), its verifier, and
-//!   the untimed evaluation;
 //! - `timings`: what the timed loop collects ([`Timings`]) and one image's record.
 //!
-//! This file has the run itself ([`Bench`]: load, warm-up, the timed loop, the result), its
-//! progress and settings, and what the parts share.
+//! This file has the run itself ([`Bench`]: from the loaded model to the result), its progress and
+//! settings, and what the parts share.
 //!
+//! [`Pipeline`]: pipeline::Pipeline
+//! [`Pipeline::serve`]: pipeline::Pipeline::serve
+//! [`READ_AHEAD`]: frames::READ_AHEAD
+//! [`Timings`]: timings::Timings
+//! [`iteration_time`]: frames::iteration_time
 //! [`Scene`]: crate::image_stats::Scene
 
 use super::scoring::score;
@@ -69,18 +77,20 @@ use crate::config::ThresholdSource;
 
 mod cache;
 mod frames;
+mod load;
 mod pipeline;
+mod timed_loop;
 mod timings;
 
-use cache::{cache_files, cache_status};
+use frames::{Source, serial_frames};
 #[cfg(test)]
-pub(super) use frames::decode_scene;
-pub(super) use frames::iteration_time;
-use frames::{Frame, READ_AHEAD, Source, decode, ms_duration, read_frames, serial_frames};
+pub(super) use frames::{decode_scene, iteration_time};
+use load::Companions;
 pub use pipeline::SWEEP_VERIFY_CAP;
-use pipeline::{Companions, NightLoaded, Pipeline, PipelineThresholds, Verifier, loaded_spec};
-pub(super) use timings::{Sample, image_run, per_minute};
-use timings::{Timings, run_tuning};
+use pipeline::{PipelineThresholds, loaded_spec};
+pub(super) use timings::per_minute;
+#[cfg(test)]
+pub(super) use timings::{Sample, image_run};
 
 /// What a benchmark is doing right now (for progress reporting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -148,8 +158,9 @@ pub struct Bench<'a> {
     /// Stored predictions per image (most confident first; `MAX_STORED_PREDS`). The pseudo
     /// ground truth run keeps all of them (BM-10).
     pub max_stored_preds: usize,
-    /// Compile the model without the OpenVINO model cache ([`LoadRequest::no_cache`]: a
-    /// throwaway fold model of the dataset check); false for everything else.
+    /// Compile the model without the OpenVINO model cache
+    /// ([`crate::backend::LoadRequest::no_cache`]: a throwaway fold model of the dataset check);
+    /// false for everything else.
     pub no_cache: bool,
     /// The run's process priority, switched per device (`benchmark.low_priority`: below normal
     /// for CPU devices only); None leaves the priority alone.
@@ -388,13 +399,6 @@ impl<'a> Bench<'a> {
         }
     }
 
-    /// Set the run's priority for `device` (a device spec), when the run has one.
-    fn enter_priority(&self, device: &str) {
-        if let Some(p) = self.priority {
-            p.enter(device);
-        }
-    }
-
     /// Compile `job` on the device spec `device` and time it. The spec's candidates mirror the
     /// server: a GPU request may fall back to CPU (see [`RunResult::fell_back`]).
     pub fn run(&self, runtimes: &Mutex<Runtimes>, job: &Job, device: &str) -> Result<RunResult> {
@@ -416,206 +420,6 @@ impl<'a> Bench<'a> {
             note: None,
         };
         self.run_candidates(runtimes, job, &device.to_string(), &[cand])
-    }
-
-    fn run_candidates(
-        &self,
-        runtimes: &Mutex<Runtimes>,
-        job: &Job,
-        requested: &str,
-        candidates: &[Candidate],
-    ) -> Result<RunResult> {
-        if self.image_count() == 0 {
-            bail!("no benchmark images");
-        }
-        self.check_cancel()?;
-        self.report(job, requested, Phase::Loading, 0, 1, "");
-        let req = LoadRequest {
-            path: job.path.clone(),
-            requested: requested.to_string(),
-            gpu_precision: job.gpu_precision.clone(),
-            no_cache: self.no_cache,
-        };
-        let before = self.cache_dir.filter(|_| !self.no_cache).map(cache_files);
-        let t = Instant::now();
-        let label = format!("model {}", job.name);
-        // Compile under the runtimes lock (workers compile through the same lock), create the
-        // inference request outside it. A compile can not be interrupted: a cancel takes
-        // effect after the current compile, before the next fallback candidate (BM-06).
-        let loaded = crate::backend::try_candidates(&label, candidates, |cand| {
-            self.check_cancel()?;
-            // The compile counts as the device's run (OpenVINO's GPU compile is CPU work too,
-            // and it keeps the normal priority with the GPU).
-            self.enter_priority(&cand.device.to_string());
-            // The worker's tuning on this device (B4): what serves is what is timed and cached.
-            let (compiled, tuning) = {
-                let mut rt = lock(runtimes);
-                // Not on a device that hangs: this run has no watchdog, so it would block for good
-                // there. Under the lock: the wait for it can last another model's compile.
-                self.reapers.check(&cand.device)?;
-                let tuning =
-                    crate::worker::device_tuning(job.concurrency.as_ref(), &rt, &cand.device);
-                (rt.compile_tuned(cand, &req, &tuning)?, tuning)
-            };
-            Ok((compiled.into_backend()?, tuning))
-        });
-        // A cancel during the compiles is a cancel, not a load failure (the error of several
-        // failed candidates no longer carries `Cancelled`).
-        self.check_cancel()?;
-        let (backend, tuning) =
-            loaded.with_context(|| format!("loading {}", job.path.display()))?;
-        let tuning = run_tuning(&backend, &tuning);
-        let compile_ms = ms(t.elapsed());
-        // Decided again on the device it loaded on (a fallback to CPU is a CPU run).
-        match backend.info().device.spec.as_str() {
-            "" => self.enter_priority(requested),
-            spec => self.enter_priority(spec),
-        }
-        let cache = match (self.cache_dir, before) {
-            (None, _) | (_, None) => "disabled".to_string(),
-            (Some(dir), Some(before)) => {
-                cache_status(&before, &cache_files(dir), &backend.info().device)
-            }
-        };
-        let loaded_spec = backend.info().device.spec.clone();
-        let mut record = job
-            .variant
-            .as_ref()
-            .and_then(|v| v.served.as_ref())
-            .map(|s| ServedRun {
-                night_model: s.night.as_ref().map(|n| n.model().to_string()),
-                notes: s.notes.clone(),
-                ..ServedRun::default()
-            });
-        let verifier = match job.variant.as_ref().and_then(|v| v.verify.as_ref()) {
-            Some(v) => match (
-                self.load_on(runtimes, &v.job, &loaded_spec, "the verifier"),
-                record.as_mut(),
-            ) {
-                (Ok(b), _) => Some(b),
-                // As served: a verifier that does not load leaves the candidates unverified,
-                // as the service's fail-open does.
-                (Err(e), Some(r)) => {
-                    self.check_cancel()?;
-                    r.notes.push(format!(
-                        "verifier {} did not load ({e:#}): candidates stay unverified \
-                         (fail-open, as served)",
-                        v.job.name
-                    ));
-                    None
-                }
-                (Err(e), None) => return Err(e),
-            },
-            None => None,
-        };
-        let night = self.load_night(runtimes, job, &loaded_spec, record.as_mut())?;
-        let companions = Companions {
-            verifier,
-            night,
-            record,
-        };
-        // `time` owns the backend and its companions and drops them before it returns: the
-        // burst's worker never loads beside the benchmark's own copy.
-        let mut result = self.time(
-            job, requested, backend, companions, compile_ms, cache, tuning,
-        )?;
-        if let Some(burst) = self.burst {
-            self.check_cancel()?;
-            result.burst = Some(burst.run(self, job, &result)?);
-        }
-        Ok(result)
-    }
-
-    /// As served: compile the night model (and its verifier) on `device`, the spec the model
-    /// loaded on, with the night model's worker tuning. A night model that cannot be used is
-    /// recorded in `record` as the reason its frames run on the model itself.
-    fn load_night<'j>(
-        &self,
-        runtimes: &Mutex<Runtimes>,
-        job: &'j Job,
-        device: &str,
-        record: Option<&mut ServedRun>,
-    ) -> Result<Option<NightLoaded<'j>>> {
-        let (Some(route), Some(record)) = (
-            job.variant
-                .as_ref()
-                .and_then(|v| v.served.as_ref())
-                .and_then(|s| s.night.as_ref()),
-            record,
-        ) else {
-            return Ok(None);
-        };
-        let (njob, nvariant) = match route {
-            super::variant::NightRoute::Model { job, variant } => (&**job, &**variant),
-            super::variant::NightRoute::Fallback { reason, .. } => {
-                record.night_fallback = Some(reason.clone());
-                return Ok(None);
-            }
-        };
-        let backend = match self.load_on(runtimes, njob, device, "the night model") {
-            Ok(b) => b,
-            Err(e) => {
-                self.check_cancel()?;
-                record.night_fallback = Some(format!("it did not load on {device}: {e:#}"));
-                return Ok(None);
-            }
-        };
-        let night_spec = backend.info().device.spec.clone();
-        let verifier = match nvariant.verify.as_ref() {
-            Some(v) => match self.load_on(runtimes, &v.job, &night_spec, "the verifier") {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    self.check_cancel()?;
-                    record.notes.push(format!(
-                        "the night model's verifier {} did not load ({e:#}): its candidates \
-                         stay unverified (fail-open, as served)",
-                        v.job.name
-                    ));
-                    None
-                }
-            },
-            None => None,
-        };
-        Ok(Some(NightLoaded {
-            job: njob,
-            variant: nvariant,
-            backend,
-            verifier,
-        }))
-    }
-
-    /// Compile `vjob` (the verifier of a `verify:<model>` variant, or a served model's night
-    /// model or verifier: `what`) on `device` (the spec the benchmarked model loaded on; falls
-    /// back like the service would), with its worker's tuning.
-    fn load_on(
-        &self,
-        runtimes: &Mutex<Runtimes>,
-        vjob: &Job,
-        device: &str,
-        what: &str,
-    ) -> Result<Backend> {
-        let spec = spec::parse(device)?;
-        let candidates = lock(runtimes).plan(&spec, &vjob.path);
-        let req = LoadRequest {
-            path: vjob.path.clone(),
-            requested: device.to_string(),
-            gpu_precision: vjob.gpu_precision.clone(),
-            no_cache: false,
-        };
-        let label = format!("{what} {}", vjob.name);
-        let loaded = crate::backend::try_candidates(&label, &candidates, |cand| {
-            self.check_cancel()?;
-            let compiled = {
-                let mut rt = lock(runtimes);
-                self.reapers.check(&cand.device)?;
-                let tuning =
-                    crate::worker::device_tuning(vjob.concurrency.as_ref(), &rt, &cand.device);
-                rt.compile_tuned(cand, &req, &tuning)?
-            };
-            compiled.into_backend()
-        });
-        self.check_cancel()?;
-        loaded.with_context(|| format!("loading {what} {}", vjob.path.display()))
     }
 
     /// Warm up and time `backend` over every image, then score its detections.
@@ -808,86 +612,6 @@ impl<'a> Bench<'a> {
         })
     }
 
-    /// The night model's pipeline of an As served run: its own stages, threshold
-    /// (`threshold_for_scene` on the device it loaded on: its `night_threshold`, else its served
-    /// threshold there; every frame it gets is a night / IR one), filters, object filter and
-    /// verifier; never routed again.
-    fn night_pipeline<'s>(&'s self, n: NightLoaded<'s>) -> Result<Pipeline<'s>> {
-        let NightLoaded {
-            job,
-            variant,
-            backend,
-            verifier,
-        } = n;
-        let info = backend.info();
-        let family = crate::model::make_family(
-            &info.path,
-            job.family,
-            &info.inputs,
-            &info.outputs,
-            job.classes.len(),
-        )?;
-        let threshold = match variant.served.as_ref().and_then(|s| s.night_threshold) {
-            Some(t) => t,
-            None => self.served_threshold(job, loaded_spec(&info.device)).0,
-        };
-        let mut pipe = self.base_pipeline(
-            job,
-            backend,
-            family,
-            Some(variant),
-            verifier,
-            PipelineThresholds {
-                served: threshold,
-                eval: EVAL_CONFIDENCE.min(threshold),
-            },
-        )?;
-        pipe.fixed = true;
-        Ok(pipe)
-    }
-
-    /// The stages of `job` on `backend` (its `family` made from the backend's ports): the
-    /// resize, `thresholds`, the job's object filter, `variant` and the verifier `verifier`
-    /// runs for the variant's `verify`. No night routing, not fixed: [`Self::time`] adds the
-    /// As served night pipeline, [`Self::night_pipeline`] fixes its threshold.
-    fn base_pipeline<'s>(
-        &'s self,
-        job: &'s Job,
-        backend: Backend,
-        family: Box<dyn crate::model::Family>,
-        variant: Option<&'s PipelineVariant>,
-        verifier: Option<Backend>,
-        thresholds: PipelineThresholds,
-    ) -> Result<Pipeline<'s>> {
-        let (in_w, in_h) = backend.info().input_size;
-        Ok(Pipeline {
-            pre: Preprocessor::for_family(in_w, in_h, family.as_ref()),
-            family,
-            backend,
-            params: PostParams {
-                confidence_threshold: thresholds.served,
-                nms_iou: self.params.nms_iou,
-            },
-            eval_params: PostParams {
-                confidence_threshold: thresholds.eval,
-                nms_iou: self.params.nms_iou,
-            },
-            classes: &job.classes,
-            filter: self.object_filter_for(job),
-            variant,
-            verifier: match (verifier, variant.and_then(|v| v.verify.as_ref())) {
-                (Some(b), Some(v)) => Some(Verifier::new(b, v, self.params)?),
-                _ => None,
-            },
-            night_threshold: None,
-            night: None,
-            fixed: false,
-            verify_capped: 0,
-            #[cfg(test)]
-            slow_eval: None,
-        })
-    }
-
     /// The threshold the service uses for `job` on `device` (the spec it loaded on) and where it
     /// comes from ([`crate::worker::served_threshold`]: the device's profile, else the model's
     /// own threshold, else the run's global one).
@@ -897,221 +621,6 @@ impl<'a> Bench<'a> {
             None => (self.params.confidence_threshold, ThresholdSource::Global),
         };
         crate::worker::served_threshold(&job.device_thresholds, fallback, device)
-    }
-
-    /// The object filter of `job`'s production predictions: its own (an empty list = none),
-    /// else the global one (empty = none).
-    fn object_filter_for<'s>(&'s self, job: &'s Job) -> Option<&'s [String]> {
-        match &job.object_filter {
-            Some(f) if !f.is_empty() => Some(f),
-            Some(_) => None,
-            None => (!self.object_filter.is_empty()).then_some(self.object_filter),
-        }
-    }
-
-    /// The untimed warm-up ([`WarmupRule`]: the first [`WARMUP_IMAGES`] images in turn, each
-    /// decoded and run through the served stages); returns its runs and wall time (ms).
-    fn warm_up(
-        &self,
-        job: &Job,
-        requested: &str,
-        all: &[(&ImageSet, &images::SetImage)],
-        pipe: &mut Pipeline,
-    ) -> Result<(usize, f64)> {
-        let t = Instant::now();
-        self.report(job, requested, Phase::Warmup, 0, self.warmup, "");
-        if self.warmup == 0 {
-            return Ok((0, ms(t.elapsed())));
-        }
-        // An image that cannot be read or decoded is left out here: the timed runs report it
-        // in its own context, after the images before it.
-        let mut frames: Vec<_> = all
-            .iter()
-            .take(self.warmup_rule.images.max(1))
-            .filter_map(|(set, img)| Some((set.transform, img.bytes().ok()?)))
-            .collect();
-        let mut runs = 0;
-        let mut next = 0;
-        while !self.warmup_rule.done(self.warmup, runs, t.elapsed()) {
-            self.check_cancel()?;
-            if frames.is_empty() {
-                break;
-            }
-            next %= frames.len();
-            let Some((transform, bytes)) = frames.get(next) else {
-                break;
-            };
-            let Ok(frame) = decode(bytes, *transform) else {
-                frames.remove(next);
-                continue;
-            };
-            pipe.serve(frame, None).context("warm-up inference")?;
-            next += 1;
-            runs += 1;
-            self.report(
-                job,
-                requested,
-                Phase::Warmup,
-                runs,
-                self.warmup.max(runs),
-                "",
-            );
-        }
-        Ok((runs, ms(t.elapsed())))
-    }
-
-    /// [`Self::timed_runs`] with the frames read and decoded ahead on a scoped helper thread
-    /// (see the module docs); the serial loop when the thread cannot start.
-    fn timed_runs_ahead(
-        &self,
-        job: &Job,
-        requested: &str,
-        all: &[(&ImageSet, &images::SetImage)],
-        pipe: &mut Pipeline,
-        repeat: usize,
-    ) -> Result<Timings> {
-        let cancel = self.cancel;
-        std::thread::scope(|scope| {
-            let (tx, rx) = crossbeam_channel::bounded::<Result<Frame>>(READ_AHEAD - 1);
-            let reader = std::thread::Builder::new()
-                .name("bench-read".into())
-                .spawn_scoped(scope, move || read_frames(all, repeat, cancel, &tx));
-            let reader = match reader {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!(
-                        "benchmark: could not start the image reader thread ({e}); reading \
-                         and decoding on the inference thread"
-                    );
-                    return self.timed_runs(
-                        job,
-                        requested,
-                        all,
-                        pipe,
-                        repeat,
-                        Source::Serial,
-                        &mut serial_frames(all, self.read_pause()),
-                    );
-                }
-            };
-            // `rx` moves into the source and drops with it when the loop ends (done, error or
-            // cancel), which stops a reader waiting to hand a frame over.
-            let mut source = move |_: usize| -> Result<Frame> {
-                match rx.recv() {
-                    Ok(f) => f,
-                    // The reader stops early only on a cancel (or a panic, reported below).
-                    Err(_) => {
-                        self.check_cancel()?;
-                        bail!("the benchmark's image reader thread stopped")
-                    }
-                }
-            };
-            let timed = self.timed_runs(
-                job,
-                requested,
-                all,
-                pipe,
-                repeat,
-                Source::Ahead,
-                &mut source,
-            );
-            drop(source);
-            let joined = reader.join();
-            match (timed, joined) {
-                (Ok(mut t), Ok(())) => {
-                    t.pipelined = true;
-                    Ok(t)
-                }
-                (Err(e), _) => Err(e),
-                (Ok(_), Err(_)) => bail!("the benchmark's image reader thread panicked"),
-            }
-        })
-    }
-
-    /// `repeat` timed runs of every image; the last run of each image keeps its predictions
-    /// (production and evaluation threshold). `frames` gives each run's decoded frame, in
-    /// order (image by image, `repeat` per image; its argument is the image's index in `all`);
-    /// `source` says where it reads them (what of its wait the throughput counts).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the timed loop's pieces, passed from its two callers"
-    )]
-    fn timed_runs(
-        &self,
-        job: &Job,
-        requested: &str,
-        all: &[(&ImageSet, &images::SetImage)],
-        pipe: &mut Pipeline,
-        repeat: usize,
-        source: Source,
-        frames: &mut dyn FnMut(usize) -> Result<Frame>,
-    ) -> Result<Timings> {
-        let total_iters = all.len().saturating_mul(repeat);
-        let mut timed = Timings {
-            samples: Default::default(),
-            by_res: BTreeMap::new(),
-            per_image: Vec::with_capacity(all.len()),
-            eval_preds: Vec::with_capacity(all.len()),
-            total_iters,
-            loop_time: Duration::ZERO,
-            pipelined: false,
-            routed: 0,
-        };
-        let mut done = 0;
-        self.report(job, requested, Phase::Timing, 0, total_iters, "");
-        for (i, (set, img)) in all.iter().enumerate() {
-            // Not pre-sized by `repeat`: the CLI and service bound it, but stay safe regardless.
-            let mut totals = Vec::new();
-            let mut infers = Vec::new();
-            let mut last: Option<Sample> = None;
-            let bucket = img.resolution();
-            for r in 0..repeat {
-                self.check_cancel()?;
-                let t = Instant::now();
-                // A read failure as it is, a decode failure in the image's context (as before
-                // read ahead).
-                let frame = frames(i)?;
-                let waited = t.elapsed();
-                let decoded = frame.with_context(|| format!("image {}", img.file))?;
-                let decode_ms = decoded.decode_ms;
-                // Serially the wait also holds the file read and the set's transform, which the
-                // service never does (the bytes come with the request): only the decode counts.
-                let waited = match source {
-                    Source::Ahead => waited,
-                    Source::Serial => ms_duration(decode_ms),
-                };
-                // Not timed: the service keeps its decoded frame for the verifier without a
-                // copy (B6).
-                let original = pipe
-                    .needs_original(decoded.scene)
-                    .then(|| decoded.img.clone());
-                let t = Instant::now();
-                let served = pipe
-                    .serve(decoded, original)
-                    .with_context(|| format!("image {}", img.file))?;
-                timed.loop_time += iteration_time(waited, t.elapsed(), decode_ms);
-                // Not timed either: the evaluation post-process is the benchmark's own (B6).
-                let sample = pipe
-                    .evaluate(served, r + 1 == repeat)
-                    .with_context(|| format!("image {}", img.file))?;
-                let total = timed.record(bucket, &sample);
-                totals.push(total);
-                infers.push(sample.stages[2]);
-                last = Some(sample);
-                done += 1;
-                self.report(job, requested, Phase::Timing, done, total_iters, &img.file);
-            }
-            timed.by_res.entry(bucket).or_default().1 += 1;
-            let last = last.context("no timed run (repeat must be >= 1)")?;
-            timed.routed += usize::from(last.routed);
-            let (run, eval) = image_run(set, img, &last, &totals, &infers, self.max_stored_preds);
-            if let Some(f) = self.on_image {
-                f(&run);
-            }
-            timed.eval_preds.push(eval);
-            timed.per_image.push(run);
-        }
-        Ok(timed)
     }
 }
 

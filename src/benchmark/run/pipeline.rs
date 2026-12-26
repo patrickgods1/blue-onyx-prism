@@ -1,14 +1,16 @@
-//! One compiled model with the stages the service runs per request ([`Pipeline`]): the timed ones
-//! ([`Pipeline::serve`]), the untimed evaluation after them ([`Pipeline::evaluate`]), the verifier
-//! ([`Verifier`]) and the night model of an As served run.
+//! One compiled model with the stages the service runs per request ([`Pipeline`]): how a run builds
+//! it ([`Bench::base_pipeline`], [`Bench::night_pipeline`] for the night model of an As served
+//! run), the timed stages ([`Pipeline::serve`]), the untimed evaluation after them
+//! ([`Pipeline::evaluate`]) and the verifier ([`Verifier`]).
 
 use super::frames::Decoded;
+use super::load::NightLoaded;
 use super::timings::Sample;
-use super::{ms, to_pred};
+use super::{Bench, ms, to_pred};
 use crate::api::Prediction;
 use crate::backend::Backend;
 use crate::benchmark::metrics::{ClassMap, PredBox};
-use crate::benchmark::{Job, PipelineVariant, ServedRun};
+use crate::benchmark::{EVAL_CONFIDENCE, Job, PipelineVariant};
 use crate::image_stats::Scene;
 use crate::model::PostParams;
 use crate::model::preprocess::Preprocessor;
@@ -17,49 +19,33 @@ use anyhow::Result;
 use std::time::Duration;
 use std::time::Instant;
 
-/// What a run compiles beside the model: the verifier, the night model (As served) and the
-/// record of what the served pipeline did.
-pub(super) struct Companions<'j> {
-    pub(super) verifier: Option<Backend>,
-    pub(super) night: Option<NightLoaded<'j>>,
-    pub(super) record: Option<ServedRun>,
-}
-
-/// The compiled night model of an As served run.
-pub(super) struct NightLoaded<'j> {
-    pub(super) job: &'j Job,
-    pub(super) variant: &'j PipelineVariant,
-    pub(super) backend: Backend,
-    pub(super) verifier: Option<Backend>,
-}
-
 /// Verifier runs an image's evaluation may make beyond those of its timed request (the sweep
 /// asks about the candidates of every threshold, [`super::super::served`]): crowded frames with many
 /// verified candidates are bounded. Past it a candidate stays unverified (kept) at the
 /// thresholds that would check it, as a crop the service cannot check does; the run counts
-/// such images ([`ServedRun::verify_capped_images`]).
+/// such images ([`super::super::ServedRun::verify_capped_images`]).
 pub const SWEEP_VERIFY_CAP: usize = 32;
 
 /// One compiled model with the production per-request stages (the code `worker.rs` runs).
 pub(super) struct Pipeline<'j> {
-    pub(super) backend: Backend,
+    backend: Backend,
     pub(super) family: Box<dyn crate::model::Family>,
-    pub(super) pre: Preprocessor,
+    pre: Preprocessor,
     /// The served threshold (a day frame's; the night model's own on the night pipeline).
-    pub(super) params: PostParams,
-    pub(super) eval_params: PostParams,
-    pub(super) classes: &'j [String],
-    pub(super) filter: Option<&'j [String]>,
+    params: PostParams,
+    eval_params: PostParams,
+    classes: &'j [String],
+    filter: Option<&'j [String]>,
     /// Enhancement, filter rules and verifier on top of the plain stages ([`super::super::variant`]).
-    pub(super) variant: Option<&'j PipelineVariant>,
+    variant: Option<&'j PipelineVariant>,
     /// The verifier of the variant.
-    pub(super) verifier: Option<Verifier<'j>>,
+    verifier: Option<Verifier<'j>>,
     /// As served: the threshold of night / IR frames run here (`night_threshold`).
     pub(super) night_threshold: Option<f32>,
     /// As served: the night model's pipeline (night / IR frames go there).
     pub(super) night: Option<Box<Pipeline<'j>>>,
     /// The night model's pipeline: its threshold stays whatever threshold the sweep scores.
-    pub(super) fixed: bool,
+    fixed: bool,
     /// Images whose evaluation hit [`SWEEP_VERIFY_CAP`].
     pub(super) verify_capped: usize,
     /// Test only: a pause in [`Pipeline::evaluate`] (untimed work).
@@ -86,11 +72,103 @@ pub(super) fn loaded_spec(dev: &crate::backend::device::DeviceInfo) -> &str {
     }
 }
 
+impl Bench<'_> {
+    /// The night model's pipeline of an As served run: its own stages, threshold
+    /// (`threshold_for_scene` on the device it loaded on: its `night_threshold`, else its served
+    /// threshold there; every frame it gets is a night / IR one), filters, object filter and
+    /// verifier; never routed again.
+    pub(super) fn night_pipeline<'s>(&'s self, n: NightLoaded<'s>) -> Result<Pipeline<'s>> {
+        let NightLoaded {
+            job,
+            variant,
+            backend,
+            verifier,
+        } = n;
+        let info = backend.info();
+        let family = crate::model::make_family(
+            &info.path,
+            job.family,
+            &info.inputs,
+            &info.outputs,
+            job.classes.len(),
+        )?;
+        let threshold = match variant.served.as_ref().and_then(|s| s.night_threshold) {
+            Some(t) => t,
+            None => self.served_threshold(job, loaded_spec(&info.device)).0,
+        };
+        let mut pipe = self.base_pipeline(
+            job,
+            backend,
+            family,
+            Some(variant),
+            verifier,
+            PipelineThresholds {
+                served: threshold,
+                eval: EVAL_CONFIDENCE.min(threshold),
+            },
+        )?;
+        pipe.fixed = true;
+        Ok(pipe)
+    }
+
+    /// The stages of `job` on `backend` (its `family` made from the backend's ports): the
+    /// resize, `thresholds`, the job's object filter, `variant` and the verifier `verifier`
+    /// runs for the variant's `verify`. No night routing, not fixed: [`Self::time`] adds the
+    /// As served night pipeline, [`Self::night_pipeline`] fixes its threshold.
+    pub(super) fn base_pipeline<'s>(
+        &'s self,
+        job: &'s Job,
+        backend: Backend,
+        family: Box<dyn crate::model::Family>,
+        variant: Option<&'s PipelineVariant>,
+        verifier: Option<Backend>,
+        thresholds: PipelineThresholds,
+    ) -> Result<Pipeline<'s>> {
+        let (in_w, in_h) = backend.info().input_size;
+        Ok(Pipeline {
+            pre: Preprocessor::for_family(in_w, in_h, family.as_ref()),
+            family,
+            backend,
+            params: PostParams {
+                confidence_threshold: thresholds.served,
+                nms_iou: self.params.nms_iou,
+            },
+            eval_params: PostParams {
+                confidence_threshold: thresholds.eval,
+                nms_iou: self.params.nms_iou,
+            },
+            classes: &job.classes,
+            filter: self.object_filter_for(job),
+            variant,
+            verifier: match (verifier, variant.and_then(|v| v.verify.as_ref())) {
+                (Some(b), Some(v)) => Some(Verifier::new(b, v, self.params)?),
+                _ => None,
+            },
+            night_threshold: None,
+            night: None,
+            fixed: false,
+            verify_capped: 0,
+            #[cfg(test)]
+            slow_eval: None,
+        })
+    }
+
+    /// The object filter of `job`'s production predictions: its own (an empty list = none),
+    /// else the global one (empty = none).
+    fn object_filter_for<'s>(&'s self, job: &'s Job) -> Option<&'s [String]> {
+        match &job.object_filter {
+            Some(f) if !f.is_empty() => Some(f),
+            Some(_) => None,
+            None => (!self.object_filter.is_empty()).then_some(self.object_filter),
+        }
+    }
+}
+
 /// The second model of a `verify:<model>` variant (and of an As served model with `verify`):
 /// the stages the verifier's worker runs on a verifier check (`worker::Purpose::Verify`): its
 /// own enhancement for the frame's scene, the resize, inference, and its raw detections at
 /// `min_confidence` (no night rules, no object filter).
-pub(super) struct Verifier<'j> {
+struct Verifier<'j> {
     backend: Backend,
     family: Box<dyn crate::model::Family>,
     pre: Preprocessor,
@@ -100,7 +178,7 @@ pub(super) struct Verifier<'j> {
 }
 
 impl<'j> Verifier<'j> {
-    pub(super) fn new(
+    fn new(
         backend: Backend,
         v: &'j super::super::variant::VerifyVariant,
         bench: PostParams,
@@ -153,7 +231,7 @@ impl<'j> Verifier<'j> {
 /// The verifier's answers on one frame so far (each crop asked once per image, the timed
 /// request's answers reused by the evaluation).
 #[derive(Debug, Default)]
-pub(super) struct AnswerCache {
+struct AnswerCache {
     crops: Vec<(crate::verify::CropRect, Option<Vec<Prediction>>)>,
     frame: Option<Option<Vec<Prediction>>>,
 }

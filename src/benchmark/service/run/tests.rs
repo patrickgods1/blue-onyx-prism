@@ -5,6 +5,7 @@ use super::super::{BenchmarkService, RunState};
 use super::*;
 use crate::backend::spec;
 use crate::benchmark::grade::{AccuracyMetric, Weights};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// G1: a request without devices runs a model on its own device only, whatever else the

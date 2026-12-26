@@ -33,16 +33,19 @@
 //! - `download`: the wait for the built-in sets a run downloads first;
 //! - [`breadcrumb`]: the note of what a run was about to use.
 //!
-//! This file has the runner ([`BenchmarkService`]): its state, start, cancel and stop, and what a
-//! run reports through its [`RunHandle`].
+//! This file has the runner ([`BenchmarkService`]): its state, start, cancel and stop, what a run
+//! needs from the server ([`RunContext`]) and what it reports through its [`RunHandle`].
 //!
 //! [`run`]: run()
-//! [`Runtimes`]: crate::backend::Runtimes
 
 use super::{ModelResult, is_cancelled};
+use crate::backend::Runtimes;
+use crate::config::Config;
 use crate::sync::LockExt;
 use anyhow::Result;
 use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -53,8 +56,8 @@ mod request;
 mod run;
 
 pub use request::{MAX_IMAGES_PER_RUN, MAX_REPEAT, MAX_WARMUP, RunRequest, parse_devices};
-pub use run::{RunContext, default_models, run};
 pub(crate) use run::{cap_images, run_runtimes};
+pub use run::{default_models, run};
 
 /// Said wherever a run is about to use more than one GPU. What docs/training/train.md "Install, register and benchmark" records, and no
 /// more: no cause was ever found.
@@ -538,6 +541,39 @@ impl RunHandle {
             g.current = None;
             g.done.push(m);
         });
+    }
+}
+
+/// Everything a run needs from the server.
+pub struct RunContext {
+    /// The in-memory config (models, thresholds, cache dir, data root).
+    pub config: Config,
+    /// Where results are merged and saved (`results_path(config_path)`).
+    pub results_path: PathBuf,
+    /// The registry's runtimes; None = initialize dedicated ones.
+    pub runtimes: Option<Arc<Mutex<Runtimes>>>,
+    /// Normalized model name -> device spec the model is loaded on now.
+    pub loaded: HashMap<String, String>,
+    /// Download manager access (auto-download of built-in datasets).
+    pub resources: Option<crate::resources::status::ResourcesCtx>,
+    /// The serving registry's hardware profile: models compile with their worker's tuning
+    /// (B4). None = this machine's profile under the config's `hardware_profile`.
+    pub profile: Option<crate::profile::Profile>,
+    /// The service's metrics: the live detection requests answered during each device's timed
+    /// phase are recorded ([`super::RunResult::live_requests`]). None outside a server.
+    pub metrics: Option<Arc<crate::metrics::Metrics>>,
+}
+
+impl std::fmt::Debug for RunContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunContext")
+            .field("results_path", &self.results_path)
+            .field("runtimes", &self.runtimes.is_some())
+            .field("loaded", &self.loaded)
+            .field("resources", &self.resources.is_some())
+            .field("profile", &self.profile.is_some())
+            .field("metrics", &self.metrics.is_some())
+            .finish_non_exhaustive()
     }
 }
 

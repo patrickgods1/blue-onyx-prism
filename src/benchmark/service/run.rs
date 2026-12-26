@@ -3,7 +3,9 @@
 //! as it finishes ([`Saver`]).
 
 use super::download::download_datasets;
-use super::{MAX_IMAGES_PER_RUN, ProgressView, RunHandle, RunRequest, breadcrumb, parse_devices};
+use super::{
+    MAX_IMAGES_PER_RUN, ProgressView, RunContext, RunHandle, RunRequest, breadcrumb, parse_devices,
+};
 use crate::backend::spec::Device;
 use crate::backend::{CoreOptions, Runtimes};
 use crate::benchmark::images::{self, ImageSet};
@@ -17,44 +19,10 @@ use crate::config::Config;
 use crate::model::PostParams;
 use crate::sync::LockExt;
 use anyhow::{Result, bail};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-
-/// Everything a run needs from the server.
-pub struct RunContext {
-    /// The in-memory config (models, thresholds, cache dir, data root).
-    pub config: Config,
-    /// Where results are merged and saved (`results_path(config_path)`).
-    pub results_path: PathBuf,
-    /// The registry's runtimes; None = initialize dedicated ones.
-    pub runtimes: Option<Arc<Mutex<Runtimes>>>,
-    /// Normalized model name -> device spec the model is loaded on now.
-    pub loaded: HashMap<String, String>,
-    /// Download manager access (auto-download of built-in datasets).
-    pub resources: Option<crate::resources::status::ResourcesCtx>,
-    /// The serving registry's hardware profile: models compile with their worker's tuning
-    /// (B4). None = this machine's profile under the config's `hardware_profile`.
-    pub profile: Option<crate::profile::Profile>,
-    /// The service's metrics: the live detection requests answered during each device's timed
-    /// phase are recorded ([`super::super::RunResult::live_requests`]). None outside a server.
-    pub metrics: Option<Arc<crate::metrics::Metrics>>,
-}
-
-impl std::fmt::Debug for RunContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunContext")
-            .field("results_path", &self.results_path)
-            .field("runtimes", &self.runtimes.is_some())
-            .field("loaded", &self.loaded)
-            .field("resources", &self.resources.is_some())
-            .field("profile", &self.profile.is_some())
-            .field("metrics", &self.metrics.is_some())
-            .finish_non_exhaustive()
-    }
-}
 
 /// Default models of a run: the enabled config models whose files are present.
 pub fn default_models(config: &Config) -> Vec<String> {
