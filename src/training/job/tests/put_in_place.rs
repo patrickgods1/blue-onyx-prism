@@ -731,6 +731,7 @@ fn an_install_drive_that_goes_before_the_export_is_not_made_anew() {
     let e = go(&retry, &runner, &NoHooks).unwrap_err();
     assert!(e.message.contains(GONE), "{}", e.message);
     assert!(e.message.contains("Retry export"), "{}", e.message);
+    assert!(!e.message.contains(".."), "{}", e.message);
     assert!(listing(&t.join("drive")).is_empty());
     let ran = runner.fake.train_cmds.lock().unwrap().len();
     assert_eq!(ran, 1, "only the self-check ran");
@@ -756,5 +757,6 @@ fn an_install_drive_that_goes_during_the_training_leaves_the_checkpoint() {
     let e = go(&j, &runner, &NoHooks).unwrap_err();
     assert!(e.message.contains(GONE), "{}", e.message);
     assert!(e.message.contains("Retry export"), "{}", e.message);
+    assert!(!e.message.contains(".."), "{}", e.message);
     assert!(!t.join("drive").exists());
 }

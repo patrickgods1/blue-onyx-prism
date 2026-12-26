@@ -106,7 +106,8 @@ pub fn install_folder_problem(job: &TrainJob) -> Option<String> {
         // The run that left the checkpoint had the folder: missing now, it is not a new one.
         let _ = folder_problem(WHAT, dir, Absent::Never);
     }
-    folder_problem(WHAT, dir, Absent::MakeInParent)
+    // Another sentence may follow (`kept_note`).
+    folder_problem(WHAT, dir, Absent::MakeInParent).map(|why| why.trim_end_matches('.').to_string())
 }
 
 /// The install folder of `job`, made when it is not there and may be ([`install_folder_problem`]).

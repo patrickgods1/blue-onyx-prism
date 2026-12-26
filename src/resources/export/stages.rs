@@ -515,13 +515,16 @@ fn check_room(
     if remove_legacy {
         there.extend(p.legacy_dirs());
     }
-    if std::fs::read_to_string(p.tools.join(LOCKFILE_NAME)).is_ok_and(|last| last == lock.text) {
+    let wheels_count =
+        std::fs::read_to_string(p.tools.join(LOCKFILE_NAME)).is_ok_and(|last| last == lock.text);
+    if wheels_count {
         there.push(p.uv_cache.join(UV_ARCHIVE_DIR));
     }
     let need = there
         .iter()
         .fold(estimate, |n, d| n.saturating_sub(manager::dir_size(d)));
-    let advice = if p.uv_cache.is_dir() {
+    // Clearing wheels that count frees no more than the setup then needs again.
+    let advice = if p.uv_cache.is_dir() && !wheels_count {
         "try again; Clear on \"uv package cache\" (Config > Resources > Storage) is one way, and the \
          packages are then downloaded again"
     } else {
