@@ -2401,31 +2401,39 @@ fn sizes_without_a_camera_that_was_not_listed_bring_the_next_pass_sooner() {
 }
 
 /// N103: while the figures are not whole a pass comes every hour, and only the days that were not read
-/// are read again: the day cache is dropped once a day then, and at the hourly pass otherwise.
+/// are read again: the day cache is dropped once a day then, and at the hourly pass otherwise. Over the
+/// size cap too, since frames are then deleted on what it says.
 #[test]
 fn the_day_cache_outlives_the_hourly_pass_while_the_sizes_are_not_whole() {
     let tmp = Tmp::new();
     foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
     foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
-    let s = chosen(&tmp.0);
+    let mut s = (*chosen(&tmp.0)).clone();
     let mut st = store();
     // Whether a pass `since` after the cache was dropped drops it again. None: the system runs for less.
-    let dropped = |st: &mut Store, since: Duration| {
+    let dropped = |st: &mut Store, s: &CollectSettings, since: Duration| {
         let then = Instant::now().checked_sub(since)?;
         st.days_since = Some(then);
-        st.prune(&s);
+        st.prune(s);
         Some(st.days_since != Some(then))
     };
     let broken = layout::break_off(&tmp.0.join("ir/yard"), 0);
     st.use_dir(&tmp.0);
     assert!(st.incomplete);
-    assert_ne!(dropped(&mut st, DAY_CACHE_TRUST), Some(true));
-    assert_ne!(dropped(&mut st, FULL_PASS_INTERVAL), Some(false));
+    // No cap, then one far off.
+    for cap in [0, 1 << 30] {
+        s.max_bytes = cap;
+        assert_ne!(dropped(&mut st, &s, DAY_CACHE_TRUST), Some(true), "{cap}");
+        assert_ne!(dropped(&mut st, &s, FULL_PASS_INTERVAL), Some(false));
+        assert!(st.incomplete);
+    }
+    st.usage.prunable_bytes = s.max_bytes + 1;
+    assert_ne!(dropped(&mut st, &s, DAY_CACHE_TRUST), Some(false), "over");
     assert!(st.incomplete);
     drop(broken);
     st.prune(&s);
     assert!(!st.incomplete);
-    assert_ne!(dropped(&mut st, DAY_CACHE_TRUST), Some(false));
+    assert_ne!(dropped(&mut st, &s, DAY_CACHE_TRUST), Some(false));
 }
 
 /// A daily pass over a folder that suddenly lists nothing (an empty mount point): the sizes are 0 and

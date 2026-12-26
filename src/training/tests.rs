@@ -694,8 +694,9 @@ fn seen_days_are_every_runs_train_and_valid_days() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// N153: a run that waits in the queue has no lists yet. The days of its export that are not held out
-/// count as seen, so an export meanwhile does not hold them out for good; not while the queue is gone.
+/// N153: a run that waits in the queue has no lists yet. Every day of its export counts as seen, since the
+/// run may split the held-out ones again, so an export meanwhile does not hold them out for good; not
+/// while the queue is gone.
 #[test]
 fn the_days_a_queued_run_will_train_on_are_seen() {
     let root = crate::test_dirs::TempDir::new("seen-queued");
@@ -715,10 +716,17 @@ fn the_days_a_queued_run_will_train_on_are_seen() {
         }
         std::fs::write(export.join("classes.txt"), "person\n").unwrap();
     };
-    let (both, all_held) = (root.join("both"), root.join("all-held"));
+    let (both, ours) = (root.join("both"), root.join("ours"));
     put(&both, "train", "2026-11-03");
     put(&both, "val", "2026-11-04");
-    put(&all_held, "val", "2026-11-05");
+    // An export of this program names its days itself: its frames are not asked for.
+    std::fs::create_dir_all(&ours).unwrap();
+    let report = |text: &str| std::fs::write(ours.join("export.json"), text).unwrap();
+    report(
+        r#"{"frames": 2, "splits": [
+            {"camera": "porch", "date": "2026-11-05", "split": "val", "frames": 1},
+            {"camera": "porch", "date": "2026-11-06", "split": "train", "frames": 1}]}"#,
+    );
     let runs = dir.join(service::RUNS_FILE);
     let save = |state: service::RunState, export: &Path| {
         let recipe = TrainRecipe::new(TrainFamily::Yolo26, "n").unwrap();
@@ -739,10 +747,17 @@ fn the_days_a_queued_run_will_train_on_are_seen() {
     };
     let owner = queue();
     save(service::RunState::Queued, &both);
-    assert_eq!(seen_days(&c), seen(&["2026-11-03"]));
-    // Its export holds out everything, so the run splits it itself.
-    save(service::RunState::Queued, &all_held);
-    assert_eq!(seen_days(&c), seen(&["2026-11-05"]));
+    assert_eq!(seen_days(&c), seen(&["2026-11-03", "2026-11-04"]));
+    save(service::RunState::Queued, &ours);
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // A label file that does not read says nothing of the days either.
+    let labels = ours.join("labels/train");
+    std::fs::create_dir_all(&labels).unwrap();
+    std::fs::write(labels.join("a.txt"), "x").unwrap();
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // Neither a list of days nor frames: not known.
+    report("{}");
+    assert_eq!(seen_days(&c), None);
     // Its dataset is being written, then finished: from then on its lists say what it trains on.
     save(service::RunState::Running, &both);
     let data = run_dir.join("data");
@@ -752,7 +767,10 @@ fn the_days_a_queued_run_will_train_on_are_seen() {
         "./images/s0-day.porch.2026-11-02.x.jpg\n",
     )
     .unwrap();
-    assert_eq!(seen_days(&c), seen(&["2026-11-02", "2026-11-03"]));
+    assert_eq!(
+        seen_days(&c),
+        seen(&["2026-11-02", "2026-11-03", "2026-11-04"])
+    );
     std::fs::write(data.join("dataset.json"), "{}").unwrap();
     assert_eq!(seen_days(&c), seen(&["2026-11-02"]));
     std::fs::remove_dir_all(&run_dir).unwrap();

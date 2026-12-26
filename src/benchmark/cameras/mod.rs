@@ -279,7 +279,8 @@ fn listed_days(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<Group> {
 
 /// The export's split of `frames`, read-only: the default split plus the listed held-out days
 /// ([`crate::collect::labels::heldout::decide`] without growing the list; `label_days` of the
-/// selection).
+/// selection). What the training runs saw is not asked here: where every day was trained on and none is
+/// held out, an export holds none out, and the lowest-hash day is still tagged as held out.
 fn apply_split(
     dir: &Path,
     frames: &mut [ExportFrame],

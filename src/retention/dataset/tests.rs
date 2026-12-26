@@ -353,6 +353,55 @@ fn a_day_whose_index_is_not_known_to_be_gone_is_not_kept() {
     assert_eq!(incomplete(), (false, 1), "no index at all");
 }
 
+/// N103: an image whose sidecar cannot be asked about (here its name is too long for the file system)
+/// looks like someone's own, so the day is not kept and the figures are not whole.
+#[cfg(unix)]
+#[test]
+fn a_day_with_a_sidecar_that_cannot_be_asked_about_is_not_kept() {
+    let d = Tmp::new();
+    let day = d.path().join("ir/cam/2026-01-01");
+    std::fs::create_dir_all(&day).unwrap();
+    // `.jpg` just fits in 255 bytes, `.json` does not.
+    let image = day.join(format!("{}.jpg", "a".repeat(251)));
+    std::fs::write(&image, b"x").unwrap();
+    let mut cache = DayCache::default();
+    let mut walk = || {
+        let w = walk_dataset(d.path(), later(), false, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    assert_eq!(walk(), (true, 0));
+    std::fs::rename(&image, day.join("a.jpg")).unwrap();
+    assert_eq!(walk(), (false, 1), "no sidecar at all");
+}
+
+/// N103: a day folder that lists its files and lets none be looked at gives no sizes, not sizes of 0.
+#[cfg(unix)]
+#[test]
+fn a_day_whose_files_cannot_be_looked_at_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = Tmp::new();
+    let rel = "ir/cam/2026-01-01";
+    dataset_frame(d.path(), rel, "a", 100, 200);
+    let day = d.path().join(rel);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let mut cache = DayCache::default();
+    let mut walk = || {
+        let w = walk_dataset(d.path(), later(), false, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    mode(0o444);
+    let open = std::fs::metadata(day.join("a.jpg")).is_ok();
+    let locked = walk();
+    mode(0o755);
+    // For root every folder is open.
+    if !open {
+        assert_eq!(locked, (true, 0));
+    }
+    assert_eq!(walk(), (false, 1));
+}
+
 /// B5: the sizes are not read to the end either once the collector thread is asked to stop.
 #[test]
 fn a_survey_ends_at_a_stop() {

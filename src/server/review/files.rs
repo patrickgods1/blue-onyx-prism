@@ -24,7 +24,7 @@ use crate::collect::CollectSettings;
 use crate::collect::labels::export::{
     self, BenchSplit, ClassFilter, ExportRequest, Format, SplitConfig,
 };
-use crate::collect::labels::heldout::HeldoutPolicy;
+use crate::collect::labels::heldout::{HeldoutPolicy, is_default_split};
 use crate::collect::labels::{self, bulk, xany};
 use crate::server::side_jobs::{self, SideKind};
 use crate::server::{browse, save_config};
@@ -289,7 +289,7 @@ pub(in crate::server) async fn export(
                 format!("Not exported: {why}"),
             );
         }
-        let req = ExportRequest {
+        let mut req = ExportRequest {
             formats,
             out_dir,
             split: SplitConfig {
@@ -302,10 +302,8 @@ pub(in crate::server) async fn export(
             hidden_classes: ctx.hidden.clone(),
             size_floor: ctx.size_floor(),
             // The camera days held out for good: read, and grown by an export of the default
-            // split, never with a day a training run has seen.
-            heldout: Some(HeldoutPolicy {
-                seen: crate::training::seen_days(&ctx.config),
-            }),
+            // split, never with a day a training run has seen (asked below).
+            heldout: Some(HeldoutPolicy::default()),
         };
         let (side, shutdown) = (state.side_jobs.clone(), state.shutdown.clone());
         // Where the export notes its scratch folder, so a sweep after a crash or a kill finds it
@@ -314,8 +312,15 @@ pub(in crate::server) async fn export(
             .is_none()
             .then(|| training.join(crate::storage::sweep::EXPORTS_PENDING_DIR));
         drop(state);
-        let ReviewCtx { dir, classes, .. } = ctx;
         let job = side.start(SideKind::DatasetExport, export_title(&req));
+        // It may read a queued run's whole export, so the job is on the pages by then. Other settings
+        // add no day.
+        if is_default_split(&req.split) {
+            req.heldout = Some(HeldoutPolicy {
+                seen: crate::training::seen_days(&ctx.config),
+            });
+        }
+        let ReviewCtx { dir, classes, .. } = ctx;
         let progress = |s| job.report(side_jobs::export_report(s));
         let stop = || shutdown.is_cancelled();
         let result = export::run_filtered_recorded(

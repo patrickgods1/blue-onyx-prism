@@ -1,5 +1,5 @@
 //! Planning a training run: its dataset options ([`options_for`]) with the camera days held out for good
-//! ([`frozen_heldout`]), the days any run saw or will see ([`seen_days`]), the preview of its plan
+//! ([`frozen_heldout`]), the days any run saw or may see ([`seen_days`]), the preview of its plan
 //! ([`preview_plan`], [`preview_parts`]), what it still has to download ([`tools_needs`]), the checks
 //! before it queues ([`check_jobs`]) and the job itself ([`plan_job`]). Writes nothing.
 
@@ -85,7 +85,7 @@ pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<Stri
 /// The camera days (`camera`, `date`) any training run trained or validated on: the frames of
 /// every `<training dir>/<run>/data/train.txt` and `valid.txt`, each image as the frame it was made
 /// from ([`dataset::seen_sources`]; public images name no day). A run folder without `train.txt`
-/// (a run that never wrote its dataset) adds nothing. With them the days a queued run will train on
+/// (a run that never wrote its dataset) adds nothing. With them the days a queued run may train on
 /// ([`coming_days`]). None when the training folder is not available ([`folder_problem`]) or it, a
 /// list, the run records or the export of a queued run does not read: a day may then have been trained
 /// on unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
@@ -98,23 +98,25 @@ pub fn seen_days(config: &Config) -> Option<BTreeSet<(String, String)>> {
 }
 
 fn seen_days_in(dir: &Path) -> Option<BTreeSet<(String, String)>> {
-    let mut days = BTreeSet::new();
+    // Nothing was ever trained. From here on a folder that is not found went away.
+    if crate::collect::config::nothing_at(dir) {
+        return Some(BTreeSet::new());
+    }
+    // Before the run folders: a run that writes its lists meanwhile is then in one of the two.
+    let mut days = match coming_days(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("which days a queued run may train on is not known: {e:#}");
+            return None;
+        }
+    };
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(days),
         Err(e) => {
             tracing::warn!("{}: {e}", dir.display());
             return None;
         }
     };
-    // Before the run folders: a run that writes its lists meanwhile is then in one of the two.
-    match coming_days(dir) {
-        Ok(d) => days.extend(d),
-        Err(e) => {
-            tracing::warn!("which days a queued run will train on is not known: {e:#}");
-            return None;
-        }
-    }
     for entry in rd {
         let data = match entry {
             Ok(e) => e.path().join("data"),
@@ -153,23 +155,13 @@ fn seen_days_in(dir: &Path) -> Option<BTreeSet<(String, String)>> {
     Some(days)
 }
 
-/// The camera days the queued and running runs of the training folder `dir` will train or validate on:
+/// The camera days the queued and running runs of the training folder `dir` may train or validate on:
 /// those of their exports ([`export_days`]), as long as a run's dataset is not finished
 /// (`dataset.json`, written last); then its own lists say it. A record whose queue is gone waits for
 /// nothing ([`task::queue_owned`], [`busy::probe`]). An error when the records or an export do not read.
 fn coming_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
     let file = dir.join(service::RUNS_FILE);
-    let runs = match task::try_read_records::<service::RunRecord>(&file) {
-        Ok(r) => r,
-        // Nothing was ever queued. "Not found" alone may be a share that is away.
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && crate::collect::layout::file_gone(&file, dir) =>
-        {
-            return Ok(BTreeSet::new());
-        }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-    };
+    let runs = run_records(&file, dir)?;
     let owned = task::queue_owned(&task::queue_lock_file(&file));
     let exports: BTreeSet<&PathBuf> = runs
         .iter()
@@ -185,17 +177,44 @@ fn coming_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
     Ok(days)
 }
 
-/// The camera days a run of the export folder `dir` may train or validate on: those of the frames it does
-/// not hold out, or of every frame when it holds out all (a run then splits them itself).
+/// The run records in `file` of the training folder `dir`; none when the file is certainly not there.
+/// "Not found" alone may be a share that is away.
+fn run_records(file: &Path, dir: &Path) -> Result<Vec<service::RunRecord>> {
+    match task::try_read_records(file) {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && crate::collect::layout::file_gone(file, dir) =>
+        {
+            Ok(Vec::new())
+        }
+        runs => runs.with_context(|| format!("reading {}", file.display())),
+    }
+}
+
+/// The camera days of the export folder `dir`, held out there or not: a run whose exports' split leaves
+/// nothing to train on splits their days again. From the `splits` of its `export.json`; a folder without them
+/// (exported by another program, say) is read frame by frame.
 fn export_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    #[derive(serde::Deserialize)]
+    struct Day {
+        camera: String,
+        date: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Report {
+        splits: Vec<Day>,
+    }
+    let report = std::fs::read(dir.join("export.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Report>(&b).ok());
+    if let Some(r) = report {
+        return Ok(r.splits.into_iter().map(|d| (d.camera, d.date)).collect());
+    }
     let source = dataset::read_export(dir).with_context(|| format!("reading {}", dir.display()))?;
-    let held = |f: &dataset::Frame| f.split == dataset::SplitHint::Heldout;
-    let all_held = source.frames.iter().all(held);
     Ok(source
         .frames
-        .iter()
-        .filter(|f| all_held || !held(f))
-        .map(|f| (f.camera.clone(), f.day.clone()))
+        .into_iter()
+        .map(|f| (f.camera, f.day))
         .collect())
 }
 

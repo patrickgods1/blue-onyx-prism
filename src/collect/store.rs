@@ -100,7 +100,8 @@ pub const FULL_PASS_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// everything every 30 minutes for the same reason. While the figures are not whole
 /// ([`PassState::incomplete`]) passes come this often and the cache is kept for
 /// [`FULL_PASS_INTERVAL`]: it never holds a day that could not be read, so a pass reads that one again,
-/// and one that never can be read does not cost a whole walk every hour.
+/// and one that never can be read does not cost a whole walk every hour. Not while the deletable frames
+/// are over the size cap: what goes is then decided on days read within the hour.
 pub const DAY_CACHE_TRUST: Duration = Duration::from_secs(60 * 60);
 /// An I/O failure is warned about at most this often.
 const WARN_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -1287,7 +1288,8 @@ impl Store {
         {
             self.passes += 1;
         }
-        let trust = if self.incomplete {
+        let within = settings.max_bytes == 0 || self.usage.prunable_bytes <= settings.max_bytes;
+        let trust = if self.incomplete && within {
             FULL_PASS_INTERVAL
         } else {
             DAY_CACHE_TRUST

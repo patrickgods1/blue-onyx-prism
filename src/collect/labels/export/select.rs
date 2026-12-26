@@ -118,8 +118,10 @@ pub struct Selection {
     pub unsure: BTreeSet<String>,
     /// The folders of [`Self::unreadable_folders`]: their frames are unknown too.
     pub unreadable_dirs: Vec<PathBuf>,
-    /// The camera days with a label file, whether or not it gave a frame, without the days the class
-    /// filter left a frame out of: those held out for good count as held also without a frame
+    /// The camera days with a label file that gave no frame now and may give one again: it, its sidecar or
+    /// its image could not be read, it changed meanwhile, its class is not in the class list, it holds a
+    /// pending box, or it waits for review. Not for a skipped frame, one whose image or sidecar is gone,
+    /// or a day the class filter left a frame out of. A listed one counts as held out without a frame
     /// (`super::super::heldout::decide`).
     pub label_days: BTreeSet<Group>,
 }
@@ -148,10 +150,12 @@ enum ReadFrame {
     Reviewed(Box<(Frame, LabelFile, Record, String)>),
     /// The label file changed while it was read (its revision before and after the sidecar).
     Changed,
+    /// It waits for review, or was sent back to it.
+    Unreviewed,
 }
 
-/// The reviewed frame of the label file at `path`, with its revision; None when the frame is not
-/// reviewed, or is gone and was not. `recheck`: the label file's revision is read again after the
+/// The reviewed frame of the label file at `path`, with its revision; None when the frame is skipped, or
+/// is gone and was not reviewed. `recheck`: the label file's revision is read again after the
 /// sidecar, and a frame whose file changed meanwhile is [`ReadFrame::Changed`].
 fn read_reviewed(
     walker: &mut Walker<'_>,
@@ -164,6 +168,7 @@ fn read_reviewed(
     };
     let (labels, revision) = match super::super::read_with_revision(&frame.labels) {
         Ok((Some(l), rev)) if l.status == Status::Reviewed => (l, rev),
+        Ok((Some(l), _)) if l.status == Status::Unreviewed => return Some(ReadFrame::Unreviewed),
         Ok(_) => return None,
         Err(e) => return Some(ReadFrame::Failed(format!("{e:#}"))),
     };
@@ -251,13 +256,9 @@ pub(super) fn select_with(
         .filter(|(_, path)| may_be_reviewed(path))
         .map(|(rel, _)| rel.clone())
         .collect();
-    let mut label_days: BTreeSet<Group> = scan
-        .files
-        .iter()
-        .chain(&scan.orphans)
-        .filter_map(|(rel, _)| layout::parse_rel(rel))
-        .map(|r| (r.camera, r.date))
-        .collect();
+    // [`Selection::label_days`], and the days the filter left a frame out of.
+    let (mut label_days, mut filtered_days) = (BTreeSet::new(), BTreeSet::new());
+    let day_of = |rel: &str| layout::parse_rel(rel).map(|r| (r.camera, r.date));
     // Read on the walk's threads, judged here in the list's order, so the warnings keep theirs.
     let walker = Walker::new(dir);
     let read = super::super::queue::over_days(&scan.files, &|day| {
@@ -279,12 +280,16 @@ pub(super) fn select_with(
     for (rel, read) in read {
         let (frame, labels, rec, revision) = match read {
             ReadFrame::Lost => {
-                unseen_frames += usize::from(unseen.frame(&rel));
+                if unseen.frame(&rel) {
+                    unseen_frames += 1;
+                    label_days.extend(day_of(&rel));
+                }
                 lost.push(rel);
                 continue;
             }
             ReadFrame::Failed(e) => {
                 unsure.extend(flat_of(&rel));
+                label_days.extend(day_of(&rel));
                 unreadable_frames += 1;
                 let w = format!("{rel}: {}; left out", without_verbatim(&e));
                 unreadable.push(w.clone());
@@ -293,7 +298,12 @@ pub(super) fn select_with(
             }
             ReadFrame::Changed => {
                 unsure.extend(flat_of(&rel));
+                label_days.extend(day_of(&rel));
                 changed += 1;
+                continue;
+            }
+            ReadFrame::Unreviewed => {
+                label_days.extend(day_of(&rel));
                 continue;
             }
             ReadFrame::Reviewed(read) => *read,
@@ -305,6 +315,7 @@ pub(super) fn select_with(
             .collect();
         if !unknown.is_empty() {
             off_class_list += 1;
+            label_days.extend(day_of(&rel));
             warnings.push(format!(
                 "{rel}: label(s) {} are not in the class list; left out (review it again or add \
                  the class)",
@@ -314,12 +325,13 @@ pub(super) fn select_with(
         }
         if labels.boxes.iter().any(|b| b.state == BoxState::Pending) {
             pending += 1;
+            label_days.extend(day_of(&rel));
             warnings.push(format!("{rel}: reviewed but has pending boxes; left out"));
             continue;
         }
         if !filter.keeps(&labels) {
             filtered_out += 1;
-            label_days.remove(&(frame.rel.camera, frame.rel.date));
+            filtered_days.insert((frame.rel.camera, frame.rel.date));
             continue;
         }
         revisions.insert(flat_name(&frame.rel), revision);
@@ -335,6 +347,7 @@ pub(super) fn select_with(
             floor: None,
         });
     }
+    label_days.retain(|d| !filtered_days.contains(d));
     let splits = assign_splits(&groups_of(&frames), split);
     set_splits(&mut frames, &splits);
     unsure.extend(lost.iter().filter_map(|rel| flat_of(rel)));
