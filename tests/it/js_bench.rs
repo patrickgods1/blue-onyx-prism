@@ -1551,7 +1551,7 @@ async function open(o) {
     assert.ok(!W.$('t-all').textContent.includes('0.77') && !W.$('t-all').textContent.includes('0.66'), W.$('t-all').textContent);
     assert.ok(/0\.42 \(0\.40–0\.44\)/.test(rows[1].text) && /0\.60 → 0\.70/.test(rows[1].text) && /4\.0 → 3\.0/.test(rows[1].text), rows[1].text);
     // Why a row is not saved is behind its label: as text in the cell it pushed the other columns out of view.
-    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', undefined, undefined, 'This model is no longer in the config', 'Trained on these frames', undefined, 'No suggestion']);
+    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', null, null, 'This model is no longer in the config', 'Trained on these frames', null, 'No suggestion']);
     assert.ok(!rows[0].text.includes('this is a result of') && rows[6].text.includes('not savable'), rows[0].text + rows[6].text);
     // No Run on for a result that is no configured model; else the device the model is set to.
     same(rows.map(r => r.radio && r.radio.checked), [null, true, false, null, true, true, true]);
