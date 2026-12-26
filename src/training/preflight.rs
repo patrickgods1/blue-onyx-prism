@@ -6,8 +6,8 @@
 //!   scene with few frames), in [`dataset::Plan::warnings`] so they reach the run row and `train.log`;
 //! - [`refusals`]: data a run must not start on, with the next action;
 //! - [`report`]: boxes per class and scene, the splits, the bulk-accepted share, frames dropped;
-//! - [`run_needs`], [`combine`], [`refusal`]: disk needed against disk free, the volumes and the free
-//!   space kept ([`disk::margin`]) as for an import; frames that cannot be hard-linked count as
+//! - [`run_needs`], [`combine`], [`refusal`], in `preflight/room.rs`: disk needed against disk free, the
+//!   volumes and the free space kept ([`disk::margin`]) as for an import; frames that cannot be hard-linked count as
 //!   copies, probed with a link made in `<training dir>/runs` ([`LINK_PROBE_DIR`], where the
 //!   storage sweep clears a probe a crash left);
 //! - [`gpu_need`], [`gpu_warning`]: the run's estimated GPU memory against what the card has free
@@ -17,9 +17,6 @@
 //!   ([`super::workers`]).
 //! - [`memory`]: the memory commit check a run meets at its start ([`crate::training::commit`]),
 //!   "would be refused if it started now", with the words of the "Start anyway" checkbox.
-//!
-//! The disk part ([`VolumeNeed`] to [`check_disk`]) is in `preflight/room.rs`; the imports here serve it
-//! too.
 //!
 //! Everything here is advice over a pure plan, but for reading file sizes, [`disk::space`] and the
 //! card's free memory.
