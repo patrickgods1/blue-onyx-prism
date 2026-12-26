@@ -1511,16 +1511,22 @@ A training run (`training::preflight`) and a footage import (`training::import::
 5 % of the volume between 1 and 5 GiB (`disk::margin`). Both ask before they are queued and again when they
 run; a size of 0 bytes, which some network mounts answer, counts as unknown and refuses nothing. Before it is
 queued, a training run also counts the environment and base weights that are missing (`tools_needs`); an import
-counts its frames only.
+counts its download and frames only.
 
 **The room for a Python environment is asked for in one place, `prepare_env` (`export/stages.rs`), just before
 it is built.** Every model export and every job of the training area comes through it, also one that waited in
-the queue. It uses the download manager's check and leaves the same 1 GB, not the larger margin: a setup that
-was interrupted has already deleted the environment it replaces, and has to fit again. It refuses before
-anything is fetched, run or deleted. An outdated environment counts as free, by its measured size, because it is
-deleted before the new packages are written; a left-over `tools/uv-cache` does not count. `tools_needs` does not
-measure: it counts nothing for an environment that was finished once (its marker is there), and the whole
-estimate for a missing or unfinished one.
+the queue. It refuses before anything is fetched, run or deleted. It uses the download manager's check and
+leaves the same 1 GB, not the larger margin: a setup that was interrupted has already deleted the environment it
+replaces, and is then more likely to fit again. Two things take no room, by their measured size
+(`stages::check_room`):
+
+- the outdated environment, because it is deleted before the new packages are written;
+- the wheels an interrupted setup finished (`tools/uv-cache/archive-v0`), because uv clones or hard-links them
+  into the environment. They count only when the lock file in `tools/`, which names the lock of the last setup, is
+  the one to install; nothing else of the cache counts.
+
+`tools_needs` does not measure: it counts nothing for an environment that was finished once (its marker is
+there), and the whole estimate for a missing or unfinished one.
 
 ### The user's own model files
 

@@ -498,7 +498,8 @@ use. A footage import stops before the disk is full, and says so.
 
 A model export or a job on the *Train* pages that has to set up its Python environment first stops before it
 downloads anything when that would leave less than 1 GB free, and says how much to free. What a failed or
-cancelled setup downloaded takes space too: press *Clear* on *uv package cache* (below).
+cancelled setup downloaded takes space too. The next try uses it. If you need the space, press *Clear* on *uv
+package cache* (below); the packages are then downloaded again.
 
 **Fix.** First look at what fills the disk, with your system's own tools (Windows: *Settings* > *System* >
 *Storage*). Often it is not this service: Blue Iris's recordings can be the largest part, and Blue Iris has

@@ -1621,7 +1621,7 @@ fn legacy_toolchain_is_replaced() {
 }
 
 /// N124: a toolchain that does not fit is refused before anything is fetched, run or deleted, and no
-/// stage is blamed. The environments it replaces count as free, the uv cache does not.
+/// stage is blamed. The environments it replaces count as free, the uv cache of another setup does not.
 #[test]
 fn an_export_without_room_for_its_toolchain_changes_nothing() {
     const ROOM: u64 = 1_300_000_000 + manager::MIN_FREE;
@@ -1631,7 +1631,7 @@ fn an_export_without_room_for_its_toolchain_changes_nothing() {
     let mut j = job(&root, MAC);
     let old = j.paths.env.join(ENV_MARKER);
     let legacy = root.join("tools/yolo26-env/x");
-    let cache = j.paths.uv_cache.join("x");
+    let cache = j.paths.uv_cache.join("archive-v0/x");
     for (file, bytes) in [(&old, 3), (&legacy, 1), (&cache, 50)] {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, vec![b'x'; bytes]).unwrap();
@@ -1659,6 +1659,20 @@ fn an_export_without_room_for_its_toolchain_changes_nothing() {
     run(&fake, &j).0.unwrap();
 }
 
+/// [`prepare_env`] of an environment of `estimate` bytes.
+fn prepare(j: &ExportJob, fake: &Fake, estimate: u64) -> Result<()> {
+    let lock = package_lock(j.platform.os, j.platform.arch).unwrap();
+    let mut cx = StageCtx {
+        job: j,
+        runner: fake,
+        fetcher: fake,
+        report: &mut |_| {},
+        cancel: &AtomicBool::new(false),
+        stage: None,
+    };
+    prepare_env(&mut cx, &lock, estimate, false).map(|_| ())
+}
+
 /// N124: an environment no larger than the one it replaces is built also on a disk that is almost full.
 #[test]
 fn an_environment_is_replaced_by_one_of_its_size_on_a_full_disk() {
@@ -1667,22 +1681,46 @@ fn an_environment_is_replaced_by_one_of_its_size_on_a_full_disk() {
     j.free_space = |_| Some(0);
     std::fs::create_dir_all(j.paths.env.join("lib")).unwrap();
     std::fs::write(j.paths.env.join("lib/x"), b"xxx").unwrap();
-    let lock = package_lock(MAC.os, MAC.arch).unwrap();
     let fake = Fake::new();
-    let build = |estimate: u64| {
-        let mut cx = StageCtx {
-            job: &j,
-            runner: &fake,
-            fetcher: &fake,
-            report: &mut |_| {},
-            cancel: &AtomicBool::new(false),
-            stage: None,
-        };
-        prepare_env(&mut cx, &lock, estimate, false).map(|_| ())
-    };
-    build(4).unwrap_err();
+    prepare(&j, &fake, 4).unwrap_err();
     assert!(fake.cmds().is_empty());
-    build(3).unwrap();
+    prepare(&j, &fake, 3).unwrap();
+}
+
+/// N124: a setup that is tried again needs no room for the wheels that the last one finished. Only when it
+/// installs the same lock, and nothing else of uv's cache counts.
+#[test]
+fn the_finished_wheels_of_an_interrupted_setup_need_no_room() {
+    let root = tmp("wheels");
+    let mut j = job(&root, MAC);
+    j.free_space = |_| Some(0);
+    for (file, bytes) in [("archive-v0/a/x", 10), ("wheels-v8/x", 50), (".tmpa/x", 50)] {
+        let file = j.paths.uv_cache.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, vec![b'x'; bytes]).unwrap();
+    }
+    let last = j.paths.tools.join(LOCKFILE_NAME);
+    let fake = Fake::new();
+    prepare(&j, &fake, 10).expect_err("no lock file");
+    std::fs::write(&last, "torch==1.0\n").unwrap();
+    prepare(&j, &fake, 10).expect_err("another lock");
+    std::fs::write(&last, package_lock(MAC.os, MAC.arch).unwrap().text).unwrap();
+    prepare(&j, &fake, 11).expect_err("one byte more than the wheels");
+    assert!(fake.cmds().is_empty());
+    prepare(&j, &fake, 10).unwrap();
+}
+
+/// The free space is really asked, here only when a test wants it.
+#[test]
+fn an_export_knows_the_free_space() {
+    use crate::training::preflight::REAL_DISK;
+    let root = tmp("probe");
+    let j = ExportJob::new(yolo26n(), Paths::new(&root, root.join("models")));
+    assert_eq!((j.free_space)(&root), None);
+    REAL_DISK.with(|r| r.set(true));
+    let free = (j.free_space)(&root);
+    REAL_DISK.with(|r| r.set(false));
+    assert!(free.is_some());
 }
 
 /// A System32 stand-in holding every pinned runtime DLL at `v` (msvcp140 family; minus `skip`).

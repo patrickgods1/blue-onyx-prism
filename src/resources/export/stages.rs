@@ -30,16 +30,25 @@ impl ExportJob {
             platform: Platform::current(),
             timeouts: Timeouts::default(),
             system_dir: vc_runtime::system_dir(),
-            // The crate's own tests must not depend on the disk they run on.
-            free_space: if cfg!(test) {
-                |_| None
-            } else {
-                crate::retention::free_bytes
-            },
+            free_space,
             task: "export",
         }
     }
 }
+
+/// [`ExportJob::free_space`] outside tests. The crate's own tests must not depend on the disk they run on:
+/// it is unknown there, unless a test asks for it.
+fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if !crate::training::preflight::REAL_DISK.with(std::cell::Cell::get) {
+        return None;
+    }
+    crate::retention::free_bytes(dir)
+}
+
+/// Folder of the uv cache with the finished, unpacked wheels (uv's `CacheBucket::Archive`; look again when
+/// [`catalog::UV_VERSION`] changes). uv clones or hard-links them into an environment on the same volume.
+const UV_ARCHIVE_DIR: &str = "archive-v0";
 
 /// Name of the lock file written into `tools/` for `uv pip install -r`.
 pub(super) const LOCKFILE_NAME: &str = "model-export-requirements.lock.txt";
@@ -489,20 +498,32 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// Room under `tools/` for a new environment of `estimate` bytes ([`manager::check_space`]). What is deleted
-/// before the new packages are written counts as free: the old environment and, with `remove_legacy`, the
-/// YOLO26-only toolchain. A left-over uv cache is not deleted first, so it does not.
-fn check_room(job: &ExportJob, estimate: u64, remove_legacy: bool) -> Result<()> {
+/// Room under `tools/` for a new environment of `estimate` bytes with the packages of `lock`
+/// ([`manager::check_space`]). Two things take none:
+/// - what is deleted before the new packages are written: the old environment and, with `remove_legacy`,
+///   the YOLO26-only toolchain;
+/// - the wheels an interrupted setup finished ([`UV_ARCHIVE_DIR`]), when the lock file it left is this one:
+///   they are linked, not written again. Of another lock's wheels nobody knows which are of use.
+fn check_room(
+    job: &ExportJob,
+    lock: &PackageLock,
+    estimate: u64,
+    remove_legacy: bool,
+) -> Result<()> {
     let p = &job.paths;
-    let mut replaced = vec![p.env.clone()];
+    let mut there = vec![p.env.clone()];
     if remove_legacy {
-        replaced.extend(p.legacy_dirs());
+        there.extend(p.legacy_dirs());
     }
-    let need = replaced
+    if std::fs::read_to_string(p.tools.join(LOCKFILE_NAME)).is_ok_and(|last| last == lock.text) {
+        there.push(p.uv_cache.join(UV_ARCHIVE_DIR));
+    }
+    let need = there
         .iter()
         .fold(estimate, |n, d| n.saturating_sub(manager::dir_size(d)));
     let advice = if p.uv_cache.is_dir() {
-        "try again. Clear on \"uv package cache\" (Config > Resources > Storage) frees more"
+        "try again; Clear on \"uv package cache\" (Config > Resources > Storage) is one way, and the \
+         packages are then downloaded again"
     } else {
         "try again"
     };
@@ -530,7 +551,7 @@ pub(crate) fn prepare_env(
     let (os, arch) = (job.platform.os, job.platform.arch);
     let windows = os == "windows";
     let ready = env_ready(p, job.platform, lock);
-    if !ready && let Err(e) = check_room(job, estimate, remove_legacy) {
+    if !ready && let Err(e) = check_room(job, lock, estimate, remove_legacy) {
         // No stage of the toolchain is to blame.
         cx.stage = None;
         return Err(e);
