@@ -162,6 +162,21 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `img_1.jpg`) are one file on most disks, and the second was written over the first, which could be your own
   image. Two that differ only in the ending (`a.jpg`, `a.png`) shared one label file. The second one now gets
   a name of its own.
+- **A list of held-out images that cannot be read stops the training run.** In a YOLO folder of your own, a
+  `heldout.txt` or `test.txt` saved as UTF-16 (what `>` in Windows PowerShell 5.1 writes), or one that another
+  program held at that moment, was ignored without a word: the images you had set aside for testing were trained
+  on. Now the run stops and names the file; save it as UTF-8. Names in the list that match no image are counted in
+  a warning. A folder of images or labels, an image or an `export.json` that is there but cannot be read stops the
+  run too; such images were left out, and a frame could train as empty. A `manifest.json` that is no manifest is
+  named in a warning. The page shows these warnings before you queue the run, and so does `train prepare --dry-run`
+  ([Input](docs/training/export.md#input-review-exports)).
+- **A class list saved with a byte order mark no longer makes a second class.** Old Notepad and `Out-File -Encoding
+  utf8` put an invisible mark at the start of `classes.txt`. The first class then stood twice in the class picker,
+  or the model learned a "person" that matched no alert in Blue Iris. A benchmark on such a folder of your own
+  images had the same fault. If you trained on such a folder, train again.
+- **A power cut right after `train prepare` no longer leaves a dataset with empty files.** An empty label file means
+  "no objects", so a training on it would have learned wrong. On Windows an antivirus that holds a new image for a
+  moment no longer makes a training run fail while it writes its images.
 - **A camera day is never trained on and tested on because two exports split it differently.** With several
   exports ticked, one could hold a day out while another had other frames of the same camera and day to train
   on. Frames of one day are near copies, so the scores read too high. Such a day is now used for testing only,

@@ -1,5 +1,10 @@
 //! Step 1, read: a review export or another YOLO folder ([`read_export`]) and a public set
 //! ([`read_public_set`]) as a [`Source`].
+//!
+//! A file or folder that is not there and one that cannot be read are two answers ([`if_there`]):
+//! the first may have a meaning (no list of held-out images, no ignore regions), the second stops
+//! the read and names it, or the run would train on what the folder says not to. Only the notes
+//! that rank frames ([`read_frame_notes`], [`read_rejected`]) are a warning then.
 
 use super::{Frame, Public, SCENES, Source, SplitHint, UNKNOWN, YoloBox, file_name, stem};
 use crate::benchmark::images::{self, Manifest};
@@ -9,9 +14,12 @@ use crate::collect::labels::export::{
     FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE, IGNORE_FILE, IGNORE_VERSION,
     IgnoreBox, IgnoreFile,
 };
+use crate::collect::layout;
+use crate::json_aside::read_retrying;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SPLIT_DIRS: [(&str, SplitHint); 5] = [
@@ -24,19 +32,91 @@ const SPLIT_DIRS: [(&str, SplitHint); 5] = [
 /// Most frames read from one source.
 pub const MAX_FRAMES: usize = 500_000;
 
-/// An image file by extension; hidden files (macOS AppleDouble `._x.jpg`) are not. The
-/// benchmark loader's rule ([`crate::benchmark::images::is_image`]), so an export the benchmark
-/// then reads sees the same files.
-fn is_image(p: &Path) -> bool {
-    p.is_file() && crate::benchmark::images::is_image(p)
+/// The error text of a file or folder that is there and did not read.
+fn cannot_read(path: &Path) -> String {
+    format!(
+        "{} cannot be read; check that its drive is connected, that it is not a link whose target is \
+         gone, and that this account may read it, then try again",
+        path.display()
+    )
 }
 
-fn images_in(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| is_image(p))
-        .collect();
+/// `r`, what the source folder `dir` answered for `path` in it; None = nothing is there. "Not
+/// found" says so only when it is certain ([`layout::file_gone`]: Windows answers it for every file
+/// of a share or drive that is itself gone); a file in the place of a folder on the way holds
+/// nothing. Any other error names `path`. A link without a target on the way answers like nothing:
+/// whoever looks into a folder of `dir` looks at the folder itself first.
+fn if_there<T>(r: std::io::Result<T>, path: &Path, dir: &Path) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == ErrorKind::NotFound && layout::file_gone(path, dir) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotADirectory && path.symlink_metadata().is_err() => {
+            Ok(None)
+        }
+        Err(e) => Err(e).with_context(|| cannot_read(path)),
+    }
+}
+
+/// The bytes of `path` in the source folder `dir`; None = no such file ([`if_there`]). One that
+/// fails is tried again ([`read_retrying`]): another program may hold it for a moment.
+fn read_if_there(path: &Path, dir: &Path) -> Result<Option<Vec<u8>>> {
+    let r = match std::fs::read(path) {
+        Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            read_retrying(path).and_then(|b| b.ok_or_else(|| ErrorKind::NotFound.into()))
+        }
+        r => r,
+    };
+    if_there(r, path, dir)
+}
+
+/// [`read_if_there`] as text, without a byte-order mark at its start (some Windows editors write
+/// one). Anything but UTF-8 is an error: Windows PowerShell's `>` writes UTF-16, and a list of
+/// held-out images nobody can read is not an empty one. A zero character is UTF-16 without a mark.
+fn text_if_there(path: &Path, dir: &Path) -> Result<Option<String>> {
+    let Some(bytes) = read_if_there(path, dir)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes)
+        .ok()
+        .filter(|t| !t.contains('\0'))
+        .with_context(|| {
+            format!(
+                "{} is not plain text in UTF-8, so it cannot be used; save it as UTF-8, or replace \
+                 it",
+                path.display()
+            )
+        })?;
+    Ok(Some(match text.strip_prefix('\u{feff}') {
+        Some(t) => t.to_string(),
+        None => text,
+    }))
+}
+
+/// What is at `path` in the source folder `dir`, links followed; None = nothing ([`if_there`]).
+fn stat_if_there(path: &Path, dir: &Path) -> Result<Option<std::fs::Metadata>> {
+    if_there(std::fs::metadata(path), path, dir)
+}
+
+/// Whether the folder `path` is in the source folder `dir`.
+fn folder_there(path: &Path, dir: &Path) -> Result<bool> {
+    Ok(stat_if_there(path, dir)?.is_some_and(|m| m.is_dir()))
+}
+
+/// The image files in `folder` of the source folder `dir`, sorted. An image by extension; hidden
+/// files (macOS AppleDouble `._x.jpg`) are not. The benchmark loader's rule
+/// ([`images::is_image`]), so an export the benchmark then reads sees the same files. An entry that
+/// cannot be read is an error: it could be an image, held out too.
+fn images_in(folder: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+    let reading = || cannot_read(folder);
+    let mut v: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(folder).with_context(reading)? {
+        #[cfg(test)]
+        let entry = layout::broken_at(folder, v.len()).map_or(entry, Err);
+        let path = entry.with_context(reading)?.path();
+        if images::is_image(&path) && stat_if_there(&path, dir)?.is_some_and(|m| m.is_file()) {
+            v.push(path);
+        }
+    }
     v.sort();
     Ok(v)
 }
@@ -44,9 +124,8 @@ fn images_in(dir: &Path) -> Result<Vec<PathBuf>> {
 /// Class names of a YOLO folder: `classes.txt`, else `data.yaml` / `dataset.yaml`.
 pub fn read_classes(dir: &Path) -> Result<Vec<String>> {
     let txt = dir.join("classes.txt");
-    if txt.is_file() {
-        let names: Vec<String> = std::fs::read_to_string(&txt)
-            .with_context(|| format!("reading {}", txt.display()))?
+    if let Some(text) = text_if_there(&txt, dir)? {
+        let names: Vec<String> = text
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -59,8 +138,8 @@ pub fn read_classes(dir: &Path) -> Result<Vec<String>> {
     }
     for y in ["data.yaml", "dataset.yaml"] {
         let p = dir.join(y);
-        if p.is_file() {
-            return images::parse_yolo_yaml(&std::fs::read_to_string(&p)?)
+        if let Some(text) = text_if_there(&p, dir)? {
+            return images::parse_yolo_yaml(&text)
                 .with_context(|| format!("parsing {}", p.display()));
         }
     }
@@ -194,17 +273,27 @@ pub(super) fn meta_from_name(stem: &str) -> Meta {
     Meta::default()
 }
 
-/// Tags of every image in a `manifest.json` of the folder (or its `benchmark/`), by file name.
-fn manifest_meta(dir: &Path) -> BTreeMap<String, Meta> {
+/// Tags of every image in a `manifest.json` of the folder (or its `benchmark/`), by file name. One
+/// that is no manifest, or no text, is only a warning: it may belong to another tool.
+fn manifest_meta(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Meta>> {
     let mut out = BTreeMap::new();
-    for p in [
-        dir.join("manifest.json"),
-        dir.join("benchmark").join("manifest.json"),
-    ] {
-        let Ok(text) = std::fs::read_to_string(&p) else {
+    let benchmark = dir.join("benchmark");
+    stat_if_there(&benchmark, dir)?;
+    for p in [dir.join("manifest.json"), benchmark.join("manifest.json")] {
+        let Some(bytes) = read_if_there(&p, dir)? else {
             continue;
         };
-        let Ok(m) = Manifest::parse(&text) else {
+        let parsed = String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| Manifest::parse(&text).ok());
+        let Some(m) = parsed else {
+            warnings.push(format!(
+                "{} is not a benchmark manifest this build understands, so its scenes, cameras and \
+                 days are not used. Where the file names do not say them either, frames of one day \
+                 can end up in both training and testing, and the scores then read too high. Repair \
+                 it, or remove it if it belongs to another program",
+                p.display()
+            ));
             continue;
         };
         for i in m.images {
@@ -213,20 +302,32 @@ fn manifest_meta(dir: &Path) -> BTreeMap<String, Meta> {
             out.entry(i.file).or_insert(meta);
         }
     }
-    out
+    Ok(out)
 }
 
-fn list_file(dir: &Path, names: &[&str]) -> Option<BTreeSet<String>> {
-    names.iter().find_map(|n| {
-        let text = std::fs::read_to_string(dir.join(n)).ok()?;
-        Some(
-            text.lines()
+/// The file that lists the held-out images of a flat folder, the first of these that is there, and
+/// the image file names in it. Not the label file of one of its `images` (`test.txt` beside
+/// `test.jpg`, with none in `labels/`): that one is read as such.
+fn heldout_list(dir: &Path, images: &[PathBuf]) -> Result<Option<(PathBuf, BTreeSet<String>)>> {
+    for n in ["heldout.txt", "test.txt"] {
+        let p = dir.join(n);
+        if images.iter().any(|i| i.with_extension("txt") == p)
+            && stat_if_there(&dir.join("labels").join(n), dir)?.is_none()
+        {
+            continue;
+        }
+        let text = text_if_there(&p, dir).context("the list of held-out images cannot be used")?;
+        if let Some(text) = text {
+            let names = text
+                .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .map(|l| file_name(Path::new(l)))
-                .collect(),
-        )
-    })
+                .collect();
+            return Ok(Some((p, names)));
+        }
+    }
+    Ok(None)
 }
 
 /// What a folder's [`IGNORE_FILE`] says, by image file name.
@@ -243,10 +344,8 @@ struct IgnoreRead {
 /// cannot be read is an error: going on without it would teach the objects it lists as background.
 fn read_ignore(dir: &Path) -> Result<IgnoreRead> {
     let p = dir.join(IGNORE_FILE);
-    let bytes = match std::fs::read(&p) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(IgnoreRead::default()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+    let Some(bytes) = read_if_there(&p, dir)? else {
+        return Ok(IgnoreRead::default());
     };
     let file: IgnoreFile = serde_json::from_slice(&bytes).with_context(|| {
         format!(
@@ -296,7 +395,16 @@ fn read_ignore(dir: &Path) -> Result<IgnoreRead> {
 /// notes rank frames and inform the report, a frame is the same without them).
 fn read_frame_notes(dir: &Path, warnings: &mut Vec<String>) -> Option<FrameNotes> {
     let p = dir.join(FRAMES_FILE);
-    let bytes = std::fs::read(&p).ok()?;
+    let bytes = match read_if_there(&p, dir) {
+        Ok(b) => b?,
+        Err(e) => {
+            warnings.push(format!(
+                "{e:#}. This run does not know which frames were confirmed empty, accepted in bulk \
+                 or picked at random"
+            ));
+            return None;
+        }
+    };
     match serde_json::from_slice::<FrameNotes>(&bytes) {
         Ok(n) if n.version <= FRAMES_VERSION => Some(n),
         Ok(n) => {
@@ -331,8 +439,15 @@ fn read_rejected(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<String> {
         reason: Option<String>,
     }
     let p = dir.join(HARD_NEGATIVES_FILE);
-    let Ok(bytes) = std::fs::read(&p) else {
-        return BTreeSet::new();
+    let bytes = match read_if_there(&p, dir) {
+        Ok(Some(b)) => b,
+        Ok(None) => return BTreeSet::new(),
+        Err(e) => {
+            warnings.push(format!(
+                "{e:#}. Frames with rejected boxes are not preferred as negatives in this run"
+            ));
+            return BTreeSet::new();
+        }
     };
     match serde_json::from_slice::<Vec<Rejected>>(&bytes) {
         Ok(v) => v
@@ -355,27 +470,31 @@ fn read_rejected(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<String> {
 }
 
 /// Whether `dir` is a review export that holds a label file per image (an empty one for a frame
-/// without objects): its `export.json` lists the YOLO format. A file that cannot be read says
-/// nothing against it. Other YOLO folders may leave out the label files of background images.
-fn wrote_every_label(dir: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(dir.join("export.json")) else {
-        return false;
+/// without objects): its `export.json` lists the YOLO format, or is damaged and says nothing against
+/// it. Other YOLO folders have no such file and may leave out the label files of background images.
+fn wrote_every_label(dir: &Path) -> Result<bool> {
+    let Some(bytes) = read_if_there(&dir.join("export.json"), dir)? else {
+        return Ok(false);
     };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
+    Ok(serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .and_then(|v| v.get("formats")?.as_array().cloned())
-        .is_none_or(|formats| formats.iter().any(|f| f == "yolo"))
+        .is_none_or(|formats| formats.iter().any(|f| f == "yolo")))
 }
 
 /// Read a review export / YOLO folder (see the docs of [`super`]).
 pub fn read_export(dir: &Path) -> Result<Source> {
-    if !dir.is_dir() {
-        bail!("dataset folder {} does not exist", dir.display());
+    match std::fs::metadata(dir) {
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("dataset folder {}", cannot_read(dir)));
+        }
+        _ => bail!("dataset folder {} does not exist", dir.display()),
     }
     let classes = read_classes(dir)?;
-    let meta = manifest_meta(dir);
-    let mut ignore = read_ignore(dir)?;
     let mut warnings = Vec::new();
+    let meta = manifest_meta(dir, &mut warnings)?;
+    let mut ignore = read_ignore(dir)?;
     let notes = read_frame_notes(dir, &mut warnings);
     let notes_known = notes.is_some();
     let names_of = |pick: fn(&FrameNotes) -> &Vec<String>| -> BTreeSet<&str> {
@@ -390,45 +509,59 @@ pub fn read_export(dir: &Path) -> Result<Source> {
     let rejected = read_rejected(dir, &mut warnings);
     // (image, label file, hint)
     let mut entries: Vec<(PathBuf, PathBuf, SplitHint)> = Vec::new();
-    let split_layout = SPLIT_DIRS
-        .iter()
-        .any(|(d, _)| dir.join("images").join(d).is_dir());
-    if split_layout {
-        for (d, hint) in SPLIT_DIRS {
-            let img_dir = dir.join("images").join(d);
-            if !img_dir.is_dir() {
-                continue;
-            }
-            for img in images_in(&img_dir)? {
-                let label = dir
-                    .join("labels")
-                    .join(d)
-                    .join(format!("{}.txt", stem(&img)));
+    let images_dir = dir.join("images");
+    let mut splits = Vec::new();
+    for (d, hint) in SPLIT_DIRS {
+        if folder_there(&images_dir.join(d), dir)? {
+            splits.push((d, hint));
+        }
+    }
+    let labels_dir = dir.join("labels");
+    // A link without a target would make every label file "not there" ([`if_there`]).
+    stat_if_there(&labels_dir, dir)?;
+    let flat = splits.is_empty();
+    if !flat {
+        for (d, hint) in splits {
+            let labels = labels_dir.join(d);
+            stat_if_there(&labels, dir)?;
+            for img in images_in(&images_dir.join(d), dir)? {
+                let label = labels.join(format!("{}.txt", stem(&img)));
                 entries.push((img, label, hint));
             }
         }
     } else {
-        let img_dir = if dir.join("images").is_dir() {
-            dir.join("images")
+        let img_dir = if folder_there(&images_dir, dir)? {
+            images_dir
         } else {
             dir.to_path_buf()
         };
-        let heldout = list_file(dir, &["heldout.txt", "test.txt"]);
-        for img in images_in(&img_dir)? {
-            let s = stem(&img);
-            let label = [
-                dir.join("labels").join(format!("{s}.txt")),
-                img.with_extension("txt"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| dir.join("labels").join(format!("{s}.txt")));
+        let images = images_in(&img_dir, dir)?;
+        let heldout = heldout_list(dir, &images)?;
+        let mut found = BTreeSet::new();
+        for img in images {
+            let label = labels_dir.join(format!("{}.txt", stem(&img)));
+            let name = file_name(&img);
             let hint = match &heldout {
-                Some(h) if h.contains(&file_name(&img)) => SplitHint::Heldout,
+                Some((_, h)) if h.contains(&name) => {
+                    found.insert(name);
+                    SplitHint::Heldout
+                }
                 Some(_) => SplitHint::Train,
                 None => SplitHint::None,
             };
             entries.push((img, label, hint));
+        }
+        if let Some((list, names)) = &heldout
+            && names.len() > found.len()
+        {
+            warnings.push(format!(
+                "{} of the {} image(s) that {} lists are not in {}, so they hold nothing out. Write \
+                 one image file name per line, with its ending (.jpg)",
+                names.len() - found.len(),
+                names.len(),
+                list.display(),
+                img_dir.display()
+            ));
         }
     }
     if entries.is_empty() {
@@ -444,37 +577,41 @@ pub fn read_export(dir: &Path) -> Result<Source> {
             entries.len()
         );
     }
-    let every_label_written = wrote_every_label(dir);
+    let every_label_written = wrote_every_label(dir)?;
     let mut missing = 0usize;
     let mut frames = Vec::with_capacity(entries.len());
     let size_floor = ignore.size_floor;
-    for (img, label, split) in entries {
-        let boxes = match std::fs::read_to_string(&label) {
-            Ok(t) => {
+    for (img, mut label, split) in entries {
+        // Unknown is not empty: its objects would train as background.
+        let unknown = || {
+            format!(
+                "the objects of {} are unknown without its label file",
+                file_name(&img)
+            )
+        };
+        let mut text = text_if_there(&label, dir).with_context(unknown)?;
+        if text.is_none() && flat {
+            let beside = img.with_extension("txt");
+            text = text_if_there(&beside, dir).with_context(unknown)?;
+            if text.is_some() {
+                label = beside;
+            }
+        }
+        let boxes = match text {
+            Some(t) => {
                 parse_labels(&t, &classes).with_context(|| format!("in {}", label.display()))?
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !every_label_written => {
+            None if !every_label_written => {
                 missing += 1;
                 Vec::new()
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+            None => bail!(
                 "{} is missing, but this export wrote a label file for every image, so the \
                  objects of {} are lost and it would train as empty; export the frames again \
                  from the Dataset tab",
                 label.display(),
                 file_name(&img)
             ),
-            // Unknown is not empty: its objects would train as background.
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!(
-                        "reading {}, so the objects of {} are unknown; check the file and its \
-                         permissions, or export the frames again from the Dataset tab",
-                        label.display(),
-                        file_name(&img)
-                    )
-                });
-            }
         };
         let name = file_name(&img);
         let m = meta.get(&name).cloned().unwrap_or_default();
@@ -516,14 +653,17 @@ pub fn read_export(dir: &Path) -> Result<Source> {
 
 /// Read a public subset installed in `dir` from its benchmark-format `manifest` (pixel boxes,
 /// tags). Images that are missing, unannotated or carry `ignore` regions (an unlabelled object
-/// would be trained as background) are left out.
+/// would be trained as background) are left out. While `dir` is there, an image is missing only when
+/// that is certain ([`if_there`]); without it nothing was downloaded yet.
 pub fn read_public_set(dir: &Path, manifest: &Manifest) -> Result<Source> {
     let mut classes: Vec<String> = Vec::new();
     let mut frames = Vec::new();
     let mut skipped = 0usize;
+    let installed = dir.is_dir();
     for i in &manifest.images {
         let img = dir.join(&i.file);
-        let Some(objects) = i.objects.as_ref().filter(|_| img.is_file()) else {
+        let downloaded = installed && stat_if_there(&img, dir)?.is_some_and(|m| m.is_file());
+        let Some(objects) = i.objects.as_ref().filter(|_| downloaded) else {
             skipped += 1;
             continue;
         };

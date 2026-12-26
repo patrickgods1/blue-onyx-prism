@@ -46,7 +46,7 @@ pub(super) fn cmd_prepare(
             ..super::super::options_for(&config, &request)?
         };
         let p = super::super::preview_with(&config, &request, options)?;
-        println!("{}", dry_run_text(&p.plan, &request.balance));
+        println!("{}", dry_run_text(&p.plan, &p.sources, &request.balance));
         let unreviewed = super::super::unreviewed_frames(&config);
         let mut report = preflight::report(&p.plan, &p.sources, &p.options, unreviewed);
         report.memory = preflight::memory(
@@ -266,9 +266,19 @@ fn before_after<'a>(
 /// How many cameras / camera-days the dry run lists.
 const DRY_RUN_TOP: usize = 10;
 
-/// `train prepare --dry-run`: the split and, when balancing, what it does. Pure.
-pub fn dry_run_text(plan: &dataset::Plan, balance: &dataset::Balance) -> String {
+/// `train prepare --dry-run`: the split and, when balancing, what it does; last the warnings of the
+/// read of `sources` and of the plan. Pure.
+pub fn dry_run_text(
+    plan: &dataset::Plan,
+    sources: &[dataset::Source],
+    balance: &dataset::Balance,
+) -> String {
     let mut out = String::new();
+    let warnings: String = dataset::source_warnings(sources)
+        .iter()
+        .chain(&plan.warnings)
+        .map(|w| format!("warning: {w}\n"))
+        .collect();
     out.push_str(&format!(
         "plan: {} training frames, {} validation, {} held-out; classes: {}\n",
         plan.train.len(),
@@ -287,9 +297,7 @@ pub fn dry_run_text(plan: &dataset::Plan, balance: &dataset::Balance) -> String 
             }
         }
         out.push_str("balance: off\n");
-        for w in &plan.warnings {
-            out.push_str(&format!("warning: {w}\n"));
-        }
+        out.push_str(&warnings);
         return out;
     };
     out.push_str(&format!("balance: {}\n", balance.describe()));
@@ -357,9 +365,7 @@ pub fn dry_run_text(plan: &dataset::Plan, balance: &dataset::Balance) -> String 
                 .map(|(k, b)| (k.as_str(), *b, after.get(k.as_str()).copied().unwrap_or(0))),
         );
     }
-    for w in &plan.warnings {
-        out.push_str(&format!("warning: {w}\n"));
-    }
+    out.push_str(&warnings);
     out
 }
 

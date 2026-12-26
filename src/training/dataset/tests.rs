@@ -4643,6 +4643,7 @@ fn a_cancel_while_the_images_are_written_stops_the_writers() {
 
 mod disputed;
 mod pins;
+mod reader;
 mod steps;
 
 /// Audit 2026-11 (QA-256): the seeded rank decides held-out and validation days, balancing and the

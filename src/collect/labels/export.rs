@@ -63,6 +63,7 @@ mod select;
 mod split;
 mod staging;
 
+pub(crate) use durable::sync_tree;
 pub use formats::{benchmark_manifest, coco_json, yolo_txt};
 pub use notes::{
     FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE, IGNORE_FILE, IGNORE_VERSION,

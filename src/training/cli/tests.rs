@@ -1349,7 +1349,7 @@ fn dry_run_text_shows_before_and_after() {
         },
         ..Default::default()
     };
-    let t = dry_run_text(&plan, &balance);
+    let t = dry_run_text(&plan, &[], &balance);
     assert!(t.contains("validation on 1 camera day(s) kept out of training: yard/2026-10-01"));
     assert!(
         t.contains("200 training frames, 20 validation, 40 held-out"),
@@ -1375,7 +1375,7 @@ fn dry_run_text_shows_before_and_after() {
     let mut plain = plan.clone();
     plain.balance = None;
     plain.stats.train_boxes = map(&[("person", 443)]);
-    let t = dry_run_text(&plain, &dataset::Balance::default());
+    let t = dry_run_text(&plain, &[], &dataset::Balance::default());
     assert!(
         t.contains("person: 443") && t.contains("balance: off"),
         "{t}"
