@@ -1,4 +1,4 @@
-//! Step 7 of [`super::plan`]: balance the training frames by class, scene, camera and / or
+//! Step 7 of [`super::plan()`]: balance the training frames by class, scene, camera and / or
 //! camera + day (docs/training/export.md "Balance"). Off by default; never touches the held-out or
 //! validation frames.
 //!

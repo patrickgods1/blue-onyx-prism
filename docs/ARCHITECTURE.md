@@ -2646,8 +2646,8 @@ flowchart TD
 
 ### Dataset assembly
 
-`training/dataset.rs` and `dataset/` (user view
-[training/export.md, "Assembly"](training/export.md#assembly)):
+`training/dataset.rs` (the frames, options and plan) and `dataset/`, whose `read.rs`, `plan.rs` and
+`write.rs` are the three steps (user view [training/export.md, "Assembly"](training/export.md#assembly)):
 
 - The held-out set is chosen from all review frames before the scene filter, so runs with other scene
   filters are benchmarked on the same frames (`heldout_fingerprint`; random picks never in it: the

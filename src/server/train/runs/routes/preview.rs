@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// The class inventory of `datasets` (query values: offered folders as they are, others through
 /// `allow`; see [`checked_datasets`]): every class with its boxes per scene
-/// ([`crate::training::dataset::inventory`]), the classes in list order (`classes.txt` of each
+/// ([`crate::training::dataset::inventory()`]), the classes in list order (`classes.txt` of each
 /// folder, then the rest), frames per scene, and one error per folder that could not be used.
 pub(crate) fn dataset_inventory(
     datasets: &[&str],
