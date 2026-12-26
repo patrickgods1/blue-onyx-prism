@@ -1080,6 +1080,23 @@ async fn export_import_and_classes() {
         v["report"]["class_filter"],
         serde_json::json!({"labels": ["raccoon"], "include_empty": false})
     );
+    // With a class named no camera day is added to those held out for good.
+    let h = &v["report"]["heldout"];
+    assert_eq!(
+        (&h["listed"], &h["added"]),
+        (&1.into(), &serde_json::json!([]))
+    );
+    assert_eq!(
+        crate::collect::labels::heldout::load(&d.dir).unwrap(),
+        listed
+    );
+    assert!(
+        h["short"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("class filter"),
+        "{h}"
+    );
     let out2 = PathBuf::from(v["report"]["out_dir"].as_str().unwrap());
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(out2.join("export.json")).unwrap()).unwrap();

@@ -672,6 +672,187 @@ fn self_training_flags_disagreements_with_the_reviewed_labels() {
     assert_eq!(h.status, Status::Reviewed);
 }
 
+/// N157: a detection the merge drops because a person rejected that box leaves nothing to look at.
+#[test]
+fn a_detection_on_a_box_a_person_rejected_sends_no_frame_back() {
+    let found = [
+        d("person", [11.0, 10.0, 60.0, 90.0]),
+        d("dog", [200.0, 201.0, 260.0, 260.0]),
+        d("Car", [401.0, 10.0, 500.0, 60.0]),
+    ];
+    let rest = Some(labels::REST_REASON);
+    for (origin, reason) in [
+        (labels::Origin::Prediction, None),
+        (labels::Origin::Prediction, rest),
+        (
+            labels::Origin::Prediction,
+            Some(labels::repeats::REPEAT_SPOT_REASON),
+        ),
+        // A hint: "Reject the rest" marks it as a person's, saving the frame does not.
+        (labels::Origin::BelowThreshold, rest),
+    ] {
+        let mut f = reviewed();
+        f.boxes[2].origin = Some(origin);
+        f.boxes[2].reason = reason.map(String::from);
+        let (rep, why) = relabel(&mut f, &found, "m", &classes());
+        assert_eq!(
+            (rep.added, rep.dropped, why),
+            (0, 3, None),
+            "{origin:?} {reason:?}"
+        );
+        assert_eq!((f.status, &f.disagreement), (Status::Reviewed, &None));
+        let states: Vec<BoxState> = f.boxes.iter().map(|b| b.state).collect();
+        assert_eq!(
+            states,
+            [BoxState::Accepted, BoxState::Accepted, BoxState::Rejected]
+        );
+    }
+    // What else the model says about the frame still counts.
+    let mut f = reviewed();
+    let (_, why) = relabel(&mut f, &found[1..], "m", &classes());
+    assert_eq!(why.as_deref(), Some("re-label by m: 1 missed"));
+}
+
+/// Nobody looked at an automatic reject, also not at a hint that saving the frame rejected: a find
+/// there is new.
+#[test]
+fn a_detection_on_an_automatic_reject_is_still_new() {
+    let by_rule = [
+        labels::bulk::LOW_SCORE_REASON,
+        labels::bulk::OTHER_CLASS_REASON,
+        labels::bulk::DISMISSED_REASON,
+        labels::bulk::SPOT_DISMISSED_REASON,
+        labels::bulk::SIZE_FLOOR_REASON,
+    ]
+    .map(|r| (Source::Auto, None, Some(r)));
+    let hints = [
+        (labels::Origin::BelowThreshold, None),
+        (labels::Origin::VerifyFound, Some("verifier v")),
+        (labels::Origin::Suppressed, Some("night_threshold")),
+    ]
+    .map(|(o, r)| (Source::Model, Some(o), r));
+    for (source, origin, reason) in by_rule.into_iter().chain(hints) {
+        let reject = LabelBox {
+            origin,
+            reason: reason.map(String::from),
+            ..lb("car", CAR, source, BoxState::Rejected)
+        };
+        let mut f = frame(vec![reject]);
+        let (_, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
+        assert_eq!(
+            why.as_deref(),
+            Some("re-label by m: 1 new box"),
+            "{origin:?} {reason:?}"
+        );
+        assert_eq!(f.status, Status::Unreviewed, "{origin:?} {reason:?}");
+    }
+}
+
+/// A box a person drew, moved or relabelled, then rejected with its class ("Reject those too?" after
+/// hiding it) or as a duplicate: nobody said that there is no car.
+#[test]
+fn a_detection_on_a_persons_box_that_went_with_its_class_or_as_a_duplicate_is_new() {
+    let base = |source| lb("car", CAR, source, BoxState::Accepted);
+    let touched = [
+        base(Source::Human),
+        LabelBox {
+            orig_bbox: Some([90.0, 100.0, 190.0, 200.0]),
+            ..base(Source::Model)
+        },
+        LabelBox {
+            model_label: Some("truck".into()),
+            ..base(Source::Model)
+        },
+    ];
+    let with_class = |b: &LabelBox| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(labels::bulk::OTHER_CLASS_REASON.into()),
+        ..b.clone()
+    };
+    let duplicate = |b: &LabelBox| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(labels::stacks::DUPLICATE_REASON.into()),
+        reject_reason: Some(labels::RejectReason::Duplicate),
+        ..b.clone()
+    };
+    for b in touched.iter().flat_map(|b| [with_class(b), duplicate(b)]) {
+        assert!(b.has_human_decision(), "{b:?}");
+        let mut f = frame(vec![b.clone()]);
+        let (_, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
+        assert_eq!(why.as_deref(), Some("re-label by m: 1 new box"), "{b:?}");
+        assert_eq!(f.status, Status::Unreviewed, "{b:?}");
+    }
+}
+
+/// The merge proposes a detection of another class on a rejected box, and so of a rejected box whose
+/// label is not spelled as in the class list: there is a box to look at.
+#[test]
+fn a_detection_of_another_class_on_a_rejected_box_is_still_new() {
+    for (rejected, found) in [("car", "truck"), ("motorbike", "motorcycle")] {
+        let cls = [found.to_string()];
+        let mut f = frame(vec![lb(rejected, CAR, Source::Model, BoxState::Rejected)]);
+        let (rep, why) = relabel(&mut f, &[d(found, CAR)], "m", &cls);
+        assert_eq!(why.as_deref(), Some("re-label by m: 1 new box"), "{found}");
+        assert_eq!((rep.added, f.status), (1, Status::Unreviewed), "{found}");
+        assert_eq!(f.boxes[1].state, BoxState::Pending);
+    }
+}
+
+/// A detection skipped for the rejected box it is on still finds the accepted box beside it.
+#[test]
+fn an_accepted_box_beside_a_rejected_one_is_not_missed() {
+    let mut f = frame(vec![
+        lb("car", CAR, Source::Model, BoxState::Rejected),
+        accepted("car", [100.0, 100.0, 200.0, 170.0]),
+    ]);
+    let (rep, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
+    assert_eq!((rep.added, why), (0, None));
+    assert_eq!(f.status, Status::Reviewed);
+}
+
+/// A person rejected the `car` and drew a `truck` on the same object, and the model says `car`. The merge
+/// holds the proposal against the box it overlaps most: the rejected one drops it, the drawn one does not.
+#[test]
+fn a_class_change_on_a_rejected_box_counts_only_when_the_merge_proposes_it() {
+    let rejected = lb("car", CAR, Source::Model, BoxState::Rejected);
+    let drawn = |bbox| lb("truck", bbox, Source::Human, BoxState::Added);
+    let car = [d("car", CAR)];
+    let near = [110.0, 100.0, 210.0, 200.0];
+    let mut f = frame(vec![rejected.clone(), drawn(near)]);
+    let (rep, why) = relabel(&mut f, &car, "m", &classes());
+    assert_eq!((rep.added, why, f.status), (0, None, Status::Reviewed));
+    // The truck lies better, or as well and comes later.
+    let moved = LabelBox {
+        bbox: near,
+        ..rejected.clone()
+    };
+    for reject in [moved, rejected] {
+        let mut f = frame(vec![reject, drawn(CAR)]);
+        let (rep, why) = relabel(&mut f, &car, "m", &classes());
+        assert_eq!(why.as_deref(), Some("re-label by m: 1 class change"));
+        assert_eq!((rep.added, f.status), (1, Status::Unreviewed));
+    }
+}
+
+/// A dismissed box the detection lies best on, beside a box a person rejected: nobody looked at the
+/// dismissed one, and the run takes it away, so the frame comes back.
+#[test]
+fn a_find_on_a_dismissed_box_is_new_beside_the_reject_of_a_person() {
+    let mut f = frame(vec![
+        dismissed("car", [90.0, 100.0, 190.0, 200.0]),
+        lb(
+            "car",
+            [130.0, 100.0, 230.0, 200.0],
+            Source::Model,
+            BoxState::Rejected,
+        ),
+    ]);
+    let (rep, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
+    assert_eq!(why.as_deref(), Some("re-label by m: 1 new box"));
+    assert_eq!(f.status, Status::Unreviewed);
+    assert_eq!((rep.added, f.boxes.len()), (0, 1), "the merge drops it");
+}
+
 /// `boxes` as a reviewed file.
 fn frame(boxes: Vec<LabelBox>) -> LabelFile {
     LabelFile {

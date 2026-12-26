@@ -38,7 +38,7 @@
       var added = h.added || [];
       var days = plural(h.listed || 0, 'camera day', 'camera days') + ' held out for good';
       if (h.custom_split) {
-        out.push(days + '; held out here too. Other split settings add none (only the default split does).');
+        out.push(days + '; held out here too. Other split settings add none.');
       } else if (added.length) {
         var named = added.slice(0, LISTED).map(function (d) {
           return d.camera + ' ' + d.date + ' (' + (REASONS[d.reason] || d.reason) + ')';
