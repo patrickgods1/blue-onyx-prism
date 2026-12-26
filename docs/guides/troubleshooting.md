@@ -496,6 +496,11 @@ unpacked. Its row on the *Resources* card says how much to free, and in which fo
 (or *Export*) again; what is downloaded already is kept for that. Until then an installed version stays in
 use. A footage import stops before the disk is full, and says so.
 
+A model export or a job on the *Train* pages that has to set up its Python environment first stops before it
+downloads anything when there is no room for it, and says how much it needs. It keeps 5 % of the disk free, at
+least 1 GiB and at most 5 GiB. What a failed or cancelled setup downloaded takes space too: press *Clear* on
+*uv package cache* (below).
+
 **Fix.** First look at what fills the disk, with your system's own tools (Windows: *Settings* > *System* >
 *Storage*). Often it is not this service: Blue Iris's recordings can be the largest part, and Blue Iris has
 its own limits for them. What the service keeps is listed, with sizes, on *Config* > *Resources* > *Storage*:

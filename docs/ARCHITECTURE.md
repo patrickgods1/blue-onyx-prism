@@ -1507,10 +1507,16 @@ refusal (`NoSpace`) is not retried: the error names the folder and what to free,
 the next try, an installed version stays in use, and *Download* or the next start tries again. When the free
 space cannot be read, the download goes on. The SAM 3 route asks the same before it queues.
 
-A training run and a footage import keep a larger margin of their own, 5 % of the volume between 1 and 5 GiB
-(`training::preflight`, `training::import::disk`), and count what a missing training environment needs.
-Auto-label, overlap checks and dataset checks do not ask before they build that environment, nor does a model
-export before it builds its toolchain.
+A training run (`training::preflight`) and a footage import (`training::import::disk`) keep a larger margin,
+5 % of the volume between 1 and 5 GiB (`disk::margin`). Both ask before they are queued and again when they
+run. Before it is queued, a training run also counts the environment and base weights that are missing
+(`tools_needs`); an import counts its frames only.
+
+**A Python environment is asked for in one place, `prepare_env` (`export/stages.rs`), just before it is built.**
+Every model export and every job of the training area comes through it, also one that waited in the queue. It
+keeps the same larger margin and refuses before anything is fetched, run or deleted. An outdated environment
+counts as free, because it is deleted before the new packages are written (`env_need`). A left-over
+`tools/uv-cache` does not count. When the free space cannot be read, nothing is refused.
 
 ### The user's own model files
 

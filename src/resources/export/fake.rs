@@ -3,6 +3,7 @@
 
 use super::vc_runtime::{FileVersion, synthetic_dll};
 use super::*;
+use crate::training::import::disk;
 use std::sync::atomic::AtomicUsize;
 
 /// Writes what the real tools would: manifests for fetched resources, the venv's python (and
@@ -40,6 +41,14 @@ impl Fake {
             .map(|c| c.display())
             .collect()
     }
+}
+
+/// A volume with `N` bytes free, for [`ExportJob::space`]. Its size makes it keep [`disk::MIN_MARGIN`].
+pub fn free<const N: u64>(_: &Path) -> Option<disk::Space> {
+    Some(disk::Space {
+        available: N,
+        total: 0,
+    })
 }
 
 pub fn arg_after(cmd: &Cmd, flag: &str) -> Option<PathBuf> {

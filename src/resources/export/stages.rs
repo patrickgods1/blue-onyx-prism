@@ -3,9 +3,10 @@
 //! outputs is all-or-nothing (previous files are restored on failure).
 
 use super::*;
+use crate::training::{import::disk, preflight};
 
 /// One export to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ExportJob {
     pub resource: &'static Resource,
     pub paths: Paths,
@@ -14,6 +15,8 @@ pub struct ExportJob {
     /// Where the system's Visual C++ runtime DLLs are probed on Windows (`%SystemRoot%\System32`;
     /// None: treated as absent). Tests point it at a directory of their own.
     pub system_dir: Option<PathBuf>,
+    /// The space of a folder's volume, None when unknown (tests set it).
+    pub space: fn(&Path) -> Option<disk::Space>,
     /// What the job is for, in its failure messages (`failure::FailureContext::task`):
     /// "export" ([`Self::new`]) or "training environment setup" (`train::env_job`), so a
     /// failed setup is never told to "export again" (QA-084).
@@ -28,6 +31,8 @@ impl ExportJob {
             platform: Platform::current(),
             timeouts: Timeouts::default(),
             system_dir: vc_runtime::system_dir(),
+            // The crate's own tests must not depend on the disk they run on.
+            space: if cfg!(test) { |_| None } else { disk::space },
             task: "export",
         }
     }
@@ -259,6 +264,7 @@ fn run_stages(cx: &mut StageCtx<'_>) -> Result<ExportOutput> {
         catalog::Provides::Model { family, .. } => family,
         _ => bail!("{} is not a model", res.id),
     };
+    let estimate = catalog::toolchain_estimate(os, arch).map_or(0, |e| e.disk);
 
     std::fs::create_dir_all(&p.tools).with_context(|| format!("creating {}", p.tools.display()))?;
     cx.enter(Stage::Uv, None, "checking the toolchain");
@@ -278,7 +284,7 @@ fn run_stages(cx: &mut StageCtx<'_>) -> Result<ExportOutput> {
     }
 
     // 1-4. uv, Python, the packages, the Visual C++ runtime
-    let msvcp140 = prepare_env(cx, &lock, true)?;
+    let msvcp140 = prepare_env(cx, &lock, estimate, true)?;
     cx.check()?;
 
     // 5. Self-check: import what the recipe needs (a broken library fails here in seconds).
@@ -480,22 +486,61 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Bytes still needed under `tools/` for a new environment of `estimate` bytes: `replaced` is deleted
+/// before the new packages are written, so what it holds counts as free. A left-over uv cache is not
+/// deleted first, so it does not.
+pub(crate) fn env_need(estimate: u64, replaced: &[PathBuf]) -> u64 {
+    replaced
+        .iter()
+        .fold(estimate, |n, d| n.saturating_sub(manager::dir_size(d)))
+}
+
+/// Why there is no room for a new environment of `estimate` bytes, or None: it fits with the volume's
+/// [`disk::margin`] left free, or the free space is unknown.
+pub(super) fn no_room(job: &ExportJob, estimate: u64, remove_legacy: bool) -> Option<String> {
+    let p = &job.paths;
+    let space = (job.space)(&p.tools)?;
+    let mut replaced = vec![p.env.clone()];
+    if remove_legacy {
+        replaced.extend(p.legacy_dirs());
+    }
+    let need = preflight::VolumeNeed {
+        dir: p.tools.clone(),
+        bytes: env_need(estimate, &replaced),
+        advice: preflight::TOOLS_ADVICE,
+    };
+    // No larger than what it replaces: nothing to ask for, however full the disk is.
+    if need.bytes == 0 {
+        return None;
+    }
+    preflight::refusal(&[(need, Some(space))])
+}
+
 /// Stages 1-4 shared by the model export and training ([`crate::resources::export::train`]): `tool:uv`
 /// (downloaded and verified when missing), Python 3.13 + the virtual environment `job.paths.env`
 /// and the packages of `lock` (skipped when the environment's marker matches `lock`), then on
-/// Windows the Visual C++ runtime PyTorch needs. `remove_legacy`: delete the YOLO26-only
-/// toolchain of earlier versions while building (the export environment only). Reports
-/// [`Stage::Uv`] .. [`Stage::Runtime`] and returns System32's `msvcp140.dll` version once probed.
-/// The caller holds the export lock.
+/// Windows the Visual C++ runtime PyTorch needs. An environment that has to be built, `estimate` bytes
+/// on disk, is refused before anything is fetched, run or deleted when there is no room for it
+/// (`no_room`): every export and every job of the training area comes through here.
+/// `remove_legacy`: delete the YOLO26-only toolchain of earlier versions while building (the export
+/// environment only). Reports [`Stage::Uv`] .. [`Stage::Runtime`] and returns System32's
+/// `msvcp140.dll` version once probed. The caller holds the export lock.
 pub(crate) fn prepare_env(
     cx: &mut StageCtx<'_>,
     lock: &PackageLock,
+    estimate: u64,
     remove_legacy: bool,
 ) -> Result<Option<vc_runtime::FileVersion>> {
     let (job, runner, fetcher, cancel) = (cx.job, cx.runner, cx.fetcher, cx.cancel);
     let p = &job.paths;
     let (os, arch) = (job.platform.os, job.platform.arch);
     let windows = os == "windows";
+    let ready = env_ready(p, job.platform, lock);
+    if !ready && let Some(why) = no_room(job, estimate, remove_legacy) {
+        // No stage of the toolchain is to blame.
+        cx.stage = None;
+        bail!(why);
+    }
     // 1. uv
     let uv_res = catalog::uv_for(os, arch).ok_or_else(|| anyhow!("no uv for {os}/{arch}"))?;
     let uv = p.uv_exe(windows);
@@ -524,7 +569,7 @@ pub(crate) fn prepare_env(
     cx.check()?;
 
     // 2 + 3. Python and the packages
-    if env_ready(p, job.platform, lock) {
+    if ready {
         cx.enter(Stage::Python, Some(100), "reusing the Python environment");
         cx.enter(Stage::Packages, Some(100), "packages already installed");
     } else {

@@ -1,7 +1,8 @@
 //! Unit tests of the export module (stage machine, installs, exporter queue) over the fakes.
 
-use super::fake::{Fake, arg_after};
+use super::fake::{Fake, arg_after, free};
 use super::*;
+use crate::training::import::disk::MIN_MARGIN;
 
 /// A scratch folder `bop-export-<tag>-<uuid>`, removed on drop (also when the test fails).
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
@@ -128,6 +129,7 @@ fn job(root: &Path, platform: Platform) -> ExportJob {
         platform,
         timeouts: Timeouts::default(),
         system_dir: None,
+        space: |_| None,
         task: "export",
     }
 }
@@ -1617,6 +1619,56 @@ fn legacy_toolchain_is_replaced() {
         assert!(!root.join("tools").join(d).exists(), "{d}");
     }
     assert!(!root.join("tools/yolo26-requirements.lock.txt").exists());
+}
+
+/// N124: a toolchain that does not fit is refused before anything is fetched, run or deleted, and no
+/// stage is blamed. The environments it replaces count as free, the uv cache does not.
+#[test]
+fn an_export_without_room_for_its_toolchain_changes_nothing() {
+    const ROOM: u64 = 1_300_000_000 + MIN_MARGIN;
+    let estimate = catalog::toolchain_estimate(MAC.os, MAC.arch).unwrap();
+    assert_eq!(estimate.disk + MIN_MARGIN, ROOM);
+    let root = tmp("no-room");
+    let mut j = job(&root, MAC);
+    let old = j.paths.env.join(ENV_MARKER);
+    let legacy = root.join("tools/yolo26-env/x");
+    let cache = j.paths.uv_cache.join("x");
+    for (file, bytes) in [(&old, 3), (&legacy, 1), (&cache, 50)] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, vec![b'x'; bytes]).unwrap();
+    }
+
+    j.space = free::<{ ROOM - 5 }>;
+    let fake = Fake::new();
+    let e = run(&fake, &j).0.unwrap_err();
+    assert_eq!((e.stage, e.cancelled), (None, false));
+    let start = "Not enough disk space: this needs about 1.3 GB under ";
+    assert!(e.message.starts_with(start), "{}", e.message);
+    assert!(e.message.contains("download_dir"), "{}", e.message);
+    assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
+    assert!(old.is_file() && legacy.is_file() && cache.is_file());
+
+    // Three bytes of the old environment and one of the older toolchain make it fit.
+    j.space = free::<{ ROOM - 4 }>;
+    run(&fake, &j).0.unwrap();
+    assert!(!legacy.exists());
+
+    // The environment is there: nothing to make room for.
+    j.space = free::<0>;
+    run(&fake, &j).0.unwrap();
+}
+
+/// N124: an environment no larger than the one it replaces is built also on a disk that is almost full.
+#[test]
+fn an_environment_is_replaced_by_one_of_its_size_on_a_full_disk() {
+    let root = tmp("same-size");
+    let mut j = job(&root, MAC);
+    j.space = free::<0>;
+    std::fs::create_dir_all(j.paths.env.join("lib")).unwrap();
+    std::fs::write(j.paths.env.join("lib/x"), b"xxx").unwrap();
+    assert_eq!(no_room(&j, 2, false), None);
+    assert_eq!(no_room(&j, 3, false), None);
+    assert!(no_room(&j, 4, false).is_some());
 }
 
 /// A System32 stand-in holding every pinned runtime DLL at `v` (msvcp140 family; minus `skip`).

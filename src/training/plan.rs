@@ -12,6 +12,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::resources::catalog::Platform;
+use crate::resources::export::env_need;
 use crate::resources::export::train::TrainPaths;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
@@ -219,7 +220,8 @@ pub fn unreviewed_frames(config: &Config) -> Option<u64> {
 }
 
 /// Disk the training environment and base weights still need under the tools folder, for
-/// `recipes` (one download per weights) on `lane` (None = no GPU, nothing can run).
+/// `recipes` (one download per weights) on `lane` (None = no GPU, nothing can run). An outdated
+/// environment counts as free space (`env_need`).
 pub fn tools_needs(
     config: &Config,
     recipes: &[TrainRecipe],
@@ -230,7 +232,9 @@ pub fn tools_needs(
         .filter(|l| {
             !crate::resources::export::train::train_env_ready(&paths, Platform::current(), *l)
         })
-        .map_or(0, |l| l.estimate().1);
+        .map_or(0, |l| {
+            env_need(l.estimate().1, std::slice::from_ref(&paths.export.env))
+        });
     let mut seen: Vec<&str> = Vec::new();
     for base in recipes.iter().filter_map(|r| r.base().ok()) {
         if !seen.contains(&base.id)

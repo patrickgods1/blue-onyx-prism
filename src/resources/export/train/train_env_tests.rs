@@ -1,7 +1,7 @@
 //! Tests of the training environment ([`super`]): the locks, shared paths, setup, removal and the
 //! Python command.
 
-use super::super::fake::Fake;
+use super::super::fake::{Fake, free};
 use super::*;
 
 fn tmp(tag: &str) -> crate::test_dirs::TempDir {
@@ -191,6 +191,32 @@ fn env_setup_installs_the_cuda_lock_with_its_torch_index() {
     let n = fake.runs.load(Ordering::SeqCst);
     prepare_train_env(&job, TrainLane::Cu126, &fake, &fake, &mut |_| {}, &cancel).unwrap();
     assert_eq!(fake.runs.load(Ordering::SeqCst), n);
+}
+
+/// N124: every job of the training area sets its environment up here, and is refused before anything is
+/// fetched or run when the environment of its lane does not fit.
+#[test]
+fn an_env_setup_without_room_is_refused_by_the_size_of_its_lane() {
+    const ROOM: u64 = 6_500_000_000 + crate::training::import::disk::MIN_MARGIN;
+    let root = tmp("no-room");
+    let p = TrainPaths::new(&root, root.join("models"));
+    let fake = Fake::new();
+    let res = catalog::export_model("yolo26n").unwrap();
+    let mut job = env_job(&p, res, Platform::LINUX_X64);
+    let cancel = AtomicBool::new(false);
+    let setup = |job: &ExportJob| {
+        prepare_train_env(job, TrainLane::Cu126, &fake, &fake, &mut |_| {}, &cancel)
+    };
+
+    job.space = free::<{ ROOM - 1 }>;
+    let e = setup(&job).unwrap_err();
+    assert_eq!((e.stage, e.cancelled), (None, false));
+    assert!(e.message.contains("needs about 6.5 GB"), "{}", e.message);
+    assert!(fake.cmds().is_empty() && fake.fetched.lock().unwrap().is_empty());
+
+    job.space = free::<ROOM>;
+    setup(&job).unwrap();
+    assert!(train_env_ready(&p, Platform::LINUX_X64, TrainLane::Cu126));
 }
 
 /// QA-084: a full disk while the training environment's packages install is worded for the

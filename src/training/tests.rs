@@ -474,6 +474,31 @@ fn plan_job_resolves_the_install_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// N124: an outdated environment is deleted before the new one is written, so a run that is queued needs
+/// that much less; the base weights come on top.
+#[test]
+fn an_outdated_environment_counts_as_free_for_a_run() {
+    use crate::resources::export::train::TrainLane;
+    let root = crate::test_dirs::TempDir::new("tools-needs");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let recipe = request(TrainFamily::Yolo26, "n").recipe;
+    let weights = recipe.base().unwrap().size();
+    let need = |recipes: &[TrainRecipe], lane| tools_needs(&c, recipes, lane)[0].bytes;
+    let full = TrainLane::Cu126.estimate().1;
+    assert_eq!(need(&[], Some(TrainLane::Cu126)), full);
+
+    let env = TrainPaths::for_config(&c).export.env;
+    std::fs::create_dir_all(env.join("lib")).unwrap();
+    std::fs::write(env.join("lib/x"), b"1234567").unwrap();
+    assert_eq!(need(&[], Some(TrainLane::Cu126)), full - 7);
+    let with_weights = need(std::slice::from_ref(&recipe), Some(TrainLane::Cu126));
+    assert_eq!(with_weights, full - 7 + weights);
+    assert_eq!(need(&[recipe], None), weights);
+}
+
 #[test]
 fn the_public_subset_needs_the_large_download_gate() {
     use crate::resources::export::Fetcher;

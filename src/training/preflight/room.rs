@@ -233,7 +233,7 @@ pub fn refusal(needs: &[(VolumeNeed, Option<Space>)]) -> Option<String> {
         .filter_map(|(n, s)| {
             let s = s.filter(|s| n.bytes.saturating_add(s.margin()) > s.available)?;
             Some(format!(
-                "Not enough disk space: the run needs about {} under {}, and {} is free (it keeps \
+                "Not enough disk space: this needs about {} under {}, and {} is free (it keeps \
                  {} free so the disk never fills up): {}.",
                 size(n.bytes),
                 n.dir.display(),
