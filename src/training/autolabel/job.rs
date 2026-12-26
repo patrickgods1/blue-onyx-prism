@@ -2,7 +2,7 @@
 //! select the frames (the Review queue's order and filters) -> set up the training environment
 //! -> download the labelers (MM-Grounding-DINO, RF-DETR L, Qwen3-VL, SigLIP 2; SHA-256 pinned) ->
 //! label (`scripts/autolabel.py`, `@autolabel` events, proposals as JSONL) -> triage and merge
-//! into the label files (here, [`super::triage`]; every labelled frame gets an `auto_run`
+//! into the label files (`write` and `model`, with [`super::triage`]; every labelled frame gets an `auto_run`
 //! marker, so a later run of the same labelers skips it unless `again=1`) and queue the changed
 //! frames for review (stages 2 to 5: `AutolabelJob::run_labelers`). With
 //! `with_model` the stages are [`MODEL_STAGES`]: select the frames -> install the model (a
@@ -145,7 +145,7 @@ pub struct AutolabelJob {
     /// Saves the config entry of a local or catalog model (None: the run uses the entry without
     /// saving it, with a warning).
     pub config_writer: Option<Arc<dyn ConfigWriter>>,
-    /// The import this run follows ([`super::follow_import`]): it labels that import's frames
+    /// The import this run follows ([`super::plan::follow_import`]): it labels that import's frames
     /// once the import is done, and is not run when it failed, was cancelled or wrote no frame.
     pub after: Option<String>,
     /// Steps after a finished run ([`crate::training::finish`]).

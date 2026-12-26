@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 /// The frame of a `train.txt` line (`./images/s0-day.back.2026-10-25.<stem>.jpg`): the file name
 /// [`crate::training::dataset`] gives it without its `s<N>-` source prefix, as an export's flat
 /// name. None: not a frame of a dataset folder (a public image).
-pub(crate) fn trained_frame(line: &str) -> Option<String> {
+fn trained_frame(line: &str) -> Option<String> {
     let name = line.trim().rsplit('/').next()?;
     let (_, flat) = crate::training::dataset::names::split_source(name)?;
     Some(crate::collect::labels::export::parse_flat_name(flat)?.jpg())

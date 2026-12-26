@@ -1,8 +1,7 @@
-//! What a run counts ([`AutolabelReport`], its record's result) and the texts made of it: the parts
-//! of its summary, and the error of a run that failed after it had saved frames.
+//! What a run counts ([`AutolabelReport`], its record's result) and the texts made of it.
 
 use super::AutolabelJob;
-use crate::collect::layout::{Queued, append_review};
+use crate::collect::layout::Queued;
 use crate::training::autolabel::triage::{self, FrameProposals};
 use anyhow::Result;
 use serde::Serialize;
@@ -423,51 +422,6 @@ impl AutolabelJob {
             ": it labels only the frames not saved"
         });
         s
-    }
-
-    /// The error of a run that failed after [`AutolabelReport::frames_saved`] frames went through
-    /// the write stage: those are queued for review like a finished run's, and the message says
-    /// what is on disk.
-    pub(super) fn failed_run(
-        &self,
-        e: anyhow::Error,
-        total: usize,
-        rep: &AutolabelReport,
-        changed: &[String],
-    ) -> anyhow::Error {
-        for w in &rep.warnings {
-            tracing::warn!("{w}");
-        }
-        let saved = rep.frames_saved;
-        if saved == 0 {
-            return e.context(format!("the auto-labeler failed{}", self.write_note(rep)));
-        }
-        let queued = append_review(&self.dataset_dir, changed);
-        let mut msg = format!(
-            "the auto-labeler failed after {saved} of {total} frames; those {saved} were saved \
-             ({} queued for review) and ",
-            queued.as_ref().map_or(0, Queued::queued)
-        );
-        msg.push_str(if self.request.frames.again() {
-            "a run without again=1 skips them"
-        } else {
-            "running the same auto-label again labels only the rest"
-        });
-        match queued {
-            Ok(q) => msg.push_str(&gone_note(&q)),
-            Err(q) => msg.push_str(&format!(
-                "; queueing them for review failed too ({q:#}), so find them with the frame \
-                 filters on the Review tab"
-            )),
-        }
-        if rep.reopened > 0 {
-            msg.push_str(&format!(
-                "; {} frames reopened: {REOPENED_WARNING}",
-                rep.reopened
-            ));
-        }
-        msg.push_str(&self.write_note(rep));
-        e.context(msg)
     }
 }
 

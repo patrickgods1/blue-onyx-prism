@@ -1,11 +1,14 @@
 //! Stages 2 to 5 of a labelers run ([`AutolabelJob::run_labelers`]): the training environment, the
 //! weights, and `scripts/autolabel.py` over the frames with its options and events; its proposals
-//! are written by [`AutolabelJob::write_proposals`].
+//! are written by [`AutolabelJob::write_proposals`]. A run that fails queues the frames it saved
+//! ([`AutolabelJob::failed_run`]).
 
 use super::recover::{WORK_RECORD_VERSION, WorkRecord};
+use super::report::{REOPENED_WARNING, gone_note};
 use super::select::Selected;
 use super::{AutolabelJob, AutolabelReport, FRAMES_FILE, JOB_FILE, STAGES, cancelled, labeler_ms};
 use crate::collect::labels::spots;
+use crate::collect::layout::{Queued, append_review};
 use crate::resources::catalog::{self, Resource};
 use crate::training::autolabel::{Category, night};
 use crate::training::pyenv::{self, check, is_cancel, stage};
@@ -333,5 +336,50 @@ impl AutolabelJob {
             return Err(self.failed_run(e, frames.len(), rep, changed));
         }
         Ok((stopped, covered.frames))
+    }
+
+    /// The error of a run that failed after [`AutolabelReport::frames_saved`] frames went through
+    /// the write stage: those are queued for review like a finished run's, and the message says
+    /// what is on disk.
+    fn failed_run(
+        &self,
+        e: anyhow::Error,
+        total: usize,
+        rep: &AutolabelReport,
+        changed: &[String],
+    ) -> anyhow::Error {
+        for w in &rep.warnings {
+            tracing::warn!("{w}");
+        }
+        let saved = rep.frames_saved;
+        if saved == 0 {
+            return e.context(format!("the auto-labeler failed{}", self.write_note(rep)));
+        }
+        let queued = append_review(&self.dataset_dir, changed);
+        let mut msg = format!(
+            "the auto-labeler failed after {saved} of {total} frames; those {saved} were saved \
+             ({} queued for review) and ",
+            queued.as_ref().map_or(0, Queued::queued)
+        );
+        msg.push_str(if self.request.frames.again() {
+            "a run without again=1 skips them"
+        } else {
+            "running the same auto-label again labels only the rest"
+        });
+        match queued {
+            Ok(q) => msg.push_str(&gone_note(&q)),
+            Err(q) => msg.push_str(&format!(
+                "; queueing them for review failed too ({q:#}), so find them with the frame \
+                 filters on the Review tab"
+            )),
+        }
+        if rep.reopened > 0 {
+            msg.push_str(&format!(
+                "; {} frames reopened: {REOPENED_WARNING}",
+                rep.reopened
+            ));
+        }
+        msg.push_str(&self.write_note(rep));
+        e.context(msg)
     }
 }
