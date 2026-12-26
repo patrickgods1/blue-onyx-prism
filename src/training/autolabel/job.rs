@@ -416,6 +416,10 @@ impl AutolabelJob {
         rep.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         // The work folder goes in `run`, with the hold on it ([`remove_work`]).
         self.step(report, 5, 100, &format!("{} frames changed", changed.len()));
+        // The folder can only be gone here after a Cancel.
+        let went = self.folder_went(&rep);
+        // After a failed write its own text says to run again.
+        let run_again = stopped && rep.frames_failed == 0;
         let summary = if r.missing_only {
             // The kinds of the frames checked: those with a result (the reviewed ones come first).
             let without: BTreeSet<&str> = without.iter().map(String::as_str).collect();
@@ -447,7 +451,8 @@ impl AutolabelJob {
                 rep.dropped_judged,
                 rep.skipped_trained
             ));
-            if rep.reopened > 0 {
+            // `went` says it too.
+            if rep.reopened > 0 && went.is_none() {
                 s.push_str("; ");
                 s.push_str(REOPENED_WARNING);
             }
@@ -458,7 +463,7 @@ impl AutolabelJob {
                     rep.unreviewed_frames, rep.unreviewed_added, rep.votes
                 ));
             }
-            if stopped {
+            if run_again {
                 s.push_str("; run it again to check the rest (it looks at every frame again)");
             }
             for w in &training_notes {
@@ -468,11 +473,10 @@ impl AutolabelJob {
             s
         } else if stopped {
             let n = crate::training::text::thousands;
-            format!(
+            let mut s = format!(
                 "stopped after {} of {} frames; those {} were saved for review ({} \
                  boxes: {} accept, {} review; {} added to label files; {} frames queued for \
-                 review); run the same auto-label again to label the rest (it skips the frames \
-                 done)",
+                 review)",
                 n(frames_done),
                 n(frames.len()),
                 n(rep.frames_saved),
@@ -481,7 +485,12 @@ impl AutolabelJob {
                 n(rep.review),
                 n(rep.added),
                 n(queued.queued())
-            )
+            );
+            if run_again {
+                s.push_str("; run the same auto-label again to label the rest");
+                s.push_str(self.what_again_does());
+            }
+            s
         } else if let Some(plan) = &self.model {
             let mut s = format!(
                 "{} frames labelled by {} on {}: {} boxes ({} accept, {} review), {} added to \
@@ -548,8 +557,7 @@ impl AutolabelJob {
         } + &no_result
             + &unread
             + &gone_note(&queued)
-            // The folder can only be gone here after a Cancel.
-            + &match self.folder_went(&rep) {
+            + &match went {
                 Some(why) => format!(". {why}"),
                 None => not_queued + &self.write_note(&rep),
             };

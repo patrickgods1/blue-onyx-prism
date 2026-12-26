@@ -369,7 +369,7 @@ impl AutolabelJob {
         msg.push_str(if self.request.frames.again() {
             "a run without again=1 skips them"
         } else {
-            "running the same auto-label again labels only the rest"
+            "running the same auto-label again skips them"
         });
         match queued {
             Ok(q) => msg.push_str(&gone_note(&q)),

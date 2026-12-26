@@ -2589,7 +2589,10 @@ fn a_failed_run_keeps_its_finished_frames_and_still_fails() {
             text.contains(&format!("failed after {n} of ")),
             "keep {keep}: {text}"
         );
-        assert!(text.contains("labels only the rest"), "{text}");
+        assert!(
+            text.contains("running the same auto-label again skips them"),
+            "{text}"
+        );
         assert!(text.contains("the GPU fell off the bus"), "{text}");
         assert!(!crate::training::pyenv::is_cancel(&e), "a failure: {text}");
         assert!(!job.work.exists(), "the work folder is removed");

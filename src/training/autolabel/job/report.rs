@@ -441,19 +441,17 @@ impl AutolabelJob {
             s.push_str(&format!(" The proposals are kept in {}.", kept.display()));
         }
         s.push_str(" Once the folder is back, run the same auto-label again");
-        s.push_str(self.only_the_rest());
+        s.push_str(self.what_again_does());
         s.push('.');
         Some(s)
     }
 
-    /// The end of the advice to run again after frames that could not be saved. With `again=1` or for
-    /// missed labels no marker is skipped (and without `again=1` an older run's markers are, on the frames
-    /// not saved too).
-    fn only_the_rest(&self) -> &'static str {
+    /// The end of the advice to run again: with `again=1` or for missed labels no marker is skipped.
+    pub(super) fn what_again_does(&self) -> &'static str {
         if self.request.frames.again() || self.request.missing_only {
             ": it looks at all of its frames again"
         } else {
-            ": it labels only the frames not saved"
+            ": it skips the frames already saved"
         }
     }
 
@@ -486,7 +484,7 @@ impl AutolabelJob {
             "; free disk space or fix the permissions of the dataset folder, then run the same \
              auto-label again",
         );
-        s.push_str(self.only_the_rest());
+        s.push_str(self.what_again_does());
         s
     }
 }

@@ -138,7 +138,7 @@ are not thrown away:
 
 A run with a model does the same with the frames the model finished. Running the same auto-label again
 **resumes**: the marker makes it skip the saved frames (`skipped_done`), and the frame limit counts only
-the frames it labels.
+the frames it labels. With `again=1` it looks at all of its frames again.
 
 A cancel before any frame finished, or in another stage (selecting frames, environment, downloads,
 installing a model), discards the run as before; so does any cancel with the option off.

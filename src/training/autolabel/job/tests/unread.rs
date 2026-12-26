@@ -347,7 +347,7 @@ fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
         assert!(kept.is_file(), "{e}");
         assert!(e.contains(&format!("kept in {}", kept.display())), "{e}");
         assert!(
-            e.contains("run the same auto-label again: it labels only the frames not saved"),
+            e.contains("run the same auto-label again: it skips the frames already saved"),
             "{e}"
         );
         assert_eq!(e.contains("not queued for review"), saved > 0, "{e}");
@@ -367,50 +367,78 @@ fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
     }
 }
 
-/// The same after a Cancel: its summary names the folder. A run with `again=1` looks at all of its frames
-/// again, since the markers of an older run are on the frames not saved too.
+/// The same after a Cancel: its summary names the folder and says once to run again, and what that
+/// does. A run with `again=1` looks at all of its frames again.
 #[test]
 fn a_cancelled_run_names_the_folder_that_went() {
-    let t = TempDir::new("autolabel-cancel-writes");
-    frames(&t, 12, false);
-    let (dir, away) = (t.join("dataset"), t.join("away"));
-    let mut cfg = config(&t);
-    cfg.collect.review_dir = Some(dir.clone());
-    let req = AutolabelRequest::new(FrameFilter::parse("again=1", "unreviewed").unwrap());
-    let job = plan_autolabel(&cfg, req, &host()).unwrap();
-    let fake = LabelFake {
-        stop_after: Some(11),
-        ..LabelFake::default()
-    };
-    let out = job
-        .run(
-            TaskContext {
-                runner: &fake,
-                fetcher: &fake,
-            },
-            &mut |p| {
-                if let TaskReport::Stage {
-                    step: 5, detail, ..
-                } = p
-                    && detail.starts_with("0 of ")
-                {
-                    crate::fsx::rename_waiting(&dir, &away).unwrap();
-                }
-            },
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-    assert_eq!(out.result["cancelled"], true, "{}", out.result);
-    let s = &out.summary;
-    assert!(
-        s.contains(". The folder under review is not available"),
-        "{s}"
+    for (filter, at, saved, next) in [
+        (
+            "again=1",
+            "0 of ",
+            0,
+            "it looks at all of its frames again.",
+        ),
+        ("", "10 of ", 10, "it skips the frames already saved."),
+    ] {
+        let t = TempDir::new("autolabel-cancel-writes");
+        frames(&t, 12, false);
+        let (dir, away) = (t.join("dataset"), t.join("away"));
+        let mut cfg = config(&t);
+        cfg.collect.review_dir = Some(dir.clone());
+        let req = AutolabelRequest::new(FrameFilter::parse(filter, "unreviewed").unwrap());
+        let job = plan_autolabel(&cfg, req, &host()).unwrap();
+        let fake = LabelFake {
+            stop_after: Some(12),
+            ..LabelFake::default()
+        };
+        let out = job
+            .run(
+                TaskContext {
+                    runner: &fake,
+                    fetcher: &fake,
+                },
+                &mut |p| {
+                    if let TaskReport::Stage {
+                        step: 5, detail, ..
+                    } = p
+                        && detail.starts_with(at)
+                    {
+                        crate::fsx::rename_waiting(&dir, &away).unwrap();
+                    }
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(out.result["cancelled"], true, "{}", out.result);
+        assert_eq!(out.result["frames_saved"], saved, "{}", out.result);
+        let s = &out.summary;
+        assert!(
+            s.contains(". The folder under review is not available"),
+            "{s}"
+        );
+        assert!(
+            s.ends_with(&format!("run the same auto-label again: {next}")),
+            "{s}"
+        );
+        assert_eq!(s.matches("again: ").count(), 1, "{s}");
+        assert_eq!(s.matches("same auto-label").count(), 1, "{s}");
+        assert_eq!(s.matches("frame filters").count(), saved.min(1), "{s}");
+        assert!(!s.contains("free disk space"), "{s}");
+    }
+}
+
+/// What another run looks at: without a marker skipped, all of its frames.
+#[test]
+fn the_advice_to_run_again_says_what_that_does() {
+    let t = TempDir::new("autolabel-again");
+    frames(&t, 1, false);
+    let mut job = model_job(&config(&t), "", reading(BTreeMap::new(), || {}));
+    assert_eq!(job.what_again_does(), ": it skips the frames already saved");
+    job.request.missing_only = true;
+    assert_eq!(
+        job.what_again_does(),
+        ": it looks at all of its frames again"
     );
-    assert!(
-        s.contains("run the same auto-label again: it looks at all of its frames again."),
-        "{s}"
-    );
-    assert!(!s.contains("free disk space"), "{s}");
 }
 
 /// *Find missing labels*: the reviewed and unreviewed frames of the summary are those checked, so
