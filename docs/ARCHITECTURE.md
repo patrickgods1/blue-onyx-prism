@@ -1898,7 +1898,7 @@ lock, and a file that cannot be read is never treated as empty. The user view of
 
 Key files: `src/json_aside.rs`, `src/collect/labels/store.rs` (`labels::update`) and `lock.rs`, `src/collect/layout*`,
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
-`src/training/service.rs`.
+`src/training/service.rs`, `src/training/service/store.rs`.
 
 Each dataset writer takes its process mutex first, then its zero-byte lock file (`fsx::take_lock`, never
 deleted):
