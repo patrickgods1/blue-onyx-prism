@@ -708,9 +708,7 @@ fn older_heldout_sets_use_the_bare_tags_only_when_alone() {
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-bench-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("bench-{tag}"))
 }
 
 /// A held-out set in `dir`: two images, a manifest, a class file.
@@ -828,7 +826,6 @@ fn the_baseline_key_follows_everything_the_measurement_depends_on() {
     assert!(baseline_inputs(&c, "missing", &[set(&h1, "a")], vec![]).is_none());
     std::fs::remove_file(root.join("models/base.onnx")).unwrap();
     assert!(baseline_inputs(&c, "base", &[set(&h1, "a")], vec![]).is_none());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn rec(

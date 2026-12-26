@@ -32,7 +32,7 @@ impl ConfigWriter for Writer {
 #[test]
 fn the_accept_step_never_accepts_a_hidden_class() {
     use crate::collect::labels::{BoxState, Status};
-    let dir = std::env::temp_dir().join(format!("bop-finish-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("finish");
     let rel = put_frame(&dir, "a", None, vec![auto_box("car", 0.9, Triage::Accept)]);
     let f = Finish {
         accept_auto: true,
@@ -49,12 +49,11 @@ fn the_accept_step_never_accepts_a_hidden_class() {
     let l = labels_of(&dir, &rel);
     assert_eq!(l.boxes[0].state, BoxState::Pending);
     assert_ne!(l.status, Status::Reviewed);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn steps_run_in_order_scoped_to_the_import_and_failures_are_warnings() {
-    let dir = std::env::temp_dir().join(format!("bop-finish-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("finish");
     let mine = put_frame(
         &dir,
         "a",
@@ -86,7 +85,7 @@ fn steps_run_in_order_scoped_to_the_import_and_failures_are_warnings() {
     let f = Finish {
         reject_below: Some(0.3),
         accept_auto: true,
-        review_folder: Some(dir.clone()),
+        review_folder: Some(dir.to_path_buf()),
         config_writer: Some(w.clone()),
     };
     assert!(!f.is_empty());
@@ -118,11 +117,11 @@ fn steps_run_in_order_scoped_to_the_import_and_failures_are_warnings() {
             .iter()
             .all(|b| b.state == crate::collect::labels::BoxState::Pending)
     );
-    assert_eq!(*w.saved.lock().unwrap(), Some(dir.clone()));
+    assert_eq!(*w.saved.lock().unwrap(), Some(dir.to_path_buf()));
 
     // The folder switch fails or has no writer: a warning line.
     let mut g = Finish {
-        review_folder: Some(dir.clone()),
+        review_folder: Some(dir.to_path_buf()),
         config_writer: Some(Arc::new(Writer {
             saved: Mutex::new(None),
             fail: true,
@@ -148,7 +147,6 @@ fn steps_run_in_order_scoped_to_the_import_and_failures_are_warnings() {
         h.apply(&dir, None, &classes, &[]),
         ["rejected 1 auto box(es) scoring below 0.3 on 1 frame(s)"]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

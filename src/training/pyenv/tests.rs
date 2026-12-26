@@ -159,14 +159,12 @@ fn files_on_disk_at_their_pinned_size_are_not_a_download() {
         description: "fixture",
         license: "MIT",
     }));
-    let dir = std::env::temp_dir().join(format!("bop-pyenv-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let list = vec![(res, dir.clone())];
+    let dir = crate::test_dirs::TempDir::new("pyenv");
+    let list = vec![(res, dir.to_path_buf())];
     assert_eq!(missing_bytes(&list), 8, "nothing on disk");
     std::fs::write(dir.join("a"), b"1234").unwrap();
     std::fs::write(dir.join("b"), b"123").unwrap();
     assert_eq!(missing_bytes(&list), 8, "a short file is not there");
     std::fs::write(dir.join("b"), b"1234").unwrap();
     assert_eq!(missing_bytes(&list), 0, "adopted by hash, no network");
-    let _ = std::fs::remove_dir_all(&dir);
 }

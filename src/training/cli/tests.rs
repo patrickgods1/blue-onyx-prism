@@ -353,14 +353,14 @@ fn the_import_command_does_not_make_a_chosen_dataset_folder() {
 }
 
 fn the_import_command_with_a_missing(key: &str) {
-    let root = std::env::temp_dir().join(format!("bop-cli-import-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("cli-import");
     let footage = root.join("footage");
     std::fs::create_dir_all(&footage).unwrap();
     image::RgbImage::new(64, 48)
         .save(footage.join("Yard.20260101_120000.jpg"))
         .unwrap();
     let mut config = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let cap = capability::capability(
@@ -422,7 +422,6 @@ fn the_import_command_with_a_missing(key: &str) {
     let new = root.join("new");
     assert_eq!(plan(&config, Some(new.clone())).unwrap(), new);
     assert!(plan(&config, None).is_ok());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1048,7 +1047,7 @@ fn classes_command_parses_and_tabulates() {
     assert_eq!(a.scene, Some(SceneFilter::NIGHT_IR));
     assert!(a.json);
 
-    let dir = std::env::temp_dir().join(format!("bop-cli-classes-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("cli-classes");
     std::fs::create_dir_all(dir.join("images")).unwrap();
     std::fs::create_dir_all(dir.join("labels")).unwrap();
     std::fs::write(dir.join("classes.txt"), "person\ncar").unwrap();
@@ -1072,7 +1071,6 @@ fn classes_command_parses_and_tabulates() {
     .unwrap();
     let sources = vec![dataset::read_export(&dir).unwrap()];
     let inv = dataset::inventory(&sources, &BTreeMap::new());
-    let _ = std::fs::remove_dir_all(&dir);
 
     let t = classes_text(&inv, None);
     let person = t.lines().find(|l| l.starts_with("person")).unwrap();

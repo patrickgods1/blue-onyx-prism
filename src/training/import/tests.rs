@@ -48,12 +48,12 @@ fn requests_validate_and_build_the_select_expression() {
 
 #[test]
 fn planning_checks_the_source_licence_and_downloads() {
-    let root = std::env::temp_dir().join(format!("bop-import-plan-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-plan");
     std::fs::create_dir_all(root.join("clips")).unwrap();
     std::fs::write(root.join("clips/Drive.20240101_010101.mp4"), b"x").unwrap();
     std::fs::write(root.join("clips/a.jpg"), b"x").unwrap();
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let cap = mac();
@@ -133,13 +133,11 @@ fn planning_checks_the_source_licence_and_downloads() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("meva-sample"), "{e}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn the_plan_counts_the_budget_and_the_images_mean_size() {
-    let root = std::env::temp_dir().join(format!("bop-import-est-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("import-est");
     let images: Vec<PathBuf> = (0..4)
         .map(|i| {
             let p = root.join(format!("i{i}.jpg"));
@@ -151,7 +149,7 @@ fn the_plan_counts_the_budget_and_the_images_mean_size() {
         cameras: vec!["a".into(), "a".into(), "b".into()],
         images,
     };
-    let mut r = ImportRequest::new(ImportSource::Path(root.clone()));
+    let mut r = ImportRequest::new(ImportSource::Path(root.to_path_buf()));
     r.max_candidates = 100;
     let p = s.plan(&r);
     assert_eq!(p.video_candidates, 300);
@@ -163,5 +161,4 @@ fn the_plan_counts_the_budget_and_the_images_mean_size() {
         300 * disk::candidate_frame_bytes(1920, 1080) + 200 * disk::full_frame_bytes(1920, 1080)
     );
     assert_eq!(n.dataset, 200 * disk::full_frame_bytes(1920, 1080));
-    let _ = std::fs::remove_dir_all(&root);
 }

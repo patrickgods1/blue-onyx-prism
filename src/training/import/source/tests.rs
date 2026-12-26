@@ -117,7 +117,7 @@ fn blue_iris_and_meva_names() {
 
 #[test]
 fn discover_lists_videos_images_and_explains_bvr() {
-    let dir = std::env::temp_dir().join(format!("bop-import-src-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("import-src");
     std::fs::create_dir_all(dir.join("Clips/sub")).unwrap();
     std::fs::create_dir_all(dir.join(".hidden")).unwrap();
     for f in [
@@ -141,12 +141,11 @@ fn discover_lists_videos_images_and_explains_bvr() {
     assert!(e.to_string().contains(".bvr"), "{e}");
     assert!(discover(&dir.join("notes.txt")).is_err());
     assert!(discover(&dir.join("missing")).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_budget_stops_the_walk_without_reading_further_folders() {
-    let dir = std::env::temp_dir().join(format!("bop-import-budget-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("import-budget");
     // 30 folders of one clip each, plus a notes file.
     for i in 0..30 {
         let sub = dir.join(format!("d{i:02}"));
@@ -209,12 +208,11 @@ fn a_budget_stops_the_walk_without_reading_further_folders() {
         (c.stopped, c.dirs, c.videos.len()),
         (Some(Stop::Cancelled), 0, 0)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_file_cap_stops_at_once_and_only_claims_more_when_there_is_more() {
-    let dir = std::env::temp_dir().join(format!("bop-import-cap-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("import-cap");
     std::fs::create_dir_all(dir.join("a")).unwrap();
     for i in 0..10 {
         std::fs::write(dir.join("a").join(format!("{i:02}.jpg")), b"").unwrap();
@@ -245,7 +243,6 @@ fn the_file_cap_stops_at_once_and_only_claims_more_when_there_is_more() {
     // Without the cap everything is listed.
     let d = discover(&dir).unwrap();
     assert_eq!((d.images.len(), d.videos.len(), d.dirs), (10, 1, 4));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A folder that cannot be listed is not an empty one: below the path it is counted, the path itself

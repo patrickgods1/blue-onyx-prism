@@ -15,18 +15,10 @@ use std::sync::{Arc, Mutex};
 
 mod writing;
 
-pub(super) struct Tmp(pub(super) PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+pub(super) struct Tmp(pub(super) crate::test_dirs::TempDir);
 
 pub(super) fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-import-job-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("import-job-{tag}")))
 }
 
 /// A synthetic frame: pattern `i` (distinct dHashes), gray (IR) or coloured (day); the size of

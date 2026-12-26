@@ -5,9 +5,7 @@ use super::*;
 use crate::resources::catalog::TrainFamily;
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-retry-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::test_dirs::of_this_test(&format!("retry-{tag}"))
 }
 
 fn put(p: &Path, n: usize) {
@@ -50,7 +48,6 @@ fn each_trainer_has_its_best_checkpoint() {
         best_checkpoint(Trainer::Transformers, &w),
         Some(w.join("hf-best"))
     );
-    let _ = std::fs::remove_dir_all(&w);
 }
 
 /// A whole `save_pretrained` checkpoint holding `tag`.
@@ -85,7 +82,6 @@ fn a_transformers_checkpoint_caught_between_renames_is_still_found() {
     );
     hf(&w.join("hf-best"), "best");
     assert_eq!(retried(&w).as_deref(), Some("best"));
-    let _ = std::fs::remove_dir_all(&w);
 }
 
 /// The script's `save_hf_best` (skipped without Python 3), killed at each point between its
@@ -163,7 +159,6 @@ print("RESULT: " + json.dumps(out))
         root = serde_json::to_string(&root.to_string_lossy()).unwrap()
     );
     let Some(python) = crate::training::progress::test_python::python3("save_hf_best") else {
-        let _ = std::fs::remove_dir_all(&root);
         return;
     };
     let out = crate::training::progress::test_python::run(python, &["-I", "-c", &code], script);
@@ -202,7 +197,6 @@ print("RESULT: " + json.dumps(out))
     for (k, tag) in expect {
         assert_eq!(retried(&root.join(k)).as_deref(), Some(tag), "{k}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn record(run_dir: &Path, state: RunState) -> RunRecord {
@@ -238,7 +232,6 @@ fn only_a_failed_run_with_a_dataset_and_a_checkpoint_retries() {
     );
     assert!(retry_checkpoint(&record(&d, RunState::Cancelled)).is_err());
     assert!(retry_checkpoint(&record(&d, RunState::Running)).is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The record's install folder is checked again: the record is a file in the training folder.
@@ -414,7 +407,6 @@ fn the_partial_note_says_when_training_did_not_end() {
         "{}",
         partial_note(&r)
     );
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -459,7 +451,6 @@ fn disk_use_counts_what_deleting_frees() {
     // On every OS (Windows counted a.bin twice and c.jpg in full before).
     assert_eq!(disk_use(&d.join("run")), 1500);
     assert_eq!(disk_use(&d.join("missing")), 0);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -477,5 +468,4 @@ fn delete_run_files_only_touches_the_runs_own_folder() {
     delete_run_files(&run, "r1", &root).unwrap();
     assert!(!run.exists());
     assert!(root.join("runs.json").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }

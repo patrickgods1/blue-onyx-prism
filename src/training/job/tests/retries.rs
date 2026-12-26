@@ -198,7 +198,7 @@ fn a_crashed_run_is_retried_by_the_next_process() {
         let t = tmp("retry-crash");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["training::job::tests::retries::crashing_child", "--exact"])
-            .env("BOP_TEST_CRASH_ROOT", &t.0)
+            .env("BOP_TEST_CRASH_ROOT", t.0.as_os_str())
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();

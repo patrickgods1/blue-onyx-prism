@@ -1415,7 +1415,8 @@ for c in cases["runs"]:
     out.append({"stop": stop, "points": points, "anneal": anneal})
 rising = [ns["metric_rising"](t, d) for t, d in cases["trends"]]
 import pathlib, tempfile
-d = pathlib.Path(tempfile.mkdtemp())
+tmp = tempfile.TemporaryDirectory()
+d = pathlib.Path(tmp.name)
 f = d / "stop-request"
 c = ns["Convergence"](15, 10, 0.001, f)
 fin = [c.update(1, 0.1)]
@@ -1428,7 +1429,7 @@ af = [c.update(e, 0.5) for e in (1, 2, 3)] + [c.anneal_until]
 f.write_text("x")
 af += [c.update(4, 0.5)]
 f.unlink()
-d.rmdir()
+tmp.cleanup()
 # The anneal's learning rate bend, on a stand-in LambdaLR at step 10 over 10 steps to 0.1.
 class Sched:
     last_epoch = 10
@@ -1764,12 +1765,13 @@ low, okm = {"ram": G, "commit": 8 * G}, {"ram": 4 * G, "commit": 8 * G}
 out["freed"] = run([low, low, okm])
 out["enough"] = run([okm])
 out["timeout"] = run([low])
-d = pathlib.Path(tempfile.mkdtemp())
+tmp = tempfile.TemporaryDirectory()
+d = pathlib.Path(tmp.name)
 f = d / "stop-request"
 out["stop_during"] = run([low], f, 30)
 out["stop_before"] = run([low], f)
 f.unlink()
-d.rmdir()
+tmp.cleanup()
 print("RESULT: " + json.dumps(out))
 "#;
     let Some(python) = test_python::python3("export memory gate") else {

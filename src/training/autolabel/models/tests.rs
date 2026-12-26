@@ -3,18 +3,13 @@
 
 use super::*;
 
-struct Tmp(PathBuf);
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn setup() -> (Tmp, Config) {
-    let d = std::env::temp_dir().join(format!("bop-al-models-{}", uuid::Uuid::new_v4()));
+    let d = crate::test_dirs::TempDir::new("al-models");
     std::fs::create_dir_all(d.join("models")).unwrap();
     let mut c = Config {
-        download_dir: Some(d.clone()),
+        download_dir: Some(d.to_path_buf()),
         ..Config::default()
     };
     c.seed_default_model();
@@ -234,7 +229,7 @@ fn local_and_catalog_models_are_added_disabled() {
     assert!(add_disabled(&mut c, &p).unwrap().contains("already"));
     // Also when no model is enabled (Add to config would enable the first one).
     let mut empty = Config {
-        download_dir: Some(t.0.clone()),
+        download_dir: Some(t.0.to_path_buf()),
         ..Config::default()
     };
     let p = resolve(&empty, "local:mine.onnx", None).unwrap();

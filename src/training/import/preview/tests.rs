@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn a_folder_preview_counts_cameras_bytes_and_skips() {
-    let dir = std::env::temp_dir().join(format!("bop-import-preview-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("import-preview");
     std::fs::create_dir_all(dir.join("Clips")).unwrap();
     for (f, n) in [
         ("Clips/Drive.20240101_010101.mp4", 1000),
@@ -54,12 +54,11 @@ fn a_folder_preview_counts_cameras_bytes_and_skips() {
     assert_eq!(v["cameras"][0]["camera"], "yard");
     assert_eq!(v["per_video"], 100);
     assert!(preview(&dir.join("missing"), None, 0).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_large_folder_preview_says_what_it_counted() {
-    let dir = std::env::temp_dir().join(format!("bop-import-large-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::new("import-large");
     for i in 0..6 {
         let sub = dir.join(format!("d{i}"));
         std::fs::create_dir_all(&sub).unwrap();
@@ -106,7 +105,6 @@ fn a_large_folder_preview_says_what_it_counted() {
     };
     let e = preview_with(&dir, None, 0, &cancelled).unwrap_err();
     assert_eq!(e.downcast_ref::<Busy>(), Some(&Busy));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One walk at a time: a newer request stops the running walk (which answers busy) and runs

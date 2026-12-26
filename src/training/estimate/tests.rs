@@ -221,3 +221,10 @@ fn durations_read_well() {
     assert_eq!(to_u64(-3.0), 0);
     assert_eq!(to_u64(f64::NAN), 0);
 }
+
+#[test]
+fn the_median_is_the_middle_value_or_the_mean_of_the_middle_two() {
+    assert_eq!(median(vec![]), None);
+    assert_eq!(median(vec![7.0, 1.0, 3.0]), Some(3.0));
+    assert_eq!(median(vec![9.0, 1.0, 4.0, 2.0]), Some(3.0));
+}
