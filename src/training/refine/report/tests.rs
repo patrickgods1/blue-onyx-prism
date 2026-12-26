@@ -172,7 +172,7 @@ fn the_tally_and_the_json_round_trip() {
     );
     assert_eq!(r.recall_by_size[4].max_px, None);
     // The JSON reads back as it was, and the file is written whole.
-    let dir = std::env::temp_dir().join(format!("bop-refine-report-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("refine-report");
     // A folder under review that is not there (an unmounted drive) is not created.
     let e = r.write(&dir).unwrap_err().to_string();
     assert!(e.contains("is not available"), "{e}");
@@ -189,7 +189,6 @@ fn the_tally_and_the_json_round_trip() {
     assert_eq!(v["found_score"], 0.3);
     let left: Vec<_> = std::fs::read_dir(dir.join("refine")).unwrap().collect();
     assert_eq!(left.len(), 1, "no temporary file left");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

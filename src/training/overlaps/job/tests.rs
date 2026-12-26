@@ -17,18 +17,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-overlaps-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("overlaps-{tag}")))
 }
 
 const BIG: [f32; 4] = [1.0, 1.0, 41.0, 41.0];

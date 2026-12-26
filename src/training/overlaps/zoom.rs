@@ -326,8 +326,7 @@ mod tests {
 
     #[test]
     fn results_read_what_finished_and_a_cut_line_is_no_error() {
-        let d = std::env::temp_dir().join(format!("bop-zoom-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::test_dirs::TempDir::new("zoom");
         let p = d.join("zoom.jsonl");
         let mut warnings = Vec::new();
         assert!(read_results(&p, true, &mut warnings).unwrap().is_empty());
@@ -366,6 +365,5 @@ mod tests {
             )
         );
         assert_eq!(got[&4], (CropResult::Boxes(vec![]), None));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

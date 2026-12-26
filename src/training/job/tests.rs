@@ -11,18 +11,10 @@ use crate::training::ledger::{Checkpoint, Ledger};
 use crate::training::service::{self, RunState, TrainingService};
 use std::sync::{Arc, Mutex};
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-train-job-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("train-job-{tag}")))
 }
 
 /// What the fake training script does.

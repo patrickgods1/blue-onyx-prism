@@ -607,22 +607,15 @@ impl Task for AutolabelJob {
         // finished proposals and removes it ([`crate::storage::sweep`]).
         let busy = crate::storage::Busy::hold(&self.work);
         let mut keep_work = false;
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                crate::training::commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-            &mut keep_work,
-        );
+        let r = crate::training::commit::noting(report, |report| {
+            self.stages(ctx, report, cancel, &mut keep_work)
+        });
         if keep_work {
             drop(busy);
         } else {
             remove_work(busy, &self.work);
         }
-        let mut out = crate::training::commit::noted(r, overridden)?;
+        let mut out = r?;
         if let Some(fin) = self.finish.as_ref().filter(|f| !f.is_empty())
             && !cancelled(cancel)
             && out.result.get("cancelled") != Some(&serde_json::Value::Bool(true))

@@ -42,8 +42,7 @@ mod tests {
 
     #[test]
     fn a_file_has_an_identity_that_follows_its_bytes() {
-        let d = std::env::temp_dir().join(format!("bop-file-id-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::test_dirs::TempDir::new("file-id");
         let f = d.join("a.bin");
         std::fs::write(&f, b"abc").unwrap();
         let a = FileId::of(&f).unwrap();
@@ -53,6 +52,5 @@ mod tests {
         assert_ne!(FileId::of(&f), Some(a), "a write changes it");
         assert_eq!(FileId::of(&d), None, "a folder is no file");
         assert_eq!(FileId::of(&d.join("gone")), None);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

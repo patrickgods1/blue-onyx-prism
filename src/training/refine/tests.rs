@@ -85,9 +85,9 @@ fn the_recipe_is_the_newest_finished_runs_or_rf_detr_nano() {
     assert!(newest_done_recipe(&[]).is_none());
     // On a config: no runs.json -> RF-DETR nano; with one -> its model, input and batch, the
     // check's epochs and no early stopping.
-    let root = std::env::temp_dir().join(format!("bop-refine-recipe-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("refine-recipe");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let cap = super::super::capability::host_for_tests();
@@ -123,7 +123,6 @@ fn the_recipe_is_the_newest_finished_runs_or_rf_detr_nano() {
     );
     assert_eq!(r.label(), "rfdetr-nano");
     assert_eq!(std::fs::read(&runs_file).unwrap(), b"not json");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A `runs.json` entry of run `id` with `recipe` (a value that does not parse as one makes the
@@ -273,9 +272,9 @@ fn the_measured_check_takes_about_what_two_real_checks_took() {
 
 #[test]
 fn the_preview_says_whether_its_time_was_measured() {
-    let root = std::env::temp_dir().join(format!("bop-refine-pace-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("refine-pace");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let cap = super::super::capability::host_for_tests();
@@ -313,7 +312,7 @@ fn the_preview_says_whether_its_time_was_measured() {
     assert!(measured_pace(chosen.run.as_ref().unwrap(), GTX).is_none());
     let text = |basis| {
         preview_text(&RefinePreview {
-            dataset_dir: root.clone(),
+            dataset_dir: root.to_path_buf(),
             filter: "all reviewed frames".into(),
             frames: 851,
             left_out: LeftOut::default(),
@@ -344,7 +343,6 @@ fn the_preview_says_whether_its_time_was_measured() {
         serde_json::to_value(TimeBasis::LastRun).unwrap(),
         serde_json::json!("last_run")
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 use crate::collect::labels::refine::{Answer, Kind, Suggestion};
@@ -599,9 +597,9 @@ fn the_replace_warning_counts_suggestions_and_frames() {
 #[test]
 fn the_preview_counts_the_open_suggestions_and_warns_first() {
     use crate::collect::labels::bulk::test_support::put_frame_at;
-    let root = std::env::temp_dir().join(format!("bop-refine-open-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("refine-open");
     let mut c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let dataset = root.join("dataset");
@@ -749,14 +747,13 @@ fn the_preview_counts_the_open_suggestions_and_warns_first() {
         "{}",
         preview_text(&p)
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn the_closer_look_is_on_by_default_only_with_its_weights_and_its_time_is_said() {
-    let root = std::env::temp_dir().join(format!("bop-refine-tighten-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("refine-tighten");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         allow_large_downloads: true,
         ..Config::default()
     };
@@ -791,7 +788,7 @@ fn the_closer_look_is_on_by_default_only_with_its_weights_and_its_time_is_said()
     // the folds'.
     let text = |tighten: bool| {
         preview_text(&RefinePreview {
-            dataset_dir: root.clone(),
+            dataset_dir: root.to_path_buf(),
             filter: "all reviewed frames".into(),
             frames: 851,
             left_out: LeftOut::default(),
@@ -831,5 +828,4 @@ fn the_closer_look_is_on_by_default_only_with_its_weights_and_its_time_is_said()
         "{on}"
     );
     assert!(!text(false).contains("closer look adds"));
-    let _ = std::fs::remove_dir_all(&root);
 }

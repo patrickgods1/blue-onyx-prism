@@ -475,14 +475,14 @@ fn a_real_volume_refuses_what_cannot_fit_and_needs_add_up() {
 
 #[test]
 fn frames_that_cannot_be_linked_count_as_copies() {
-    let root = std::env::temp_dir().join(format!("bop-preflight-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("preflight");
     std::fs::create_dir_all(root.join("images")).unwrap();
     let img = root.join("images/day.a.2026-10-01.x.jpg");
     std::fs::write(&img, vec![0u8; 1000]).unwrap();
     let mut f = frame("day.a.2026-10-01.x", "day", vec![cat()], SplitHint::Train);
     f.image = img.clone();
     let mut s = source(vec![f]);
-    s.dir = root.clone();
+    s.dir = root.to_path_buf();
     let sources = [s];
     let p = Plan {
         classes: vec!["cat".into()],
@@ -510,14 +510,13 @@ fn frames_that_cannot_be_linked_count_as_copies() {
     let w = recipe.base().unwrap().size();
     assert_eq!(n[0].bytes, LABEL_BYTES_PER_FRAME + WORK_WEIGHT_FACTOR * w);
     assert_eq!(n[1].bytes, w);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The probe goes where the storage sweep looks: `<training dir>/runs`, named with the sweep's
 /// prefix, and is removed. A training folder that is not there gets no `runs` made under it.
 #[test]
 fn link_probes_are_made_where_the_sweep_clears_them() {
-    let root = std::env::temp_dir().join(format!("bop-probe-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("probe");
     let training = root.join("training");
     std::fs::create_dir_all(&training).unwrap();
     let img = root.join("a.jpg");
@@ -534,7 +533,7 @@ fn link_probes_are_made_where_the_sweep_clears_them() {
     );
     // No training folder: nothing made, the nearest existing folder as before.
     let gone = root.join("unplugged/training");
-    assert_eq!(probe_dir(&gone.join("r")), Some(root.clone()));
+    assert_eq!(probe_dir(&gone.join("r")), Some(root.to_path_buf()));
     assert!(!gone.exists());
     let probe = probe_path(&training.join(LINK_PROBE_DIR));
     assert_eq!(
@@ -546,7 +545,6 @@ fn link_probes_are_made_where_the_sweep_clears_them() {
         name.starts_with(crate::storage::sweep::LINK_PROBE_PREFIX),
         "{name}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

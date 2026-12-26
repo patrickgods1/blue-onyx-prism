@@ -293,6 +293,17 @@ pub(crate) fn to_u64(f: f64) -> u64 {
     }
 }
 
+/// The median of `v` (the mean of the middle two for an even count); None when empty.
+pub(crate) fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => v.get(n / 2).copied(),
+        _ => Some((v.get(n / 2 - 1)? + v.get(n / 2)?) / 2.0),
+    }
+}
+
 /// "45 s", "12 min", "3.5 h".
 pub fn format_duration(s: f64) -> String {
     if s < 90.0 {

@@ -368,16 +368,7 @@ impl Task for OverlapsJob {
         // Until this returns, a storage sweep leaves `work` alone; after a crash it removes it
         // ([`crate::storage::sweep`]), and so it does when the removal below fails.
         let busy = crate::storage::Busy::hold(&self.work);
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-        );
-        let r = commit::noted(r, overridden);
+        let r = commit::noting(report, |report| self.stages(ctx, report, cancel));
         busy.finish_removing();
         r
     }

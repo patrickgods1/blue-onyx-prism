@@ -29,9 +29,8 @@ fn utc(dir: &Path, import_id: &str, frames: &[Frame]) -> Result<(Vec<String>, us
 
 #[test]
 fn folders_and_stems_follow_the_zone_and_a_reimport_in_another_zone_is_skipped() {
-    let root = std::env::temp_dir().join(format!("bop-import-zone-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-zone");
     let dir = root.join("dataset");
-    std::fs::create_dir_all(&root).unwrap();
     let src = root.join("f.jpg");
     let bytes = jpeg(false);
     std::fs::write(&src, &bytes).unwrap();
@@ -85,7 +84,6 @@ fn folders_and_stems_follow_the_zone_and_a_reimport_in_another_zone_is_skipped()
     // The matching helper of the import job gives the stem's start.
     let la_zone: Zone = "America/Los_Angeles".parse().unwrap();
     assert!(la[0].contains(&stamp(la_zone, frame_time(base, Some(12.5)))));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2 (Q:collect-1): the import lists its frames under the dataset's index
@@ -93,7 +91,7 @@ fn folders_and_stems_follow_the_zone_and_a_reimport_in_another_zone_is_skipped()
 /// in hand is done (and never lost to it).
 #[test]
 fn an_import_lists_its_frame_under_the_index_lock() {
-    let root = std::env::temp_dir().join(format!("bop-import-lock-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-lock");
     let dir = root.join("dataset");
     std::fs::create_dir_all(&dir).unwrap();
     let src = root.join("f.jpg");
@@ -141,14 +139,12 @@ fn an_import_lists_its_frame_under_the_index_lock() {
     let index = layout::read_index(&day.join(layout::INDEX_FILE));
     assert_eq!(index.len(), 1);
     assert!(rels[0].ends_with(&format!("{}.jpg", index[0].id)));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn frames_land_in_the_dataset_layout_with_provenance() {
-    let root = std::env::temp_dir().join(format!("bop-import-write-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-write");
     let dir = root.join("dataset");
-    std::fs::create_dir_all(&root).unwrap();
     let src = root.join("f_000001.jpg");
     let bytes = jpeg(true);
     std::fs::write(&src, &bytes).unwrap();
@@ -225,14 +221,12 @@ fn frames_land_in_the_dataset_layout_with_provenance() {
     )
     .unwrap();
     assert_eq!(read_imports(&dir).len(), 1);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_write_stopped_part_way_answers_the_complete_frames() {
-    let root = std::env::temp_dir().join(format!("bop-import-partial-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-partial");
     let dir = root.join("dataset");
-    std::fs::create_dir_all(&root).unwrap();
     let src = root.join("f.jpg");
     let bytes = jpeg(false);
     std::fs::write(&src, &bytes).unwrap();
@@ -287,7 +281,6 @@ fn a_write_stopped_part_way_answers_the_complete_frames() {
     assert_eq!(names.len(), 5, "{names:?}");
     assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
     assert_eq!(layout::read_index(&day.join(layout::INDEX_FILE)).len(), 2);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 (RA-128): the already-imported check lists each day folder once per write,
@@ -295,9 +288,8 @@ fn a_write_stopped_part_way_answers_the_complete_frames() {
 /// and in a later one).
 #[test]
 fn the_already_imported_check_lists_each_day_folder_once() {
-    let root = std::env::temp_dir().join(format!("bop-import-once-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-once");
     let dir = root.join("dataset");
-    std::fs::create_dir_all(&root).unwrap();
     let src = root.join("f.jpg");
     let bytes = jpeg(false);
     std::fs::write(&src, &bytes).unwrap();
@@ -332,7 +324,6 @@ fn the_already_imported_check_lists_each_day_folder_once() {
     // Another picture at a known millisecond is not the same footage.
     let (rels, skipped) = utc(&dir, "20261023-000000-cd34", &[frame(3, 999)]).unwrap();
     assert_eq!((rels.len(), skipped), (1, 0));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -355,7 +346,7 @@ fn imported_stamps_come_only_from_imported_sidecars() {
 
 #[test]
 fn a_damaged_imports_file_costs_only_the_damaged_lines() {
-    let dir = std::env::temp_dir().join(format!("bop-imports-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("imports");
     let line = |id: &str| ImportLine {
         id: id.into(),
         created: "t".into(),
@@ -376,7 +367,6 @@ fn a_damaged_imports_file_costs_only_the_damaged_lines() {
     append_import(&dir, &line("b")).unwrap();
     let ids: Vec<String> = read_imports(&dir).into_iter().map(|l| l.id).collect();
     assert_eq!(ids, ["a", "b"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A frame of the import at a fixed time, from the image file `src` (phase 9 characterisation
@@ -500,9 +490,8 @@ fn a_frame_that_cannot_be_read_or_decoded_names_its_file_and_leaves_nothing() {
 
 #[test]
 fn a_frame_after_a_torn_index_line_is_indexed_whole() {
-    let root = std::env::temp_dir().join(format!("bop-import-torn-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("import-torn");
     let dir = root.join("dataset");
-    std::fs::create_dir_all(&root).unwrap();
     let src = root.join("f.jpg");
     let bytes = jpeg(false);
     std::fs::write(&src, &bytes).unwrap();
@@ -533,5 +522,4 @@ fn a_frame_after_a_torn_index_line_is_indexed_whole() {
     utc(&dir, "20261022-120000-ab12", &[frame(1)]).unwrap();
     let read = layout::read_lines::<IndexLine>(&index);
     assert_eq!((read.lines.len(), read.damaged), (2, 1));
-    let _ = std::fs::remove_dir_all(&root);
 }

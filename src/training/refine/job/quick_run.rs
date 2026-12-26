@@ -12,7 +12,7 @@ use crate::collect::labels::export::ExportFrame;
 use crate::resources::export::Cancelled;
 use crate::resources::export::train::TrainLock;
 use crate::training::autolabel::relabel::{Detections, Image};
-use crate::training::pyenv::check;
+use crate::training::pyenv::{self, check};
 use crate::training::task::{Task, TaskContext, TaskOutcome, TaskReport};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,7 +93,7 @@ impl RefineJob {
         let name = q.judge.name.clone();
         let n = crate::training::text::thousands;
         // 1. One label snapshot.
-        Self::step(
+        pyenv::stage(
             report,
             SELECTING,
             1,
@@ -119,7 +119,7 @@ impl RefineJob {
         // The GPU (or the device the model runs on) is this check's until its last write.
         let lock = TrainLock::try_acquire(&self.lock_file())?;
         let mut acc = Acc::new(self.quick_report(q, &seen, &qs));
-        Self::step(
+        pyenv::stage(
             report,
             SELECTING,
             1,
@@ -151,7 +151,7 @@ impl RefineJob {
                  were not checked"
             ));
         }
-        Self::step(
+        pyenv::stage(
             report,
             &stage,
             2,
@@ -214,7 +214,7 @@ impl RefineJob {
         let who = Who::Model(&name);
         let w = self.write_into(who, &frames, &found, &jctx, &mut acc, &mut |d, total| {
             let pct = 50 + d * 50 / total.max(1);
-            Self::step(
+            pyenv::stage(
                 report,
                 &stage,
                 2,
@@ -224,7 +224,7 @@ impl RefineJob {
             );
         })?;
         self.keep_loose(who, &w, &mut acc);
-        Self::step(
+        pyenv::stage(
             report,
             &stage,
             2,

@@ -32,12 +32,7 @@ pub(crate) struct Fixture {
     /// Frames by role: `trained` (alpha 1, 2), `validated` (bravo 1), `heldout` (charlie 1),
     /// `new` (delta 1, 2), `same_day` (alpha 3: new, of a camera day it trained on).
     pub rels: BTreeMap<&'static str, Vec<String>>,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    _dir: crate::test_dirs::TempDir,
 }
 
 fn accepted(label: &str, bbox: [f32; 4]) -> LabelBox {
@@ -180,7 +175,8 @@ fn write_run(
 
 /// The fixture (see [`Fixture`]); `sources`: the run records its image sources.
 pub(crate) fn fixture(tag: &str, sources: bool) -> Fixture {
-    let root = std::env::temp_dir().join(format!("bop-quick-{tag}-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade(&format!("quick-{tag}"));
+    let root = dir.to_path_buf();
     let dataset = root.join("dataset");
     let mut rels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     rels.insert(
@@ -212,6 +208,7 @@ pub(crate) fn fixture(tag: &str, sources: bool) -> Fixture {
         root,
         dataset,
         rels,
+        _dir: dir,
     }
 }
 

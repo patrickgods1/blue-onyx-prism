@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_near_root_is_held_and_removed_and_an_abandoned_hold_reads_as_crashed() {
-        let d = std::env::temp_dir().join(format!("bop-fold-root-{}", uuid::Uuid::new_v4()));
+        let d = crate::test_dirs::TempDir::new("fold-root");
         let work = d.join("training/refine/r1");
         let review = d.join("dataset");
         std::fs::create_dir_all(&review).unwrap();
@@ -272,6 +272,5 @@ mod tests {
         let held = Busy::hold(&dir);
         held.abandon();
         assert!(matches!(busy::probe(&dir), State::Crashed(_)));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

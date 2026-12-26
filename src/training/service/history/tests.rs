@@ -10,21 +10,11 @@ use crate::training::service::{
 use std::time::Duration;
 
 /// A scratch folder removed on drop (kept with `BOP_KEEP_TEST_DIRS=1`).
-struct Scratch(PathBuf);
+struct Scratch(crate::test_dirs::TempDir);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("bop-history-{tag}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        Self(d)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if std::env::var_os("BOP_KEEP_TEST_DIRS").is_none() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        Self(crate::test_dirs::TempDir::new(&format!("history-{tag}")))
     }
 }
 

@@ -1289,17 +1289,10 @@ impl Task for ImportJob {
         report: &mut dyn FnMut(TaskReport<'_>),
         cancel: &AtomicBool,
     ) -> Result<TaskOutcome> {
-        let mut overridden = false;
-        let r = self.run_guarded(
-            ctx,
-            &mut |p| {
-                crate::training::commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-            Guard::new(&self.work, &self.dataset_dir),
-        );
-        let mut out = crate::training::commit::noted(r, overridden)?;
+        let guard = Guard::new(&self.work, &self.dataset_dir);
+        let mut out = crate::training::commit::noting(report, |report| {
+            self.run_guarded(ctx, report, cancel, guard)
+        })?;
         if let Some(fin) = self.finish.as_ref().filter(|f| !f.is_empty())
             && !cancel.load(Ordering::Relaxed)
         {

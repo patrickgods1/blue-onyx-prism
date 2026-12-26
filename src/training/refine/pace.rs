@@ -3,6 +3,7 @@
 //! ([`check_seconds`]).
 
 use super::super::capability::Capability;
+use super::super::estimate::median;
 use super::super::progress::EpochPoint;
 use super::super::recipe::TrainRecipe;
 use super::super::service::{RunRecord, RunState};
@@ -151,17 +152,6 @@ fn run_gpu(run: &RunRecord) -> Option<String> {
         .map(str::trim)
         .filter(|g| !g.is_empty())
         .map(str::to_string)
-}
-
-/// The median of `v` (sorted here); None when empty.
-fn median(mut v: Vec<f64>) -> Option<f64> {
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    match n {
-        0 => None,
-        _ if n % 2 == 1 => v.get(n / 2).copied(),
-        _ => Some((v.get(n / 2 - 1)? + v.get(n / 2)?) / 2.0),
-    }
 }
 
 /// Seconds per epoch of a run's `history` (its `history.jsonl` rows): the median time between

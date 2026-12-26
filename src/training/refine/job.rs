@@ -182,17 +182,6 @@ const fn steps_for(folds: usize, tighten: bool) -> usize {
 }
 
 impl RefineJob {
-    fn step(
-        report: &mut dyn FnMut(TaskReport<'_>),
-        name: &str,
-        n: usize,
-        steps: usize,
-        pct: u8,
-        detail: &str,
-    ) {
-        stage(report, name, n, steps, pct, detail);
-    }
-
     /// Stage 1 ([`select`]).
     pub fn select(&self) -> Selected {
         select(
@@ -480,7 +469,7 @@ impl RefineJob {
         report: &mut dyn FnMut(TaskReport<'_>),
     ) -> Finished {
         let zoom_cancelled = zoom.is_some_and(|z| z.cancelled);
-        Self::step(report, REPORTING, steps, steps, 0, "");
+        stage(report, REPORTING, steps, steps, 0, "");
         acc.close_failures();
         let Acc {
             mut rep,
@@ -507,7 +496,7 @@ impl RefineJob {
                 None
             }
         };
-        Self::step(report, REPORTING, steps, steps, 100, "done");
+        stage(report, REPORTING, steps, steps, 100, "done");
         Finished {
             rep,
             report_path,
@@ -595,7 +584,7 @@ impl RefineJob {
         let class_boxes = super::class_boxes(train.iter().copied(), &wanted);
         let jctx = self.judge_context(&wanted, &class_boxes, &s.spots);
         // (a) Export with the fold held out.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -698,7 +687,7 @@ impl RefineJob {
                         return;
                     };
                     let pct = 5 + u32::from(ts.overall(percent)) * 80 / 100;
-                    Self::step(
+                    stage(
                         report,
                         &name,
                         at,
@@ -734,7 +723,7 @@ impl RefineJob {
         check_unseen(&fold_dir.join("data"), &fold).with_context(|| format!("fold {n} of {k}"))?;
         check(cancel)?;
         // (d) Predict.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -778,7 +767,7 @@ impl RefineJob {
         // whole).
         let w = self.write_fold_into(n, k, &fold, &found, &jctx, acc, &mut |d, total| {
             let pct = 95 + d * 5 / total.max(1);
-            Self::step(
+            stage(
                 report,
                 &name,
                 at,
@@ -789,7 +778,7 @@ impl RefineJob {
         })?;
         // Its loose labels wait for the closer look after the last fold.
         self.keep_loose(Who::Fold { n, k }, &w, acc);
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -821,7 +810,7 @@ impl RefineJob {
         };
         let started = Instant::now();
         // 1. One label snapshot for every fold.
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -856,7 +845,7 @@ impl RefineJob {
         // From here on the count the folds were lowered to ([`Task::steps`] has the asked one).
         let steps = steps_for(k, look);
         let mut acc = Acc::new(self.start_report(train_job, &s));
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -972,7 +961,7 @@ impl RefineJob {
         if let Some(Stop::Failed(e)) = stop {
             // The task's stage names the fold that failed, not the report step that came after
             // it, and the message says the cause first, then what was still saved.
-            Self::step(
+            stage(
                 report,
                 &format!("checking fold {failed_at} of {k}"),
                 failed_at + 1,
@@ -1051,16 +1040,7 @@ impl Task for RefineJob {
         // Until this returns, a storage sweep leaves `work` alone; after a crash it removes it
         // ([`crate::storage::sweep`]).
         let busy = crate::storage::Busy::hold(&self.work);
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-        );
-        let r = commit::noted(r, overridden);
+        let r = commit::noting(report, |report| self.stages(ctx, report, cancel));
         // The marker beside the work folder goes with the hold, then an empty `refine/` parent; a
         // folder that cannot be removed keeps its marker, unlocked, for the next storage sweep.
         if busy.finish_removing()

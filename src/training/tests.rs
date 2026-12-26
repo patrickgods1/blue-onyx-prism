@@ -180,10 +180,10 @@ fn tiny_export(dir: &Path) {
 
 #[test]
 fn preview_plan_is_the_jobs_plan() {
-    let root = std::env::temp_dir().join(format!("bop-preview-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("preview");
     tiny_export(&root.join("exports").join("a"));
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let mut req = request(TrainFamily::Yolo26, "n");
@@ -232,7 +232,6 @@ fn preview_plan_is_the_jobs_plan() {
     assert!(plan_job(&c, bad, &mac(), None).is_err());
     let e = preview_plan(&c, &bare).unwrap_err().to_string();
     assert!(e.contains("no dataset"), "{e}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const GB: u64 = 1 << 30;
@@ -486,10 +485,10 @@ fn plan_job_resolves_the_install_folder() {
     r.install_dir = Some("custom/models".into());
     let j = plan_job(&c, r, &mac(), None).unwrap();
     assert_eq!(j.install_dir(), root.join("custom").join("models"));
-    let abs = std::env::temp_dir().join("bop-install-elsewhere");
+    let abs = crate::test_dirs::TempDir::unmade("install-elsewhere");
     let mut r = request(TrainFamily::Yolo26, "n");
-    r.install_dir = Some(abs.clone());
-    assert_eq!(plan_job(&c, r, &mac(), None).unwrap().install_dir(), abs);
+    r.install_dir = Some(abs.to_path_buf());
+    assert_eq!(plan_job(&c, r, &mac(), None).unwrap().install_dir(), &*abs);
     // The models folder itself or an empty path: the default.
     for d in [models.clone(), PathBuf::new()] {
         let mut r = request(TrainFamily::Yolo26, "n");
@@ -500,18 +499,16 @@ fn plan_job_resolves_the_install_folder() {
         );
     }
     // An existing model of that name in the chosen folder is refused; a file is no folder.
-    let dir = std::env::temp_dir().join(format!("bop-install-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("install");
     std::fs::write(dir.join("taken.onnx"), b"x").unwrap();
     let mut r = request(TrainFamily::Yolo26, "n");
-    r.install_dir = Some(dir.clone());
+    r.install_dir = Some(dir.to_path_buf());
     let e = plan_job(&c, r, &mac(), Some("taken".into())).unwrap_err();
     assert!(e.to_string().contains("taken.onnx already exists"), "{e}");
     let mut r = request(TrainFamily::Yolo26, "n");
     r.install_dir = Some(dir.join("taken.onnx"));
     let e = plan_job(&c, r, &mac(), None).unwrap_err();
     assert!(e.to_string().contains("is not a folder"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// N125: a file under any name of the model refuses the name when the run is planned, before any GPU
@@ -585,9 +582,9 @@ fn the_public_subset_needs_the_large_download_gate() {
         lila.is_large(),
         "the subset is over the large-download limit"
     );
-    let root = std::env::temp_dir().join(format!("bop-train-public-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("train-public");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let mut req = request(TrainFamily::Yolo26, "n");
@@ -635,7 +632,6 @@ fn the_public_subset_needs_the_large_download_gate() {
     .unwrap();
     assert!(public_subset_installed(&root));
     assert!(!plan_job(&c, req, &mac(), None).unwrap().request.allow_large);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -724,9 +720,9 @@ fn plan_job_refuses_what_cannot_run() {
 
 #[test]
 fn seen_days_are_every_runs_train_and_valid_days() {
-    let root = std::env::temp_dir().join(format!("bop-seen-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("seen");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let dir = training_dir(&c);
@@ -792,7 +788,6 @@ fn seen_days_are_every_runs_train_and_valid_days() {
     let bad = dir.join("20261104-1").join("data");
     std::fs::create_dir_all(bad.join("train.txt")).unwrap();
     assert_eq!(seen_days(&c), None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// N153: a run that waits in the queue has no lists yet. Every day of its export counts as seen, since the
@@ -949,9 +944,9 @@ fn no_day_is_known_unseen_while_the_training_folder_is_away() {
 
 #[test]
 fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
-    let root = std::env::temp_dir().join(format!("bop-frozen-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("frozen");
     let c = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..Config::default()
     };
     let req = request(TrainFamily::Yolo26, "n");
@@ -973,7 +968,6 @@ fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
     assert!(e.contains("damaged") && e.contains("none starts"), "{e}");
     assert!(plan_job(&c, req.clone(), &mac(), None).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The list of a folder that is not there (its drive is unplugged) is not an empty list: no run
@@ -981,12 +975,11 @@ fn the_runs_options_hold_the_frozen_days_and_a_damaged_list_stops_them() {
 /// one that is not there may be on a drive this process never saw, its parent an empty mount point.
 #[test]
 fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
-    let root = std::env::temp_dir().join(format!("bop-frozen-gone-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("frozen-gone");
     let req = request(TrainFamily::Yolo26, "n");
     let with = |dir: Option<PathBuf>, review_dir: Option<PathBuf>| {
         let mut c = Config {
-            download_dir: Some(root.clone()),
+            download_dir: Some(root.to_path_buf()),
             ..Config::default()
         };
         c.collect.dir = dir;
@@ -1047,5 +1040,4 @@ fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
         }
     }
     assert!(!gone.exists() && !root.join("drive").exists());
-    let _ = std::fs::remove_dir_all(&root);
 }

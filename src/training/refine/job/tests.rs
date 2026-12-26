@@ -18,18 +18,10 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-refine-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("refine-{tag}")))
 }
 
 /// A labelled car on every frame.
@@ -2998,7 +2990,8 @@ fn measure_refine_replay_on_a_copy() {
     )
     .unwrap();
     // The look's crop list and answers go to a temporary folder, not the training folder.
-    job.work = std::env::temp_dir().join(format!("bop-refine-replay-{}", job.id));
+    let work = crate::test_dirs::TempDir::unmade("refine-replay");
+    job.work = work.to_path_buf();
     let s = job.select();
     if let Some(why) = &s.refused {
         panic!("{why}");
@@ -3102,7 +3095,6 @@ fn measure_refine_replay_on_a_copy() {
             &AtomicBool::new(false),
             &mut acc,
         );
-        let _ = std::fs::remove_dir_all(&job.work);
         println!(
             "closer look: {:.1} s; zoomed {} of {}; cancelled {}; failed {:?}",
             look.elapsed().as_secs_f64(),
