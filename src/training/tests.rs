@@ -509,6 +509,32 @@ fn plan_job_asks_for_what_the_install_would_meet() {
     assert!(job::install_folder_problem(&job).unwrap().contains(gone));
 }
 
+/// N124: the new environment takes the place of an outdated one, so a run that is queued needs no room for
+/// it. One that was never finished is not there yet; the base weights come on top.
+#[test]
+fn an_outdated_environment_needs_no_room_for_a_run() {
+    use crate::resources::export::{ENV_MARKER, train::TrainLane};
+    let root = crate::test_dirs::TempDir::new("tools-needs");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let recipe = request(TrainFamily::Yolo26, "n").recipe;
+    let weights = recipe.base().unwrap().size();
+    let need = |lane| tools_needs(&c, std::slice::from_ref(&recipe), lane)[0].bytes;
+    let lane = TrainLane::Cu126;
+    let full = lane.estimate().1 + weights;
+    assert_eq!(need(Some(lane)), full);
+
+    let env = TrainPaths::for_config(&c).export.env;
+    std::fs::create_dir_all(&env).unwrap();
+    std::fs::write(env.join("x"), b"x").unwrap();
+    assert_eq!(need(Some(lane)), full, "never finished");
+    std::fs::write(env.join(ENV_MARKER), b"{}").unwrap();
+    assert_eq!(need(Some(lane)), weights, "finished once");
+    assert_eq!(need(None), weights);
+}
+
 #[test]
 fn the_public_subset_needs_the_large_download_gate() {
     use crate::resources::export::Fetcher;

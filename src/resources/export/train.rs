@@ -206,12 +206,9 @@ pub fn remove_train_env(paths: &TrainPaths) -> Result<()> {
 /// weights; [`super::prepare_env`] does not use it).
 pub fn env_job(paths: &TrainPaths, resource: &'static Resource, platform: Platform) -> ExportJob {
     ExportJob {
-        resource,
-        paths: paths.export.clone(),
         platform,
-        timeouts: Timeouts::default(),
-        system_dir: vc_runtime::system_dir(),
         task: SETUP_TASK,
+        ..ExportJob::new(resource, paths.export.clone())
     }
 }
 
@@ -257,7 +254,7 @@ pub(crate) fn prepare_train_env(
                 tracing::info!("a model export is running; the training setup waits for it");
             },
         )?;
-        prepare_env(&mut cx, &lock, false)
+        prepare_env(&mut cx, &lock, lane.estimate().1, false)
     })();
     // The child failures are explained inside `prepare_env`, with `job.task` (QA-084).
     result.map_err(|e| ExportError::from_run(&e, cx.stage, cancel))

@@ -82,6 +82,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   much to free and where. Free space is checked before the download, and for an archive again before it is
   unpacked; what is downloaded by then is kept for the next try
   ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **Setting up the training environment or the export toolchain no longer fills the disk.** Auto-label, the overlap
+  check, the dataset check, a footage import and a model export set up what they need, up to 6.5 GB, without asking
+  for free space. Now they stop before they download anything when less than 1 GB would stay free, and say how much
+  to free and where. An outdated environment that is replaced counts as free space, for a training run too, which
+  could be refused for space it did not need.
+- **A training run or an import is no longer refused with "0 B free" on a network folder** whose server does not
+  tell its size.
 - **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
   install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
   gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
