@@ -14,7 +14,7 @@ The terms the web pages explain behind their `?` buttons, one sentence each. Gen
 | `confidence` | The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris). |
 | `p95` | 95th percentile of the whole request (decode, prepare, inference, post) one image at a time, or in the burst test where one ran (queue wait included): 19 in 20 are this fast or faster. |
 | `recall` | Share of the labelled objects of every scored class on these images found at the threshold shown (the Trained models tab's Person R counts people on held-out frames only). |
-| `precision` | Share of the detections that were a labelled object at the threshold shown. |
+| `precision` | Of the boxes it reports at the threshold shown, the share that are a labelled object, counted per box, not per frame or alert. |
 | `f1` | Precision and recall with equal weight. |
 | `f2` | Recall counts more than precision: fewer missed objects. |
 | `f05` | Precision counts more than recall: fewer false alerts. |

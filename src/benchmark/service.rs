@@ -55,7 +55,9 @@ mod download;
 mod request;
 mod run;
 
-pub use request::{MAX_IMAGES_PER_RUN, MAX_REPEAT, MAX_WARMUP, RunRequest, parse_devices};
+pub use request::{
+    MAX_IMAGES_PER_RUN, MAX_REPEAT, MAX_WARMUP, RunRequest, parse_accuracy_weight, parse_devices,
+};
 pub(crate) use run::{cap_images, run_runtimes};
 pub use run::{default_models, run};
 

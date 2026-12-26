@@ -517,7 +517,52 @@ async fn a_benchmark_device_on_an_installed_runtime_says_the_server_restarts() {
     let text =
         " The server restarts by itself to load a runtime a model needs (already installed).";
     assert!(msg.ends_with(text), "{msg}");
+    assert_eq!(msg.matches("The server restarts").count(), 1, "{msg}");
     assert_eq!(j["restarting"], true);
+    assert_eq!(j["needsRestart"], false);
+    state.registry.shutdown();
+}
+
+/// N61: a device saved on the Tune step that needs a download says so, also with `auto_download`
+/// off: the person picked the device.
+#[cfg(feature = "onnxruntime")]
+#[tokio::test]
+async fn a_benchmark_device_that_needs_a_download_names_it() {
+    let dir = crate::test_dirs::TempDir::new("apply-download-benchmark");
+    // Held until the download thread has stopped: the queued download waits, so nothing is fetched.
+    let downloads = crate::resources::manager::DownloadLock::try_acquire(&dir).unwrap();
+    assert!(downloads.is_some());
+    let state = state_with_a_new_runtime(&dir);
+    let mut running = (*state.running()).clone();
+    running.auto_download = false;
+    state.running.store(Arc::new(running));
+    let on = |c: &mut Config| {
+        c.auto_download = false;
+        c.models[0].enabled = true;
+        c.models[0].device = Some("ort:cpu".into());
+        Ok(())
+    };
+    let msg = crate::server::save_config(&state, "test", on).unwrap();
+    assert!(!msg.contains("Downloading"), "{msg}");
+    std::fs::remove_dir_all(dir.join("openvino")).unwrap();
+    let form = "use=openvino%3Acpu%7Cm";
+    let (s, _, b) = call(
+        &state,
+        post_form("/v1/benchmark/apply-profiles", form, false),
+    )
+    .await;
+    // Before anything here can fail and let go of the lock with the download still queued.
+    let ctx = state.resources.as_ref().unwrap();
+    ctx.provisioner
+        .stop_for_exit(std::time::Instant::now() + Duration::from_secs(20));
+    drop(downloads);
+    assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let msg = j["message"].as_str().unwrap();
+    let (_, download) = msg.split_once(" Downloading ").expect(msg);
+    assert!(download.starts_with("OpenVINO"), "{msg}");
+    assert!(!msg.contains("no restart needed"), "{msg}");
+    assert_eq!(j["restarting"], false);
     assert_eq!(j["needsRestart"], false);
     state.registry.shutdown();
 }

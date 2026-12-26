@@ -161,6 +161,126 @@ async fn compare_tune_images_and_goal_answer_their_shapes() {
     assert_eq!(st.config_read().benchmark.goal.classes, ["person"]);
 }
 
+/// P1, P3: the Tune page's table (`picks=1`) holds per row what the combo's Tune view suggests on
+/// the shown set for the tried goal, though Compare picks on the classes all its models know; a
+/// result that is no configured model is listed and cannot be saved, on the card either.
+#[tokio::test]
+async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
+    let st = state();
+    let (mut r, mut p) = crate::benchmark::eval::tests::two_label_spaces();
+    // Beside the two models: an As served result, and a model the config does not have.
+    for name in ["ipcam-general+served", "removed"] {
+        let mut m = r.models[0].clone();
+        m.model = name.into();
+        r.models.push(m);
+        for mut run in p
+            .runs_of("ipcam-general")
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            run.model = name.into();
+            p.runs.push(run);
+        }
+    }
+    r.save(&results_path(&st.config_path)).unwrap();
+    p.save(&preds_path(&st.config_path)).unwrap();
+    let (_, plain) = call(&st, get("/v1/benchmark/compare?set=own")).await;
+    assert!(plain.get("picks").is_none(), "only for who asks");
+    let mut differs = false;
+    for goal in ["f1", "f2", "ap50&tune_for=f2"] {
+        let (s, v) = call(
+            &st,
+            get(&format!(
+                "/v1/benchmark/compare?set=own&picks=1&goal={goal}"
+            )),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let rows = v["compare"]["rows"].as_array().unwrap();
+        let picks = v["picks"].as_array().unwrap();
+        assert_eq!(rows.len(), picks.len());
+        for (row, pick) in rows.iter().zip(picks) {
+            let (m, d) = (row["model"].as_str().unwrap(), &row["device"]);
+            assert_eq!((&row["model"], d), (&pick["model"], &pick["device"]));
+            let uri = format!(
+                "/v1/benchmark/tune?set=own&model={}&device={}&goal={goal}",
+                m.replace('+', "%2B"),
+                d.as_str().unwrap()
+            );
+            let (s, t) = call(&st, get(&uri)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}: {t}");
+            let t = &t["tune"];
+            assert_eq!(pick["threshold"], t["suggested"]["threshold"], "{goal} {m}");
+            assert_eq!(pick["plateau"], t["suggested"]["plateau"], "{goal} {m}");
+            assert_eq!(pick["notSavable"], t["notSavable"], "{goal} {m}");
+            assert_eq!(pick["lowConfidence"], t["lowConfidence"], "{goal} {m}");
+            differs |= pick["threshold"] != row["confidence"];
+            let why = pick["notSavable"].as_str().unwrap_or_default();
+            match m {
+                "ipcam-general+served" => {
+                    assert!(
+                        why.contains("save the threshold on ipcam-general itself"),
+                        "{why}"
+                    );
+                    // It shows what is saved for the model.
+                    assert_eq!(pick["saved"], 0.5);
+                }
+                "removed" => assert!(why.contains("no longer in the config"), "{why}"),
+                _ => assert_eq!(why, "", "{m}"),
+            }
+            assert_eq!(t["savable"], why.is_empty(), "{m}");
+        }
+    }
+    assert!(differs, "the fixture must tell the two class lists apart");
+}
+
+/// P4: the goal and the grade's accuracy weight are one save: both or nothing. The dialog posted
+/// the weight after the goal, to a route that also checks the saved image folders, so with a folder
+/// gone it said "Nothing changed" over a goal that was saved.
+#[tokio::test]
+async fn the_goal_and_the_weight_are_saved_together_or_not_at_all() {
+    let st = state();
+    let (mut r, p) = crate::benchmark::eval::tests::fixture(4, 10);
+    r.models[0].devices[0] =
+        crate::benchmark::report::test_support::graded("ort:coreml", 40.0, Some(0.8));
+    r.save(&results_path(&st.config_path)).unwrap();
+    p.save(&preds_path(&st.config_path)).unwrap();
+    crate::server::save_config(&st, "test", |c| {
+        c.benchmark.datasets = vec![crate::config::DatasetRef::Id("dir:/not/there".into())];
+        Ok(())
+    })
+    .unwrap();
+    let before = st.config_read().clone();
+    let revision = st.config.revision();
+    let save = |body: &str| post("/v1/benchmark/goal", body);
+    for bad in ["1.2", "-0.1", "x", "NaN"] {
+        let (s, v) = call(
+            &st,
+            save(&format!("optimize_for=grade&accuracy_weight={bad}")),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+        assert!(
+            v["message"].as_str().unwrap().contains("accuracy_weight"),
+            "{v}"
+        );
+        assert_eq!(*st.config_read(), before, "{bad}");
+    }
+    let (s, v) = call(&st, save("optimize_for=grade&accuracy_weight=0.9")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let b = st.config_read().benchmark.clone();
+    assert_eq!(b.goal.optimize_for.to_string(), "grade");
+    assert!((b.weights.accuracy_share() - 0.9).abs() < 1e-9);
+    assert_eq!(st.config.revision(), revision + 1, "one save");
+    // The saved results follow the new weight, as the settings do it.
+    assert!(v["message"].as_str().unwrap().contains("re-ranked"), "{v}");
+    // Without a weight the weight stays.
+    let (s, v) = call(&st, save("optimize_for=f1")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!((st.config_read().benchmark.weights.accuracy_share() - 0.9).abs() < 1e-9);
+}
+
 /// The answers are bounded, keyed, and dropped once unread for the idle time (RA-098).
 #[test]
 fn the_cache_is_bounded_keyed_and_idle_dropped() {

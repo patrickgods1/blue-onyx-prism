@@ -51,11 +51,13 @@
   });
 
   // ---- estimate ------------------------------------------------------------------------------------
+  // The images of each ticked set and of the typed folder; 0 = the number is not known (a folder,
+  // Your cameras while it counts), which starts all the same.
   function images() {
-    var max = Math.max(0, parseInt($("o-max").value, 10) || 0), n = 0;
-    ticked("dataset").forEach(function (c) { var k = parseInt(c.dataset.images, 10) || 0; n += max > 0 && k > 0 ? Math.min(max, k) : k; });
-    if ($("add-folder").value.trim()) n += max || 0;
-    return n;
+    var max = Math.max(0, parseInt($("o-max").value, 10) || 0);
+    var out = ticked("dataset").map(function (c) { var k = parseInt(c.dataset.images, 10) || 0; return max > 0 && k > 0 ? Math.min(max, k) : k; });
+    if (folderField()) out.push(max);
+    return out;
   }
   function burstLoad() {
     if (!$("o-burst").checked) return null;
@@ -78,17 +80,17 @@
   function estimate() {
     var models = ticked("model"), devs = ticked("device"), timing = {};
     models.forEach(function (c) { try { timing[c.value] = JSON.parse(c.dataset.timing || "{}"); } catch (e) { timing[c.value] = {}; } });
-    var n = images(), burst = burstLoad();
+    var sets = images(), n = sets.reduce(function (a, b) { return a + b; }, 0), burst = burstLoad();
     $("o-burst-fields").disabled = !burst;
     burstNote(burst, models, devs, timing);
     var e = BC.estimate({models: models.map(function (c) { return c.value; }), devices: devs.map(function (c) { return c.value; }), timing: timing, images: n,
       repeat: parseInt($("o-repeat").value, 10) || 1, warmup: parseInt($("o-warmup").value, 10) || 0, burst: burst});
-    var what = models.length + " model" + (models.length === 1 ? "" : "s") + " × " + devs.length + " device" + (devs.length === 1 ? "" : "s") + " × " + fmt.int(n) + " images";
-    var missing = BC.pickMissing(n, models.length, devs.length);
+    var what = models.length + " model" + (models.length === 1 ? "" : "s") + " × " + devs.length + " device" + (devs.length === 1 ? "" : "s") + " × " + BC.imagesText(sets);
+    var missing = BC.pickMissing(sets.length, models.length, devs.length);
     if (missing) { $("est").textContent = missing; $("est-detail").textContent = ""; return; }
-    if (!BC.has(e.seconds)) { $("est").textContent = "Time unknown"; $("est-detail").textContent = "for " + what + " (no earlier run of these models on these devices)"; return; }
+    if (!BC.has(e.seconds)) { $("est").textContent = "Time unknown"; $("est-detail").textContent = "for " + what + (n > 0 ? " (no earlier run of these models on these devices)" : ""); return; }
     $("est").textContent = "About " + fmt.duration(e.seconds);
-    $("est-detail").textContent = "for " + what + (BC.has(e.burst) && e.burst > 0 ? ", burst test " + fmt.duration(e.burst) + " of it" : "") + (e.known < e.pairs ? " (" + e.known + " of " + e.pairs + " pairs ran before; the others add to it)" : "") + ". Downloads and the reference model add to it.";
+    $("est-detail").textContent = "for " + what + (BC.has(e.burst) && e.burst > 0 ? ", burst test " + fmt.duration(e.burst) + " of it" : "") + (e.known < e.pairs ? " (" + e.known + " of " + e.pairs + " pairs ran before; the others add to it)" : "") + ". Downloads" + (sets.indexOf(0) >= 0 ? ", the images not counted" : "") + " and the reference model add to it.";
   }
   form.addEventListener("change", function (e) { if (e.target && e.target.name === "device") deviceRules(e.target); estimate(); });
   form.addEventListener("input", estimate);

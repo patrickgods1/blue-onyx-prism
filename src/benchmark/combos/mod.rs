@@ -393,7 +393,7 @@ pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Optio
         if !known {
             out_of_set.push(Missing {
                 model: c.name.clone(),
-                why: "not benchmarked yet".into(),
+                why: "no saved result yet".into(),
                 device: inputs.now.get(&key).and_then(|n| n.device.clone()),
                 blocked: blocked_for(&fair, &c.name, inputs),
             });

@@ -20,6 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 
 const BOX: [f32; 4] = [10.0, 10.0, 110.0, 110.0];
 const OTHER: [f32; 4] = [300.0, 300.0, 400.0, 400.0];
+const CAR: [f32; 4] = [450.0, 450.0, 600.0, 600.0];
 
 /// (class index, confidence, box, window).
 type Pred = (u32, f32, [f32; 4], Option<Window>);
@@ -207,6 +208,85 @@ pub(crate) fn fixture(groups: usize, per: usize) -> (BenchmarkResults, StoredPre
             runs,
         },
     )
+}
+
+/// Two models that know different classes, on frames with a person and a car each: `ipcam-general`
+/// knows both and scores its cars low (its own best threshold is below them), `dfine-s` knows
+/// persons only, so Compare counts persons alone.
+pub(crate) fn two_label_spaces() -> (BenchmarkResults, StoredPreds) {
+    let (mut r, mut p) = fixture(10, 10);
+    for i in &mut r.image_sets[0].images {
+        i.objects.as_mut().unwrap().push(GtBox {
+            label: "car".into(),
+            bbox: CAR,
+            ignore: false,
+            crowd: false,
+        });
+    }
+    for run in &mut p.runs {
+        if run.model == "dfine-s" {
+            run.classes = vec!["person".into()];
+            continue;
+        }
+        for img in &mut run.images {
+            img.preds.push(StoredPred {
+                class: 1,
+                confidence: 0.2,
+                bbox: CAR,
+                window: None,
+            });
+        }
+    }
+    (r, p)
+}
+
+/// P3: a pick is the combo's Tune view in short: its suggestion, and the figures at the saved and
+/// the suggested value from the same grid; a saved value off the grid has no figures.
+#[test]
+fn a_pick_is_its_tune_view() {
+    let (r, p) = two_label_spaces();
+    let goal = Goal::default();
+    let view = |saved| {
+        tune::build(
+            &r,
+            &p,
+            tune::Request {
+                model: "ipcam-general",
+                device: Some("ort:coreml"),
+                set: Some("own"),
+                goal: &goal,
+                weights: Weights::default(),
+                saved,
+            },
+        )
+        .unwrap()
+    };
+    let v = view(Some((0.5, "global")));
+    let pick = tune::Pick::of(&v);
+    let s = v.suggested.as_ref().unwrap();
+    assert!(s.threshold <= 0.2, "the cars count: {s:?}");
+    assert_eq!(pick.threshold, Some(s.threshold));
+    assert_eq!(pick.plateau, Some(s.plateau));
+    assert_eq!(pick.saved, Some(0.5));
+    let at = |t: f32| {
+        v.grid
+            .iter()
+            .find(|g| (g.threshold - t).abs() < 1e-6)
+            .unwrap()
+    };
+    let (a, b) = (pick.at_saved.unwrap(), pick.at_suggested.unwrap());
+    assert_eq!((a.value, a.fa100), (at(0.5).f1, at(0.5).fa100));
+    assert_eq!(
+        (b.value, b.fa100),
+        (at(s.threshold).f1, at(s.threshold).fa100)
+    );
+    assert!(b.value > a.value);
+    for off in [0.0, 0.03] {
+        let pick = tune::Pick::of(&view(Some((off, "global"))));
+        assert_eq!((pick.saved, pick.at_saved), (Some(off), None));
+    }
+    let none = tune::Pick::of(&view(None));
+    assert_eq!((none.saved, none.at_saved), (None, None));
 }
 
 struct World {

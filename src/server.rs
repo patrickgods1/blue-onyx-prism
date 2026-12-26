@@ -90,7 +90,7 @@ use resources::{
     models_add, resources_add_to_config, resources_download, resources_export,
     resources_export_cancel, resources_json, resources_remove,
 };
-use save::{save_config, schedule_restart};
+use save::{Saved, save_config, save_config_parts, schedule_restart};
 // `stop_training_for_exit` is step 1 of the runner's stop timeline (`runner::stop`).
 pub(crate) use train::runs::{begin as begin_training, stop_for_exit as stop_training_for_exit};
 

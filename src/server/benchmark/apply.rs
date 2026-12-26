@@ -2,7 +2,7 @@
 //! searched confidence thresholds (`/v1/benchmark/apply-threshold`) and per-device confidence
 //! profiles with devices (`/v1/benchmark/apply-profiles`) into the config, and the exact
 //! threshold search over the stored predictions (`/v1/benchmark/threshold-search`). Every
-//! config write goes through one `save_config` call; file I/O and search run in
+//! config write goes through one `save_config_parts` call; file I/O and search run in
 //! `server::blocking`.
 //!
 //! This file has the devices, the thresholds and what the parts share (the saved results, the
@@ -16,8 +16,9 @@ use crate::config_form::{
     apply_model_thresholds,
 };
 use crate::server::answer::{Refused, json_fail};
+use crate::server::apply::Applied;
 use crate::server::form::{self, all, checked, value};
-use crate::server::{AppState, save_config, schedule_restart};
+use crate::server::{AppState, Saved, save_config_parts, schedule_restart};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -61,15 +62,18 @@ fn apply_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Response 
         Err(e) => return e.into_response(),
     };
     let mut changes: Vec<DeviceChange> = Vec::new();
-    let saved = save_config(state, "benchmark apply", |c| {
+    let saved = match save_config_parts(state, "benchmark apply", |c| {
         changes = apply_model_devices(c, &picks)?;
         Ok(())
-    });
-    if let Err(e) = saved {
-        warn!("benchmark apply refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
-    let (message, restarting, needs_restart) = device_apply_outcome(state, &changes, restart);
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("benchmark apply refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
+    let (message, restarting, needs_restart) =
+        device_apply_outcome(state, &changes, restart, saved);
     info!("benchmark apply: {message}");
     // For Undo: POST `model=<m>&device=<previous>` (`global` = follow the global device).
     let previous: serde_json::Map<String, serde_json::Value> = changes
@@ -148,6 +152,14 @@ fn device_picks(
         .collect())
 }
 
+/// " The config file could not be used and was replaced ..." (empty when the save replaced none).
+fn kept_note(saved: &Saved) -> String {
+    saved
+        .kept
+        .as_ref()
+        .map_or_else(String::new, |line| format!(" {line}"))
+}
+
 /// The answer to saved device `changes`, whether the server restarts (scheduled here when
 /// `restart` is asked and a change could not be applied by a per-model reload) and whether a
 /// change needs a restart to take effect.
@@ -155,6 +167,7 @@ fn device_apply_outcome(
     state: &Arc<AppState>,
     changes: &[DeviceChange],
     restart: bool,
+    saved: Saved,
 ) -> (String, bool, bool) {
     let mut message = if changes.is_empty() {
         "No change: the models already use these devices.".to_string()
@@ -169,33 +182,43 @@ fn device_apply_outcome(
                 .join("; ")
         )
     };
-    let (rest, restarting, unapplied) = device_outcome(state, changes, restart);
+    message.push_str(&kept_note(&saved));
+    let (rest, restarting, unapplied) = device_outcome(state, changes, restart, saved.applied);
     message.push_str(&rest);
     (message, restarting, unapplied)
 }
 
 /// What happens with saved device `changes` (the text after "Saved ...: <changes>."), whether
-/// the server restarts and whether a change needs a restart ([`device_apply_outcome`]).
+/// the server restarts and whether a change needs a restart ([`device_apply_outcome`]). What was
+/// done with them, a download that started among it, is the save's own account
+/// ([`Applied::describe`]).
 fn device_outcome(
     state: &Arc<AppState>,
     changes: &[DeviceChange],
     restart: bool,
+    mut applied: Applied,
 ) -> (String, bool, bool) {
     let mut message = String::new();
     if state.config_read().force_cpu {
         message.push_str(" Note: Force CPU is on and overrides per-model devices.");
     }
+    // Its restart is said below, which also knows of one that was asked for before this save.
+    applied.to_load = None;
+    if let Some(text) = applied.describe() {
+        message.push(' ');
+        message.push_str(&text);
+    }
     if state
         .runtime_restart
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        // `save_config` asked for it. It applies all that was saved.
+        // The save asked for it. It applies all that was saved.
         message.push_str(
             " The server restarts by itself to load a runtime a model needs (already installed).",
         );
         return (message, true, false);
     }
-    // `save_config` reloaded the changed models (per-model reload); a change that could not
+    // The save reloaded the changed models (per-model reload); a change that could not
     // be applied that way stays pending and needs a restart (`restart=1` does it now).
     let pending = crate::config_merge::pending(&state.running(), &state.config_read());
     let unapplied = changes
@@ -207,12 +230,11 @@ fn device_outcome(
         schedule_restart(state);
     } else if unapplied {
         message.push_str(" Restart the server to apply.");
-    } else if changes
-        .iter()
-        .any(|c| state.registry.by_name(&c.model).is_some())
+    } else if !changes.is_empty()
+        && changes
+            .iter()
+            .all(|c| state.registry.by_name(&c.model).is_none())
     {
-        message.push_str(" Reloading the models on their new devices (no restart needed).");
-    } else if !changes.is_empty() {
         message.push_str(" Used when the model is enabled (no restart needed).");
     }
     (message, restarting, unapplied)
@@ -260,7 +282,7 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
     let mut changes: Vec<ThresholdChange> = Vec::new();
     let mut profiles: Vec<ProfileChange> = Vec::new();
     let mut profile_undo: Vec<(String, String, String)> = Vec::new();
-    if let Err(e) = save_config(state, "benchmark apply-threshold", |c| {
+    let saved = match save_config_parts(state, "benchmark apply-threshold", |c| {
         let before = c.clone();
         let set: Vec<(String, f32)> = picks
             .iter()
@@ -288,9 +310,12 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
             .collect();
         Ok(())
     }) {
-        warn!("benchmark threshold apply refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
+        Ok(s) => s,
+        Err(e) => {
+            warn!("benchmark threshold apply refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
     let described: Vec<String> = changes
         .iter()
         .map(ThresholdChange::describe)
@@ -305,7 +330,8 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
             described.join("; ")
         )
     };
-    // Thresholds apply live (`save_config` swapped the workers' settings): no restart.
+    message.push_str(&kept_note(&saved));
+    // Thresholds apply live (the save swapped the workers' settings): no restart.
     let restarting = false;
     if !described.is_empty() {
         message.push_str(" Applied now: the next detections use it.");

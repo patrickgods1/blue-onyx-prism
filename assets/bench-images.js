@@ -18,8 +18,8 @@
   // One frames request (or "disagrees with" walk) and one Compare request at a time: the latest
   // choice wins (PrismPoll.latest).
   var frameLoads = PrismPoll.latest(), compareLoads = PrismPoll.latest();
-  if (["miss", "fa", "all", "dis"].indexOf(st.kind) < 0) st.kind = "miss";
   if (st.kind === "fp") st.kind = "fa";
+  if (["miss", "fa", "all", "dis"].indexOf(st.kind) < 0) st.kind = "miss";
   $("i-kind").value = st.kind; $("i-scene").value = ["all", "day", "night", "ir"].indexOf(st.scene) >= 0 ? st.scene : "all";
   function keyOf(m, d) { return m + "\u0000" + d; }
   function rowOf(k) { return ((st.compare && st.compare.rows) || []).filter(function (r) { return keyOf(r.model, r.device) === k; })[0]; }

@@ -551,6 +551,30 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   command was using the folder, and to press Ctrl+C there.
 - **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
   of runs could not be read.** It names the file.
+- **Tune's *Save all suggested* saves the thresholds that Tune suggests.** It saved Compare's, which are picked on
+  the classes that all compared models have, so adding or removing another model could change what was saved for this
+  one. The table now shows the same values as the model's own view, and *Save all* leaves out what cannot be saved,
+  such as a model that is no longer in the config, and says why.
+- **Saving a threshold on the Benchmark pages no longer fixes the device of every model.** *Save all suggested* wrote
+  the current device into each model's settings, also where you had chosen none, so these models no longer followed
+  the global device. If you used it: on the Config page, choose *Global* as the device again for the models that
+  shall follow it. After Undo the page also forgets the device you had chosen.
+- **Saving a device on the Benchmark page says when it starts a download.** It said "Reloading the models on their new
+  devices", also while the runtime for the device was still being downloaded. The answer also says when a model was
+  not reloaded, and where your config file is kept when a save replaced it.
+- **The Goal dialog saves the goal and the accuracy weight together or not at all.** When the weight was refused, the
+  goal was saved all the same, and the message said that nothing was.
+- **The benchmark's History never shows another device's figures under the chosen one, and names figures of another
+  goal.** An F1 and a recall at a target looked like one series. The comparison of two runs has the earlier run first,
+  and a missing value is no longer called "within noise".
+- **Compare says why a model has no result on these images** instead of "not run": its last run may have failed, or
+  kept no predictions. p95, p50 and p99 say whether they are the time of the burst test or of one image at a time.
+- **A benchmark report is no longer written from half the results.** When the results or the stored predictions cannot
+  be read, *Save report* says so and what to do. While the predictions cannot be read, *Save as default* on the Run step
+  and saving the accuracy weight in the Goal dialog no longer replace the saved results' exact thresholds with rough
+  ones.
+- **The Run step no longer asks for an image set when a folder of your own is ticked.** It says that it does not know
+  the number of images.
 
 ### Security
 

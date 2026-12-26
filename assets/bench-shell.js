@@ -4,8 +4,8 @@
 // - The goal chip opens the Goal dialog (a native modal <dialog>: the rest of the page is inert,
 //   Esc closes it, the focus goes back to the chip). "Try without saving" reloads the page with
 //   the goal in its query (`?goal=f2&budget=500`); every view sends it (BenchShell.withGoal(url)) and
-//   the shell shows the "trying" banner with Save / Back. Save posts POST /v1/benchmark/goal
-//   (and POST /v1/benchmark/settings for the grade's accuracy weight).
+//   the shell shows the "trying" banner with Save / Back. Save posts POST /v1/benchmark/goal, the
+//   grade's accuracy weight with it (one save: both or nothing).
 // - The status area: the run's progress from the run poll (GET /v1/benchmark?only=run, BenchPoll:
 //   every 1.5 s while a run goes, every 20 s otherwise; PrismPoll runs nothing while the tab is
 //   hidden), Cancel, and the "labels changed" banner with Re-score (POST /v1/benchmark/rescore).
@@ -45,6 +45,9 @@
     $("goal-chip-v").textContent = g.summary;
     if (tried.length) $("bn-trying-text").textContent = "You are trying " + g.summary + "; nothing is saved.";
   }
+
+  // The goal the page only tries, in words; null while it shows the saved one.
+  function triedGoal() { return tried.length ? (shownGoal && shownGoal.summary) || "not named" : null; }
 
   // ---- messages ----------------------------------------------------------------------------------
   var msg = $("bn-shell-msg");
@@ -224,15 +227,14 @@
   function saveGoal(pairs, weight, button) {
     button.disabled = true; say("Saving the goal…");
     var body = new URLSearchParams(); pairs.forEach(function (p) { body.append(p[0] === "goal" ? "optimize_for" : p[0], p[1]); });
+    if (weight !== null) body.append("accuracy_weight", String(weight));
     PB.post("/v1/benchmark/goal", body).then(function (j) {
-      if (!j.success) throw j;
-      if (weight === null) return j;
-      return PB.post("/v1/benchmark/settings", new URLSearchParams({accuracy_weight: String(weight)})).then(function (k) { if (!k.success) throw k; return j; });
-    }).then(function () {
-      say("Goal saved.", "ok");
-      PrismPoll.navigate(BC.withoutTry(location.pathname + location.search + location.hash));
-    }, function (j) {
-      var text = (j && j.message) || "The goal was not saved.";
+      if (j.success) {
+        say("Goal saved.", "ok");
+        PrismPoll.navigate(BC.withoutTry(location.pathname + location.search + location.hash));
+        return;
+      }
+      var text = j.message || "The goal was not saved.";
       if (dlg.open) { $("goal-err").textContent = text + " Nothing changed."; $("goal-err").hidden = false; } else say(text + " Nothing changed.", "error");
       button.disabled = false;
     });
@@ -260,7 +262,7 @@
     });
   }
   window.BenchShell = {
-    step: step, withGoal: withGoal,
+    step: step, withGoal: withGoal, triedGoal: triedGoal,
     setGoal: setGoal, setSet: setSet, say: say, onPoll: onPoll, onView: onView, viewChanged: viewChanged,
     kick: function () { fast.kick(); }, last: function () { return last; }
   };

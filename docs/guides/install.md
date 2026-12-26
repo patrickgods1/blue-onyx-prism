@@ -257,7 +257,7 @@ The settings that control it (all rows: [config reference](../reference/config.m
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `auto_download` | `true` | Download what the config needs at startup. `false` (air-gapped, Docker): only report it; affected models are `Failed` with the command to run |
+| `auto_download` | `true` | Download what the config needs at startup. `false` (air-gapped, Docker): only report it; affected models are `Failed` with the command to run. Also with `false`, switching a model on or giving it another device downloads what the config lacks. |
 | `allow_large_downloads` | `false` | Allow downloads over 500 MB, in practice the NVIDIA CUDA libraries |
 | `download_dir` | `null` | Root for runtimes and relative model paths (default: the executable's directory). Config file only: see *Library folders* in [Network and accounts](network-and-accounts.md) |
 
