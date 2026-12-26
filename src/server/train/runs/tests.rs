@@ -135,6 +135,22 @@ fn a_run_that_begins_checks_its_folders_interrupted_runs_only() {
         }
     ));
     slot.stop_for_exit(end());
+
+    // Of a run that is not in the folder nothing can be checked: no queue, and the entry stays open.
+    open("c", "run-c");
+    std::fs::remove_dir_all(root.join("c").join("run-c")).unwrap();
+    let slot = new_slot();
+    let _shared = begun(slot, &state_on("c"));
+    assert!(slot.get().is_none());
+    assert_eq!(entry("run-c"), State::Open);
+    // With the folder away the queue starts, to open it once it is there.
+    open("d/training", "run-d");
+    std::fs::remove_dir_all(root.join("d")).unwrap();
+    let slot = new_slot();
+    let _shared = begun(slot, &state_on("d/training"));
+    until("the queue", &|| slot.get().is_some());
+    assert_eq!(entry("run-d"), State::Open);
+    slot.stop_for_exit(end());
 }
 
 /// A run whose stop request came (its `shutdown` token) never starts a queue.

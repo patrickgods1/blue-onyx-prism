@@ -13,7 +13,8 @@
 //!   open never changes again, so a finished run cannot be turned into a failed one.
 //!
 //! An entry still open when a queue that owns the folder starts (a crash, an ordinary stop) becomes
-//! failed then, hashed on a thread of its own ([`super::service`], "The training ledger"). A retry
+//! failed then, hashed on a thread of its own ([`super::service`], "The training ledger"); when the
+//! folder's drive is not there, once it is back. A retry
 //! never writes here, however it ends. A run without an entry (trained by an earlier version, or in
 //! a folder from elsewhere) is refused: [`kept`].
 //!

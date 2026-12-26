@@ -166,26 +166,29 @@ impl QueueSlot {
             .map(|q| q.svc.clone())
     }
 
-    /// `shared`'s run begins. When the training ledger has open entries of its training folder, the
-    /// queue starts now, which settles them; else it waits for its first use, because a started
-    /// queue owns the folder and `train` commands are then refused. On a thread of its own: opening
-    /// the folder can wait for another process, and the HTTP server must not.
+    /// `shared`'s run begins. When the training ledger has open entries of its training folder that a
+    /// queue can settle ([`crate::training::service::start_settles`]), the queue starts now; else it
+    /// waits for its first use, because a started queue owns the folder and `train` commands are then
+    /// refused. On a thread of its own: opening the folder can wait for another process, and the HTTP
+    /// server must not.
     pub(in crate::server) fn begin(&'static self, shared: &Shared) {
-        let (store, folder, ledger) = {
+        let (store, folder, ledger, root) = {
             let state = shared.current();
             let config = state.config_read();
             (
                 crate::training::runs_file(&config),
                 crate::training::training_dir(&config),
                 crate::training::ledger::Ledger::in_root(&config.data_root()),
+                config.data_root(),
             )
         };
-        self.slot.lock_recover().begun_on = Some(store);
+        self.slot.lock_recover().begun_on = Some(store.clone());
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("training-begin".into())
             .spawn(move || match ledger.unsettled(&folder) {
-                Ok(open) if open.is_empty() => {}
+                Ok(open)
+                    if !crate::training::service::start_settles(&store, Some(&root), &open) => {}
                 Ok(open) => {
                     tracing::info!(
                         "checking what {} interrupted training run(s) left in {}",
