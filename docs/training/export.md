@@ -525,8 +525,9 @@ out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else 
 
 **Camera days the exports disagree about.** When one export of a run holds out frames of a camera day and
 another has other frames of the same camera and day that it does not hold out (an export of another split, or
-a flat folder without one), the whole day is used for testing only (`dataset::disputed_days`). Frames of one
-day are near copies: a run that trained on some of them and was tested on the others would score too high.
+a flat folder without one), the whole day is used for testing only (`dataset::heldout::disputed_days`). Frames
+of one day are near copies: a run that trained on some of them and was tested on the others would score too
+high.
 
 - The run warns, with the days, how many frames that moved out of training, and the exports on each side
   (`disputed_moved` and `disputed_days` in `dataset.json`). A day that is also held out for good is reported
@@ -793,7 +794,7 @@ Above **Queue training** the page shows what the ticked data would give, for eac
 - frames of the folder under review not reviewed yet;
 - disk needed against free per volume.
 
-| Check | Limit (`preflight.rs`) | Result |
+| Check | Limit (`preflight.rs`, disk: `preflight/room.rs`) | Result |
 |---|---|---|
 | No training box of any picked class | none | refused |
 | No held-out frame, `training.heldout_share` above 0 | none | refused: the run could not be measured |

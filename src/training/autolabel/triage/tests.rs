@@ -4,6 +4,9 @@
 use super::*;
 use crate::collect::labels::repeats::{Decision, History};
 use crate::collect::labels::spots::{CameraSpots, Parked};
+use crate::collect::labels::stacks::STACK_IOU;
+use crate::collect::labels::{AutoInfo, MergeReport};
+use std::collections::BTreeMap;
 
 const REL: &str = "day/yard/2026-10-22/20261022T010203004Z_abcd.jpg";
 

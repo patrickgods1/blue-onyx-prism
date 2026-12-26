@@ -1784,7 +1784,7 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
   makes one the process remembers; the frame writer's retry makes only levels below it. The `train import`
   command remembers nothing, so while a chosen `collect.dir` or `collect.review_dir` is not there it makes no
-  dataset folder, whatever the paths are (`training::cli::plan_import`): in a drive's place the running service
+  dataset folder, whatever the paths are (`training::cli::tasks::plan_import`): in a drive's place the running service
   would go on collecting, and a training run would read an empty list of held-out days. Inside a folder that
   is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
   queue and label files are only written into folders that exist.
@@ -1898,7 +1898,7 @@ lock, and a file that cannot be read is never treated as empty. The user view of
 
 Key files: `src/json_aside.rs`, `src/collect/labels/store.rs` (`labels::update`) and `lock.rs`, `src/collect/layout*`,
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
-`src/training/service.rs`.
+`src/training/service.rs`, `src/training/service/store.rs`.
 
 Each dataset writer takes its process mutex first, then its zero-byte lock file (`fsx::take_lock`, never
 deleted):
@@ -1970,7 +1970,7 @@ flowchart LR
 - Only the owner uses `task::load_or_move_aside`: a damaged file goes to `.corrupt-<time>`; an unreadable one
   is left alone and not written.
 - Only the owner marks busy records interrupted.
-- **A save replaces only what the queue read or wrote last** (`Inner::save` in `service.rs`, by the file's
+- **A save replaces only what the queue read or wrote last** (`Inner::save` in `service/store.rs`, by the file's
   SHA-256, `task::mark`). Another file at the path came with a drive that was connected after the queue opened
   the folder (`Inner::merge_found`): its records are loaded as at an open and added to the list. Of a record in
   both, the one that finished later stays (`goes_over`), and always the queue's own while that job waits or
@@ -2417,8 +2417,9 @@ runs as a job on the training queue and writes only the suggestion field. User v
 [Refine tab](training/dataset-check.md#refine-tab); the field format in
 [Label file (version 1)](reference/file-formats.md#label-file-version-1).
 
-Key files: `src/training/refine/` (`judge.rs`, `quick.rs`, `tighten.rs`, `job.rs`, `report.rs`),
-`collect/labels/refine.rs`, `src/server/refine/`, `assets/train-refine.js`.
+Key files: `src/training/refine/` (`request.rs`, `selection.rs`, `pace.rs` and `outlook.rs`: the request, its
+frames, the time and the preview; `judge.rs`, `quick.rs` with `quick/seen.rs`, `tighten.rs`, `job.rs` with its
+parts in `job/`, `report.rs`), `collect/labels/refine.rs`, `src/server/refine/`, `assets/train-refine.js`.
 
 ### Fold and quick-check judging
 
@@ -2595,8 +2596,10 @@ the model, and benchmarks it on its held-out frames. Switching the default model
 step you take. The user view is [training/train.md](training/train.md); the dataset steps are in
 [training/export.md, "Dataset"](training/export.md#dataset).
 
-Key files: `src/training/`, `scripts/train_model.py`, `training/job.rs`, `training/job/stages.rs`,
-`training/dataset.rs`, `training/service.rs`, `training/ledger.rs`, `training/switch.rs`.
+Key files: `src/training/`, `scripts/train_model.py`, `training/plan.rs`, `training/job.rs` with `job/stages.rs`,
+`job/stages/attempts.rs`, `job/install.rs` and `job/failure.rs`, `training/dataset.rs` with its parts in
+`training/dataset/`, `training/service.rs` with `service/store.rs`, `service/worker.rs` and `service/settle.rs`,
+`training/ledger.rs`, `training/switch.rs`.
 
 From a camera frame to a model in use: frames enter the dataset folder, labels are written under the
 label write lock, reviewed frames leave as a review export, and a training run reads exports, trains,
@@ -2646,8 +2649,8 @@ flowchart TD
 
 ### Dataset assembly
 
-`training/dataset.rs` and `dataset/` (user view
-[training/export.md, "Assembly"](training/export.md#assembly)):
+`training/dataset.rs` (the frames, options and plan) and `dataset/`, whose `read.rs`, `plan.rs` and
+`write.rs` are the three steps (user view [training/export.md, "Assembly"](training/export.md#assembly)):
 
 - The held-out set is chosen from all review frames before the scene filter, so runs with other scene
   filters are benchmarked on the same frames (`heldout_fingerprint`; random picks never in it: the
@@ -2733,7 +2736,8 @@ flowchart TD
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
-- The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`.
+- The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in
+  `job/stages/attempts.rs`.
 - `check_disk` refuses up front.
 
 ### Training ledger
@@ -2745,13 +2749,13 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 `runs.json` least of all.
 
 - An entry holds the run ID, the training folder and the family. It is **open** from the start of the training
-  (`service::record_start`) and changes exactly once, before `runs.json` is written (`service::record_end`): to
+  (`service::settle::record_start`) and changes exactly once, before `runs.json` is written (`service::settle::record_end`): to
   **failed** with the SHA-256 of every file the trainer's export reads, or with "no checkpoint"; or to
   **closed** (done, cancelled, or removed with its files while still open). Files that cannot be read count as
   no checkpoint.
 - Retries never write to it, whether they work, fail, are cancelled or are interrupted.
 - An entry still open when a queue that owns the folder starts (after a crash or a stop) becomes failed then,
-  on a thread of its own (`service::settle_open`), so neither the start nor the request behind it waits. Until
+  on a thread of its own (`service::settle::settle_open`), so neither the start nor the request behind it waits. Until
   then a retry is refused with "try again shortly"; `train retry-export` waits instead
   (`TrainingService::wait_settled`).
 - The web queue usually starts at its first use, because it then owns the folder and `train` commands are
@@ -2764,15 +2768,15 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - A start without the training folder's drive must not take a checkpoint that is on it for none, because that
   is for good. All entries stay open while the folder is away. In a chosen folder that is there (a mount point,
   perhaps with records written meanwhile), so does the entry of each run that is not there and is not in
-  `runs.json` (`service::may_be_on_drive`). In the default folder such a run was deleted: no checkpoint.
-  - "There" means the run's `data/dataset.json` (`service::run_is_there`). A trainer that outlives its drive
+  `runs.json` (`service::settle::may_be_on_drive`). In the default folder such a run was deleted: no checkpoint.
+  - "There" means the run's `data/dataset.json` (`service::records::run_is_there`). A trainer that outlives its drive
     makes the run's folder again in the mount point, but never that file.
   - The queue remembers exactly those entries (`Stores::owed`). `refresh` has them checked when it finds them as
     the folder's owner: not as a guest, not after a switch of the folder, and no entry opened since.
   - Runs that may be on a drive do not alone make the service start the queue (`service::start_settles`), or
     `train` commands would be refused for good after a chosen folder was emptied. The first use checks them.
 - A run that got as far as training and is not there when it ends, in a chosen training folder, counts as one
-  whose drive went (`service::look_at`). Its entry stays open and is owed too (`Inner::drive_went`), as is one
+  whose drive went (`service::settle::look_at`). Its entry stays open and is owed too (`Inner::drive_went`), as is one
   that goes while its checkpoint is hashed. An owner's `refresh` has it checked once the run is there again
   (`TrainingService::check_returned`), else the next start does.
   - When reading the checkpoint fails as on a device that is gone (`ledger::Unreachable`), only the next start
@@ -2826,8 +2830,8 @@ their proposals as pending `auto` boxes into each frame's label file, deciding p
 label write lock. The user views are [training/import.md](training/import.md) and
 [training/autolabel.md](training/autolabel.md).
 
-Key files: `training/import/`, `training/autolabel/`, `training/autolabel/triage.rs`,
-`catalog/autolabel.rs`, `server/train/sam3_access.rs`.
+Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `job.rs` with its parts in `job/`,
+`triage.rs` with its parts in `triage/`), `catalog/autolabel.rs`, `server/train/sam3_access.rs`.
 
 ### Footage import selection
 
@@ -2837,7 +2841,7 @@ Key files: `training/import/`, `training/autolabel/`, `training/autolabel/triage
 ### Downloading a video URL
 
 The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in
-(`scripts/import_footage.py`, `training/import/source.rs`):
+(`scripts/import_footage.py`, `training/import/source/url.rs`):
 
 - Internal addresses are refused by name, after resolving, and for every connection the process opens
   (`ConnectGuard`, a Python audit hook), so a redirect, a segment or a changed DNS answer cannot lead to one.
@@ -2846,7 +2850,7 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 - yt-dlp loads no plugins (`YTDLP_NO_PLUGINS=1` in every child, and `no_plugins` in the script) and starts no
   program: only formats its own downloader can fetch over http(s), HLS or DASH are chosen.
 - A URL with a user name or password is refused. The full URL reaches the script in `<work>/url.json` (0600), never
-  in argv; logs, titles and records get it without query and fragment (`Redactor`, `source.rs`).
+  in argv; logs, titles and records get it without query and fragment (`Redactor`, `source/url.rs`).
 - `scripts/ci/test_import_fetch.py` runs the script against a local server with the pinned yt-dlp.
 
 ### Auto-label proposals
@@ -4017,8 +4021,9 @@ spot.
 **Why.** `ACCEPT_SCORE` (0.6) was tuned for MM-Grounding-DINO + RF-DETR, a bulk accept reaches the exports,
 and SAM 3's full evaluation has not run.
 
-**Evidence.** `triage::triage` in [`training/autolabel/triage.rs`](../src/training/autolabel/triage.rs) and the
-test `a_box_sam3_found_is_never_accepted` in
+**Evidence.** `triage::triage` in
+[`training/autolabel/triage/propose.rs`](../src/training/autolabel/triage/propose.rs) and the test
+`a_box_sam3_found_is_never_accepted` in
 [`training/autolabel/triage/tests.rs`](../src/training/autolabel/triage/tests.rs); [SAM
 3](training/autolabel.md#sam-3-as-the-open-vocabulary-labeler).
 

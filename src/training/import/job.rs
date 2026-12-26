@@ -7,11 +7,15 @@
 //! then the dedup; in Rust) -> select (SigLIP embeddings from `import_footage.py embed`, k-center
 //! per scene; embeddings that fail fall back to the dHash k-center with a warning) -> write (the kept video frames again at
 //! full resolution with `import_footage.py frames`, then the dataset layout, the review queue,
-//! `imports.jsonl`). `ImportJob::stages` runs them in that order, one linear driver; the helper
-//! runs with self-contained inputs and outputs are methods of their own: the self-check
-//! (`ImportJob::self_check`, its line `self_check_line`), the URL download
-//! (`ImportJob::fetch_url`, the site's metadata `site_info`) and the SigLIP 2 embeddings
-//! (`ImportJob::embed`).
+//! `imports.jsonl`). `ImportJob::stages` runs them in that order, one linear driver, here
+//! with the self-check (`ImportJob::self_check`, its line `self_check_line`), what is queued and
+//! recorded at the end and the wrapper that guards, explains and cleans up
+//! (`ImportJob::run_guarded`).
+//!
+//! Parts, each a helper run with its own inputs and outputs, as a method of [`ImportJob`]: the
+//! extraction of one video in [`extract`], the URL download and the site's metadata in [`url`], the
+//! SigLIP 2 embeddings and the fall back to dHash in [`embed`], the kept frames again at full
+//! resolution in [`full`].
 //!
 //! The candidates are stored downscaled ([`disk::CANDIDATE_MAX_SIDE`]); a kept video frame is
 //! written from its full-resolution extraction only, never from the candidate (a frame that cannot
@@ -28,7 +32,7 @@ use super::parallel;
 use super::select;
 use super::source::{self, ImportSource};
 use super::write::{self, ImportLine};
-use super::{ImportRequest, MAX_CANDIDATES_TOTAL, MAX_URL_BYTES, Selection};
+use super::{ImportRequest, MAX_CANDIDATES_TOTAL, Selection};
 use crate::collect::config::{Absent, dataset_folder_problem};
 use crate::collect::layout::{Queued, append_review};
 use crate::collect::record::Provenance;
@@ -40,12 +44,22 @@ use crate::training::capability::Accelerator;
 use crate::training::pyenv::{self, check, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskReport};
 use anyhow::{Context, Result, anyhow, bail};
+use embed::embeddings_or_dhash;
+use extract::Extracted;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
+
+mod embed;
+mod extract;
+mod full;
+mod url;
+
+pub use embed::read_embeddings;
+pub(super) use extract::capped_warning;
 
 /// Stages of an import.
 pub const STAGES: [&str; 7] = [
@@ -118,47 +132,6 @@ struct FrameRef {
     full: bool,
 }
 
-/// One `frame` event of `import_footage.py extract`.
-#[derive(Debug, Clone, PartialEq)]
-struct Found {
-    file: String,
-    t: f64,
-    pts: Option<f64>,
-    n: Option<u64>,
-    width: u32,
-    height: u32,
-    full: bool,
-}
-
-impl Found {
-    /// The event's fields; `None` without a file name or time. Without the source size the
-    /// stored size is the source's (`full`).
-    fn parse(ev: &serde_json::Value) -> Option<Found> {
-        let file = ev.get("file")?.as_str()?.to_string();
-        let t = ev.get("t")?.as_f64()?;
-        let dim = |k: &str| {
-            ev.get(k)
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-        };
-        let (w, h) = (dim("w").unwrap_or(0), dim("h").unwrap_or(0));
-        let (width, height) = (dim("sw").unwrap_or(w), dim("sh").unwrap_or(h));
-        let full = ev
-            .get("full")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or((width, height) == (w, h));
-        Some(Found {
-            file,
-            t,
-            pts: ev.get("pts").and_then(serde_json::Value::as_f64),
-            n: ev.get("n").and_then(serde_json::Value::as_u64),
-            width,
-            height,
-            full,
-        })
-    }
-}
-
 /// A video to extract and where its frames go.
 #[derive(Debug, Clone)]
 struct Video {
@@ -167,36 +140,6 @@ struct Video {
     base: SystemTime,
     kind: &'static str,
 }
-
-/// How the full-resolution pass of one video ended ([`ImportJob::full_frames`]).
-enum FullVideo {
-    /// The video is no longer there.
-    Gone,
-    /// The helper ran: the candidates it wrote into `out`, the reasons of those it did not find,
-    /// and its error (a cancel, a full disk or a failure; `got` holds what it wrote before).
-    Ran {
-        out: PathBuf,
-        got: Vec<usize>,
-        missing: Vec<String>,
-        error: Option<anyhow::Error>,
-    },
-}
-
-/// What one extraction found.
-#[derive(Debug, Default)]
-struct Extracted {
-    /// Frame files (in the video's output folder), their time and where they are in the video.
-    found: Vec<Found>,
-    /// Stopped at its `--max-frames`.
-    capped: bool,
-    /// `hw:<type>` or `sw` (the helper's `start` event; `sw` after a hardware fallback).
-    decoder: Option<String>,
-    /// The video's length in seconds (`start` / `done` events), when its header has one.
-    duration: Option<f64>,
-}
-
-/// Frames between two free-space checks of a running helper.
-const GUARD_EVERY: usize = 20;
 
 /// The report of a finished import.
 #[derive(Debug, Clone, Serialize)]
@@ -238,42 +181,6 @@ fn base_time(p: &Path, zone: crate::clock::Zone) -> SystemTime {
         .unwrap_or_else(SystemTime::now)
 }
 
-/// One warning for the videos that stopped at their share of the candidate budget (`quotas`,
-/// one per such video, of `read` videos extracted), instead of a line per video: "3 of 12 videos
-/// stopped at their share (1,500 frames each)".
-pub(super) fn capped_warning(
-    quotas: &[usize],
-    read: usize,
-    per_video_max: usize,
-) -> Option<String> {
-    let lo = quotas.iter().copied().min()?;
-    let hi = quotas.iter().copied().max().unwrap_or(lo);
-    let t = crate::training::text::thousands;
-    let share = if lo == hi {
-        format!("{} frames each", t(lo))
-    } else {
-        format!("{}-{} frames", t(lo), t(hi))
-    };
-    Some(format!(
-        "{} of {} {} stopped at their share ({share}); the rest of {} was not read (the import \
-         reads at most {} candidate frames, at most {} per video)",
-        t(quotas.len()),
-        t(read.max(quotas.len())),
-        if read.max(quotas.len()) == 1 {
-            "video"
-        } else {
-            "videos"
-        },
-        if quotas.len() == 1 {
-            "that video"
-        } else {
-            "those videos"
-        },
-        t(MAX_CANDIDATES_TOTAL),
-        t(per_video_max)
-    ))
-}
-
 /// dHash, scene stats, width and height of a frame.
 type Analysis = (u64, ImageStats, u32, u32);
 
@@ -309,15 +216,6 @@ fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What [`ImportJob::fetch_url`] downloaded.
-struct FetchedUrl {
-    video: Video,
-    /// The site's metadata, for the provenance ([`site_info`]).
-    site: serde_json::Value,
-    /// The site reports another licence than the confirmed one.
-    warning: Option<String>,
-}
-
 /// The line the self-check event `ev` of `import_footage.py --self-check` is reported as: PyAV,
 /// FFmpeg's licence, yt-dlp (`?` when missing), the hardware decoders and the request's
 /// `hwaccel`.
@@ -339,80 +237,6 @@ fn self_check_line(ev: &serde_json::Value, hwaccel: &str) -> String {
             hw.join(", ")
         },
     )
-}
-
-/// The file with the URL for `import_footage.py fetch-url` (`{"url", "shown"}`), readable by this
-/// account only and removed when dropped: an argument would show a signed URL to every account of
-/// the machine, and a kept work folder must not hold it.
-struct UrlFile(PathBuf);
-
-impl UrlFile {
-    fn write(dir: &Path, url: &str) -> Result<Self> {
-        let path = dir.join("url.json");
-        let text = serde_json::json!({"url": url, "shown": source::redact_url(url)}).to_string();
-        let options = crate::fsx::Options {
-            create_parent: true,
-            private: true,
-            ..Default::default()
-        };
-        crate::fsx::write_atomic_with(&path, text.as_bytes(), &options)
-            .with_context(|| format!("writing {}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for UrlFile {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.0) {
-            tracing::warn!("could not remove {}: {e}", self.0.display());
-        }
-    }
-}
-
-/// The provenance's site metadata of yt-dlp's `fetched` event `ev` (the event without its
-/// `event` and `file`; the page URL and ID without the query unless yt-dlp knows the site, whose
-/// page and ID say what the licence belongs to; a page that is the URL `asked` for loses it
-/// always, as `import_footage.py` has done already), and a warning when the licence it reports is neither the confirmed
-/// `license` nor contains it (or is contained in it), case aside.
-fn site_info(
-    ev: &serde_json::Value,
-    asked: &str,
-    license: &str,
-) -> (serde_json::Value, Option<String>) {
-    let bare = |u: &str| u.split('#').next().unwrap_or_default().to_string();
-    let mut site = ev.clone();
-    if let Some(o) = site.as_object_mut() {
-        o.remove("event");
-        o.remove("file");
-        let known = o
-            .get("extractor")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|e| !e.is_empty() && !e.eq_ignore_ascii_case("generic"));
-        if let Some(serde_json::Value::String(u)) = o.get_mut("webpage_url") {
-            *u = if !known || bare(u) == bare(asked) {
-                source::redact_url(u)
-            } else {
-                bare(u)
-            };
-        }
-        if !known && let Some(serde_json::Value::String(id)) = o.get_mut("id") {
-            id.truncate(id.find(['?', '#']).unwrap_or(id.len()));
-        }
-    }
-    let warning = site
-        .get("license")
-        .and_then(serde_json::Value::as_str)
-        .filter(|l| {
-            let (a, b) = (l.to_ascii_lowercase(), license.to_ascii_lowercase());
-            !l.is_empty() && !a.contains(&b) && !b.contains(&a)
-        })
-        .map(|l| {
-            format!(
-                "the site reports the licence \"{l}\"; you confirmed \"{license}\" (both are in \
-                 the provenance)"
-            )
-        });
-    (site, warning)
 }
 
 impl ImportJob {
@@ -461,89 +285,6 @@ impl ImportJob {
         }
     }
 
-    /// Extract the frames of `video` into `out` (`import_footage.py extract`), at most `quota`,
-    /// downscaled to [`disk::CANDIDATE_MAX_SIDE`]. The work folder's space is checked every
-    /// [`GUARD_EVERY`] frames (a trip stops the helper).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the per-video inputs of one helper run"
-    )]
-    fn extract_one(
-        &self,
-        runner: &dyn CommandRunner,
-        script: &OsString,
-        expr: &str,
-        video: &Path,
-        out: &Path,
-        quota: usize,
-        line: &mut dyn FnMut(&str),
-        guard: &Guard,
-    ) -> Result<Extracted> {
-        let cancel = &guard.stop;
-        let mut ex = Extracted::default();
-        let text = |ev: &serde_json::Value, k: &str| {
-            ev.get(k)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        };
-        pyenv::run_script(
-            runner,
-            &self.paths,
-            self.platform,
-            &self.work,
-            self.timeout,
-            vec![
-                script.clone(),
-                "extract".into(),
-                "--video".into(),
-                video.as_os_str().to_owned(),
-                "--out".into(),
-                out.as_os_str().to_owned(),
-                "--select".into(),
-                expr.into(),
-                "--max-frames".into(),
-                quota.to_string().into(),
-                "--hwaccel".into(),
-                self.request.hwaccel.as_str().into(),
-                "--max-side".into(),
-                disk::CANDIDATE_MAX_SIDE.to_string().into(),
-            ],
-            "import",
-            &mut |ev, _| match ev.get("event").and_then(serde_json::Value::as_str) {
-                Some("frame") => {
-                    if let Some(f) = Found::parse(ev) {
-                        ex.found.push(f);
-                        if ex.found.len() % GUARD_EVERY == 0 {
-                            guard.check_work();
-                        }
-                    }
-                }
-                Some("start" | "decoder") => {
-                    if let Some(d) = text(ev, "decoder") {
-                        ex.decoder = Some(d);
-                    }
-                    if let Some(d) = ev.get("duration").and_then(serde_json::Value::as_f64) {
-                        ex.duration = Some(d);
-                    }
-                }
-                Some("done") => {
-                    ex.capped = ev.get("capped").and_then(serde_json::Value::as_bool) == Some(true);
-                    if let Some(d) = ev.get("duration").and_then(serde_json::Value::as_f64) {
-                        ex.duration = Some(d);
-                    }
-                }
-                _ => {}
-            },
-            &mut |rep| {
-                if let TaskReport::Line(l) = rep {
-                    line(l);
-                }
-            },
-            cancel,
-        )?;
-        Ok(ex)
-    }
-
     /// Queue the written frames `rels` for review and list the import in `imports.jsonl`;
     /// returns the frames per scene and the cameras ([`written_tally`] of `frames` at `written`,
     /// the indices [`write::Step::Written`] reported) and what was queued: a frame deleted since it
@@ -575,255 +316,6 @@ impl ImportJob {
             },
         )?;
         Ok((scenes, cameras, queued))
-    }
-
-    /// The kept video frames `chosen` (indices into `cands`) that are downscaled candidates,
-    /// extracted again at full resolution (`import_footage.py frames`, one run per video, as many
-    /// videos at a time as the extraction runs) into `<work>/full/v<i>/`, and analysed: the file,
-    /// dHash, scene stats and size per candidate.
-    /// A frame that is not found again, a video that is gone or fails, or a file whose size is
-    /// not the video's is a warning and the frame is skipped.
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "the second pass over the stage machine's state"
-    )]
-    fn full_frames(
-        &self,
-        runner: &dyn CommandRunner,
-        script: Option<OsString>,
-        videos: &[Video],
-        cands: &[Candidate],
-        chosen: &[usize],
-        report: &mut dyn FnMut(TaskReport<'_>),
-        guard: &Guard,
-        warnings: &mut Vec<String>,
-    ) -> Result<HashMap<usize, (PathBuf, Analysis)>> {
-        let cancel = &guard.stop;
-        let mut by_video: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for i in chosen {
-            if let Some(a) = cands.get(*i).and_then(|c| c.at)
-                && !a.full
-            {
-                by_video.entry(a.video).or_default().push(*i);
-            }
-        }
-        if by_video.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let script = script.ok_or_else(|| anyhow!("internal: no import script"))?;
-        let total: usize = by_video.values().map(Vec::len).sum();
-        let todo: Vec<(usize, &Vec<usize>)> = by_video.iter().map(|(v, i)| (*v, i)).collect();
-        // Like the extraction: one helper per video, `workers` at a time (each decodes with
-        // FFmpeg's own threads, or the hardware decoder), results reassembled in video order.
-        let workers = parallel::extract_workers(self.request.workers, todo.len());
-        let work = |k: usize, note: &mut dyn FnMut(parallel::Note<'_>)| -> Result<FullVideo> {
-            let (vi, idxs) = todo
-                .get(k)
-                .copied()
-                .ok_or_else(|| anyhow!("internal: no video {k}"))?;
-            let v = videos
-                .get(vi)
-                .ok_or_else(|| anyhow!("internal: no video {vi}"))?;
-            if !v.path.is_file() {
-                for _ in idxs {
-                    note(parallel::Note::Tick);
-                }
-                return Ok(FullVideo::Gone);
-            }
-            check(cancel)?;
-            let name = file_name(&v.path);
-            let out = self.work.join("full").join(format!("v{vi:04}"));
-            std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
-            let list = self.work.join("full").join(format!("v{vi:04}.json"));
-            let mut by_name: HashMap<String, usize> = HashMap::new();
-            let items: Vec<serde_json::Value> = idxs
-                .iter()
-                .filter_map(|i| {
-                    let c = cands.get(*i)?;
-                    let a = c.at?;
-                    let n = file_name(&c.file);
-                    by_name.insert(n.clone(), *i);
-                    Some(serde_json::json!({"name": n, "pts": a.pts, "n": a.n}))
-                })
-                .collect();
-            std::fs::write(&list, serde_json::to_vec(&items)?)
-                .with_context(|| format!("writing {}", list.display()))?;
-            let mut got: Vec<usize> = Vec::new();
-            let mut missing: Vec<String> = Vec::new();
-            // The script's events and its log lines (named after the video: several run at once)
-            // both go to `note`, from two callbacks.
-            let note = std::cell::RefCell::new(note);
-            let res = pyenv::run_script(
-                runner,
-                &self.paths,
-                self.platform,
-                &self.work,
-                self.timeout,
-                vec![
-                    script.clone(),
-                    "frames".into(),
-                    "--video".into(),
-                    v.path.as_os_str().to_owned(),
-                    "--out".into(),
-                    out.as_os_str().to_owned(),
-                    "--list".into(),
-                    list.into_os_string(),
-                    "--hwaccel".into(),
-                    self.request.hwaccel.as_str().into(),
-                ],
-                "import",
-                &mut |ev, _| {
-                    let text = |k: &str| ev.get(k).and_then(serde_json::Value::as_str);
-                    match text("event") {
-                        Some("frame") => {
-                            if let Some(i) = text("name").and_then(|n| by_name.get(n)) {
-                                got.push(*i);
-                                guard.check_work();
-                                (*note.borrow_mut())(parallel::Note::Tick);
-                            }
-                        }
-                        Some("missing") => {
-                            missing.push(text("reason").unwrap_or("not found").to_string());
-                            (*note.borrow_mut())(parallel::Note::Tick);
-                        }
-                        _ => {}
-                    }
-                },
-                &mut |rep| {
-                    if let TaskReport::Line(l) = rep {
-                        (*note.borrow_mut())(parallel::Note::Line(&format!("{name}: {l}")));
-                    }
-                },
-                cancel,
-            );
-            if let Err(e) = &res
-                && disk::is_disk_full(e)
-            {
-                // At once, so no other video starts.
-                guard.trip(Trip::Full);
-            }
-            Ok(FullVideo::Ran {
-                out,
-                got,
-                missing,
-                error: res.err(),
-            })
-        };
-        let mut done = 0usize;
-        let results = parallel::run_with_notes(
-            todo.len(),
-            workers,
-            &work,
-            &mut |e| match e {
-                parallel::Event::Line(_, l) => report(TaskReport::Line(l)),
-                parallel::Event::Tick(_) => {
-                    done += 1;
-                    let pct = u8::try_from(done * 60 / total.max(1)).unwrap_or(60);
-                    stage(
-                        report,
-                        STAGES[6],
-                        7,
-                        STAGES.len(),
-                        pct,
-                        &format!("full resolution: {done} of {total} frames"),
-                    );
-                }
-                parallel::Event::Started(_) | parallel::Event::Finished(_) => {}
-            },
-            cancel,
-        );
-        // (candidate, file, the video's size), in video order.
-        let mut files: Vec<(usize, PathBuf, u32, u32)> = Vec::new();
-        for (k, res) in results.into_iter().enumerate() {
-            let (Some((vi, idxs)), Some(res)) = (todo.get(k).copied(), res) else {
-                continue;
-            };
-            let Some(v) = videos.get(vi) else { continue };
-            let name = file_name(&v.path);
-            let (out, got, missing, error) = match res? {
-                FullVideo::Gone => {
-                    warnings.push(format!(
-                        "{name}: the video is gone, so its {} kept frame(s) cannot be written at \
-                         full resolution and were skipped",
-                        idxs.len()
-                    ));
-                    continue;
-                }
-                FullVideo::Ran {
-                    out,
-                    got,
-                    missing,
-                    error,
-                } => (out, got, missing, error),
-            };
-            if let Some(e) = error {
-                if e.downcast_ref::<crate::resources::export::Cancelled>()
-                    .is_some()
-                {
-                    return Err(e);
-                }
-                if disk::is_disk_full(&e) {
-                    guard.trip(Trip::Full);
-                    return Err(e);
-                }
-                warnings.push(format!(
-                    "{name}: the kept frames could not be extracted again at full resolution \
-                     ({e:#}); {} frame(s) skipped",
-                    idxs.len().saturating_sub(got.len())
-                ));
-            } else if !missing.is_empty() {
-                warnings.push(format!(
-                    "{name}: {} kept frame(s) not found again at full resolution and skipped \
-                     ({})",
-                    missing.len(),
-                    missing.first().map_or("", String::as_str)
-                ));
-            }
-            for i in got {
-                let (Some(c), Some(a)) = (cands.get(i), cands.get(i).and_then(|c| c.at)) else {
-                    continue;
-                };
-                let f = out.join(file_name(&c.file));
-                if f.is_file() {
-                    files.push((i, f, a.width, a.height));
-                }
-            }
-        }
-        check(cancel)?;
-        let threads = parallel::analyse_threads(files.len());
-        let analysed = parallel::map(
-            files.len(),
-            threads,
-            crate::parallel::Spawned::Background,
-            &|k| {
-                files
-                    .get(k)
-                    .ok_or_else(|| anyhow!("internal: no frame {k}"))
-                    .and_then(|(_, p, _, _)| analyse_file(p))
-            },
-            &mut |_| {},
-            Duration::from_millis(250),
-            cancel,
-        );
-        check(cancel)?;
-        let analysed = analysed.ok_or_else(|| anyhow!("internal: the analysis stopped early"))?;
-        let mut out = HashMap::new();
-        for ((i, p, w, h), a) in files.into_iter().zip(analysed) {
-            match a {
-                Ok(x) if (x.2, x.3) == (w, h) => {
-                    out.insert(i, (p, x));
-                }
-                Ok(x) => warnings.push(format!(
-                    "{}: extracted again at {}x{}, not the video's {w}x{h}; skipped",
-                    p.display(),
-                    x.2,
-                    x.3
-                )),
-                Err(e) => warnings.push(format!("{}: not decoded ({e:#}); skipped", p.display())),
-            }
-        }
-        Ok(out)
     }
 
     /// Run `import_footage.py --self-check` (step 2, after the environment is set up) and report
@@ -861,178 +353,6 @@ impl ImportJob {
             self.request.hwaccel.as_str(),
         )));
         Ok(())
-    }
-
-    /// Download the video at `u` with yt-dlp (`import_footage.py fetch-url`, the second half of
-    /// step 3) into the work folder's `download`: the video (its camera the site's name unless the
-    /// request names one), the site's metadata for the provenance and a warning when the site's
-    /// licence differs from the confirmed `license` ([`site_info`]).
-    fn fetch_url(
-        &self,
-        u: &str,
-        script: &dyn Fn() -> Result<OsString>,
-        license: &str,
-        runner: &dyn CommandRunner,
-        report: &mut dyn FnMut(TaskReport<'_>),
-        guard: &Guard,
-    ) -> Result<FetchedUrl> {
-        self.step(report, 3, 50, "downloading the video with yt-dlp");
-        let dl = self.work.join("download");
-        let mut fetched: Option<serde_json::Value> = None;
-        let url_file = UrlFile::write(&self.work, u)?;
-        pyenv::run_script(
-            runner,
-            &self.paths,
-            self.platform,
-            &self.work,
-            self.timeout,
-            vec![
-                script()?,
-                "fetch-url".into(),
-                "--url-file".into(),
-                url_file.0.clone().into_os_string(),
-                "--out".into(),
-                dl.clone().into_os_string(),
-                "--max-bytes".into(),
-                MAX_URL_BYTES.to_string().into(),
-                "--max-height".into(),
-                "1080".into(),
-            ],
-            "import",
-            &mut |ev, report| match ev.get("event").and_then(serde_json::Value::as_str) {
-                Some("fetched") => fetched = Some(ev.clone()),
-                Some("progress") => {
-                    let n = |k: &str| ev.get(k).and_then(serde_json::Value::as_u64);
-                    let (bytes, total) = (n("bytes").unwrap_or(0), n("total").unwrap_or(0));
-                    guard.check_work_for(total.saturating_sub(bytes));
-                    // The second half of the step (the first is the pinned downloads).
-                    if let Some(share) = (49 * bytes.min(total)).checked_div(total) {
-                        let pct = 50 + share;
-                        stage(
-                            report,
-                            STAGES[2],
-                            3,
-                            STAGES.len(),
-                            u8::try_from(pct).unwrap_or(99),
-                            &format!(
-                                "downloading the video with yt-dlp: {} of {} MB",
-                                bytes / 1_000_000,
-                                total / 1_000_000
-                            ),
-                        );
-                    }
-                }
-                _ => {}
-            },
-            report,
-            &guard.stop,
-        )
-        .context("downloading the video")?;
-        drop(url_file);
-        let ev = fetched.ok_or_else(|| anyhow!("yt-dlp reported no downloaded file"))?;
-        let file = PathBuf::from(
-            ev.get("file")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default(),
-        );
-        if !file.starts_with(&dl) || !file.is_file() {
-            bail!("yt-dlp wrote no video into {}", dl.display());
-        }
-        let host = source::site_of(u);
-        let camera = source::camera_of(&file, self.request.camera.as_deref().or(Some(&host)));
-        let (site, warning) = site_info(&ev, u, license);
-        Ok(FetchedUrl {
-            video: Video {
-                path: file,
-                camera,
-                base: SystemTime::now(),
-                kind: "video",
-            },
-            site,
-            warning,
-        })
-    }
-
-    /// The SigLIP 2 embeddings of the `unique` candidates (`import_footage.py embed`, step 6),
-    /// flat with their dimension ([`read_embeddings`]).
-    fn embed(
-        &self,
-        cands: &[Candidate],
-        unique: &[usize],
-        script: &dyn Fn() -> Result<OsString>,
-        runner: &dyn CommandRunner,
-        report: &mut dyn FnMut(TaskReport<'_>),
-        cancel: &AtomicBool,
-    ) -> Result<(Vec<f32>, usize)> {
-        self.step(report, 6, 0, "SigLIP 2 embeddings");
-        if let Some(Accelerator::Cuda {
-            ordinal,
-            compute_capability,
-            ..
-        }) = &self.accelerator
-            && let Some(w) = crate::backend::vram::check_cuda_job(
-                *ordinal,
-                &crate::training::autolabel::memory::embed_need(Some(compute_capability.major)),
-            )
-        {
-            tracing::warn!("import: SigLIP 2 embeddings: {w}");
-        }
-        let list = self.work.join("candidates.txt");
-        let text: String = unique
-            .iter()
-            .filter_map(|i| cands.get(*i))
-            .map(|c| format!("{}\n", c.file.display()))
-            .collect();
-        std::fs::create_dir_all(&self.work)?;
-        std::fs::write(&list, text)?;
-        let emb = self.work.join("embeddings.f32");
-        let s = self.siglip()?;
-        let mut dim = None;
-        let total = unique.len();
-        pyenv::run_script(
-            runner,
-            &self.paths,
-            self.platform,
-            &self.work,
-            self.timeout,
-            vec![
-                script()?,
-                "embed".into(),
-                "--list".into(),
-                list.into_os_string(),
-                "--model".into(),
-                pyenv::weights_dir(&self.paths, s).into_os_string(),
-                "--out".into(),
-                emb.clone().into_os_string(),
-                "--device".into(),
-                self.device().into(),
-            ],
-            "import",
-            &mut |ev, report| match ev.get("event").and_then(serde_json::Value::as_str) {
-                Some("progress") => {
-                    let done = ev
-                        .get("done")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0);
-                    let pct = u8::try_from(done * 90 / u64::try_from(total.max(1)).unwrap_or(1))
-                        .unwrap_or(90);
-                    stage(
-                        report,
-                        STAGES[5],
-                        6,
-                        STAGES.len(),
-                        pct,
-                        &format!("SigLIP 2 embeddings {done} of {total}"),
-                    );
-                }
-                Some("done") => dim = ev.get("dim").and_then(serde_json::Value::as_u64),
-                _ => {}
-            },
-            report,
-            cancel,
-        )
-        .context("computing the SigLIP 2 embeddings")?;
-        read_embeddings(&emb, total, dim)
     }
 
     #[allow(
@@ -1720,83 +1040,6 @@ impl ImportJob {
             result: serde_json::to_value(&rep)?,
         })
     }
-}
-
-/// The SigLIP 2 embeddings, or None for the dHash selection when they could not be computed
-/// (Audit 2026-11, QA-263): one image the embedder cannot decode (a truncated Blue Iris alert JPEG
-/// the Rust decoder reads with zero-filled rows, PIL refuses) must not cost an import its hours
-/// of extraction and analysis. A Cancel or a full disk still ends the import, as everywhere else.
-fn embeddings_or_dhash(
-    embedded: Result<(Vec<f32>, usize)>,
-    guard: &Guard,
-    warnings: &mut Vec<String>,
-) -> Result<Option<(Vec<f32>, usize)>> {
-    match embedded {
-        Ok(e) => Ok(Some(e)),
-        Err(e) if pyenv::is_cancel(&e) => Err(e),
-        Err(e) if disk::is_disk_full(&e) => {
-            guard.trip(Trip::Full);
-            Err(e)
-        }
-        Err(e) => {
-            tracing::warn!("import: SigLIP 2 embeddings failed, using dHash: {e:#}");
-            warnings.push(format!(
-                "the SigLIP 2 embeddings could not be computed ({e:#}; a damaged image?), so \
-                 the frames were picked by dHash instead"
-            ));
-            Ok(None)
-        }
-    }
-}
-
-/// Bytes read at a time by [`read_embeddings`] (a multiple of 4: whole floats).
-const EMBED_READ_CHUNK: usize = 1 << 16;
-
-/// Read `n` L2-normalized float32 rows (little endian) of `dim` values from `path`: all of them in
-/// one flat `Vec<f32>` (row `i` at `i * dim ..`) and the row length. The file is decoded as it is
-/// read, a chunk at a time, so the floats are the only full copy held (audit 2026-11, RA-101: the
-/// bytes, a flat copy and a `Vec` per row used to be alive at once, about 3 x 61 MB for 20,000
-/// rows of 768).
-pub fn read_embeddings(path: &Path, n: usize, dim: Option<u64>) -> Result<(Vec<f32>, usize)> {
-    use std::io::Read as _;
-    let reading = || format!("reading {}", path.display());
-    let mut file = std::fs::File::open(path).with_context(reading)?;
-    let len = file.metadata().with_context(reading)?.len();
-    if n == 0 {
-        return Ok((Vec::new(), 0));
-    }
-    let bytes = usize::try_from(len).unwrap_or(usize::MAX);
-    let floats = bytes / 4;
-    let d = dim
-        .and_then(|d| usize::try_from(d).ok())
-        .unwrap_or(floats / n);
-    if d == 0 || n.checked_mul(d) != Some(floats) || bytes % 4 != 0 {
-        bail!(
-            "{}: {len} bytes are not {n} embeddings of {d} floats",
-            path.display()
-        );
-    }
-    let mut all: Vec<f32> = Vec::with_capacity(floats);
-    let mut buf = vec![0u8; EMBED_READ_CHUNK];
-    while all.len() < floats {
-        let want = (floats - all.len()).saturating_mul(4).min(EMBED_READ_CHUNK);
-        let chunk = buf.get_mut(..want).unwrap_or_default();
-        file.read_exact(chunk).with_context(|| {
-            format!(
-                "reading {}: it ended before its {n} embeddings of {d} floats (did \
-                 something change it while it was read?); run the import again",
-                path.display()
-            )
-        })?;
-        all.extend(
-            chunk
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes(*c)),
-        );
-    }
-    Ok((all, d))
 }
 
 /// Sets its flag when dropped (also when the stages panic).

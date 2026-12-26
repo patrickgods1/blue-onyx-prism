@@ -1,8 +1,23 @@
 //! Tests of the `train` commands ([`super`]): their flags, the config they override, and the
 //! printed text.
 
+use super::args::parse_scene;
+use super::prepare::{classes_json, classes_text};
+use super::run::{balance_note, queue_runs, seed_run_name};
+use super::runs::no_runs_text;
+use super::tasks::{autolabel_dry_run_text, chain_ok, plan_import, task_shown};
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
+use crate::resources::catalog;
+use crate::training::dataset::{self, Excluded, IgnoreMode, SceneFilter};
+use crate::training::job::TrainRequest;
+use crate::training::recipe::TrainRecipe;
+use crate::training::service::{self, RunState, TrainingService};
+use anyhow::bail;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 #[test]
 fn capability_text_lists_families_and_fits() {

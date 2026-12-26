@@ -151,7 +151,7 @@ model.
 ### Use as default
 
 1. Press *Use as default* on the run's row. The page first shows what changes (`GET /v1/train/switch-preview`,
-   `training/switch.rs`): thresholds, classes, night model, filters, verifier, static suppression, device. A
+   `training/switch/diff.rs`): thresholds, classes, night model, filters, verifier, static suppression, device. A
    class reported today and not after the switch is called out, since Blue Iris may filter on labels.
 2. Leave *Copy settings from* (followed by the current default's name) ticked, as it is by default, to copy
    the per-model behaviour settings onto the new model, narrowed to its classes. Classes, device and device
@@ -218,11 +218,12 @@ default it is display only; `--select-metric iou` makes it the selected metric (
 
 ### Metric ids and the best epoch
 
-The service maps the keys to stable ids (`src/training/progress.rs` `canonical`): `map`, `map50`, `map75`,
-`mar`, `iou`, `precision`, `recall`, `f1`, `f1_thr`, `f2`, `f2_thr`, `f2_precision`, `f2_recall`, `f0_5`,
-`f0_5_thr`, `loss`, `val_loss`, `lr`, `mem_gb`, `img_s`, `gpu_util`, `data_wait`, the `_sup` twins (`map_sup`,
-`f2_sup`, `f2_sup_thr`, ..., labelled "F2 (≥20)"), and `ema_map` ... for rfdetr's `val/ema_*`. Unknown keys
-keep their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library renames one.
+The service maps the keys to stable ids (`src/training/progress/metrics.rs` `canonical`): `map`, `map50`,
+`map75`, `mar`, `iou`, `precision`, `recall`, `f1`, `f1_thr`, `f2`, `f2_thr`, `f2_precision`, `f2_recall`,
+`f0_5`, `f0_5_thr`, `loss`, `val_loss`, `lr`, `mem_gb`, `img_s`, `gpu_util`, `data_wait`, the `_sup` twins
+(`map_sup`, `f2_sup`, `f2_sup_thr`, ..., labelled "F2 (≥20)"), and `ema_map` ... for rfdetr's `val/ema_*`.
+Unknown keys keep their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library
+renames one.
 
 Each run's `progress` in `GET /v1/train` has:
 

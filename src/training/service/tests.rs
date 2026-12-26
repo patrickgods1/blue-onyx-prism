@@ -1,9 +1,14 @@
 //! Tests of the training queue's pause / resume and of a cancelled task that kept partial work,
 //! over a fake task whose one "helper process" blocks until cancelled.
 
+use super::enqueue::THREAD_GONE;
+use super::records::{DETAIL_CHARS, LOG_LINE_CHARS, LOG_TAIL, detail_text};
+use super::store::{Key, goes_over, guest_refusal};
 use super::*;
 use crate::resources::catalog::Resource;
 use crate::resources::export::{Cancelled, Cmd, Stage};
+use crate::training::task::{self, Task, TaskContext, TaskReport};
+use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
 /// One helper that runs until cancelled; records the pause flag it is handed.
