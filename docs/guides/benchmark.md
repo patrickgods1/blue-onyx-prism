@@ -48,7 +48,8 @@ blue-onyx-prism benchmark --list-datasets
   card counts (`openvino:gpu` and `ort:directml` on the same UHD 630 are two), because the spec does
   not say which share a card. Such a sweep hung a GTX 1070 Ti + UHD 630 machine twice. The web UI
   asks the same question before it starts.
-- `--apply`, `--apply-threshold`, `--threshold-search` and `--report` sweep every device.
+- `--apply`, `--apply-threshold` and `--report` sweep every device. So does `--threshold-search` when there
+  are no stored predictions; with them it runs nothing, also together with the other three.
 - Like a run from the web page, the command line benchmarks at most 2000 images in total (spread
   over the datasets, with a warning when it cuts); `--no-image-cap` lifts that for a deliberate
   large run, which holds every result in memory until it ends.
@@ -212,7 +213,10 @@ while you keep reviewing.
 | `sample` | the embedded test image, offline |
 | a folder | `dir:<path>` or `{"dir": "...", "gt": "...", "name": "..."}`, or on the CLI the option below |
 
-- A folder from the CLI: `--images <dir> [--gt <file|dir>]`.
+- A folder from the CLI: `--images <dir> [--gt <file|dir>]`. A relative path typed on the command line is
+  under the current folder; one in the config is under the data folder. A folder in the data folder keeps its
+  short name (`dir:pics`) when you type a relative path to it, so its results stay with those of the config's
+  set.
 - The three built-in sets are pinned and SHA-256-checked, downloaded on demand to
   `<data root>/bench/<id>/` (resource `bench:<id>`, also on the Config page's Resources card).
   Their sources, licences and manifests: [Benchmark image sets](../reference/bench-images.md).
@@ -299,6 +303,22 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:
 
 `--apply-threshold` writes the Tune view's suggestion, picked on the run it has just made:
 [One rule for saving](#one-rule-for-saving).
+
+`--threshold-search` reads the stored predictions of the last runs, and runs the benchmark only when there are
+none. `--apply`, `--apply-threshold` and `--report` then use the stored results too:
+
+- `--search-model` says which models are saved.
+- `--dataset`, `--tag`, `--class`, `--search-device` and `--iou` narrow only the search that is shown. The
+  suggested confidences stay those of the Tune view.
+- Each model that was not changed is listed with the reason.
+- `--apply` saves the device that the stored run recommended. `--goal`, `--accuracy-metric` and
+  `--accuracy-weight` do not change it. When the results were measured on other hardware, no device is saved,
+  and `--apply-threshold` warns. A newer OpenVINO or ONNX Runtime is not noticed: benchmark again after an
+  update.
+- Options that say how to run (`--model`, `--repeat`, `--burst`, ...) do nothing, and a warning names them.
+- `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
+  `cross_validated` (the search's pick per model and device). After a run the search is under `search`. What
+  failed is in `errors`, beside the results.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
 request (when it does, it replaces the server threshold for that request), and each camera's
@@ -735,7 +755,8 @@ classes) shows its figure with that goal's name, and a hollow point on the trend
 comparison of two runs has the earlier one first, and each change is the later run against the earlier one.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
-combo's cross-validated pick and interval.
+combo's cross-validated pick and interval. A `-` instead of a rank means that the row is not ranked, with the
+reason beside it. The line under the table says when there was too little data to cross-validate.
 
 #### One rule for saving
 
@@ -755,6 +776,7 @@ default set. `apply-threshold` is for scripts: the pages use `apply-profiles`.
   is written and marked by the CLI.
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
+  With `--threshold-search` it writes the values of the stored results, without a run.
 - The report and the command line name the value that Tune saves ("Confidence threshold to save"). The run's own
   `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
   readers; it is marked as that and never saved.

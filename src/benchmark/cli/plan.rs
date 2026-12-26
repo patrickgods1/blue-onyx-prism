@@ -177,13 +177,65 @@ fn with_variants(
     out
 }
 
-/// The datasets of a run: `--image`, else `--dataset`/`--images`, else the config's.
-fn dataset_refs(args: &BenchArgs, config: &Config) -> Vec<DatasetRef> {
-    let mut refs: Vec<DatasetRef> = args.dataset.iter().cloned().map(DatasetRef::Id).collect();
+/// A path typed on the command line: a relative one is under the current folder (as typed when that is
+/// not known).
+pub(super) fn typed_path(cwd: Option<&Path>, path: &Path) -> PathBuf {
+    match cwd {
+        Some(cwd) if path.is_relative() => {
+            // Through its components: `./pics` is the folder `pics`.
+            let there: PathBuf = cwd.join(path).components().collect();
+            // Windows: `C:pics` is under the current folder of that drive, which the system knows.
+            std::path::absolute(&there).unwrap_or(there)
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The folder typed as `path`, as its set is named (`dir:<this>`). A relative one that leads into the data
+/// folder gets the short name the config and the runs of the service give it, so that all of them share
+/// one set: as `benchmark.datasets` spells it, else its path under the data folder. Any other is
+/// [`typed_path`].
+pub(super) fn typed_dir(config: &Config, cwd: Option<&Path>, path: &Path) -> PathBuf {
+    let there = typed_path(cwd, path);
+    if cwd.is_none() || path.is_absolute() {
+        return there;
+    }
+    // `sub/../pics` is compared as the folder it leads to.
+    let up = |c| c == std::path::Component::ParentDir;
+    let real = if there.components().any(up) {
+        std::fs::canonicalize(&there).unwrap_or_else(|_| there.clone())
+    } else {
+        there.clone()
+    };
+    let spelled = config.benchmark.datasets.iter().filter_map(DatasetRef::dir);
+    let mut folders = spelled.filter(|(_, gt, name)| gt.is_none() && name.is_none());
+    if let Some((dir, ..)) = folders.find(|(dir, ..)| config.data_path(dir) == real) {
+        return dir;
+    }
+    let short = config.relative_to_data_root(&real);
+    if short.is_relative() && short.components().next().is_some() {
+        short
+    } else {
+        there
+    }
+}
+
+/// The datasets of a run: `--dataset`/`--images`, else the config's (`--image` is handled before). A
+/// folder typed here is under the current folder `cwd` ([`typed_dir`]), one of the config under the data root.
+fn dataset_refs(args: &BenchArgs, config: &Config, cwd: Option<&Path>) -> Vec<DatasetRef> {
+    let typed = |id: &String| match DatasetRef::Id(id.clone()).dir() {
+        Some((dir, ..)) => DatasetRef::Id(format!(
+            "{}{}",
+            images::DIR_PREFIX,
+            typed_dir(config, cwd, &dir).display()
+        )),
+        None => DatasetRef::Id(id.clone()),
+    };
+    let mut refs: Vec<DatasetRef> = args.dataset.iter().map(typed).collect();
     if let Some(dir) = &args.images {
         refs.push(DatasetRef::Dir {
-            dir: dir.clone(),
-            gt: args.gt.clone(),
+            dir: typed_dir(config, cwd, dir),
+            gt: args.gt.as_deref().map(|p| typed_path(cwd, p)),
             name: None,
         });
     }
@@ -201,7 +253,7 @@ pub(super) fn load_sets(args: &BenchArgs, config: &Config) -> Result<LoadedSets>
     if let Some(p) = &args.image {
         return Ok((vec![ImageSet::single_file(p)?], Vec::new(), None));
     }
-    let refs = dataset_refs(args, config);
+    let refs = dataset_refs(args, config, std::env::current_dir().ok().as_deref());
     let max = args
         .max_images
         .unwrap_or(config.benchmark.max_images_per_dataset);
@@ -220,7 +272,15 @@ pub(super) fn load_sets(args: &BenchArgs, config: &Config) -> Result<LoadedSets>
             all_for_platform: false,
             allow_large: false,
         };
-        match crate::resources::commands::fetch(config, &req) {
+        // With `--json` stdout holds the report alone.
+        let say = |line: &str| {
+            if args.json {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        };
+        match crate::resources::commands::fetch_saying(config, &req, &say) {
             Ok(()) => r = resolve()?,
             Err(e) => r
                 .warnings
@@ -247,8 +307,8 @@ fn cap_run(sets: &mut [ImageSet], warnings: &mut Vec<String>, cap: usize, no_cap
     }
 }
 
-/// `--list-datasets`.
-pub(super) fn list_datasets(config: &Config) {
+/// `--list-datasets`; `config_file` is the config file that was named.
+pub(super) fn list_datasets(config: &Config, config_file: Option<&Path>) {
     let root = config.data_root();
     let selected: Vec<String> = config
         .benchmark
@@ -352,10 +412,10 @@ pub(super) fn list_datasets(config: &Config) {
             );
         }
     }
-    println!(
-        "Download a set with `blue-onyx-prism fetch --resource bench:<id>`; select datasets with \
-         --dataset <id|dir:path> or `benchmark.datasets` in the config."
-    );
+    let how = "Download a set with `blue-onyx-prism fetch --resource bench:<id>`; select datasets with \
+               --dataset <id|dir:path> or `benchmark.datasets` in the config.";
+    println!("{how}");
+    crate::cli::shown::explain(how, config_file);
 }
 
 /// (timed runs per image, warm-up iterations, grade weights) of a run over `sets`: the flags,
@@ -372,14 +432,18 @@ pub(super) fn timing_settings(
         config.benchmark.repeat_per_image.max(1)
     });
     let warmup = args.warmup.unwrap_or(config.benchmark.warmup);
-    let weights = match args.accuracy_weight {
+    (repeat, warmup, weights_of(args, config))
+}
+
+/// The grade weights: `--accuracy-weight`, else the config's.
+pub(super) fn weights_of(args: &BenchArgs, config: &Config) -> crate::benchmark::grade::Weights {
+    match args.accuracy_weight {
         Some(a) => crate::benchmark::grade::Weights {
             accuracy: a,
             speed: 1.0 - a,
         },
         None => config.benchmark.weights,
-    };
-    (repeat, warmup, weights)
+    }
 }
 
 /// The compiled-model cache directory: `--cache-dir` ("" disables), else the config's.

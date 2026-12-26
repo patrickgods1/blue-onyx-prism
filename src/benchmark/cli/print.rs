@@ -18,7 +18,7 @@ pub(super) use report::{ModelReport, Report, model_report, print_header};
 pub(crate) use thresholds::BLUE_IRIS_NOTE;
 use thresholds::print_threshold_table;
 pub(super) use thresholds::{
-    class_aucs, print_cv_pick, print_frame_roc, print_saves, print_search_detail,
+    class_aucs, cv_pick_line, print_frame_roc, print_saves, print_search_detail,
     print_search_summary, print_thresholds,
 };
 
@@ -146,7 +146,7 @@ pub(super) fn burst_lines(r: &RunResult) -> Vec<String> {
     let mut out = vec![b.describe()];
     if b.error.is_none() {
         out.push(format!(
-            "  {} triggers ({} incomplete), {} frames from {}, worker loaded in {}, longest send              lag {}{}",
+            "  {} triggers ({} incomplete), {} frames from {}, worker loaded in {}, longest send lag {}{}",
             b.triggers,
             b.triggers_incomplete,
             b.frames,
@@ -364,16 +364,15 @@ pub(super) fn print_run(r: &RunResult) {
         r.image
     );
     if let Some(a) = &r.accuracy {
-        let pct = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{:.1}", v * 100.0));
         println!(
             "  accuracy ({}): AP50 {} AP50-95 {} frame ROC AUC {} P {} R {} F1 {}",
             a.ground_truth,
-            pct(a.overall.ap50),
-            pct(a.overall.ap50_95),
-            pct(a.roc_auc()),
-            pct(a.overall.precision),
-            pct(a.overall.recall),
-            pct(a.overall.f1)
+            pct1(a.overall.ap50),
+            pct1(a.overall.ap50_95),
+            pct1(a.roc_auc()),
+            pct1(a.overall.precision),
+            pct1(a.overall.recall),
+            pct1(a.overall.f1)
         );
         if let Some(note) = ap_footnote(r) {
             println!("  {note}");

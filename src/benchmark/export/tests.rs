@@ -332,9 +332,9 @@ fn how_to_save_names_what_saves_the_values() {
     assert_eq!(
         how(&f1, &f1),
         "Tune on the Benchmark page saves these values; its Save all leaves the low-confidence ones \
-         out. `benchmark --apply-threshold` does not write them: it benchmarks again, on the \
-         config's datasets unless --dataset names others (--max-images counts too), and saves what \
-         that run picks."
+         out. `benchmark --threshold-search --apply-threshold` saves all of them from the stored \
+         results. Without --threshold-search it benchmarks again, on the config's datasets unless \
+         --dataset names others (--max-images counts too), and saves what that run picks."
     );
     // A goal that needs no threshold picks for its `tune_for`, as the same objective does.
     assert_eq!(how(&goal("roc_auc", "f1", &[]), &f1), how(&f1, &f1));
@@ -353,7 +353,9 @@ fn how_to_save_names_what_saves_the_values() {
     ] {
         let s = how(&g, &saved);
         assert!(
-            s.contains(&format!("`benchmark --apply-threshold {options}")),
+            s.contains(&format!(
+                "`benchmark --threshold-search --apply-threshold {options}"
+            )),
             "{s}"
         );
         let there = format!(

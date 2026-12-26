@@ -634,15 +634,17 @@ When the web UI does not open, make the zip with the command `diagnostics`
 | Linux, macOS | `diagnostics --out /tmp` | Only the service's account can read it: `sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip` makes it yours |
 | Docker | `diagnostics --out /app/config` | The same, in `deploy`: `sudo chown -h "$USER" config/blue-onyx-prism-diagnostics-*.zip` |
 
-On Linux and Docker this zip holds no log unless the config sets `log_path`. Attach the log too:
+While the service runs, this is the same zip as that of the web UI, with the service's recent log. When the
+service does not answer, the command makes the zip from the files and says why. On Linux and Docker that one
+holds no log unless the config sets `log_path`. Attach the log too:
 `sudo journalctl -u blue-onyx-prism --since "2 days ago" > bop-log.txt`, or
 `docker logs blue-onyx-prism > bop-log.txt 2>&1`. When the container does not run, that log is all there is.
 
 - **It holds**: version and OS, devices, resources, the config, the newest 5 MB of the log files,
   metrics and a benchmark summary.
 - **It never holds**: camera frames, labels, datasets, model weights, the admin token or a Hugging
-  Face token. Their values are also scrubbed from every file; the command `diagnostics` knows only
-  those in the data folder that the config file names.
+  Face token. Their values are also scrubbed from every file. A zip that the command made without the
+  service is scrubbed only of those in the data folder that the config file names.
 - **Check before posting**: camera names and file paths stay in it, because the config and the logs
   name them. Look through it before posting it publicly.
 

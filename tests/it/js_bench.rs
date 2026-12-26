@@ -2310,10 +2310,10 @@ fn texts_of_labels_rescore_best_and_validation() {
             {frames: null, computing: true}, {frames: null, folderMissing: true, message: "gone"}, {frames: 0, unknown: 1}, {frames: 1, joined: 1}].map(BC.labelsText),
           rescored: [BC.rescoredText({frames: 50, runs: 2, needRun: 3, unknown: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], notRescored: ["m on ort:cpu"]}), BC.rescoredText({frames: 1, runs: 1, unknown: []})],
           best: [null, {value: -0.05, low: -0.08, high: -0.02}, {value: -0.01, low: -0.04, high: 0.02}, {value: -0.03, low: null, high: null}].map(BC.vsBestText),
-          cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, set: "cameras", lowConfidence: "low confidence: a fold borrowed", partlyInSample: true, objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
-            {folds: 5, groups: 20, frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
-            {folds: 3, groups: 1, frames: 9, set: "cameras", suggested: {}},
-            {folds: 5, groups: 25, frames: 25, set: "heldout-m", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
+          cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, groupUnit: "camera days", set: "cameras", lowConfidence: "low confidence: a fold borrowed", partlyInSample: true, objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
+            {folds: 5, groups: 20, groupUnit: "images", frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
+            {folds: 5, groups: 6, groupUnit: "camera days and single images", frames: 9, set: "heldout-n", suggested: {}},
+            {folds: 5, groups: 25, groupUnit: "camera days", frames: 25, set: "heldout-m", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
           facts: [BC.cvFact(0, null), BC.cvFact(5, true), BC.cvFact(5, false)]
         })"#,
     );
@@ -2343,7 +2343,7 @@ fn texts_of_labels_rescore_best_and_validation() {
             null,
             "clearly below the best by 0.050 (95% interval of the difference −0.080 to −0.020)",
             "not clearly different from the best: −0.010 (95% interval of the difference −0.040 to +0.020)",
-            "−0.030 against the best (no interval: too few camera days or images with labelled objects)"
+            "−0.030 against the best (no interval: the labelled objects, or the empty frames this goal needs, are on too few camera days or images)"
         ])
     );
     assert_eq!(
@@ -2353,8 +2353,8 @@ fn texts_of_labels_rescore_best_and_validation() {
             "Checked partly on frames the pick saw (5 rounds over 20 camera days): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 images): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 groups of frames).",
-            "Checked on frames the pick never saw (3 rounds over 1 camera day).",
-            "Checked on frames the pick never saw (5 rounds over 25 images): F1 0.44."
+            "Checked on frames the pick never saw (5 rounds over 6 camera days and single images).",
+            "Checked on frames the pick never saw (5 rounds over 25 camera days): F1 0.44."
         ])
     );
     assert_eq!(

@@ -7,7 +7,7 @@ The terms the web pages explain behind their `?` buttons, one sentence each. Gen
 
 | Term | Meaning |
 |---|---|
-| `oof` | Cross-validated: the threshold is picked on the other camera days (single images on other sets) and counted on the frames it never saw, so the number holds on new frames. |
+| `oof` | Cross-validated: the threshold is picked on the other camera days (a frame whose camera or day is not known counts on its own) and counted on the frames it never saw, so the number holds on new frames. |
 | `ci` | ± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in; none with labelled objects on fewer than 2 camera days (images, where the day is not known). |
 | `rank` | Rows that share a rank are not clearly different (the 95% interval of their paired difference includes zero) or cannot be told apart (no interval). |
 | `fa100` | False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one. |

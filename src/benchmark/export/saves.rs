@@ -1,7 +1,7 @@
 //! The report's "Confidence threshold to save": per model and device the value that Tune on the
 //! Benchmark page saves ([`crate::benchmark::eval::tune::suggestions`]), or why there is none, and
-//! how to save it ([`how_to_save`]: `--apply-threshold` picks by the same rule, but from a new
-//! run).
+//! how to save it ([`how_to_save`]: `--apply-threshold` picks by the same rule, from the stored results
+//! with `--threshold-search`, else from a new run).
 
 use super::{Numbers, Section, Table, pct};
 use crate::benchmark::eval::Goal;
@@ -14,11 +14,12 @@ use crate::config::Config;
 use crate::registry::normalize_name;
 
 /// How the suggestions for `goal` are saved, as sentences; `saved` is the config's goal. Tune saves
-/// the values themselves; the command benchmarks again and saves what that run picks. For another
+/// the values themselves, and so does the command from the stored results; without `--threshold-search`
+/// it benchmarks again and saves what that run picks. For another
 /// goal than the config's it names the options that pick for it (the speed budget does not change a
 /// pick).
 pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
-    let mut command = "benchmark --apply-threshold".to_string();
+    let mut command = "benchmark --threshold-search --apply-threshold".to_string();
     let same = goal.tuning() == saved.tuning() && goal.classes == saved.classes;
     if !same {
         command.push_str(&format!(" --goal {}", goal.optimize_for));
@@ -44,9 +45,9 @@ pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
         )
     };
     format!(
-        "{tune}; its Save all leaves the low-confidence ones out. `{command}` does not write them: it \
-         benchmarks again, on the config's datasets unless --dataset names others (--max-images \
-         counts too), and saves what that run picks."
+        "{tune}; its Save all leaves the low-confidence ones out. `{command}` saves all of them from the \
+         stored results. Without --threshold-search it benchmarks again, on the config's datasets \
+         unless --dataset names others (--max-images counts too), and saves what that run picks."
     )
 }
 

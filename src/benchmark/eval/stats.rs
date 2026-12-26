@@ -114,9 +114,11 @@ impl Estimate {
         Self { value, low, high }
     }
 
-    /// Half the interval's width ("± 0.02"), None without an interval.
+    /// The "± 0.02" of the value: its distance to the farther end of the interval (which is seldom
+    /// centred on it), as the page shows it (`fmt.ci`); None without an interval.
     pub fn half_width(&self) -> Option<f64> {
-        Some((self.high? - self.low?) / 2.0)
+        let (below, above) = (self.value - self.low?, self.high? - self.value);
+        Some(below.max(above).max(0.0))
     }
 }
 

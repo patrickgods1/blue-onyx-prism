@@ -8,7 +8,7 @@ fn dataset_precedence() {
     let mut config = Config::default();
     config.benchmark.datasets = vec![DatasetRef::Id("sample".into())];
     let a = parse(&["x"]).unwrap();
-    assert_eq!(dataset_refs(&a, &config), config.benchmark.datasets);
+    assert_eq!(dataset_refs(&a, &config, None), config.benchmark.datasets);
     let a = parse(&[
         "x",
         "--dataset",
@@ -19,13 +19,80 @@ fn dataset_precedence() {
         "/srv/g.json",
     ])
     .unwrap();
-    let refs = dataset_refs(&a, &config);
+    let refs = dataset_refs(&a, &config, None);
     assert_eq!(refs[0], DatasetRef::Id("coco-cctv".into()));
     assert_eq!(refs[1].dir().unwrap().1, Some(PathBuf::from("/srv/g.json")));
     // An unknown dataset is a clear error before any runtime is loaded.
     let a = parse(&["x", "--dataset", "nope", "--model", "m.onnx"]).unwrap();
     let err = load_sets(&a, &config).unwrap_err();
     assert!(format!("{err:#}").contains("valid ids"), "{err:#}");
+}
+
+/// C3: a folder typed on the command line is under the folder the person stands in, a set's id is no
+/// folder, and a folder of the config stays under the data root.
+#[test]
+fn a_typed_folder_is_under_the_current_one() {
+    let base = std::env::temp_dir();
+    let mut config = Config::default();
+    config.benchmark.datasets = vec![DatasetRef::Id("dir:own".into())];
+    let refs = |argv: &[&str]| dataset_refs(&parse(argv).unwrap(), &config, Some(&base));
+    assert_eq!(refs(&["x"]), config.benchmark.datasets);
+    let got = refs(&["x", "--images", "pics", "--gt", "./labels"]);
+    let want = (base.join("pics"), Some(base.join("labels")), None);
+    assert_eq!(got[0].dir().unwrap(), want);
+    let got = refs(&["x", "--dataset", "dir:pics", "--dataset", "sample"]);
+    assert_eq!(got[0].dir().unwrap().0, base.join("pics"));
+    assert_eq!(got[1], DatasetRef::Id("sample".into()));
+    // An absolute one stays as it is, and so does the id of its set.
+    let there = format!("dir:{}", base.join("a").display());
+    assert_eq!(
+        refs(&["x", "--dataset", &there])[0],
+        DatasetRef::Id(there.clone())
+    );
+}
+
+/// A folder in the data folder is one set however it is typed: under the short name that the config and
+/// the runs of the service give it.
+#[test]
+fn a_typed_folder_in_the_data_folder_keeps_its_short_name() {
+    let root = crate::test_dirs::TempDir::new("typed-dir");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join("pics")).unwrap();
+    let mut config = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    let sub = root.join("sub");
+    let of = |config: &Config, cwd: &Path, typed: &str| {
+        let args = parse(&["x", "--dataset", &format!("dir:{typed}")]).unwrap();
+        let set = dataset_refs(&args, config, Some(cwd)).remove(0).label();
+        let args = parse(&["x", "--images", typed]).unwrap();
+        let images = dataset_refs(&args, config, Some(cwd)).remove(0).label();
+        assert_eq!(set, images, "{typed}");
+        set
+    };
+    assert_eq!(of(&config, &root, "pics"), "dir:pics");
+    assert_eq!(of(&config, &root, "./pics"), "dir:pics");
+    assert_eq!(of(&config, &sub, "../pics"), "dir:pics");
+    let deep = Path::new("sub").join("a");
+    assert_eq!(of(&config, &sub, "a"), format!("dir:{}", deep.display()));
+    // The data folder itself has no shorter name.
+    assert_eq!(of(&config, &root, "."), format!("dir:{}", root.display()));
+    // Typed as a whole path it is the set of that path.
+    let whole = root.join("pics").display().to_string();
+    assert_eq!(of(&config, &sub, &whole), format!("dir:{whole}"));
+    // The config's own spelling wins.
+    config.benchmark.datasets = vec![DatasetRef::Id(format!("dir:{whole}"))];
+    assert_eq!(of(&config, &root, "pics"), format!("dir:{whole}"));
+}
+
+/// `C:pics` is under the current folder of drive C, not a folder to look for in the data folder.
+#[cfg(windows)]
+#[test]
+fn a_folder_typed_with_its_drive_only_is_made_whole() {
+    let there = typed_path(Some(Path::new(r"C:\cams")), Path::new("C:pics"));
+    assert!(there.is_absolute(), "{}", there.display());
+    assert!(there.ends_with("pics"));
 }
 
 fn selection_of(opts: &[(&str, bool)]) -> crate::backend::Selection {

@@ -99,8 +99,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A download asked for right after its job was cancelled is no longer lost.** While the cancelled one was still
   stopping, the new request did nothing. Now the download starts again once the old one has stopped.
 - **The diagnostics zip of the web page has the logs of the folder in use.** After a changed `log_path`, and
-  before the restart that applies it, the zip looked in the new folder and held no log files. The one of the
-  command `diagnostics` still looks there.
+  before the restart that applies it, the zip looked in the new folder and held no log files.
 - **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
   device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
@@ -370,7 +369,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   change.
 - **The benchmark report and the command line name the threshold that Tune saves.** Both printed the best
   one of another calculation, which Tune does not save. The report now lists the value per model and device, or why
-  there is none, and says how to save it; `--apply-threshold` benchmarks again and saves what that run picks.
+  there is none, and says how to save it; `--apply-threshold` benchmarks again and saves what that run picks,
+  unless you add `--threshold-search`.
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
@@ -641,6 +641,38 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   the number of images.
 - **The Run step lists a run's warnings,** such as images that were left out, while the run goes and after it. They were
   only in the log and in the answer of `GET /v1/benchmark`.
+- **The command `diagnostics` saves the zip of the running service**, with its recent log, the same as the web
+  page. On Linux and in Docker its zip had no log at all unless `log_path` is set. When the service does not
+  answer, it still makes one from the files, and says why and where the log is. Log files that it may not read
+  are named; it called them missing.
+- **`benchmark --threshold-search` with `--apply`, `--apply-threshold` or `--report` does what these say.**
+  With stored predictions it only searched and left the other options out without a word. Devices recommended
+  on other hardware are not saved, and options that do nothing without a run are named.
+- **`benchmark --apply` and `--apply-threshold` name each model they did not change, with the reason.** They
+  said that the config already had the recommended devices or confidences also when there was nothing they
+  could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
+  by itself.
+- **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
+  them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
+  after the run, the document is still printed, with the error in it.
+- **`benchmark --iou` refuses 0 and 1 at once**, not after the run.
+- **A folder typed for `benchmark --images`, `--gt` or `--dataset dir:` is looked for in the current folder**,
+  as every other path on the command line. A relative one was looked for in the data folder. A folder in the
+  data folder keeps its short name (`dir:pics`) when you type a relative path to it, so its results stay with
+  those of the config's set.
+- **The benchmark in the terminal agrees with the Compare page.** The ± is the larger side of the interval, a
+  row that is not ranked shows `-` instead of a rank, and figures counted on the frames their threshold was
+  picked on are no longer called cross-validated, on the page neither.
+- **`benchmark` shows its progress also when it runs one device per model**, not only with `--all-devices`.
+- **`benchmark` says so when the results of earlier runs cannot be read**, instead of leaving their figures
+  out of the comparison and the report.
+- **`benchmark --rescore --report` is refused.** It wrote no report and did not say so.
+- **`blue-onyx-prism-benchmark` uses the `timezone` of your config**, as `blue-onyx-prism benchmark` does.
+- **A command's error is shown once**, not a second time as a log line. When it names another command
+  (`blue-onyx-prism setup-code`), a line below says how to type it on your system. So do the log lines about
+  signing in and the API token.
+- **`list-resources` no longer says that everything is installed when something is missing that it cannot
+  download.** It says that there is nothing to download, and the list above it has the reason.
 
 ### Security
 

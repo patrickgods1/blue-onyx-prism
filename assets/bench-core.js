@@ -574,7 +574,7 @@
     // Three decimals: differences between close rows are often under 0.01.
     var sg = function (x) { return fmt.signed(x, 3); }, n3 = function (x) { return Number(x).toFixed(3); };
     var iv = has(d.low) && has(d.high) ? " (95% interval of the difference " + sg(d.low) + " to " + sg(d.high) + ")" : "";
-    if (!iv) return sg(d.value) + " against the best (no interval: too few camera days or images with labelled objects)";
+    if (!iv) return sg(d.value) + " against the best (no interval: the labelled objects, or the empty frames this goal needs, are on too few camera days or images)";
     if (d.high < 0) return "clearly below the best by " + n3(-d.value) + iv;
     if (d.low > 0) return "clearly above the best by " + n3(d.value) + iv;
     return "not clearly different from the best: " + sg(d.value) + iv;
@@ -584,13 +584,11 @@
   // on one camera day are too few to judge, on frames the pick never saw.
   function cvKind(folds, partly) { return !(folds > 0) ? "in-sample" : partly ? "partly" : "validated"; }
   // The Tune view's first line, in plain words: t {folds, groups, frames, set, partlyInSample,
-  // objectiveName, suggested}. A group is a camera day on Your cameras, one image where every
-  // group is one (the other sets).
+  // objectiveName, suggested, groupUnit}: the server names what a group is (camera days, images).
   function cvText(t) {
     var k = cvKind(t.folds, t.partlyInSample), sug = t.suggested || {};
     if (k === "in-sample") return "In-sample pick: counted on the frames it was picked on.";
-    var units = t.set === "cameras" ? ["camera day", "camera days"] : t.groups === t.frames ? ["image", "images"] : ["group of frames", "groups of frames"];
-    var over = " (" + t.folds + " rounds over " + fmt.int(t.groups) + " " + units[t.groups === 1 ? 0 : 1] + ")";
+    var over = " (" + t.folds + " rounds over " + fmt.int(t.groups) + " " + (t.groupUnit || "groups of frames") + ")";
     var fig = sug.metric ? ": " + t.objectiveName + " " + (fmt.n2(sug.metric.value) + " " + fmt.ci(sug.metric)).trim() : "";
     return (k === "partly" ? "Checked partly on frames the pick saw" : "Checked on frames the pick never saw") + over + fig + ".";
   }

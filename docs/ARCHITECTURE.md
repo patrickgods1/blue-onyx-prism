@@ -883,11 +883,16 @@ User view:
 ### Commands shown to a person
 
 - **`cli/shown.rs` words the commands a person copies** (first account, forgotten password, API token, SAM 3
-  login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder, config
-  file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing, in the CLI's own
-  output and in most log lines, stay short. An installed service (`installed`): PowerShell as administrator, or
-  `sudo -u <account>`; started by hand: the plain command. In a container (`system_info::in_container`, the one reader of
-  `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a command that asks something.
+  login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder,
+  config file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing stay
+  short (`` `blue-onyx-prism setup-code` ``). Under a command's error or list that names some, one line on
+  stderr says what the short name stands for here. Under a list a second one says how to run them
+  (`shown::explain`); under an error it does not (`shown::explain_error`), because the error may ask for
+  administrator rights or another account. The log lines on signing in and on the
+  API token show the whole line; most others stay short. An installed service (`installed`): PowerShell as
+  administrator, or `sudo -u <account>`; started by hand: the plain command. In a container
+  (`system_info::in_container`, the one reader of `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a
+  command that asks something.
 - An error that knows no command (`users.json` refused) ends with `if_refused`: one fixed sentence per system and
   the address of the guide's repair,
   [The service may not read its own files](guides/troubleshooting.md#the-service-may-not-read-its-own-files). It does
@@ -3147,11 +3152,12 @@ way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored resu
 Tune and History pages and the threshold suggestions every save uses. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
-Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's runs),
-`server/benchmark/` (`apply/` the saves), `benchmark/save.rs`, `benchmark/search.rs`, `benchmark/search/stored.rs`,
-`benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the results file, `load.rs` reading a store
-without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`plan.rs` what a run is made of,
-`run_ctx.rs` its steps), `assets/bench-core.js`.
+Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's
+runs), `server/benchmark/` (`apply/` the saves), `benchmark/save.rs`, `benchmark/search.rs`,
+`benchmark/search/stored.rs`, `benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the
+results file, `load.rs` reading a store without losing it), `benchmark/history/`, `benchmark/eval/`,
+`benchmark/cli/` (`plan.rs` what a run is made of, `run_ctx.rs` its steps, `search.rs` `--threshold-search`,
+`apply.rs` the saves and the report of the command line), `assets/bench-core.js`.
 
 ### Results and saving
 
@@ -3221,8 +3227,8 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   twin `BenchCore.speedOf`).
 - The Tune view's suggestion is the one rule every save uses. `tune::suggestions` gives it to `all=1` and
   `--apply-threshold`, for the saved goal, and to the report (`export/saves.rs`) and the command line, which
-  print it as the value Tune saves; `--apply-threshold` runs first and saves what that run picks
-  (`saves::how_to_save` is the one sentence on this). The sweep's own best (`ThresholdAdvice`) is shown as the
+  print it as the value Tune saves; `--apply-threshold` runs first and saves what that run picks, or with
+  `--threshold-search` takes the stored results (`saves::how_to_save` is the one sentence on this). The sweep's own best (`ThresholdAdvice`) is shown as the
   curve's only.
 - The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
   those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
@@ -3235,6 +3241,21 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
   an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order
   (`speed_order`) does not look at the burst.
+- `--apply`, `--apply-threshold` and `--report` go through `Found::apply_and_report`
+  (`benchmark/cli/apply.rs`), for the results of a sweep and for the stored ones `--threshold-search` reads
+  without a run. Each model that was not changed is named with its reason; "already" needs every model to have
+  the value.
+- With `--json` a finished run, or a search of stored predictions, prints one document on stdout, at its end;
+  everything else goes to stderr. A step that fails after the measuring (saving, `--apply`, `--report`, the
+  search) does not take it away: the error is in its `errors` and on stderr, and the exit code is 1. A run
+  that is refused before it measures, or cancelled, prints none.
+- `--apply` leaves the devices of stored results of other hardware (`HardwareSummary::difference`) as they
+  are: a device named there can be another one here.
+- A folder in the data folder that is typed on the command line as a relative path keeps its short set id,
+  `dir:pics` (`plan::typed_dir`), so the config's set, a run of the service and earlier results are one set.
+  An absolute path stays the id of its set.
+- The note on how the figures were counted (cross-validated or not) is `compare::counted_note`, for the page
+  and the terminal.
 
 ### Threshold picks
 
@@ -3945,9 +3966,15 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 - **Binary startup.** `panic::install()` runs first in every binary. Then the CLI's body runs on an 8 MiB
   thread named `main` (`main_thread::run`; the service's server thread gets the same stack), because a debug
   build's clap parse alone overflows Windows' 1 MiB main stack.
-- **Diagnostics bundle.** `blue-onyx-prism diagnostics` / `GET /v1/diagnostics` (`src/diagnostics.rs`) scrub
-  known tokens, on the web page also those of the data root the service started with (`Auth::data_root`), and
-  never include token files, frames or labels
+- **Before and after a command.** `blue-onyx-prism` and `blue-onyx-prism-benchmark` run through `cli::start`
+  (`src/cli/entry.rs`): the check of a run as root, the config's time zone, the load guard, then the command,
+  then its error. Only the server also logs its error: a command's is on the terminal.
+- **Diagnostics bundle.** `blue-onyx-prism diagnostics` saves the zip of the running service
+  (`GET /v1/diagnostics`, asked with the API token): only the service has its recent log and knows every token
+  to scrub. When that gives none, the command builds one from the files and says why. What cannot be read is
+  named in `problems.txt`, never left out in silence. Both (`src/diagnostics.rs`) scrub known tokens, on the
+  web page also those of the data root the service started with (`Auth::data_root`), and never include token
+  files, frames or labels
   ([Collecting diagnostics](guides/troubleshooting.md#collecting-diagnostics-for-a-bug-report)).
 - **VC++ runtime.** The VC++ DLLs ship app-local (`packaging/windows/stage-vcruntime.ps1`).
 - **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: a push must have started `ci.yml`

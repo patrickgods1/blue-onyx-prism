@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 /// takes `--openvino-dir` only; other commands read the file alone.
 #[test]
 fn the_server_preflight_reads_the_command_line_runtime_dirs() {
-    let root = std::env::temp_dir().join(format!("bo_cli_pre_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("cli-preflight");
     let file = root.join("c.json");
     let (file_ov, file_ort) = (root.join("file-ov"), root.join("file-ort"));
     Config {
@@ -37,7 +36,6 @@ fn the_server_preflight_reads_the_command_line_runtime_dirs() {
     assert_eq!(read(&[]), (ov.clone(), ort.clone()));
     assert_eq!(read(&["list-devices"]), (ov.clone(), file_ort.clone()));
     assert_eq!(read(&["benchmark"]), (file_ov, file_ort));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// S1d: what each command may load or start. The `match` in [`command_class`] has no
@@ -438,10 +436,9 @@ fn family_values() {
     );
 }
 
+/// The path of a config file in a folder of this test's own.
 pub(super) fn temp_cfg() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bo_cli_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("cfg.json")
+    crate::test_dirs::of_this_test("cli").join("cfg.json")
 }
 
 #[test]
@@ -916,23 +913,16 @@ fn set_level_tracks_the_current_level() {
 mod log_file_bounds {
     use super::super::log_files::{LogFiles, PREFIX, path_of};
     use super::super::*;
+    use crate::test_dirs::TempDir;
     use std::io::Write;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, SystemTime};
 
     /// A log folder, removed when dropped.
-    struct Dir(PathBuf);
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn dir() -> Dir {
-        let d = std::env::temp_dir().join(format!("bop-logs-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+    fn dir() -> TempDir {
+        TempDir::new("logs")
     }
 
     const DAY: u64 = 86_400;
@@ -994,12 +984,12 @@ mod log_file_bounds {
     fn the_oldest_files_go_past_the_count_and_the_total() {
         let d = dir();
         for back in 1..=20 {
-            std::fs::write(path_of(&d.0, day(-back)), [b'x'; 10]).unwrap();
+            std::fs::write(path_of(&d, day(-back)), [b'x'; 10]).unwrap();
         }
-        std::fs::write(d.0.join("stdout.log"), "keep").unwrap();
-        std::fs::write(d.0.join(PREFIX), "keep").unwrap();
+        std::fs::write(d.join("stdout.log"), "keep").unwrap();
+        std::fs::write(d.join(PREFIX), "keep").unwrap();
         let (c, _) = clock();
-        let _f = LogFiles::open(&d.0, limits(5, 1_000_000, 1000), false, c, utc()).unwrap();
+        let _f = LogFiles::open(&d, limits(5, 1_000_000, 1000), false, c, utc()).unwrap();
         let want: Vec<String> = [
             PREFIX.to_string(),
             format!("{PREFIX}.2026-11-03"),
@@ -1010,21 +1000,21 @@ mod log_file_bounds {
             "stdout.log".to_string(),
         ]
         .into();
-        assert_eq!(names(&d.0), want);
+        assert_eq!(names(&d), want);
 
         // By size: today (10 bytes) + two days of 10 fit in 35, a third does not.
-        std::fs::write(path_of(&d.0, day(0)), [b'x'; 10]).unwrap();
+        std::fs::write(path_of(&d, day(0)), [b'x'; 10]).unwrap();
         let (c, _) = clock();
-        let _f = LogFiles::open(&d.0, limits(14, 35, 1000), false, c, utc()).unwrap();
-        assert_eq!(names(&d.0).len(), 3 + 2, "{:?}", names(&d.0));
-        assert!(path_of(&d.0, day(-2)).exists() && !path_of(&d.0, day(-3)).exists());
+        let _f = LogFiles::open(&d, limits(14, 35, 1000), false, c, utc()).unwrap();
+        assert_eq!(names(&d).len(), 3 + 2, "{:?}", names(&d));
+        assert!(path_of(&d, day(-2)).exists() && !path_of(&d, day(-3)).exists());
 
         // Today alone over the total: kept, everything older goes.
-        std::fs::write(path_of(&d.0, day(0)), [b'x'; 100]).unwrap();
+        std::fs::write(path_of(&d, day(0)), [b'x'; 100]).unwrap();
         let (c, _) = clock();
-        let _f = LogFiles::open(&d.0, limits(14, 35, 1000), false, c, utc()).unwrap();
-        assert!(path_of(&d.0, day(0)).exists());
-        assert!(!path_of(&d.0, day(-1)).exists());
+        let _f = LogFiles::open(&d, limits(14, 35, 1000), false, c, utc()).unwrap();
+        assert!(path_of(&d, day(0)).exists());
+        assert!(!path_of(&d, day(-1)).exists());
     }
 
     /// M8: one day's file stops at its cap with one line saying so, also across a restart,
@@ -1033,7 +1023,7 @@ mod log_file_bounds {
     fn a_day_file_stops_at_its_cap_and_the_next_day_starts_fresh() {
         let d = dir();
         let (c, offset) = clock();
-        let mut f = LogFiles::open(&d.0, limits(14, 1_000_000, 100), false, c, utc()).unwrap();
+        let mut f = LogFiles::open(&d, limits(14, 1_000_000, 100), false, c, utc()).unwrap();
         let line = [b'a'; 29].iter().chain(b"\n").copied().collect::<Vec<u8>>();
         for _ in 0..5 {
             assert_eq!(
@@ -1043,7 +1033,7 @@ mod log_file_bounds {
             );
         }
         f.flush().unwrap();
-        let today = std::fs::read_to_string(path_of(&d.0, day(0))).unwrap();
+        let today = std::fs::read_to_string(path_of(&d, day(0))).unwrap();
         let lines: Vec<&str> = today.lines().collect();
         assert_eq!(lines.len(), 4, "{today}");
         assert!(
@@ -1054,16 +1044,16 @@ mod log_file_bounds {
 
         // A restart the same day: still full.
         let (c, _) = clock();
-        let mut again = LogFiles::open(&d.0, limits(14, 1_000_000, 100), false, c, utc()).unwrap();
+        let mut again = LogFiles::open(&d, limits(14, 1_000_000, 100), false, c, utc()).unwrap();
         again.write_all(&line).unwrap();
-        assert_eq!(std::fs::read(path_of(&d.0, day(0))).unwrap().len(), size);
+        assert_eq!(std::fs::read(path_of(&d, day(0))).unwrap().len(), size);
 
         // Tomorrow: a new file; yesterday's ends with the count of lines it dropped.
         offset.store(DAY + 60, Ordering::Relaxed);
         f.write_all(&line).unwrap();
         f.flush().unwrap();
-        assert_eq!(std::fs::read(path_of(&d.0, day(1))).unwrap(), line);
-        let yesterday = std::fs::read_to_string(path_of(&d.0, day(0))).unwrap();
+        assert_eq!(std::fs::read(path_of(&d, day(1))).unwrap(), line);
+        let yesterday = std::fs::read_to_string(path_of(&d, day(0))).unwrap();
         assert_eq!(yesterday.get(..size), Some(today.as_str()));
         let tail: Vec<&str> = yesterday.get(size..).unwrap().lines().collect();
         assert_eq!(tail.len(), 1, "{yesterday}");
@@ -1112,7 +1102,7 @@ mod log_file_bounds {
                 error_reserve: 1000,
                 ..limits(14, 1_000_000, 300)
             };
-            let mut f = LogFiles::open(&d.0, lim, json, c, utc())
+            let mut f = LogFiles::open(&d, lim, json, c, utc())
                 .unwrap()
                 .reporting_to(flag);
             let (warn, error) = if json {
@@ -1131,11 +1121,11 @@ mod log_file_bounds {
                 f.write_all(&warn).unwrap();
             }
             assert!(flag.load(Ordering::Relaxed), "capped is published");
-            let at_cap = std::fs::read(path_of(&d.0, day(0))).unwrap().len();
+            let at_cap = std::fs::read(path_of(&d, day(0))).unwrap().len();
             f.write_all(&warn).unwrap();
             f.write_all(&error).unwrap();
             f.flush().unwrap();
-            let body = std::fs::read(path_of(&d.0, day(0))).unwrap();
+            let body = std::fs::read(path_of(&d, day(0))).unwrap();
             assert_eq!(
                 body.len(),
                 at_cap + error.len(),
@@ -1147,14 +1137,14 @@ mod log_file_bounds {
                 f.write_all(&error).unwrap();
             }
             f.flush().unwrap();
-            let full = std::fs::read(path_of(&d.0, day(0))).unwrap().len() as u64;
+            let full = std::fs::read(path_of(&d, day(0))).unwrap().len() as u64;
             assert!(full <= 300 + 1000, "{full}");
             assert!(
                 full + error.len() as u64 > 300 + 1000,
                 "the reserve was used: {full}"
             );
             drop(f);
-            let text = std::fs::read_to_string(path_of(&d.0, day(0))).unwrap();
+            let text = std::fs::read_to_string(path_of(&d, day(0))).unwrap();
             let last = text.lines().last().unwrap();
             assert!(last.contains("lines were dropped"), "{last}");
             if json {
@@ -1171,30 +1161,30 @@ mod log_file_bounds {
         let d = dir();
         // Cap 100, total 250: today + one more capped day fit, not two.
         let lim = limits(14, 250, 100);
-        std::fs::write(path_of(&d.0, day(-3)), [b'x'; 10]).unwrap();
-        std::fs::write(path_of(&d.0, day(-2)), [b'x'; 100]).unwrap(); // the fault began
-        std::fs::write(path_of(&d.0, day(-1)), [b'x'; 99]).unwrap(); // within 1% counts
-        std::fs::write(path_of(&d.0, day(0)), [b'x'; 100]).unwrap();
+        std::fs::write(path_of(&d, day(-3)), [b'x'; 10]).unwrap();
+        std::fs::write(path_of(&d, day(-2)), [b'x'; 100]).unwrap(); // the fault began
+        std::fs::write(path_of(&d, day(-1)), [b'x'; 99]).unwrap(); // within 1% counts
+        std::fs::write(path_of(&d, day(0)), [b'x'; 100]).unwrap();
         let (c, _) = clock();
-        let f = LogFiles::open(&d.0, lim, false, c, utc()).unwrap();
+        let f = LogFiles::open(&d, lim, false, c, utc()).unwrap();
         assert!(f.capped());
-        assert!(path_of(&d.0, day(-2)).exists(), "the onset stays");
-        assert!(!path_of(&d.0, day(-1)).exists(), "a repeat goes");
+        assert!(path_of(&d, day(-2)).exists(), "the onset stays");
+        assert!(!path_of(&d, day(-1)).exists(), "a repeat goes");
         assert!(
-            path_of(&d.0, day(-3)).exists(),
+            path_of(&d, day(-3)).exists(),
             "a small older day still fits"
         );
         drop(f);
 
         // Today not capped: newest first as before.
         let d = dir();
-        std::fs::write(path_of(&d.0, day(-2)), [b'x'; 100]).unwrap();
-        std::fs::write(path_of(&d.0, day(-1)), [b'x'; 100]).unwrap();
-        std::fs::write(path_of(&d.0, day(0)), [b'x'; 10]).unwrap();
+        std::fs::write(path_of(&d, day(-2)), [b'x'; 100]).unwrap();
+        std::fs::write(path_of(&d, day(-1)), [b'x'; 100]).unwrap();
+        std::fs::write(path_of(&d, day(0)), [b'x'; 10]).unwrap();
         let (c, _) = clock();
-        let _f = LogFiles::open(&d.0, limits(14, 150, 100), false, c, utc()).unwrap();
-        assert!(path_of(&d.0, day(-1)).exists());
-        assert!(!path_of(&d.0, day(-2)).exists());
+        let _f = LogFiles::open(&d, limits(14, 150, 100), false, c, utc()).unwrap();
+        assert!(path_of(&d, day(-1)).exists());
+        assert!(!path_of(&d, day(-2)).exists());
     }
 
     /// The file's date is the zone's: 22:00 UTC is already tomorrow in +08:00, and a change of
@@ -1207,7 +1197,7 @@ mod log_file_bounds {
         let zone = Arc::new(std::sync::Mutex::new(crate::clock::Zone::Utc));
         let z = zone.clone();
         let mut f = LogFiles::open(
-            &d.0,
+            &d,
             limits(1, 1_000_000, 1000),
             false,
             c,
@@ -1215,23 +1205,23 @@ mod log_file_bounds {
         )
         .unwrap();
         f.write_all(b"utc\n").unwrap();
-        assert_eq!(std::fs::read(path_of(&d.0, day(0))).unwrap(), b"utc\n");
+        assert_eq!(std::fs::read(path_of(&d, day(0))).unwrap(), b"utc\n");
         *zone.lock().unwrap() = "+08:00".parse().unwrap();
         f.write_all(b"east\n").unwrap();
         f.flush().unwrap();
-        assert_eq!(std::fs::read(path_of(&d.0, day(1))).unwrap(), b"east\n");
+        assert_eq!(std::fs::read(path_of(&d, day(1))).unwrap(), b"east\n");
         // One file kept: the open one stays, the older goes at the next check.
         f.prune();
-        assert!(path_of(&d.0, day(1)).exists() && !path_of(&d.0, day(0)).exists());
+        assert!(path_of(&d, day(1)).exists() && !path_of(&d, day(0)).exists());
     }
 
     #[test]
     fn the_cap_line_of_a_json_log_is_json() {
         let d = dir();
         let (c, _) = clock();
-        let mut f = LogFiles::open(&d.0, limits(14, 1_000_000, 10), true, c, utc()).unwrap();
+        let mut f = LogFiles::open(&d, limits(14, 1_000_000, 10), true, c, utc()).unwrap();
         f.write_all(&[b'{'; 20]).unwrap();
-        let text = std::fs::read_to_string(path_of(&d.0, day(0))).unwrap();
+        let text = std::fs::read_to_string(path_of(&d, day(0))).unwrap();
         let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
         assert_eq!(v["level"], "WARN");
         assert!(v["fields"]["message"].as_str().unwrap().contains("dropped"));
