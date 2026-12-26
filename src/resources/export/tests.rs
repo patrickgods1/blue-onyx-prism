@@ -1705,7 +1705,11 @@ fn the_finished_wheels_of_an_interrupted_setup_need_no_room() {
     std::fs::write(&last, "torch==1.0\n").unwrap();
     prepare(&j, &fake, 10).expect_err("another lock");
     std::fs::write(&last, package_lock(MAC.os, MAC.arch).unwrap().text).unwrap();
-    prepare(&j, &fake, 11).expect_err("one byte more than the wheels");
+    let e = prepare(&j, &fake, 11).expect_err("one byte more than the wheels");
+    assert!(
+        !format!("{e:#}").contains("Clear"),
+        "it would not help: {e:#}"
+    );
     assert!(fake.cmds().is_empty());
     prepare(&j, &fake, 10).unwrap();
 }

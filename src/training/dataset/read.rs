@@ -291,7 +291,7 @@ fn manifest_meta(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<Stri
                 "{} is not a benchmark manifest this build understands, so its scenes, cameras and \
                  days are not used. Where the file names do not say them either, frames of one day \
                  can end up in both training and testing, and the scores then read too high. Repair \
-                 it, or remove it if it belongs to another program",
+                 it; if it belongs to another program, leave it or move it to another folder",
                 p.display()
             ));
             continue;
