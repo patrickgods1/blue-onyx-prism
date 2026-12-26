@@ -1,5 +1,5 @@
 {
- "about": "Addresses a URL import refuses (internal) and accepts (public). Read by the parity test of src/training/import/source.rs, which compares source.rs and scripts/import_footage.py.",
+ "about": "Addresses a URL import refuses (internal) and accepts (public). Read by the parity test of src/training/import/source/url.rs, which compares url.rs and scripts/import_footage.py.",
  "internal": [
   "0.0.0.0",
   "0.1.2.3",
