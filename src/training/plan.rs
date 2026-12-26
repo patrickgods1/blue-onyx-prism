@@ -178,17 +178,17 @@ fn coming_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
 }
 
 /// The run records in `file` of the training folder `dir`; none when the file is certainly not there.
-/// "Not found" alone may be a share that is away.
+/// "Not found" alone may be a share that is away. An error when the file may hold runs that are not among
+/// them: it cannot be read, is damaged or holds records of a newer version ([`task::read_present`]).
 fn run_records(file: &Path, dir: &Path) -> Result<Vec<service::RunRecord>> {
-    match task::try_read_records(file) {
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && crate::collect::layout::file_gone(file, dir) =>
-        {
-            Ok(Vec::new())
-        }
-        runs => runs.with_context(|| format!("reading {}", file.display())),
+    let known = task::read_present(file);
+    if let Some(why) = known.unknown {
+        bail!(why);
     }
+    if !known.there && !crate::collect::layout::file_gone(file, dir) {
+        bail!("{} is not found, but not known to be gone", file.display());
+    }
+    Ok(known.records)
 }
 
 /// The camera days of the export folder `dir`, held out there or not: a run whose exports' split leaves

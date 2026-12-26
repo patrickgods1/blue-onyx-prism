@@ -2047,8 +2047,9 @@ flowchart LR
 - `heldout::decide` never adds a day that a run trained or validated on, or that a queued run may
   (`training::seen_days`): the days in the lists of every run, and for a run whose dataset is not written yet
   every day of its exports, held out there or not (a run may split them again). They come from the `splits` of
-  `export.json`, so one damaged label file does not make them unknown. When one of these does not read, only the
-  days are added that hash under the default fraction: every default export holds them out anyway.
+  `export.json`, so one damaged label file does not make them unknown. A damaged `runs.json`, or a record of a
+  newer version in it, may be a queued run (`task::read_present`). When one of these does not read, only the days
+  are added that hash under the default fraction: every default export holds them out anyway.
 - When no day of an export hashes under the fraction, `assign_splits` holds out the one with the lowest hash.
   `heldout::decide` does that last, and only when no listed day and no day added for a camera is held out: so a
   new camera's only day is not taken for good. It takes the lowest one no run has seen. If a run has seen every

@@ -382,6 +382,24 @@ pub struct Known<T> {
 /// [`read_records`] for a reader that says what it does not know: a record it did not get is not one that
 /// does not exist. The file is tried like the owner's load ([`crate::json_aside::read_retrying`]).
 pub fn read_known<T: DeserializeOwned>(path: &Path) -> Known<T> {
+    let mut known = read_present(path);
+    let mut asides = crate::json_aside::asides(path, ASIDE_TAG);
+    if known.unknown.is_none() && !asides.is_empty() {
+        asides.sort();
+        let names: Vec<String> = asides.iter().map(|p| p.display().to_string()).collect();
+        known.unknown = Some(format!(
+            "records that could not be read were set aside in {}; put them back into {} if they can be \
+             repaired, then move what was set aside to another folder",
+            names.join(", "),
+            path.display()
+        ));
+    }
+    known
+}
+
+/// [`read_known`] without what an earlier load set aside, for a reader that asks which jobs wait or run:
+/// the queue that set a record aside does not have it any more and never starts it.
+pub fn read_present<T: DeserializeOwned>(path: &Path) -> Known<T> {
     let mut known = Known {
         records: Vec::new(),
         unknown: None,
@@ -409,17 +427,6 @@ pub fn read_known<T: DeserializeOwned>(path: &Path) -> Known<T> {
                 path.display()
             ));
         }
-    }
-    let mut asides = crate::json_aside::asides(path, ASIDE_TAG);
-    if known.unknown.is_none() && !asides.is_empty() {
-        asides.sort();
-        let names: Vec<String> = asides.iter().map(|p| p.display().to_string()).collect();
-        known.unknown = Some(format!(
-            "records that could not be read were set aside in {}; put them back into {} if they can be \
-             repaired, then move what was set aside to another folder",
-            names.join(", "),
-            path.display()
-        ));
     }
     known
 }

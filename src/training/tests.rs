@@ -803,6 +803,33 @@ fn records_not_known_to_be_gone_leave_no_day_unseen() {
     assert_eq!(seen_days(&c), None);
 }
 
+/// A damaged list, or a record this version cannot read, may be a queued run. What the queue set aside is
+/// one it does not have any more.
+#[test]
+fn records_that_do_not_read_leave_no_day_unseen() {
+    let root = crate::test_dirs::TempDir::new("seen-damaged");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(service::RUNS_FILE);
+    for bad in [r#"[{"run_id":"#, r#"[{"format":999,"run_id":"later"}]"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(seen_days(&c), None, "{bad}");
+    }
+    std::fs::write(&file, "[]").unwrap();
+    let aside = format!("{}.corrupt-20261226T010203Z", service::RUNS_FILE);
+    std::fs::write(dir.join(aside), "[{").unwrap();
+    assert!(
+        task::read_known::<service::RunRecord>(&file)
+            .unknown
+            .is_some()
+    );
+    assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
+}
+
 /// The training folder's drive is away: the runs on it may have trained on any day, so none is
 /// called unseen and held out for good.
 #[test]
