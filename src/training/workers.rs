@@ -20,7 +20,10 @@
 //!   another [`Machine`] starts over);
 //! - never above the limit when the run starts. `training.workers` always wins (the job never asks
 //!   here then), and such forced runs still count as measurements.
+//!
+//! `memory` has the limit itself: what the cores and the memory of the host allow.
 
+pub(super) mod memory;
 pub mod sampler;
 
 use super::capability::Accelerator;

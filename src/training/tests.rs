@@ -4,6 +4,7 @@
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::resources::catalog::TrainFamily;
+use crate::resources::export::train::TrainPaths;
 
 /// A chosen folder that could not be made is missing for the queue and the pages alike; the
 /// default one may still be made.
