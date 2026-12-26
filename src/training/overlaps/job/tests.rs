@@ -815,6 +815,7 @@ fn a_run_says_which_files_it_could_not_read() {
     assert_eq!(out.result["unreadable"], 1);
     assert_eq!(out.result["warnings"], serde_json::json!([says]));
     assert!(out.summary.contains(says), "{}", out.summary);
+    assert!(!out.summary.contains(" warnings"), "{}", out.summary);
     let out = run(&plan(&t.0, ""), &ZoomFake::default()).unwrap();
     assert!(
         out.summary.starts_with("nothing to check"),

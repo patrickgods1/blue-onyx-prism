@@ -339,9 +339,9 @@ pub fn skipping_unreadable(
                 d.frames.append(&mut done);
                 return Ok(d);
             }
-            Err(e) if crate::training::pyenv::is_cancel(&e) => return Err(e),
             Err(e) => e,
         };
+        // Without it the failure (or a cancel) came before the pass.
         let Some(f) = e.downcast_ref::<PassFailed>() else {
             return Err(e);
         };
