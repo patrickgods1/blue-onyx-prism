@@ -350,8 +350,9 @@ restart, or a runtime that got installed, builds a new *generation* (one model r
 while the old one keeps serving.
 
 Key files: `src/config.rs` and `src/config/`, `config_store.rs` (with `config_store/file_error.rs`),
-`config_merge.rs`, `src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/runner/generation.rs`,
-`src/resources/provision.rs`.
+`config_merge.rs`, `src/config_file.rs`, `src/cli/resolve.rs` (what a start runs with),
+`src/cli/service_config.rs` (the service's own file), `src/server/apply.rs`, `src/runner.rs`,
+`src/runner/generation.rs`, `src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:
 
@@ -3140,8 +3141,10 @@ way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored resu
 Tune and History pages and the threshold suggestions every save uses. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
-Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmark/search.rs`,
-`benchmark/history/`, `benchmark/eval/`, `assets/bench-core.js`.
+Key files: `src/benchmark/`, `server/benchmark/` (`apply/` the saves), `benchmark/save.rs`,
+`benchmark/search.rs`, `benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the results
+file, `load.rs` reading a store without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/`
+(`plan.rs` what a run is made of, `run_ctx.rs` its steps), `assets/bench-core.js`.
 
 ### Results and saving
 

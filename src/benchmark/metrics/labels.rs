@@ -1,6 +1,7 @@
 //! The class names: every label's one spelling ([`canonical_label`]), the scored classes
 //! ([`CCTV_CLASSES`]), the groups and species that stand for others ([`CLASS_GROUPS`], [`SPECIES`],
-//! [`WILDLIFE`]), and how a model's labels relate to the ground truth's ([`ClassMap`]).
+//! [`WILDLIFE`]), and how a model's labels relate to the ground truth's ([`ClassMap`]; the rules are in the module
+//! docs of [`super`]).
 
 #[cfg(test)]
 use super::GtBox;
