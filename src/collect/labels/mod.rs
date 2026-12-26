@@ -65,10 +65,10 @@ pub use model::{
 };
 use normalize::label_ok;
 pub use normalize::{auto_accept_eligible, needs_decision, normalize, resolve_pending};
-pub(crate) use prefill::rename_to_class;
 pub use prefill::{
     MergeReport, classes_version, is_hidden, map_class, merge_proposals, prefill, wanted_class,
 };
+pub(crate) use prefill::{best_match, rename_to_class};
 pub use scan::{Frame, LabelScan, camera_label_files, label_files, scan_labels};
 pub use store::{
     Checked, LABELS_SUFFIX, MAX_LABEL_FILE_BYTES, MAX_SIDECAR_BYTES, NotWritten, is_protected,

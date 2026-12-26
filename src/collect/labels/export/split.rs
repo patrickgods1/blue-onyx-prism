@@ -6,10 +6,10 @@
 //! the Review queue's held-out steering asks the same function), with at least
 //! one group on each side once there are two groups. With [`super::ExportRequest::heldout`] (the
 //! Dataset tab's export only) the review folder's `heldout-days.json` ([`super::super::heldout`])
-//! holds out every day it lists too, and an export of the default split adds its held-out days to it,
-//! plus days for cameras with fewer than two ([`super::ExportReport::heldout`]), never one a run trained
-//! on: also not as the one group held out when none hashes below the fraction. Exports of other
-//! settings only read it. Selections for other uses ([`super::reviewed_frames_filtered`],
+//! holds out every day it lists too, and an export of the default split that names no class adds its
+//! held-out days to it, plus days for cameras with fewer than two ([`super::ExportReport::heldout`]),
+//! never one a run trained on: also not as the one group held out when none hashes below the fraction.
+//! Exports of other settings or with a class filter only read it. Selections for other uses ([`super::reviewed_frames_filtered`],
 //! [`super::run_selected`], the dataset check's folds) never touch it.
 
 use super::ExportFrame;

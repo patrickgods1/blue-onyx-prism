@@ -2058,6 +2058,8 @@ flowchart LR
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
+- Only an export of the default split that names no class adds days (`heldout::adds_days`). One filtered for a
+  rare class has few days, and each would take more of them from training for good.
 - An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
 - A listed day without a frame in the export counts as held out while one may come back
@@ -2065,7 +2067,8 @@ flowchart LR
   pending box, or waits for review. So no other day is added in its place, and the report names the day while its
   camera has fewer than two held-out days in the export. Skipped or deleted frames do not come back: such a day
   does not count, or its camera would lose its testing for good. Nor does a day the class filter left a frame
-  out of.
+  out of. An export that names a class adds no day, so it counts none of these. When it would hold out none (two
+  or more camera days, none of them listed or held out by its hash), it holds out one of its own.
 - `heldout::decide` never adds a day that a run trained or validated on, or that a queued run may
   (`training::seen_days`): the days in the lists of every run, and for a run whose dataset is not written yet
   every day of its exports, held out there or not (a run may split them again). They come from the `splits` of
@@ -2075,7 +2078,8 @@ flowchart LR
 - When no day of an export hashes under the fraction, `assign_splits` holds out the one with the lowest hash.
   `heldout::decide` does that last, and only when no listed day and no day added for a camera is held out: so a
   new camera's only day is not taken for good. It takes the lowest one no run has seen. If a run has seen every
-  day, all of them train and a run holds out a share itself.
+  day, all of them train and a run holds out a share itself. An export that names a class, or cannot tell what
+  the runs have seen or list every folder, takes the lowest one for itself and does not list it.
 - A newer or damaged file refuses the export and is never moved aside.
 
 ### X-AnyLabeling imports
@@ -3017,6 +3021,10 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 
 - Reviewed frames only get votes and gated missing objects (a check that never ran is no evidence).
 - Confirmed-empty and skipped frames only get votes and the marker.
+- `--with-model` over reviewed frames (`triage::apply_relabel`) sends a frame back when the model disagrees with
+  its labels (`triage::disagreement`). A detection the merge drops for a box a person rejected is no
+  disagreement: there is nothing to look at. A box that went with its class or as a duplicate is none of
+  these, also when a person drew it: nobody said that there is no such object.
 - `--with-model --missing-only` (`triage::apply_missing`) skips frames the model trained on.
 - Undo: `bulk::bulk_restore_reopened`.
 

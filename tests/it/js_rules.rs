@@ -2490,7 +2490,7 @@ process.stdout.write(JSON.stringify({
     assert_eq!(
         got["custom"],
         json!([
-            "3 camera days held out for good; held out here too. Other split settings add none (only the default split does)."
+            "3 camera days held out for good; held out here too. Other split settings add none."
         ])
     );
     let many = got["many"][0].as_str().unwrap();

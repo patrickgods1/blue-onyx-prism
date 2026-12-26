@@ -278,6 +278,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   not read were mentioned only in the preview. When the labelled frames cannot be put in the review queue, the
   error now says that they are saved and where to find them. *Find missing labels* now also says how many
   unreviewed frames stay out because of their own limit.
+- **Self-training no longer sends a frame back to review for a box you already rejected.** When a newly trained
+  model found that box again, the frame went back as "1 new box" and left your exports, with nothing on it to
+  decide. A box that was rejected as a duplicate, by a rule, by score or class in bulk, or by saving the frame
+  can still bring the frame back. So can a model's hint (such as a box below the threshold) that you rejected by
+  itself without a reason: it is stored like one that saving rejected.
 - **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds
@@ -464,6 +469,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   camera counted as one without held-out days, and up to two more of its days were kept from training for good. The
   report now names those days and says what to do. The held-out tag in the benchmark's "Your cameras" follows the
   same rule, so it can move to another day.
+- **An export with a class filter adds no camera days to those held out for good.** Each one could take up to two
+  more days of a camera from training, often the few with the rare class it was made for. Days on the list are
+  still held out. When a camera has fewer than two held-out days in such an export, the report says so.
 - **The dataset's sizes are right again soon after a network share dropped for a moment.** Frames of a day whose
   files were not found then could count as images you put there by hand, outside the size limit, for up to a day.
   And while the dataset is within its size limit, one day folder that can never be read no longer makes the service
