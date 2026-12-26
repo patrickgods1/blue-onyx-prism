@@ -151,7 +151,7 @@ model.
 ### Use as default
 
 1. Press *Use as default* on the run's row. The page first shows what changes (`GET /v1/train/switch-preview`,
-   `training/switch.rs`): thresholds, classes, night model, filters, verifier, static suppression, device. A
+   `training/switch/diff.rs`): thresholds, classes, night model, filters, verifier, static suppression, device. A
    class reported today and not after the switch is called out, since Blue Iris may filter on labels.
 2. Leave *Copy settings from* (followed by the current default's name) ticked, as it is by default, to copy
    the per-model behaviour settings onto the new model, narrowed to its classes. Classes, device and device

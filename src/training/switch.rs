@@ -11,7 +11,8 @@
 //!
 //! Its parts:
 //! - `copy`: the settings that carry over;
-//! - `diff`: the page's table of what changes, and the words of every setting;
+//! - `diff`: the page's table of what changes;
+//! - `words`: the value of every setting in words, for both;
 //! - `suggest`: the suggested threshold.
 //!
 //! This file has the switch, Revert and the verifier.
@@ -27,6 +28,7 @@ use std::collections::BTreeMap;
 mod copy;
 mod diff;
 mod suggest;
+mod words;
 
 pub use copy::{Copied, CopyReport, NotCopied, copy_settings};
 pub use diff::{ClassDiff, DiffRow, Side, SwitchDiff, diff};

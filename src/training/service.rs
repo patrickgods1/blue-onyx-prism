@@ -86,7 +86,7 @@
 //! Its parts:
 //! - `records`: a run's record, its log tail, and the readers of `runs.json` that never write;
 //! - `store`: the folder's files, who owns them, and every save;
-//! - `enqueue`: queueing runs, retries and tasks, and what refuses them;
+//! - `enqueue`: queueing runs, retries and tasks, and what refuses a batch or a retry;
 //! - `worker`: the queue's thread, a job from its claim to its last record;
 //! - `settle`: the queue's side of the training ledger;
 //! - [`history`]: a run's epochs in its own file.
@@ -1062,35 +1062,3 @@ impl Drop for TrainingService {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod run_state_tests {
-    use super::RunState;
-
-    #[test]
-    fn as_str_is_the_serde_name_of_every_state() {
-        let all = [
-            RunState::Queued,
-            RunState::Running,
-            RunState::Paused,
-            RunState::Done,
-            RunState::Failed,
-            RunState::Cancelled,
-        ];
-        // An exhaustive match: a new variant breaks this build until it is listed above.
-        for s in all {
-            match s {
-                RunState::Queued
-                | RunState::Running
-                | RunState::Paused
-                | RunState::Done
-                | RunState::Failed
-                | RunState::Cancelled => {}
-            }
-            assert_eq!(
-                serde_json::to_string(&s).unwrap(),
-                format!("\"{}\"", s.as_str())
-            );
-        }
-    }
-}

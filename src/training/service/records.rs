@@ -1,6 +1,7 @@
 //! A run as `runs.json` keeps it ([`RunRecord`], [`RunState`], its log tail and how often it is saved), what
 //! an open or a stop makes of a busy one ([`open_records`], [`interrupt`]), and the readers that never write
-//! ([`load_records`], [`load_shown`], [`load_bare_records`], [`unlisted_run_dirs`]).
+//! ([`load_records`], [`load_shown`], [`load_bare_records`], [`unlisted_run_dirs`]). Also whether a run is in use
+//! ([`run_in_use`]) and the data folders of the runs it is compared with ([`group_data_dirs`]).
 
 use super::history;
 use crate::storage::busy;
@@ -544,4 +545,36 @@ pub fn group_data_dirs(records: &[RunRecord], job: &TrainJob) -> Vec<PathBuf> {
         })
         .map(|r| r.run_dir.join("data"))
         .collect()
+}
+
+#[cfg(test)]
+mod run_state_tests {
+    use super::RunState;
+
+    #[test]
+    fn as_str_is_the_serde_name_of_every_state() {
+        let all = [
+            RunState::Queued,
+            RunState::Running,
+            RunState::Paused,
+            RunState::Done,
+            RunState::Failed,
+            RunState::Cancelled,
+        ];
+        // An exhaustive match: a new variant breaks this build until it is listed above.
+        for s in all {
+            match s {
+                RunState::Queued
+                | RunState::Running
+                | RunState::Paused
+                | RunState::Done
+                | RunState::Failed
+                | RunState::Cancelled => {}
+            }
+            assert_eq!(
+                serde_json::to_string(&s).unwrap(),
+                format!("\"{}\"", s.as_str())
+            );
+        }
+    }
 }
