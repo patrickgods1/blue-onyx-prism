@@ -626,7 +626,7 @@ fn a_run_trains_installs_registers_and_benchmarks() {
     // The same name again is refused before anything runs.
     let n = fake.inner.runs.load(Ordering::SeqCst);
     let (again, _) = run(&j, &fake, &hooks, &AtomicBool::new(false));
-    assert!(again.unwrap_err().message.contains("already exists"));
+    assert!(again.unwrap_err().message.contains("already exist in"));
     assert_eq!(fake.inner.runs.load(Ordering::SeqCst), n);
 }
 
@@ -1382,7 +1382,7 @@ fn a_run_installs_into_the_chosen_folder() {
     );
     // The same name again in that folder is refused before anything runs.
     let (again, _) = run(&j, &fake, &hooks, &AtomicBool::new(false));
-    assert!(again.unwrap_err().message.contains("already exists"));
+    assert!(again.unwrap_err().message.contains("already exist in"));
 }
 
 #[test]
@@ -3558,6 +3558,7 @@ fn a_finish_request_carries_over_to_the_out_of_memory_retry() {
 
 mod batch;
 mod folder;
+mod put_in_place;
 mod retries;
 mod transcript;
 

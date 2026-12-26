@@ -382,6 +382,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
   it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
   twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **Training no longer replaces or deletes a file of your own.** A class file `mycams.yaml` in the models folder,
+  with no `mycams.onnx` beside it, was overwritten when you trained a model named `mycams`, and deleted when its
+  install failed. So was a `mycams.provenance.json`, and the class names of an OpenVINO model `mycams.xml` were
+  replaced. Now the run is refused before it trains, and the message names the files in the way. If one appears
+  during the training, it stays, and the run keeps its **Retry export**
+  ([Install](docs/training/train.md#install-register-and-benchmark)).
+- **A trained model is no longer installed in the place of a drive that is not connected.** With a folder on a USB
+  drive or a network share in *Install the model in*, the model could end up on the system disk below the mount
+  point, out of sight once the drive was back. Now the run fails and says that the folder is not available
+  ([Install](docs/training/train.md#install-register-and-benchmark) has the one exception, on Linux). The command
+  `train run --install-dir` makes a new folder outside the data folder only when the one above it exists, and so
+  does a run for a `models_dir` that is set to a folder outside it.
 - **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
   shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
   another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.

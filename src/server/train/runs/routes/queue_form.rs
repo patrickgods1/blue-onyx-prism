@@ -88,7 +88,8 @@ pub(super) fn plan_batch(
                         .models
                         .iter()
                         .any(|m| m.effective_name().eq_ignore_ascii_case(n))
-                    || dir.join(format!("{n}.onnx")).exists()
+                    // One that cannot be looked at is refused with its reason below.
+                    || matches!(crate::training::job::in_the_way(dir, n, None), Ok(Some(_)))
             })
         });
         names.push(name.clone());

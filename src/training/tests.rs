@@ -466,12 +466,47 @@ fn plan_job_resolves_the_install_folder() {
     let mut r = request(TrainFamily::Yolo26, "n");
     r.install_dir = Some(dir.clone());
     let e = plan_job(&c, r, &mac(), Some("taken".into())).unwrap_err();
-    assert!(e.to_string().contains("taken.onnx exists"), "{e}");
+    assert!(e.to_string().contains("taken.onnx already exists"), "{e}");
     let mut r = request(TrainFamily::Yolo26, "n");
     r.install_dir = Some(dir.join("taken.onnx"));
     let e = plan_job(&c, r, &mac(), None).unwrap_err();
     assert!(e.to_string().contains("is not a folder"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// N125: a file under any name of the model refuses the name when the run is planned, before any GPU
+/// time. A missing drive of the install folder does too, and one seen here is known when the run's turn
+/// comes.
+#[test]
+fn plan_job_asks_for_what_the_install_would_meet() {
+    let t = crate::test_dirs::TempDir::new("plan-install");
+    let (data, drive) = (t.join("data"), t.join("drive"));
+    std::fs::create_dir(&data).unwrap();
+    let c = Config {
+        download_dir: Some(data),
+        ..Config::default()
+    };
+    let into = drive.join("models");
+    let plan = |name: &str| {
+        let mut r = request(TrainFamily::Yolo26, "n");
+        r.install_dir = Some(into.clone());
+        plan_job(&c, r, &mac(), Some(name.into())).map_err(|e| format!("{e:#}"))
+    };
+    let gone = "The folder to install the model in is not available: ";
+    assert!(plan("free").unwrap_err().contains(gone));
+    std::fs::create_dir_all(&into).unwrap();
+    let job = plan("free").unwrap();
+    for ext in ["onnx", "xml", "yaml", "provenance.json"] {
+        std::fs::write(into.join(format!("{ext}-taken.{ext}")), b"mine").unwrap();
+        let e = plan(&format!("{ext}-taken")).unwrap_err();
+        assert!(
+            e.contains(&format!("{ext}-taken.{ext} already exists")),
+            "{e}"
+        );
+        assert!(e.contains("choose another model name"), "{e}");
+    }
+    std::fs::remove_dir_all(&into).unwrap();
+    assert!(job::install_folder_problem(&job).unwrap().contains(gone));
 }
 
 #[test]

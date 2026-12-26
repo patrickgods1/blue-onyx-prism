@@ -86,10 +86,12 @@ fn common_args(
 }
 
 /// An empty `staging` folder: whatever an earlier attempt left there removed. The caller holds
-/// its busy guard ([`crate::storage::Busy`]).
+/// its busy guard ([`crate::storage::Busy`]). Only in an install folder that is there: made with its
+/// whole path, it would be in the place of a drive that went during the training.
 fn reset_staging(staging: &Path) -> Result<()> {
     manager::remove_any(staging)?;
-    std::fs::create_dir_all(staging).with_context(|| format!("creating {}", staging.display()))
+    crate::collect::layout::create_folder(staging)
+        .with_context(|| format!("creating {}", staging.display()))
 }
 
 /// `<models>/.<name>.train-staging`.
@@ -122,11 +124,16 @@ pub(super) fn stages(
         fetcher,
         cancel,
     };
-    if models.join(format!("{}.onnx", job.name)).exists() {
-        bail!(
-            "{} already exists; choose another model name",
-            models.join(format!("{}.onnx", job.name)).display()
-        );
+    // The drive may have gone since the run was queued.
+    if let Some(why) = install_folder_problem(job) {
+        bail!("{why}");
+    }
+    if let Some(what) = in_the_way(models, &job.name, Some(&job.id))? {
+        // An export keeps its run's name.
+        if job.export_only.is_some() {
+            bail!("{what}");
+        }
+        bail!("{what}, or choose another model name");
     }
     if hooks.config_has_model(&job.name) {
         bail!(
@@ -217,6 +224,8 @@ pub(super) fn stages(
 
     // 5. Train (the script also exports and checks the ONNX).
     let settings = train_settings(job, &prepared, &mut log, report, current);
+    // Before the busy marker, which would make the folder with its whole path.
+    make_install_folder(job)?;
     let staging = staging_dir(models, &job.name);
     // Held until this returns, then removed (also on the early errors that skip their own
     // cleanup): a crash leaves it to the storage sweep ([`crate::storage::sweep`]).
@@ -437,6 +446,7 @@ fn export_retry(
     for scratch in ["export", "rfdetr-export-weights"] {
         manager::remove_any(&work.join(scratch))?;
     }
+    make_install_folder(job)?;
     let staging = staging_dir(models, &job.name);
     // Held until this returns, then removed: a crash leaves it to the storage sweep.
     let _staging = crate::storage::Busy::hold(&staging).remove_target_on_drop();
@@ -726,5 +736,9 @@ mod tests {
         std::fs::write(staging.join("left.onnx"), b"x").unwrap();
         reset_staging(&staging).unwrap();
         assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        // The drive of the install folder went during the training: nothing is made in its place.
+        let gone = t.join("drive");
+        reset_staging(&staging_dir(&gone.join("models"), "night")).unwrap_err();
+        assert!(!gone.exists());
     }
 }

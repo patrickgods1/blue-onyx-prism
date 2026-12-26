@@ -291,7 +291,12 @@ pub fn plan_job(
     cap: &Capability,
     name: Option<String>,
 ) -> Result<TrainJob> {
-    plan_job_with(config, request, cap, name, &frozen_heldout)
+    let job = plan_job_with(config, request, cap, name, &frozen_heldout)?;
+    // Not for a fold of the dataset check: the check makes its folder when the fold starts.
+    if let Some(why) = job::install_folder_problem(&job) {
+        bail!("{why}");
+    }
+    Ok(job)
 }
 
 /// [`plan_job`] with the camera days held out for good from `held`: a fold of the dataset check
@@ -368,10 +373,9 @@ pub(crate) fn plan_job_with(
     let install = request
         .install_dir
         .as_deref()
-        .unwrap_or(&paths.export.models)
-        .join(format!("{name}.onnx"));
-    if install.exists() {
-        bail!("{} exists; choose another model name", install.display());
+        .unwrap_or(&paths.export.models);
+    if let Some(what) = job::in_the_way(install, &name, None)? {
+        bail!("{what}, or choose another model name");
     }
     if config
         .models
