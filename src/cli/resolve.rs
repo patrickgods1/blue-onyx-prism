@@ -3,7 +3,6 @@
 //! ([`seed_default_model`]), and the warnings a start logs about it ([`log_startup_warnings`]).
 
 use super::args::Cli;
-use super::service_config::format_moves_at;
 use super::shown;
 use crate::config::{Config, ModelConfig};
 use crate::model::ModelFamilyKind;
@@ -326,6 +325,14 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
             });
         }
     }
+}
+
+/// How many values a load of the config file at `path` moves because the file is of an older
+/// format ([`crate::config::format_moves`]; [`Config::load`] logs them). 0 without a file.
+pub(super) fn format_moves_at(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|t| crate::config::format_moves(t.strip_prefix('\u{feff}').unwrap_or(&t)).len())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

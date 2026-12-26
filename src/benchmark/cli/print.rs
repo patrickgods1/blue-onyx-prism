@@ -18,12 +18,16 @@ pub(super) use report::{ModelReport, Report, model_report, print_header};
 pub(crate) use thresholds::BLUE_IRIS_NOTE;
 use thresholds::print_threshold_table;
 pub(super) use thresholds::{
-    class_aucs, pct1, print_cv_pick, print_frame_roc, print_search_detail, print_search_summary,
+    class_aucs, print_cv_pick, print_frame_roc, print_search_detail, print_search_summary,
     print_thresholds,
 };
 
 use crate::benchmark::report::Verdict;
 use crate::benchmark::{MATCH_IOU, ModelResult, RunResult, Stats};
+
+pub(super) fn pct1(v: Option<f64>) -> String {
+    v.map_or("-".to_string(), |v| format!("{:.1}", v * 100.0))
+}
 
 /// Short agreement text for tables: "ref", "ok", "minor (2/3)", "BAD (0/3)", "unchecked",
 /// "-".
