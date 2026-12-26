@@ -528,7 +528,7 @@ flowchart TD
 
 ### Config-file-only keys
 
-- One-off flags (`Config::one_off_flags`) are kept out of every write (`cli::without_one_off_flags`,
+- One-off flags (`Config::one_off_flags`) are kept out of every write (`cli::resolve::without_one_off_flags`,
   `ConfigStore::update`). A flag typed on the command line (`Cli::one_off_flags`, passed on in
   `runner::StartConfig`) stays on in memory until the process ends or a page switches it off: the store keeps
   which were typed (`ConfigStore::typed_flags`) and puts them on every config read from the file, for the disk

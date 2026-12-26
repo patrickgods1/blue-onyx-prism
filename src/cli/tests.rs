@@ -3,6 +3,10 @@
 //! that `docs/reference/cli.md` is what the commands say. The parts in `cli/` have their own.
 
 use super::*;
+use crate::config::{Config, LogFormat, LogLevel};
+use crate::model::ModelFamilyKind;
+use clap::Parser;
+use std::path::{Path, PathBuf};
 
 /// S1d: the console server's preflight reads the runtime folders its run loads from: the
 /// command line's `--openvino-dir` / `--onnxruntime-dir` over the config file's (CI's elevated
@@ -434,7 +438,7 @@ fn family_values() {
     );
 }
 
-fn temp_cfg() -> PathBuf {
+pub(super) fn temp_cfg() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bo_cli_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("cfg.json")
@@ -551,26 +555,6 @@ fn device_flag_is_validated() {
 }
 
 #[test]
-fn access_flags_are_merged_only_when_given() {
-    let cli =
-        Cli::try_parse_from(["x", "--bind-address", "127.0.0.1", "--allow-remote-admin"]).unwrap();
-    let mut cfg = Config::default();
-    merge_cli(&mut cfg, &cli);
-    assert_eq!(cfg.bind_address.to_string(), "127.0.0.1");
-    // The retired flag still parses (old service units pass it) and changes nothing.
-    assert!(cli.allow_remote_admin);
-    assert!(!cfg.allow_remote_admin);
-    // Absent flags keep the config's values.
-    let mut cfg = Config {
-        bind_address: "::".parse().unwrap(),
-        ..Default::default()
-    };
-    merge_cli(&mut cfg, &Cli::default());
-    assert_eq!(cfg.bind_address.to_string(), "::");
-    assert!(Cli::try_parse_from(["x", "--bind-address", "localhost"]).is_err());
-}
-
-#[test]
 fn one_off_flags_are_not_written_back() {
     let path = temp_cfg();
     Config {
@@ -622,28 +606,6 @@ fn one_off_flags_are_not_written_back() {
 }
 
 #[test]
-fn default_model_flag_is_merged() {
-    let cli = Cli::try_parse_from(["x", "--default-model", "yolo26s"]).unwrap();
-    let mut cfg = Config::default();
-    merge_cli(&mut cfg, &cli);
-    assert_eq!(cfg.default_model.as_deref(), Some("yolo26s"));
-    let mut cfg = Config {
-        default_model: Some("a".into()),
-        ..Default::default()
-    };
-    merge_cli(&mut cfg, &Cli::default());
-    assert_eq!(cfg.default_model.as_deref(), Some("a"));
-    let cli = Cli::try_parse_from(["x", "download-models", "--all", "--add-to-config"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::DownloadModels {
-            add_to_config: true,
-            ..
-        })
-    ));
-}
-
-#[test]
 fn absent_option_keeps_file_value() {
     let path = temp_cfg();
     let file = Config {
@@ -684,113 +646,6 @@ fn given_option_overrides_and_is_written_back() {
 }
 
 #[test]
-fn model_is_appended_when_not_configured() {
-    let path = temp_cfg();
-    let existing = ModelConfig {
-        name: Some("old".into()),
-        path: "models/old.xml".into(),
-        enabled: false,
-        ..Default::default()
-    };
-    let other = ModelConfig {
-        name: Some("other".into()),
-        path: "models/other.onnx".into(),
-        ..Default::default()
-    };
-    Config {
-        models: vec![existing.clone(), other.clone()],
-        default_model: Some("other".into()),
-        ..Default::default()
-    }
-    .save(&path)
-    .unwrap();
-    let cli = Cli {
-        config: Some(path.clone()),
-        model: Some("models/new.onnx".into()),
-        family: Some(ModelFamilyKind::Yolo5),
-        classes: Some("c.yaml".into()),
-        ..Default::default()
-    };
-    let (c, _) = resolve_config(&cli).unwrap();
-    let cwd = std::env::current_dir().unwrap();
-    // The other entries are kept as they were (CO-01), the new one is appended enabled.
-    assert_eq!(c.models.len(), 3);
-    assert_eq!(c.models[0], existing);
-    assert_eq!(c.models[1], other);
-    assert_eq!(c.default_model.as_deref(), Some("other"));
-    assert_eq!(c.models[2].path, cwd.join("models/new.onnx"));
-    assert_eq!(c.models[2].family, ModelFamilyKind::Yolo5);
-    assert_eq!(c.models[2].classes, Some(cwd.join("c.yaml")));
-    assert!(c.models[2].enabled);
-    assert_eq!(Config::load(&path).unwrap(), c);
-
-    // Already present: list is untouched, and the file is not rewritten.
-    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let cli = Cli {
-        config: Some(path.clone()),
-        model: Some("models/new.onnx".into()),
-        ..Default::default()
-    };
-    let (c2, _) = resolve_config(&cli).unwrap();
-    assert_eq!(c2.models, c.models);
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().modified().unwrap(),
-        before
-    );
-
-    // A new file whose stem is taken by another entry gets a distinct name.
-    let mut cfg = c2.clone();
-    let cli = Cli {
-        model: Some(cwd.join("elsewhere/old.xml")),
-        ..Default::default()
-    };
-    merge_cli(&mut cfg, &cli);
-    assert_eq!(cfg.models.len(), 4);
-    assert_eq!(cfg.models[3].name.as_deref(), Some("old-2"));
-    assert!(cfg.validate().is_ok());
-}
-
-#[test]
-fn model_matches_a_relative_config_entry() {
-    // A relative entry (what `download-models --add-to-config` writes) resolves under
-    // `download_dir`; `--model` with the same file enables it instead of adding a copy.
-    let root = std::env::temp_dir().join(format!("bo_cli_root_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("models")).unwrap();
-    std::fs::write(root.join("models/IPcam-general.onnx"), b"x").unwrap();
-    let mut cfg = Config {
-        download_dir: Some(root.clone()),
-        models: vec![
-            ModelConfig {
-                name: Some("IPcam-general".into()),
-                path: "models/IPcam-general.onnx".into(),
-                enabled: false,
-                ..Default::default()
-            },
-            ModelConfig {
-                name: Some("b".into()),
-                path: "models/b.onnx".into(),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    let before = cfg.clone();
-    // The CLI path as `absolutized` makes it from the install dir (with a `.` segment that
-    // only canonicalization removes).
-    let cli = Cli {
-        model: Some(root.join(".").join("models/IPcam-general.onnx")),
-        ..Default::default()
-    };
-    merge_cli(&mut cfg, &cli);
-    assert_eq!(cfg.models.len(), 2);
-    assert!(cfg.models[0].enabled);
-    assert_eq!(cfg.models[0].path, before.models[0].path);
-    assert_eq!(cfg.models[1], before.models[1]);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-#[test]
 fn invalid_cli_value_is_rejected_and_not_written() {
     let path = temp_cfg();
     Config {
@@ -815,87 +670,6 @@ fn invalid_cli_value_is_rejected_and_not_written() {
     };
     assert!(resolve_config(&cli).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-}
-
-#[test]
-fn cli_paths_are_absolutized_against_cwd() {
-    let base = if cfg!(windows) {
-        PathBuf::from(r"C:\work")
-    } else {
-        PathBuf::from("/work")
-    };
-    let other_abs = if cfg!(windows) {
-        PathBuf::from(r"D:\abs\m.xml")
-    } else {
-        PathBuf::from("/abs/m.xml")
-    };
-    let cli = Cli::try_parse_from([
-        "x",
-        "--model",
-        "target/release/models/ipcam-bird.onnx",
-        "--classes",
-        "c.yaml",
-        "--cache-dir",
-        "target/release/cache",
-        "--log-path",
-        "logs",
-        "--save-image-path",
-        "imgs",
-        "--openvino-dir",
-        "ov",
-        "--onnxruntime-dir",
-        "ort",
-        "--config",
-        "cfg.json",
-    ])
-    .unwrap()
-    .absolutized(&base);
-    assert_eq!(
-        cli.model.as_deref(),
-        Some(base.join("target/release/models/ipcam-bird.onnx").as_path())
-    );
-    assert_eq!(cli.classes, Some(base.join("c.yaml")));
-    assert_eq!(
-        cli.cache_dir.as_deref().map(PathBuf::from),
-        Some(base.join("target/release/cache"))
-    );
-    assert_eq!(cli.log_path, Some(base.join("logs")));
-    assert_eq!(cli.save_image_path, Some(base.join("imgs")));
-    assert_eq!(cli.openvino_dir, Some(base.join("ov")));
-    assert_eq!(cli.onnxruntime_dir, Some(base.join("ort")));
-    assert_eq!(cli.config, Some(base.join("cfg.json")));
-
-    // Absolute paths, empty cache dir (= disabled) and absent options are unchanged.
-    let cli = Cli {
-        model: Some(other_abs.clone()),
-        cache_dir: Some(String::new()),
-        ..Default::default()
-    }
-    .absolutized(&base);
-    assert_eq!(cli.model, Some(other_abs));
-    assert_eq!(cli.cache_dir.as_deref(), Some(""));
-    assert_eq!(cli.log_path, None);
-
-    // Merged into the config, the absolute path survives `resolve_path` (no exe-dir join).
-    let mut cfg = Config::default();
-    let cli = Cli::try_parse_from(["x", "--model", "m/a.onnx", "--cache-dir", "cache"])
-        .unwrap()
-        .absolutized(&base);
-    merge_cli(&mut cfg, &cli);
-    assert_eq!(
-        crate::resolve_path(&cfg.models[0].path),
-        base.join("m/a.onnx")
-    );
-    assert_eq!(cfg.cache_dir_path(), Some(base.join("cache")));
-
-    // Subcommand paths too.
-    let cli = Cli::try_parse_from(["x", "download-models", "--name", "a", "--dir", "d"])
-        .unwrap()
-        .absolutized(&base);
-    match cli.command {
-        Some(Command::DownloadModels { dir, .. }) => assert_eq!(dir, Some(base.join("d"))),
-        _ => panic!("wrong command"),
-    }
 }
 
 #[test]
@@ -980,17 +754,6 @@ fn the_seed_keeps_flags_the_file_holds() {
 }
 
 #[test]
-fn the_seeded_model_note_names_its_license() {
-    assert_eq!(
-        seeded_model_note(crate::config::DEFAULT_MODEL_NAME, true),
-        "default model IPcam-general (license: AGPL-3.0) added to the config; its weights \
-             download now"
-    );
-    assert!(seeded_model_note("IPcam-general", false).contains("auto_download is off"));
-    assert!(seeded_model_note("no-such-model", true).contains("license: unknown"));
-}
-
-#[test]
 fn seed_default_model_fills_and_saves_an_empty_config() {
     let path = temp_cfg();
     let mut c = Config::default();
@@ -1004,159 +767,6 @@ fn seed_default_model_fills_and_saves_an_empty_config() {
     // A config with models is left alone.
     assert!(!seed_default_model(&mut c, &path));
     assert_eq!(c.models.len(), 1);
-}
-
-/// S2b review: the service's start loads a config with nothing to move without the config
-/// lock, so a command holding it (an `add-model`, a `train` job's save) never delays it.
-#[test]
-fn a_service_start_with_nothing_to_move_takes_no_lock() {
-    let path = temp_cfg();
-    let current = format!(
-        r#"{{"format": {}, "port": 4000, "max_image_pixels": 50000000}}"#,
-        crate::config::CONFIG_FORMAT
-    );
-    std::fs::write(&path, &current).unwrap();
-    let held = crate::config_file::lock(&path, std::time::Duration::from_secs(1)).unwrap();
-    let t0 = std::time::Instant::now();
-    let c = upgrade_service_config(&path).unwrap();
-    assert!(
-        t0.elapsed() < std::time::Duration::from_secs(5),
-        "waited {:?} for the lock",
-        t0.elapsed()
-    );
-    assert_eq!((c.port, c.max_image_pixels), (4000, 50_000_000));
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        current,
-        "not written"
-    );
-    drop(held);
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
-}
-
-/// S2b: a config of an older format holding the old `max_image_pixels` default is written in
-/// the current format at the start (the service's and the command line's), so the move
-/// happens and is logged once; a file of the current format is not rewritten.
-#[test]
-fn a_start_writes_an_older_format_once() {
-    // With the byte order mark some Windows editors write first.
-    let old = "\u{feff}{\"port\": 4000, \"max_image_pixels\": 50000000, \"models\": [{\"name\": \"m\", \"path\": \"m.onnx\"}]}";
-    let path = temp_cfg();
-    std::fs::write(&path, old).unwrap();
-    let exe_dir = path.parent().unwrap().to_path_buf();
-    let c = for_service_at_in(&path, &exe_dir).unwrap();
-    assert_eq!(c.max_image_pixels, crate::image::MAX_IMAGE_PIXELS_DEFAULT);
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(crate::config::format_moves(&text).is_empty(), "{text}");
-    assert_eq!(Config::load(&path).unwrap().port, 4000);
-    // The command line's start.
-    let path = temp_cfg();
-    std::fs::write(&path, old).unwrap();
-    let cli = Cli {
-        config: Some(path.clone()),
-        ..Cli::default()
-    };
-    let (c, _) = resolve_config(&cli).unwrap();
-    assert_eq!(c.max_image_pixels, crate::image::MAX_IMAGE_PIXELS_DEFAULT);
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(crate::config::format_moves(&text).is_empty(), "{text}");
-    // This format: left as it is, the user's 50000000 included.
-    let mine = format!(
-        r#"{{"format": {}, "max_image_pixels": 50000000}}"#,
-        crate::config::CONFIG_FORMAT
-    );
-    std::fs::write(&path, &mine).unwrap();
-    let (c, _) = resolve_config(&cli).unwrap();
-    assert_eq!(c.max_image_pixels, 50_000_000);
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        mine,
-        "not rewritten"
-    );
-}
-
-/// CO-05: the service's first start (no file) and a service config with an empty models
-/// list both get the default model, so the server binds and serves the UI.
-#[test]
-fn service_config_is_seeded_with_the_default_model() {
-    let path = temp_cfg();
-    let exe_dir = path.parent().unwrap().to_path_buf();
-    let c = for_service_at_in(&path, &exe_dir).unwrap();
-    assert_eq!(c.log_level, LogLevel::Info);
-    assert_eq!(c.log_path.as_deref(), Some(Path::new(SERVICE_LOG_DIR)));
-    assert_eq!(c.models.len(), 1);
-    assert!(crate::config::validate_config(&c).is_ok());
-    assert_eq!(Config::load(&path).unwrap().models.len(), 1);
-    let path = temp_cfg();
-    Config {
-        port: 4000,
-        ..Default::default()
-    }
-    .save(&path)
-    .unwrap();
-    let c = for_service_at(&path).unwrap();
-    assert_eq!((c.port, c.models.len()), (4000, 1));
-}
-
-/// A service config created next to the exe keeps today's relative defaults.
-#[test]
-fn service_config_in_the_exe_dir_keeps_relative_defaults() {
-    let path = temp_cfg();
-    let dir = path.parent().unwrap().to_path_buf();
-    // A differently spelled path to the same folder still counts as the exe dir.
-    let exe_dir = dir.join(".").join("sub").join("..");
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
-    let c = for_service_at_in(&path, &exe_dir).unwrap();
-    let d = Config::default();
-    assert_eq!(c.log_path.as_deref(), Some(Path::new(SERVICE_LOG_DIR)));
-    assert_eq!(c.cache_dir, d.cache_dir);
-    assert_eq!(c.download_dir, None);
-    let saved = Config::load(&path).unwrap();
-    assert_eq!(saved.download_dir, None);
-    assert_eq!(saved.cache_dir, d.cache_dir);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A service config created outside the exe dir (`--config`, MSI data folder) keeps its
-/// downloads, cache and logs next to it; the folder is created when missing.
-#[test]
-fn service_config_outside_the_exe_dir_keeps_data_next_to_it() {
-    let root = temp_cfg().parent().unwrap().to_path_buf();
-    let exe_dir = root.join("app");
-    std::fs::create_dir_all(&exe_dir).unwrap();
-    let data = root.join("data").join("nested");
-    let path = data.join("cfg.json");
-    let c = for_service_at_in(&path, &exe_dir).unwrap();
-    assert!(path.is_file());
-    assert_eq!(c.log_level, LogLevel::Info);
-    assert_eq!(c.download_dir.as_deref(), Some(data.as_path()));
-    assert_eq!(c.log_path, Some(data.join(SERVICE_LOG_DIR)));
-    assert_eq!(PathBuf::from(&c.cache_dir), data.join("cache"));
-    // Everything resolves under that folder, not the exe dir.
-    assert_eq!(c.data_root(), data);
-    assert_eq!(c.cache_dir_path(), Some(data.join("cache")));
-    assert_eq!(
-        c.data_path(Path::new("models/x.onnx")),
-        data.join("models/x.onnx")
-    );
-    assert_eq!(
-        c.ort_options().default_dir,
-        Some(data.join(crate::backend::libs::ORT_DIR_NAME))
-    );
-    std::fs::create_dir_all(data.join(crate::backend::libs::BUNDLED_DIR_NAME)).unwrap();
-    assert_eq!(
-        c.openvino_dir_effective(),
-        Some(data.join(crate::backend::libs::BUNDLED_DIR_NAME))
-    );
-    assert!(crate::config::validate_config(&c).is_ok());
-    let saved = Config::load(&path).unwrap();
-    assert_eq!(saved.download_dir, c.download_dir);
-    assert_eq!(saved.cache_dir, c.cache_dir);
-    assert_eq!(saved.log_path, c.log_path);
-    // An existing file is loaded as is (no seeding of paths).
-    let c2 = for_service_at_in(&path, &data).unwrap();
-    assert_eq!(c2.download_dir, c.download_dir);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1275,37 +885,6 @@ fn thresholds_that_block_every_detection_are_reported() {
     assert_eq!(blocking_thresholds(&c).len(), 1, "b is disabled");
 }
 
-/// RA-024: a line queued on the non-blocking file writer reaches the file once
-/// `flush_logs` returns, with no `LogReloadHandle` dropped (the forced-exit paths run no
-/// destructors), and a second call is a no-op.
-#[test]
-fn flush_logs_writes_the_queued_tail() {
-    #[derive(Clone, Default)]
-    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            // Slow, so the line is still queued when `flush_logs` starts.
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let sink = Sink::default();
-    let (mut writer, guard) = tracing_appender::non_blocking(sink.clone());
-    keep_log_guard(guard);
-    for i in 0..5 {
-        std::io::Write::write_all(&mut writer, format!("line {i}\n").as_bytes()).unwrap();
-    }
-    flush_logs();
-    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    assert!(text.ends_with("line 4\n"), "{text:?}");
-    assert!(LOG_GUARD.lock().unwrap().is_none());
-    flush_logs();
-}
-
 /// N39: the handle has `log_path` as the config spells it, or a relative one would wait for a
 /// process restart for ever.
 #[test]
@@ -1334,62 +913,13 @@ fn set_level_tracks_the_current_level() {
     assert_eq!(h.clone().level(), LogLevel::Debug);
 }
 
-/// The config is read once the level's lock is held: a caller that had to wait for it sets what
-/// the store holds by then, not what it held before.
-#[test]
-fn the_log_follows_the_newest_config() {
-    use crate::config_store::ConfigStore;
-    use crate::sync::LockExt;
-    let _zone = crate::clock::TEST_LOCK.lock_recover();
-    let zone_before = crate::clock::zone();
-    let path = temp_cfg();
-    let store = ConfigStore::new(Config::default(), path.clone());
-    let log = LogReloadHandle::detached(LogLevel::Info);
-    std::thread::scope(|s| {
-        let other = log.level.lock_recover();
-        let waits = s.spawn(|| log.follow(&store).unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let edit = |c: &mut Config| {
-            c.log_level = LogLevel::Debug;
-            c.timezone = "Asia/Tokyo".parse()?;
-            Ok(())
-        };
-        store.update("test", edit).unwrap();
-        drop(other);
-        waits.join().unwrap();
-    });
-    let zone = crate::clock::set(zone_before);
-    assert_eq!(log.level(), LogLevel::Debug);
-    assert_eq!(zone, store.read().timezone);
-    let _ = std::fs::remove_file(&path);
-}
-
-/// CO-11: an unusable log directory is an error of the appender only; the caller falls
-/// back to stdout.
-#[cfg(unix)]
-#[test]
-fn unusable_log_dir_is_reported_not_panicking() {
-    let dir = temp_cfg().with_file_name("a-file");
-    std::fs::write(&dir, "x").unwrap();
-    let err = format!(
-        "{:#}",
-        file_appender(&dir.join("logs"), LogFormat::Text)
-            .err()
-            .unwrap()
-    );
-    assert!(err.contains("could not create the log directory"), "{err}");
-    let ok = temp_cfg().with_file_name("logs");
-    assert!(file_appender(&ok, LogFormat::Text).is_ok());
-    assert!(ok.is_dir());
-    let _ = std::fs::remove_dir_all(ok.parent().unwrap());
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
-}
-
 mod log_file_bounds {
     use super::super::log_files::{LogFiles, PREFIX, path_of};
     use super::super::*;
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, SystemTime};
 
     /// A log folder, removed when dropped.
