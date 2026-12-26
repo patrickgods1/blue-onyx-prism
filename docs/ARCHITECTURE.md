@@ -2733,7 +2733,8 @@ flowchart TD
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
-- The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`.
+- The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in
+  `job/stages/attempts.rs`.
 - `check_disk` refuses up front.
 
 ### Training ledger

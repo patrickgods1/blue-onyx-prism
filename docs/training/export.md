@@ -794,7 +794,7 @@ Above **Queue training** the page shows what the ticked data would give, for eac
 - frames of the folder under review not reviewed yet;
 - disk needed against free per volume.
 
-| Check | Limit (`preflight.rs`) | Result |
+| Check | Limit (`preflight.rs`, disk: `preflight/room.rs`) | Result |
 |---|---|---|
 | No training box of any picked class | none | refused |
 | No held-out frame, `training.heldout_share` above 0 | none | refused: the run could not be measured |
