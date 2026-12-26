@@ -1987,6 +1987,17 @@ flowchart LR
 - Nothing is saved while the training folder is not there: a save would make it in the drive's place.
 - Readers (`service::load_records` / `load_bare_records`, `task::load_records`) never rename or write. They
   show a busy record as interrupted only when the queue lock is free and its run's `.busy` marker is not Live.
+- **A record that was not read may exist.** `task::read_known` reads the file and says why it may not have
+  every record: the file cannot be read, is damaged, holds records of a newer version, or an earlier load left a
+  `.corrupt-<time>` beside it. Where a missing record changes what a person is told, that reason is shown, with
+  the file's name, and no cause is guessed:
+  - `train list` and the Storage card's row of run folders without a record (`service::unlisted_runs`). They say
+    that such a folder can be deleted only when every record is known. Otherwise it may be a finished run with
+    its checkpoints. With no `runs.json` beside the folders, or one that names a folder the shown list does not,
+    the records count as not known too, and so they do while a training uses one of the folders (its busy marker is
+    Live): a queue that cannot save keeps its records in memory. Why a folder has no record is never stated as a
+    fact, only what it may be.
+  - the dataset check: the recipe it takes from the newest finished run, and the run folder of a model.
 - Runs are never dropped.
 
 ### JSONL files and the review queue
@@ -2709,7 +2720,16 @@ flowchart TD
   is refused. The server's queue retries on each read through `refresh`.
 - Cancel, Finish now, Pause and Resume answer whose jobs the page shows then (`train::runs::foreign_jobs`),
   also before the server's queue has started. They never start it: a started queue owns the folder. Finish now
-  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training.
+  names the run's stop file (`job::stop_file`), because Ctrl+C in that command loses the training. When the lock
+  file cannot be opened or locked (`task::Holder::Unknown`), the folder counts as owned for readers, until the
+  queue starts (it then owns the folder without the lock), but the answer names that file and no other process.
+- **A stop for the process's exit tells the running job first** (`TrainingService::stop_for_exit`), then writes
+  the queued ones as interrupted: that write can hang on the folder's drive, and the job would lose the time it
+  has to end in. The running job is told once more after it, for one that started in between.
+- A run that failed by itself before the stop keeps its own error, also when the stop comes while its scratch is
+  deleted or its checkpoint hashed: what ended it is decided once, as it ends (`TrainError::interrupted`). Until
+  that is done the run shows as running: Cancel, Finish now and Pause then say that it has ended
+  (`TrainingService::ending`).
 - **A training folder that is not there is not an empty one.** The rule is the dataset folder's ([The dataset
   folder's drive](#the-dataset-folders-drive)), asked by `training::folder_problem_at`: the default folder may
   be made, a chosen `training.dir` when the folder above it is there and the process never saw it.
@@ -2809,7 +2829,9 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
   starts, after it removed the script's own scratch, which the script would read back.
-- The Retry export button asks the ledger on every view, by file names and sizes only (`ledger::Offers`).
+- The Retry export button asks the ledger on every view, by file names and sizes only (`ledger::Offers`). When
+  the ledger cannot be read, no run has the button, and a failed run with a checkpoint says why in its row
+  (`Offers::withheld`).
 - A run without an entry (an earlier version's, or from another installation's folder) is refused: train it
   again.
 - Every change holds `<data root>/.training-runs.lock` (fs4), since the service and a `train` command may both

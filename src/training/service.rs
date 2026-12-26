@@ -58,11 +58,12 @@
 //! the same way, but the run is *interrupted* ([`super::job::run_training_or_exit`]): it keeps its
 //! work folder and checkpoint and is recorded as a failure that says the service stopped (the row
 //! offers Retry export when there is a checkpoint), exactly as [`records::open_records`] marks a run a crash
-//! left busy; queued runs and tasks are written that way at once. The thread is waited for until a
-//! deadline, then left behind, and the queue never writes its files again (a later queue of the
-//! same process, after an in-process restart, owns them). A stopped queue refuses new jobs without
-//! recording them; a job whose message cannot reach the thread is recorded as failed, never left
-//! queued.
+//! left busy; queued runs and tasks are written that way at once. The running job is told first, because
+//! that write can wait for the folder's drive. A run that had failed before the stop keeps its own
+//! error. The thread is waited for until a deadline, then left behind, and the queue never writes its
+//! files again (a later queue of the same process, after an in-process restart, owns them). A stopped queue
+//! refuses new jobs without recording them; a job whose message cannot reach the thread is recorded as
+//! failed, never left queued.
 //!
 //! The training ledger ([`super::ledger`], in the data root) alone decides whether a failed run may
 //! export its checkpoint again. The queue's thread opens a run's entry before the training starts
@@ -119,8 +120,9 @@ pub use enqueue::NotQueued;
 pub(crate) use records::progress_text;
 pub use records::{
     DatasetCounts, FINISHED_LOG_TAIL, LogFollower, PROGRESS_SAVE_EVERY, RUNS_FILE, RunRecord,
-    RunState, STILL_RUNNING, Shown, group_data_dirs, load_bare_records, load_records, load_shown,
-    new_run_id, progress_save_due, push_log, run_in_use, unlisted_run_dirs,
+    RunState, STILL_RUNNING, Shown, Unlisted, group_data_dirs, load_bare_records, load_known,
+    load_records, load_shown, new_run_id, progress_save_due, push_log, run_in_use,
+    unlisted_run_dirs, unlisted_runs,
 };
 use records::{attach_with, now, share_with};
 #[cfg(test)]
@@ -128,7 +130,7 @@ pub(super) use settle::SETTLED;
 use settle::settle_open;
 pub use settle::start_settles;
 use store::Stores;
-pub use store::{foreign_jobs_in, owner_refusal};
+pub use store::{ForeignJobs, foreign_jobs_in, owner_refusal};
 use worker::{Msg, worker_loop};
 
 /// Log target of a job's child-process output lines (debug level). The text is fixed, wherever the
@@ -477,6 +479,16 @@ impl TrainingService {
         self.inner.tasks_changed.notify_all();
     }
 
+    /// Put `r` in the list of runs as it is, like [`Self::put_task_record`].
+    #[cfg(test)]
+    pub(crate) fn put_run_record(&self, r: RunRecord) {
+        let mut runs = self.inner.runs.lock_recover();
+        runs.retain(|t| t.id != r.id);
+        runs.push(r);
+        drop(runs);
+        self.inner.runs_changed.notify_all();
+    }
+
     /// The import and auto-label records.
     pub fn tasks(&self) -> Vec<TaskRecord> {
         self.inner.tasks.lock_recover().clone()
@@ -631,6 +643,26 @@ impl TrainingService {
         }
     }
 
+    /// Run `id` still shows as running, but has ended: what it left is being checked
+    /// ([`settle::record_end`]), a minute for a large checkpoint. What to say then to a cancel, a pause or
+    /// a finish, which come too late. (`current` is set before a run turns Running.)
+    pub fn ending(&self, id: &str) -> Option<String> {
+        let shown = self.get_bare(id).is_some_and(|r| r.state.is_active());
+        let on_thread = self
+            .inner
+            .current
+            .lock_recover()
+            .as_ref()
+            .is_some_and(|c| c.id == id);
+        // A guest shows another process's runs, which are never on this thread.
+        (shown && !on_thread && !self.foreign_owner()).then(|| {
+            format!(
+                "run {id} has ended, and the files it left are being checked; its result shows in a \
+                 moment"
+            )
+        })
+    }
+
     /// Finish the running run `id` after its current epoch, exporting its best one: writes the
     /// stop file the trainer checks after each epoch ([`super::job::stop_file`]); a paused run is
     /// resumed first. Refused (with the reason) unless `id` is the run on the queue's thread in
@@ -648,6 +680,9 @@ impl TrainingService {
                 "run {id} is {}; only a running run can finish early",
                 r.describe()
             ));
+        }
+        if let Some(why) = self.ending(id) {
+            return Err(why);
         }
         if r.retrying {
             return Err(format!("run {id} is exporting its best checkpoint"));
@@ -1007,6 +1042,14 @@ impl TrainingService {
         self.inner.forget_stores();
     }
 
+    /// Cancel the job on the queue's thread, whichever it is; its id.
+    fn cancel_current(&self) -> Option<String> {
+        self.inner.current.lock_recover().as_ref().map(|c| {
+            c.cancel.store(true, Ordering::SeqCst);
+            c.id.clone()
+        })
+    }
+
     /// Stop for the process's exit (see the module docs): queued jobs are written as interrupted,
     /// the running one has its process tree killed and is recorded as interrupted with its files
     /// kept, and the thread is waited for until `deadline`. Past it the thread is left behind
@@ -1016,11 +1059,11 @@ impl TrainingService {
         // `exiting` before the cancel flag: the job that sees the cancel sees why.
         self.inner.exiting.store(true, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
+        // First, because what follows writes to the training folder, whose drive may hang.
+        let first = self.cancel_current();
         let queued = self.inner.interrupt_where(|s| s == RunState::Queued);
-        let running = self.inner.current.lock_recover().as_ref().map(|c| {
-            c.cancel.store(true, Ordering::SeqCst);
-            c.id.clone()
-        });
+        // Again for a job that started in between: it is `current` before it stops being Queued.
+        let running = self.cancel_current().or(first);
         let _ = self.tx.send(Msg::Stop);
         let thread = self.thread.lock_recover().take();
         let ended = thread.is_none_or(|h| join_within(h, deadline, "training").is_ok());

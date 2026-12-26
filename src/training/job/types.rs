@@ -473,4 +473,7 @@ pub struct TrainError {
     pub stage: Option<TrainStage>,
     pub message: String,
     pub cancelled: bool,
+    /// The process's exit stopped it ([`super::run_training_or_exit`]): neither a failure of its own nor a
+    /// cancel.
+    pub interrupted: bool,
 }

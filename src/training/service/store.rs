@@ -34,17 +34,44 @@ fn in_use(dir: &Path) -> String {
     )
 }
 
-/// Why the jobs shown of the training folder `dir`, which another process's queue owns, cannot be
-/// cancelled, finished early, paused or resumed from here. What to do instead is the caller's to say:
-/// Ctrl+C there cancels them, and a cancelled training is lost.
-fn foreign_jobs(dir: &Path) -> String {
-    format!("{}, so this page cannot act on its jobs", in_use(dir))
+/// Why the jobs shown of a training folder cannot be cancelled, finished early, paused or resumed from
+/// here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignJobs {
+    pub why: String,
+    /// Another process's queue has them. What to do there is the caller's to say: Ctrl+C cancels them, and a
+    /// cancelled training is lost. False: the lock file does not tell, so there may be no such process.
+    pub held: bool,
+}
+
+impl ForeignJobs {
+    /// Of the training folder `dir`, which another process's queue owns.
+    fn of(dir: &Path) -> Self {
+        Self {
+            why: format!("{}, so this page cannot act on its jobs", in_use(dir)),
+            held: true,
+        }
+    }
 }
 
 /// [`TrainingService::foreign_jobs`] before this process's queue has started: whether another
 /// process's queue owns the folder of `runs`, its `runs.json`.
-pub fn foreign_jobs_in(runs: &Path) -> Option<String> {
-    task::queue_owned(&task::queue_lock_file(runs)).then(|| foreign_jobs(&folder_of(runs)))
+pub fn foreign_jobs_in(runs: &Path) -> Option<ForeignJobs> {
+    let (dir, lock) = (folder_of(runs), task::queue_lock_file(runs));
+    match task::queue_holder(&lock) {
+        task::Holder::Nobody => None,
+        task::Holder::Queue => Some(ForeignJobs::of(&dir)),
+        task::Holder::Unknown(e) => Some(ForeignJobs {
+            why: format!(
+                "cannot tell whether another blue-onyx-prism process is using the training folder {}: \
+                 {} cannot be opened or locked ({e}). Check that the service may read and write that \
+                 file, then try again",
+                dir.display(),
+                lock.display()
+            ),
+            held: false,
+        }),
+    }
 }
 
 /// Why a `train` command does not run beside a queue that owns its folder
@@ -597,9 +624,9 @@ impl TrainingService {
 
     /// Why the jobs this queue shows cannot be cancelled, finished early, paused or resumed: they are
     /// another process's ([`Self::foreign_owner`]). None: they are its own.
-    pub fn foreign_jobs(&self) -> Option<String> {
+    pub fn foreign_jobs(&self) -> Option<ForeignJobs> {
         let dir = self.inner.stores.lock_recover().guest_dir()?;
-        Some(foreign_jobs(&dir))
+        Some(ForeignJobs::of(&dir))
     }
 
     /// A guest ([`Self::foreign_owner`]) tries once more to own its folder: with the lock it

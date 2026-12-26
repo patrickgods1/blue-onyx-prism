@@ -95,7 +95,8 @@ service keeps on disk, with sizes, in two groups:
   - the dataset and review folders;
   - review exports (each with a *Remove*, refused while a training run uses the export or may use it) and
     unfinished review exports;
-  - training runs, the checkpoints failed runs keep for a retry, and run folders no record names;
+  - training runs, the checkpoints failed runs keep for a retry, and run folders no record names (the row says
+    whether you can delete them, or which file to look at first);
   - models;
   - the model export toolchain and the training environment (removed from the Resources card and
     the Train tab);

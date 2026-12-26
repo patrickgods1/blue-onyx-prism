@@ -113,8 +113,14 @@ fn the_recipe_is_the_newest_finished_runs_or_rf_detr_nano() {
     assert_eq!(std::fs::read(&runs_file).unwrap(), before, "read only");
     // A runs.json that does not parse is no runs, and stays as it is.
     std::fs::write(&runs_file, "not json").unwrap();
-    assert!(read_runs(&c).is_empty());
-    let (r, _) = choose_recipe(&c, 3, &cap).unwrap();
+    assert!(read_runs(&c).records.is_empty());
+    let (r, from) = choose_recipe(&c, 3, &cap).unwrap();
+    // That is not "no training run has finished".
+    assert!(
+        from.contains("it is not known")
+            && from.contains(&format!("{} is damaged", runs_file.display())),
+        "{from}"
+    );
     assert_eq!(r.label(), "rfdetr-nano");
     assert_eq!(std::fs::read(&runs_file).unwrap(), b"not json");
     let _ = std::fs::remove_dir_all(&root);

@@ -1580,3 +1580,127 @@ fn a_detail_keeps_its_first_300_characters() {
     assert_eq!(DETAIL_CHARS, 300);
     assert_eq!(detail_text("12 frames"), "12 frames");
 }
+
+/// Q2: the stop tells the running job before anything that can wait for the training folder's drive. The
+/// test holds what a write to a hung drive holds.
+#[test]
+fn stop_for_exit_cancels_the_running_job_before_it_writes() {
+    let dir = crate::test_dirs::TempDir::new("exit-hung-drive");
+    let runner = Arc::new(HoldRunner::default());
+    let svc = hold_service(&runner, Some(dir.join(RUNS_FILE)));
+    let id = svc
+        .enqueue_task(Box::new(HoldTask {
+            id: "t".into(),
+            keep: false,
+        }))
+        .unwrap();
+    until("the helper", || runner.started.load(Ordering::SeqCst) == 1);
+    std::thread::scope(|s| {
+        let writing = svc.inner.persist_lock.lock_recover();
+        let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + Duration::from_secs(10)));
+        until("the job's end", || {
+            svc.inner.current.lock_recover().is_none()
+        });
+        drop(writing);
+        assert!(stop.join().unwrap(), "the thread ended in time");
+    });
+    let r = svc.get_task(&id).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    let e = r.error.unwrap();
+    assert!(
+        e.starts_with("interrupted"),
+        "the job knew why it was cancelled: {e}"
+    );
+}
+
+/// Q2: a job that starts while the stop writes the queued ones is told too.
+#[test]
+fn stop_for_exit_cancels_a_job_that_starts_meanwhile() {
+    /// Asked just before it starts, on the queue's thread: waits there for the test.
+    struct Gated {
+        task: HoldTask,
+        asked: Arc<AtomicBool>,
+        open: Arc<AtomicBool>,
+    }
+    impl Task for Gated {
+        fn id(&self) -> &str {
+            self.task.id()
+        }
+        fn kind(&self) -> task::TaskKind {
+            self.task.kind()
+        }
+        fn title(&self) -> String {
+            self.task.title()
+        }
+        fn steps(&self) -> usize {
+            self.task.steps()
+        }
+        fn after(&self) -> Option<&str> {
+            Some("first")
+        }
+        fn skip_reason(&self, _dep: &TaskRecord) -> Option<String> {
+            self.asked.store(true, Ordering::SeqCst);
+            while !self.open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        }
+        fn run(
+            &self,
+            ctx: TaskContext<'_>,
+            report: &mut dyn FnMut(TaskReport<'_>),
+            cancel: &AtomicBool,
+        ) -> Result<task::TaskOutcome> {
+            self.task.run(ctx, report, cancel)
+        }
+    }
+    let svc = hold_service(&Arc::new(HoldRunner::default()), None);
+    let ran = Arc::new(AtomicUsize::new(0));
+    svc.enqueue_task(Box::new(QuickTask::new("first", None, &ran)))
+        .unwrap();
+    let (asked, open) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let id = svc
+        .enqueue_task(Box::new(Gated {
+            task: HoldTask {
+                id: "second".into(),
+                keep: false,
+            },
+            asked: asked.clone(),
+            open: open.clone(),
+        }))
+        .unwrap();
+    until("its turn", || asked.load(Ordering::SeqCst));
+    std::thread::scope(|s| {
+        // The stop waits here, after it found no job to cancel.
+        let runs = svc.inner.runs.lock_recover();
+        let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + Duration::from_secs(10)));
+        until("the stop's write", || {
+            svc.inner.persist_lock.try_lock_recover().is_none()
+        });
+        open.store(true, Ordering::SeqCst);
+        until("the start", || state(&svc, &id) == RunState::Running);
+        drop(runs);
+        assert!(stop.join().unwrap(), "the job was never told to stop");
+    });
+    assert_eq!(state(&svc, &id), RunState::Failed);
+}
+
+/// A lock file that cannot be opened does not say that there is another process.
+#[test]
+fn a_lock_file_that_cannot_be_opened_names_no_other_process() {
+    let dir = crate::test_dirs::TempDir::new("foreign-unknown");
+    let store = dir.join(RUNS_FILE);
+    assert_eq!(foreign_jobs_in(&store), None);
+    std::fs::create_dir(lock_of(&store)).unwrap();
+    let f = foreign_jobs_in(&store).unwrap();
+    assert!(!f.held);
+    let lock = lock_of(&store).display().to_string();
+    assert!(
+        f.why.starts_with("cannot tell whether") && f.why.contains(&lock),
+        "{}",
+        f.why
+    );
+}

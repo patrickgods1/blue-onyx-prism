@@ -33,7 +33,8 @@ pub(in crate::server::train::runs) struct RunRow {
     /// A failed run with a checkpoint the training ledger knows ([`Offers::retry`]): the Retry
     /// export button.
     pub(in crate::server::train::runs) can_retry: bool,
-    /// What the retry exports when training did not end, else empty.
+    /// What the retry exports when training did not end, or why there is no button although there may be
+    /// one ([`Offers::withheld`]); else empty.
     pub(in crate::server::train::runs) retry_note: String,
     pub(in crate::server::train::runs) files: RunFiles,
     /// Remove and delete files' confirmation ([`RunFiles::confirm`]).
@@ -162,7 +163,9 @@ pub(in crate::server::train::runs) fn run_row(
         retry_note: if can_retry {
             retry::partial_note(r)
         } else {
-            String::new()
+            offers.withheld(r).map_or_else(String::new, |why| {
+                format!("not offered until this is solved: {why}")
+            })
         },
         // A model was made: the Models tab has its row (`#run-<id>`).
         done: r.state == RunState::Done && r.output.is_some(),
