@@ -112,16 +112,19 @@ EVENT_TAG = ["autolabel"]  # the tag of the `@<tag> {json}` lines; --zoom-pairs 
 
 
 def jsonable(v):
-    """`v` as plain JSON for an event: a NaN or an infinity as None (JSON has neither, and the
-    service drops a whole line holding the bare token), a numpy / torch scalar or array as its
-    Python value (`tolist`), dicts, lists and tuples item by item, anything else as its text (a
-    Path)."""
-    if v is None or isinstance(v, (bool, int, str)):
+    """`v` as plain JSON for a line the service reads: a NaN or an infinity as None, half of a
+    surrogate pair in a text (a title cut inside an emoji, a file name that is not UTF-8) as
+    U+FFFD (the service drops a whole line holding one of them), a numpy / torch scalar or array
+    as its Python value (`tolist`), dicts, lists and tuples item by item, anything else as its
+    text (a Path). Three scripts hold a copy (scripts/ci/test_parent_watch.py compares them)."""
+    if v is None or isinstance(v, (bool, int)):
         return v
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, dict):
-        return {str(k): jsonable(x) for k, x in v.items()}
+        return {jsonable(str(k)): jsonable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [jsonable(x) for x in v]
     tolist = getattr(v, "tolist", None)
@@ -130,15 +133,19 @@ def jsonable(v):
             return jsonable(tolist())
         except Exception:
             pass
-    return str(v)
+    return jsonable(str(v))
+
+
+def json_line(v) -> str:
+    """The text of an event or a result line: `v` through `jsonable` (a NaN is `null`),
+    `allow_nan=False` so one that slips past it fails here, not as a line the service drops."""
+    return json.dumps(jsonable(v), separators=(",", ":"), allow_nan=False)
 
 
 def event(kind: str, **fields) -> None:
-    """One `@<tag> {json}` event: fields through `jsonable` (a NaN is `null`), `allow_nan=False`
-    so one that slips past it fails here, not as a line the service drops."""
+    """One `@<tag> {json}` event."""
     fields["event"] = kind
-    text = json.dumps(jsonable(fields), separators=(",", ":"), allow_nan=False)
-    print(f"\n@{EVENT_TAG[0]} " + text, flush=True)
+    print(f"\n@{EVENT_TAG[0]} " + json_line(fields), flush=True)
 
 
 def fail(msg: str) -> None:
@@ -844,10 +851,12 @@ def self_test(parity: Path = None) -> int:
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        event("frame", score=float("nan"), box=[1.0, float("inf")], nested={"x": float("-inf")}, path=Path("a"))
+        event("frame", score=float("nan"), box=[1.0, float("inf")], nested={"x": float("-inf")}, path=Path("a"),
+              error="cannot open caf\udce9.jpg")
     line = buf.getvalue().strip()
     ev = json.loads(line.split(" ", 1)[1], parse_constant=no_constant)
-    check(ev == {"score": None, "box": [1.0, None], "nested": {"x": None}, "path": "a", "event": "frame"},
+    check(ev == {"score": None, "box": [1.0, None], "nested": {"x": None}, "path": "a",
+                 "error": "cannot open caf\ufffd.jpg", "event": "frame"},
           f"a NaN event is plain JSON: {line}")
     try:
         import numpy as np
@@ -1130,7 +1139,7 @@ def self_test(parity: Path = None) -> int:
 
     def opener(path):
         if path == "b":
-            raise OSError("broken")
+            raise OSError("broken \udce9")
         return CropImage()
 
     quiet, real_log = (lambda msg: None), globals()["log"]
@@ -1152,7 +1161,7 @@ def self_test(parity: Path = None) -> int:
         check(lines[0]["crop"] == [8, 8, 22, 22] and lines[0]["id"] == 0 and lines[0]["size"] == [100, 100], f"zoom crop {lines[0]}")
         check(lines[0]["boxes"] == [{"label": "car", "bbox": [8.0, 8.0, 13.0, 13.0], "score": 0.7}], f"zoom boxes {lines[0]}")
         check(fake.seen[1] == (0, 0, 100, 100), f"zoom crop clamp {fake.seen}")
-        check(lines[2] == {"id": 2, "frame": "b", "error": "broken"}, f"zoom error line {lines[2]}")
+        check(lines[2] == {"id": 2, "frame": "b", "error": "broken \ufffd"}, f"zoom error line {lines[2]}")
         check([e["index"] for e in seen] == [1, 2, 3], f"zoom events {seen}")
         want = "frame-prefetch" if pre else threading.current_thread().name
         check(CropImage.cut_on == [want, want], f"zoom crops cut on {CropImage.cut_on}")
@@ -1479,7 +1488,8 @@ def main_wiring_test(check) -> int:
             d = Path(tmp)
             for name, v in (("day", 200), ("ir", 20)):
                 Image.new("RGB", (64, 48), (v, v, v)).save(d / f"{name}.jpg")
-            frames = [{"frame": f"{s}/c/2026-10-22/{s}.jpg", "path": str(d / f"{s}.jpg"), "width": 64, "height": 48,
+            # The names end in half a surrogate pair: the lines are plain JSON all the same (`json_line`).
+            frames = [{"frame": f"{s}/c/2026-10-22/{s}\ud83d", "path": str(d / f"{s}.jpg"), "width": 64, "height": 48,
                        "scene": s} for s in ("day", "ir")]
             (d / "f.jsonl").write_text("".join(json.dumps(f) + "\n" for f in frames), encoding="utf-8")
             (d / "w.pt").write_text("x", encoding="utf-8")
@@ -1493,6 +1503,7 @@ def main_wiring_test(check) -> int:
                 outs.append([json.loads(x) for x in (d / "o.jsonl").read_text(encoding="utf-8").splitlines()])
                 n += 1
             day, ir = outs[0]
+            check(day["frame"] == "day/c/2026-10-22/day\ufffd", f"frame name {day['frame']!r}")
             same = [[{k: v for k, v in x.items() if k != "ms"} for x in o] for o in outs]
             check(same[0] == same[1], "the same lines with --prefetch (times aside)")
             check(set(day) == {"frame", "width", "height", "boxes", "ms", "enhanced"} and day["enhanced"] is False,
@@ -2204,7 +2215,7 @@ def zoom_crops(model, reader, crops: int, wanted: dict, pad: float, out, emit) -
                 box, crop = cut[k]
                 line.update({"crop": list(box), "size": [w, h],
                              "boxes": crop_detections(model.detect(crop, wanted), box, w, h)})
-            out.write(json.dumps(line, separators=(",", ":")) + "\n")
+            out.write(json_line(line) + "\n")
             n += 1
             emit(index=n, crops=crops)
         if fr["crops"]:
@@ -2564,8 +2575,7 @@ def main() -> int:
                 ms["siglip"] = ms.get("siglip", 0) + round((time.time() - t) * 1000)
         totals["boxes"] += len(fused)
         totals["agreed"] += sum(1 for b in fused if b["agree"])
-        out.write(json.dumps({"frame": fr["frame"], "width": w, "height": h, "boxes": fused, "ms": ms, **line},
-                             separators=(",", ":")) + "\n")
+        out.write(json_line({"frame": fr["frame"], "width": w, "height": h, "boxes": fused, "ms": ms, **line}) + "\n")
         out.flush()
         event("frame", index=i + 1, frames=len(frames), frame=fr["frame"], boxes=len(fused), ms=ms)
 

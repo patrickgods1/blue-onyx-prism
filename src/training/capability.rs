@@ -302,10 +302,10 @@ impl Capability {
         }
         // MPS: the measured peak is the driver's allocation (with the allocator's cache), the
         // memory already a conservative share of the RAM: no further 10% slack. CUDA: 90% of the
-        // VRAM, the CUDA context is not in the peak.
-        let budget = match accel {
-            Accelerator::Mps { .. } => mem.saturating_mul(10) / 9,
-            Accelerator::Cuda { .. } => mem,
+        // VRAM, and the CUDA context, which the fixed part counts, is not in the peak.
+        let (budget, beside_peak) = match accel {
+            Accelerator::Mps { .. } => (mem.saturating_mul(10) / 9, 0),
+            Accelerator::Cuda { .. } => (mem, estimate::CUDA_CONTEXT_MB),
         };
         for f in &mut self.families {
             for s in &mut f.sizes {
@@ -321,11 +321,12 @@ impl Capability {
                 }) else {
                     continue;
                 };
-                let Some(cost) = estimate::cost(f.family, s.size) else {
+                let Some((base, _)) = estimate::memory_cost(f.family, s.size, accel.target())
+                else {
                     continue;
                 };
-                if let Some(b) = estimate::batch_from_peak(cost.base_mb, p.batch, p.peak_mb, budget)
-                {
+                let used = p.peak_mb + f64::from(beside_peak);
+                if let Some(b) = estimate::batch_from_peak(base, p.batch, used, budget) {
                     s.suggested_batch = Some(b);
                     s.fits = true;
                     s.why = None;

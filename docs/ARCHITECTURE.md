@@ -602,6 +602,11 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `src/runner.rs` (i
 - Each child is recorded in `<data root>/.children.json` (pid, start time, exe, owner).
 - Python scripts get a stdin pipe + `BOP_PARENT_PIPE=1`; their `watch_parent()` kills their group on EOF
   (`scripts/ci/test_parent_watch.py` tests it).
+- Each of the four scripts is embedded as one file and runs with `-I`, so what they share is copied:
+  `watch_parent()` in all four, `jsonable()` in the three that send events. The same test compares the copies.
+- `jsonable()` makes a line the service can read of any value: a NaN or infinity becomes `null`, half of a
+  surrogate pair (a title cut inside an emoji) becomes U+FFFD. `serde_json` refuses both, and the whole line
+  would be lost.
 - A `Tree` dropped unreaped kills its group.
 
 ### Orphan sweep
@@ -2631,6 +2636,10 @@ flowchart TD
 - `capability` gates by GPU: CUDA lanes by compute capability + driver, MPS on Apple.
 - Training uses a separate `tools/train-env`, built from `scripts/model-export/locks/train-*.txt`.
 - Families: YOLO26/11/v8, RF-DETR, RT-DETRv2, D-FINE.
+- A run trains on the one GPU it was given (`--device cuda:N`). transformers' Trainer (RT-DETRv2, D-FINE) takes
+  every GPU it sees, so for it alone `train_model.py` (`own_card`) sets `CUDA_VISIBLE_DEVICES` to that card before
+  PyTorch looks. N counts within a list the operator set, in the order of `CUDA_DEVICE_ORDER`, as the service's
+  own count does. The events keep the name `cuda:N`. Tested by `scripts/ci/test_train_script.py` without a GPU.
 
 ### Installed files
 
@@ -2734,6 +2743,9 @@ flowchart TD
   Training itself does not resume.
 - Scratch in `job::FAILED_RUN_SCRATCH` goes once the trainer is reaped; a shutdown keeps all.
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
+- A restart empties `work` but for the stop request, which Finish now may write at any moment.
+- Retry export runs on the CPU: when the run's GPU is gone, the automatic pick decides the environment
+  (`retry::plan_retry`). A machine without a GPU it can train on still refuses.
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
 - The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in

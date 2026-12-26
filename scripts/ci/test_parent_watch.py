@@ -17,11 +17,16 @@ whose last outside parent dies) must end it instead; Linux's PR_SET_PDEATHSIG, w
 also sets, is left out here so the test shows the portable path.
 
 Windows: the service's job object ends the tree there and watch_parent() returns at once, so this
-test reports a skip. Stdlib only; run with `-I`. Usage: python -I scripts/ci/test_parent_watch.py
+part reports a skip.
+
+Each script is embedded as one file and runs with `-I`, so it cannot import a shared module: the
+functions several of them need are copies (`COPIES`). The first check here is that the copies are
+equal, on every system. Stdlib only; run with `-I`. Usage: python -I scripts/ci/test_parent_watch.py
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import signal
@@ -32,6 +37,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ["export_model.py", "train_model.py", "autolabel.py", "import_footage.py"]
+# The functions that are copies, and the scripts holding one (docstring included).
+COPIES = {"watch_parent": SCRIPTS, "jsonable": ["train_model.py", "autolabel.py", "import_footage.py"]}
 GONE_WITHIN = 10.0  # seconds; the pipe watch reacts at once, the fallback poll every 2 s
 
 # The child: imports the script without running its main, starts the watch, starts a helper in its
@@ -59,6 +66,26 @@ sys.stdout.write(child.stdout.readline().decode())
 sys.stdout.flush()
 time.sleep(300)
 """
+
+
+def function(script: str, name: str) -> str | None:
+    """The syntax tree of the function `name` of `script` as text (comments and layout left out)."""
+    tree = ast.parse((ROOT / "scripts" / script).read_text(encoding="utf-8"))
+    return next((ast.dump(n) for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name), None)
+
+
+def unequal_copies() -> list[str]:
+    """What is wrong with the `COPIES`, one line per script that has none or another one."""
+    out = []
+    for name, scripts in COPIES.items():
+        first = function(scripts[0], name)
+        for script in scripts:
+            got = function(script, name)
+            if got is None:
+                out.append(f"{script} has no {name}()")
+            elif got != first:
+                out.append(f"{name}() of {script} differs from the one of {scripts[0]}")
+    return out
 
 
 def alive(pid: int) -> bool:
@@ -109,6 +136,11 @@ def case(script: str, paused: bool) -> str | None:
 
 
 def main() -> int:
+    unequal = unequal_copies()
+    if unequal:
+        print("copied functions: FAILED: " + "; ".join(unequal))
+        return 1
+    print("copied functions: ok")
     if os.name == "nt":
         print("parent watch: skipped on Windows (the job object ends the tree there)")
         return 0

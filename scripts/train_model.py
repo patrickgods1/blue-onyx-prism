@@ -16,7 +16,8 @@ Trainers (`--trainer`):
   transformers  RT-DETRv2 (`RTDetrV2ForObjectDetection`) and D-FINE (`DFineForObjectDetection`),
                 Apache-2.0, with transformers' `Trainer` on the prepared COCO JSON, then torch.onnx:
                 `pixel_values [1,3,S,S]` (RGB 0..1, no normalization) -> `logits [1,Q,C]`,
-                `pred_boxes [1,Q,4]` (family `detr`).
+                `pred_boxes [1,Q,4]` (family `detr`). Its Trainer takes every GPU it sees, so
+                it is shown only the one `--device` names (`own_card`).
 
 Prepared dataset (`--data`, written by the service, see docs/training/export.md "What a run writes"):
 
@@ -146,16 +147,19 @@ def log(msg: str) -> None:
 
 
 def jsonable(v):
-    """`v` as plain JSON for an event: a NaN or an infinity as None (JSON has neither, and the
-    service drops a whole line holding the bare token), a numpy / torch scalar or array as its
-    Python value (`tolist`), dicts, lists and tuples item by item, anything else as its text (a
-    Path)."""
-    if v is None or isinstance(v, (bool, int, str)):
+    """`v` as plain JSON for a line the service reads: a NaN or an infinity as None, half of a
+    surrogate pair in a text (a title cut inside an emoji, a file name that is not UTF-8) as
+    U+FFFD (the service drops a whole line holding one of them), a numpy / torch scalar or array
+    as its Python value (`tolist`), dicts, lists and tuples item by item, anything else as its
+    text (a Path). Three scripts hold a copy (scripts/ci/test_parent_watch.py compares them)."""
+    if v is None or isinstance(v, (bool, int)):
         return v
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, dict):
-        return {str(k): jsonable(x) for k, x in v.items()}
+        return {jsonable(str(k)): jsonable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [jsonable(x) for x in v]
     tolist = getattr(v, "tolist", None)
@@ -164,7 +168,7 @@ def jsonable(v):
             return jsonable(tolist())
         except Exception:
             pass
-    return str(v)
+    return jsonable(str(v))
 
 
 def event(kind: str, **fields) -> None:
@@ -723,6 +727,23 @@ def self_check(trainer: str, device: str = "auto") -> int:
     event("self_check", trainer=trainer, **info)
     log("self-check: ok")
     return 0
+
+
+def own_card(device: str, visible: str | None) -> str | None:
+    """The `CUDA_VISIBLE_DEVICES` that shows PyTorch only the card `--device` names (`auto` and
+    `cuda`: the first), None when it names none. `visible` is the variable now, None when unset. N
+    counts within that list, in the order `CUDA_DEVICE_ORDER` gives (the service's own count); an
+    entry (a number, `GPU-...`, `MIG-...`) stays as it is, and an empty list stays empty."""
+    w = device.strip().lower()
+    n = "0" if w in ("auto", "cuda") else w[5:] if w.startswith("cuda:") else ""
+    if not n.isdecimal():
+        return None
+    if visible is None:
+        return n
+    cards = [c.strip() for c in visible.split(",")]
+    if int(n) >= len(cards):
+        fail(f"--device {device}: CUDA_VISIBLE_DEVICES is '{visible}', which has no such card; count N within that list, from 0")
+    return cards[int(n)]
 
 
 def pick_device(want: str, allow_cpu: bool) -> str:
@@ -3244,10 +3265,17 @@ def main() -> int:
         event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
               imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device="cpu")
         return 0
-    device = pick_device(a.device, a.allow_cpu)
+    # transformers' Trainer has no option for the card: it trains on every one it sees
+    # (`DataParallel`). So it sees only the chosen one, which is then `cuda:0`. Set before PyTorch's
+    # first look at the GPUs: CUDA reads the variable once.
+    card = own_card(a.device, os.environ.get("CUDA_VISIBLE_DEVICES")) if a.trainer == "transformers" else None
+    if card is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = card
+    chosen = pick_device(a.device, a.allow_cpu)
+    device = "cuda:0" if card is not None and chosen.startswith("cuda") else chosen
     if device == "mps":
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-    event("start", trainer=a.trainer, family=a.family, size=a.size, device=device, classes=names,
+    event("start", trainer=a.trainer, family=a.family, size=a.size, device=chosen, classes=names,
           train_images=len(train), valid_images=len(valid), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, **device_info())
     if a.select_metric != "map":
         log(f"best epoch and convergence by {SELECT_LABELS[a.select_metric]} (--select-metric {a.select_metric})")
@@ -3260,7 +3288,7 @@ def main() -> int:
         out = train_transformers(a, device, names, em)
     record_family(a, out)
     event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
-          imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device=device)
+          imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device=chosen)
     return 0
 
 

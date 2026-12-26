@@ -319,6 +319,33 @@ fn small_cards_hide_the_sizes_that_cannot_fit() {
     assert!(yolo.sizes[0].fits);
 }
 
+/// The suggestion from a measured peak counts what PyTorch's peak leaves out (the CUDA context) and
+/// the fixed part of this kind of GPU: RF-DETR nano peaked at 5800 MB with 8 images, so 16 need
+/// 1000 + 16 x 650 = 11400 MB, more than an 11 GB card has.
+#[test]
+fn a_measured_cuda_peak_does_not_suggest_a_batch_that_runs_out_of_memory() {
+    let on = |vram: u64| {
+        let gpu = nvidia("RTX 2080 Ti", (7, 5), vram, 0);
+        let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]).with_cuda_driver(12, 6);
+        let mut c = capability(&hw, None);
+        c.apply_measured(&[MeasuredPeak {
+            family: TrainFamily::Rfdetr,
+            size: "nano".into(),
+            imgsz: TrainFamily::Rfdetr.default_imgsz("nano"),
+            multi_scale: true,
+            device: c.accelerator.as_ref().unwrap().describe(),
+            batch: 8,
+            peak_mb: 5800.0,
+        }]);
+        let nano = &c.family(TrainFamily::Rfdetr).unwrap().sizes[0];
+        assert_eq!((nano.size, nano.measured), ("nano", true));
+        nano.suggested_batch
+    };
+    assert_eq!(on(11264), Some(8));
+    // 11400 MB are 90% of 12667 MB.
+    assert_eq!((on(12666), on(12667)), (Some(8), Some(16)));
+}
+
 #[test]
 fn apple_silicon_trains_what_passed_the_mps_smoke_test() {
     let hw = HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]);

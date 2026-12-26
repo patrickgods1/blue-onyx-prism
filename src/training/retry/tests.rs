@@ -303,6 +303,48 @@ fn a_retry_needs_no_dataset_drive() {
     assert!(!root.join("drive").exists());
 }
 
+/// The export runs on the CPU: a run whose GPU was taken out or is numbered another way now is
+/// exported all the same, with the environment of the automatic pick. Without any GPU it is still
+/// refused, and the record keeps the GPU it trained on.
+#[test]
+fn a_retry_does_not_need_the_gpu_the_run_trained_on() {
+    use crate::backend::detect::{
+        ComputeCapability, CudaInfo, GpuAdapter, GpuVendor, HardwareInfo,
+    };
+    let root = crate::test_dirs::TempDir::new("retry-gpu-gone");
+    let run = root.join("training/r1");
+    put(&run.join("data/dataset.json"), 2);
+    put(&run.join("work/run/weights/best.pt"), 2);
+    let config = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    let mut r = record(&run, RunState::Failed);
+    r.request.gpu = Some("cuda:1".into());
+    let plan = |gpus: Vec<GpuAdapter>| {
+        let hw = HardwareInfo::new("linux", "x86_64", gpus).with_cuda_driver(12, 6);
+        let cap = crate::training::capability::capability(&hw, None);
+        plan_retry(&config, &r, &cap).map_err(|e| format!("{e:#}"))
+    };
+    let left = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "RTX 3060".into(),
+        vram_mb: 12288,
+        index: 0,
+        discrete: true,
+        cuda: Some(CudaInfo {
+            ordinal: 0,
+            compute_capability: ComputeCapability::new(8, 6),
+        }),
+    };
+    let job = plan(vec![left]).unwrap();
+    assert_eq!(job.accelerator.device_arg(), "cuda:0");
+    assert_eq!(job.request.gpu.as_deref(), Some("cuda:1"));
+    assert_eq!(job.export_only.unwrap().device, r.device);
+    let e = plan(Vec::new()).err().unwrap();
+    assert!(e.contains("training is not available"), "{e}");
+}
+
 #[test]
 fn the_partial_note_says_when_training_did_not_end() {
     let d = tmp("note");

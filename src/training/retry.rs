@@ -129,7 +129,8 @@ pub fn admit_checkpoint(run_dir: &Path) -> Result<()> {
 }
 
 /// The job that exports the failed run `r` again: its own name, folder, request and classes.
-/// `cap` supplies the environment's PyTorch build (the export itself runs on the CPU).
+/// `cap` supplies the environment's PyTorch build. The export itself runs on the CPU, so the GPU the
+/// run trained on need not be there any more: the automatic pick then stands in for it.
 pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<TrainJob> {
     // The record is a file of the training folder: its install folder is checked like a typed one.
     if let Some(d) = &r.request.install_dir {
@@ -138,7 +139,9 @@ pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<Tr
     }
     admit_checkpoint(&r.run_dir)?;
     let checkpoint = retry_checkpoint(r).map_err(|e| anyhow!(e))?;
-    let cap = &cap.for_gpu(r.request.gpu.as_deref())?;
+    let cap = &cap
+        .for_gpu(r.request.gpu.as_deref())
+        .unwrap_or_else(|_| cap.clone());
     let Some(accel) = cap.accelerator.clone() else {
         bail!("{}", cap.summary());
     };

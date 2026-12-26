@@ -195,6 +195,21 @@ fn first_workers(
     }
 }
 
+/// Empties `work` for a restart, but for the user's stop request `stop` in it: Finish now may write
+/// that file at any moment, also while this deletes gigabytes. A `work` that is a link is not
+/// followed: what it leads to is not this run's to delete.
+fn clear_for_restart(work: &Path, stop: &Path) {
+    if !std::fs::symlink_metadata(work).is_ok_and(|m| m.is_dir()) {
+        let _ = manager::remove_any(work);
+        return;
+    }
+    for e in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        if e.path() != stop {
+            let _ = manager::remove_any(&e.path());
+        }
+    }
+}
+
 /// Stage 5: the trainer, run until an attempt ends without a restart ([`attempt::next_attempt`]:
 /// out of memory early, it restarts with fewer workers or a smaller batch, the user's Finish
 /// request carried over), then its resources reported. Returns the recipe at the batch that
@@ -358,17 +373,11 @@ pub(super) fn train_attempts(
                 percent: 0,
                 detail: &msg,
             });
-            // The stop file lives under `work`, which the retry starts without.
-            let finish = std::fs::read(&stop).ok();
-            let _ = manager::remove_any(&dirs.work);
+            clear_for_restart(&dirs.work, &stop);
             reset_staging(&dirs.staging)?;
-            if let Some(request) = finish {
+            if stop.exists() {
                 // QA-103: the user's Finish now holds for the retry, which stops after its first
                 // epoch and exports it, rather than training to the end.
-                stop.parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&stop, request))
-                    .with_context(|| format!("keeping the stop request {}", stop.display()))?;
                 let line = "finish requested: the retry stops after its first epoch";
                 log.line(&format!("# {line}"));
                 report(TrainReport::Line(line));
@@ -432,4 +441,45 @@ pub(super) fn train_attempts(
         ));
     }
     Ok((finished_recipe, done))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A restart begins with an empty `work` folder, in which only a stop request stays, whenever it
+    /// was written (Finish now during the deletion was lost).
+    #[test]
+    fn a_restart_clears_all_but_the_stop_request() {
+        let run = crate::test_dirs::TempDir::new("job-restart");
+        let (work, stop) = (run.join("work"), stop_file(&run));
+        // No such folder yet: nothing to do.
+        clear_for_restart(&work, &stop);
+        std::fs::create_dir_all(work.join("run/weights")).unwrap();
+        std::fs::write(work.join("run/weights/last.pt"), "w").unwrap();
+        std::fs::write(work.join("args.yaml"), "a").unwrap();
+        // The same name elsewhere is no stop request.
+        std::fs::write(work.join("run/stop-request"), "x").unwrap();
+        std::fs::write(&stop, "now").unwrap();
+        clear_for_restart(&work, &stop);
+        let left: Vec<PathBuf> = std::fs::read_dir(&work)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(left, [stop.clone()]);
+        assert_eq!(std::fs::read_to_string(&stop).unwrap(), "now");
+    }
+
+    #[test]
+    fn a_restart_deletes_nothing_behind_a_linked_work_folder() {
+        let t = crate::test_dirs::TempDir::new("job-restart-link");
+        let (mine, work) = (t.join("mine"), t.join("run/work"));
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(t.join("run")).unwrap();
+        std::fs::write(mine.join("photo.jpg"), "p").unwrap();
+        crate::test_dirs::link_dir(&mine, &work);
+        clear_for_restart(&work, &work.join("stop-request"));
+        assert!(mine.join("photo.jpg").is_file());
+    }
 }

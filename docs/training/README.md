@@ -219,6 +219,8 @@ On Apple silicon and with one GPU there is nothing to choose (`mps` / empty only
 - It records the device it resolved to (`gpu` in `runs.json` / the task's request; the auto-label title
   says `auto-label on cuda:N`).
 - It trains with `--device cuda:N`, and the self-check runs its test kernel on that GPU.
+- RT-DETRv2 and D-FINE would train on every GPU they see, so the script shows them only the chosen one
+  (`CUDA_VISIBLE_DEVICES`, for that process alone).
 - A GPU on the other PyTorch build (a Blackwell `cu130` card next to a `cu126` one) sets up that build's
   environment, which replaces the other one in `tools/train-env` (the large-download confirmation names
   it).
