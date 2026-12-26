@@ -171,6 +171,14 @@ fn the_keeper_rank_goes_drawn_edited_accepted_pending_hint_then_score() {
     let keeper = |b: Vec<LabelBox>| stacks(&b, &w)[0].keeper;
     assert_eq!(keeper(vec![plain.clone(), moved.clone()]), 1, "edited wins");
     assert_eq!(keeper(vec![plain.clone(), relabelled]), 1, "relabelled too");
+    // Another spelling of its class is no edit: by score, as if the name had been the list's.
+    let respelled = LabelBox {
+        model_label: Some("pedestrian".into()),
+        ..accepted(at("person", A, 0.2))
+    };
+    let person = accepted(at("person", NEAR, 0.99));
+    assert_eq!(keeper(vec![person.clone(), respelled.clone()]), 0);
+    assert_eq!(keeper(vec![respelled, person]), 1);
     assert_eq!(keeper(vec![at("car", NEAR, 0.99), plain.clone()]), 1);
     assert_eq!(
         keeper(vec![moved, human(at("car", NEAR, 0.0))]),

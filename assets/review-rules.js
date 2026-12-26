@@ -2,7 +2,8 @@
 // go as duplicates and which suggestions stand, so what reaches the exports. Pure: no page, no
 // browser API, no state of its own; everything comes in as an argument. `tests/it/js_rules.rs` runs
 // this file in Node against its Rust twins (labels/stacks.rs, labels/overlaps.rs, labels/repeats.rs,
-// labels/refine.rs, labels::resolve_pending), so a change here needs the same change there.
+// labels/refine.rs, labels::resolve_pending, LabelBox::relabelled_from), so a change here needs the
+// same change there.
 (function () {
   'use strict';
 
@@ -60,14 +61,15 @@
 
   // Stacked boxes: the boxes (not rejected, not unwanted) of one object, IoU >= STACK_IOU and a
   // label of the same object, grouped as NMS would. A group of 2 or more keeps one: a drawn box,
-  // else a reviewer-edited one, else an accepted one, else a pending one (a hint saving rejects
-  // last: as keeper it would leave the object with no box), then the highest score. `overlaps`:
-  // pairs of live boxes of one object outside a stack, IoU >= OVERLAP_IOU or the smaller
-  // >= NESTED_SHARE inside the larger; those are the reviewer's, no rule picks.
+  // else a reviewer-edited one (moved, or given another class: relabelledFrom), else an accepted one,
+  // else a pending one (a hint saving rejects last: as keeper it would leave the object with no box),
+  // then the highest score. `overlaps`: pairs of live boxes of one object outside a stack, IoU >=
+  // OVERLAP_IOU or the smaller >= NESTED_SHARE inside the larger; those are the reviewer's, no rule
+  // picks.
   // {groups: [{members, keeper}], of: {index: group}, overlaps: [[i, j]], near: {index: partner}}.
   // Twin of labels/stacks.rs (`stacks`, `rank`, `overlaps`): keep the two in step. Three differences:
   // a live box of no listed class counts here (the page shows it, a save refuses it until it is
-  // relabelled), the server skips it; the page knows no aliases, so a box whose label is only an
+  // relabelled), the server skips it; `isUnwanted` knows no aliases, so a box whose label is only an
   // alias of a hidden class counts here too; and numbers here are f64, the server's f32, so a value
   // on a threshold to within rounding can fall on either side.
   function dupGroups(bs, classes, hidden) {
@@ -88,7 +90,7 @@
     var rank = function (k) {
       var b = bs[k], tier;
       if (b.state === 'added') tier = 40;
-      else if (b.state === 'accepted') tier = (b.orig_bbox || b.model_label) ? 30 : 20;
+      else if (b.state === 'accepted') tier = (b.orig_bbox || relabelledFrom(b) !== null) ? 30 : 20;
       else tier = resolved(b) === 'rejected' ? 0 : 10;
       return tier + (b.score != null ? b.score : 0);
     };
@@ -376,6 +378,16 @@
     return sameAscii(a, b) || (c !== null && cocoClass(b) === c);
   }
 
+  // The class the model gave (trimmed), when the box now has another one; null without a name, with a
+  // blank one, and for another spelling of the same class (`motorbike` on a `motorcycle` box), which
+  // the pre-fill or a labelers run wrote and nobody decided. Twin of LabelBox::relabelled_from
+  // (labels/model.rs).
+  function relabelledFrom(b) {
+    if (b.model_label == null) return null;
+    var m = rtrim(b.model_label);
+    return m && !sameClass(m, rtrim(b.label)) ? m : null;
+  }
+
   // The class of `classes` a label is: the same name, else ignoring case, else through the aliases
   // (model/coco.rs `map_label`); null when none.
   function mapLabel(label, classes) {
@@ -563,7 +575,7 @@
         var to = refineClassOf(s.label, classes, hidden);
         if (to === null) return null;
         t = targetBox(f, s, function (b) {
-          return b.model_label == null && !oneObject(boxClass(b, classes, hidden), to);
+          return relabelledFrom(b) === null && !oneObject(boxClass(b, classes, hidden), to);
         });
         break;
       }
@@ -1071,6 +1083,7 @@
     isUnwanted: isUnwanted,
     iou: iou,
     sameObject: sameObject,
+    relabelledFrom: relabelledFrom,
     insideShare: insideShare,
     dupGroups: dupGroups,
     dupDrops: dupDrops,

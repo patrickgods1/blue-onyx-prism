@@ -817,8 +817,9 @@ frames too (`source` is checked but does not narrow it).
 
 - **A stack** is boxes of one object (the same label, or two of car / truck / bus / van), neither rejected nor
   unwanted, at IoU >= 0.7; a chain is one stack.
-- **The keeper** is the drawn box, else a reviewer-edited one, else an accepted one, else a pending one (a
-  hint saving would reject last), then the highest score.
+- **The keeper** is the drawn box, else a reviewer-edited one (moved or given another class; another spelling
+  of its class is no edit), else an accepted one, else a pending one (a hint saving would reject last), then the
+  highest score.
 - **The others** get `state: rejected`, `reject_reason: "duplicate"`, `difficult` off and
   `reason: "duplicate"` when they had none.
 - `human` boxes are never rejected; skipped frames and frames with `overlaps_checked` are left alone; the
