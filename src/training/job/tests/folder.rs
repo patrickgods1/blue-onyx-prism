@@ -816,3 +816,137 @@ fn an_interrupted_run_whose_folder_was_deleted_has_no_checkpoint() {
     let it = Interrupted::in_folder(p, folder.clone());
     gone(it, &folder);
 }
+
+/// A run in training whose checkpoint is written; it fails once its folder goes, or waits for the stop.
+#[cfg(unix)]
+fn training(p: Place, folder: PathBuf, needs_work: bool) -> (Interrupted, Arc<TrainingService>) {
+    let job = p.job(&folder);
+    let svc = p.start(
+        &folder,
+        TrainFake {
+            checkpoint: true,
+            hang: true,
+            needs_work,
+            ..TrainFake::new()
+        },
+    );
+    svc.enqueue(job.clone()).unwrap();
+    // The run writes nothing more after its epoch.
+    let epochs = job.run_dir.join("history.jsonl");
+    until("the run's epoch", || {
+        std::fs::read_to_string(&epochs).is_ok_and(|t| t.ends_with('\n'))
+    });
+    (Interrupted { p, folder, job }, svc)
+}
+
+/// The drive goes while a run trains: the run fails, and its entry stays open. With the drive back the
+/// checkpoint is checked without a restart, and the retry works.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_drive_goes_while_it_trains_can_be_retried_once_it_is_back() {
+    let p = Place::new("folder-goes-training");
+    let folder = p.drive().join("training");
+    std::fs::create_dir(p.drive()).unwrap();
+    let (it, svc) = training(p, folder, true);
+    it.unplug();
+    let r = svc.wait(&it.job.id, WAIT).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    assert_eq!(it.state(), State::Open);
+    svc.refresh();
+    let e = svc.enqueue_retry(retry_of(&it.job)).unwrap_err();
+    assert!(e.starts_with("The training folder is not available"), "{e}");
+    assert_eq!(it.state(), State::Open);
+    assert!(!it.p.drive().exists(), "nothing is made in its place");
+    it.plug();
+    can_be_retried(&it, &svc);
+}
+
+/// The same where a mount point stays, and the queue saves its records into it, the run's among them: a
+/// start that finds them there does not take the run for deleted, whether it failed or was stopped.
+#[cfg(unix)]
+#[test]
+fn records_saved_in_a_drives_place_do_not_make_its_run_a_deleted_one() {
+    for stopped in [false, true] {
+        let p = Place::new("folder-goes-mount");
+        let folder = p.drive().join("training");
+        std::fs::create_dir(p.drive()).unwrap();
+        let (it, svc) = training(p, folder, !stopped);
+        it.unplug();
+        if !stopped {
+            svc.wait(&it.job.id, WAIT).unwrap();
+        }
+        std::fs::create_dir_all(&it.folder).unwrap();
+        stop(&svc);
+        drop(svc);
+        assert_eq!(runs_in(&it.folder), [it.job.id.as_str()]);
+        assert_eq!(it.state(), State::Open, "stopped: {stopped}");
+        let entry = it.entry(&it.job.id);
+        let store = it.folder.join(RUNS_FILE);
+        assert!(!service::start_settles(
+            &store,
+            Some(&it.p.data()),
+            &[entry]
+        ));
+
+        let svc = it.p.start(&it.folder, TrainFake::new());
+        svc.wait_settled(&it.job.id);
+        assert_eq!(it.state(), State::Open, "stopped: {stopped}");
+        // The drive over it, while the service runs.
+        std::fs::rename(it.p.drive(), it.p.tmp.join("under the mount")).unwrap();
+        it.plug();
+        can_be_retried(&it, &svc);
+    }
+}
+
+/// In the default folder there is no drive to wait for: a run whose folder goes while it trains was
+/// deleted, for good.
+#[cfg(unix)]
+#[test]
+fn a_run_deleted_from_the_default_folder_while_it_trains_has_no_checkpoint() {
+    let p = Place::new("folder-goes-default");
+    let folder = p.data().join("training");
+    let (it, svc) = training(p, folder, true);
+    std::fs::rename(&it.job.run_dir, it.p.tmp.join("deleted")).unwrap();
+    let r = svc.wait(&it.job.id, WAIT).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    assert_eq!(it.state(), State::Failed { checkpoint: None });
+    stop(&svc);
+}
+
+/// A run's folder goes while its checkpoint is checked, under a queue that owns the training folder: it is
+/// checked once the folder is there again. No other open entry is.
+#[test]
+fn a_check_the_drive_broke_off_is_made_up_for_without_a_restart() {
+    let p = Place::new("folder-check-again");
+    let folder = p.drive().join("training");
+    p.fill(&folder);
+    let svc = p.start(&folder, TrainFake::new());
+    let ledger = Ledger::in_root(&p.data());
+    let state = |run: &str| {
+        let v = ledger.entries().unwrap();
+        v.into_iter().find(|e| e.run == run).unwrap()
+    };
+    for run in ["gone", "other"] {
+        ledger.open(run, &folder, TrainFamily::Yolo26).unwrap();
+    }
+    svc.check_one(&folder, state("gone"));
+    svc.wait_settled("gone");
+    assert_eq!(state("gone").state, State::Open);
+    for run in ["gone", "other"] {
+        let weights = folder.join(run).join("work/run/weights");
+        std::fs::create_dir_all(&weights).unwrap();
+        std::fs::write(weights.join("best.pt"), b"trained").unwrap();
+    }
+    until("the check", || {
+        svc.refresh();
+        state("gone").state != State::Open
+    });
+    assert!(matches!(
+        state("gone").state,
+        State::Failed {
+            checkpoint: Some(_)
+        }
+    ));
+    assert_eq!(state("other").state, State::Open);
+    stop(&svc);
+}

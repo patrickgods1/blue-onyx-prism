@@ -33,6 +33,8 @@ struct TrainFake {
     mps: bool,
     /// Block in training until cancelled.
     hang: bool,
+    /// While it blocks: fail once the run's `work` is gone, as a trainer whose drive goes does.
+    needs_work: bool,
     /// Fail the training with these output lines.
     fail_lines: Vec<&'static str>,
     /// Report these classes instead of the dataset's.
@@ -159,6 +161,13 @@ impl CommandRunner for TrainFake {
                         r#"@train {"event":"stop","reason":"finish","epoch":1,"best_epoch":1,"best":0.3}"#,
                     );
                     break;
+                }
+                if self.needs_work && !arg_after(cmd, "--work").unwrap().exists() {
+                    return Err(anyhow::Error::new(ChildFailed {
+                        program: "python".into(),
+                        status: "exit status: 1".into(),
+                        lines: vec!["FileNotFoundError: last.pt".to_string()],
+                    }));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }

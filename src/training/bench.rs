@@ -1648,6 +1648,7 @@ mod tests {
             run_dir: PathBuf::from(format!("/training/{id}")),
             retrying: false,
             resources: None,
+            drive_went: false,
         }
     }
 

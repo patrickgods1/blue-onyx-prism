@@ -71,10 +71,11 @@
 //! because the process is stopping is not hashed (the stop has a deadline): its entry stays open,
 //! and the next start of an owner settles the folder's open entries on a thread of its own
 //! ([`settle_open`]), so a start never waits for it. Those that a start finds without the folder's drive
-//! it settles once the queue opened the folder with the drive ([`TrainingService::refresh`]). Only the
-//! entries open at a start are settled: a guest, a guest that became the owner and a move to another
-//! folder ([`TrainingService::set_store`]) leave the entries alone, and so does a start for a run whose
-//! busy marker is held (another process trains it still).
+//! it settles once the queue opened the folder with the drive ([`TrainingService::refresh`]), and so is a
+//! run's whose drive went while it trained ([`Inner::drive_went`]). No other open entry is settled: a
+//! guest, a guest that became the owner and a move to another folder ([`TrainingService::set_store`])
+//! leave the entries alone, and so does a start for a run whose busy marker is held (another process
+//! trains it still).
 //! A retry reads the ledger and writes nothing to it. The ledger's lock and file are only touched
 //! with no lock of the queue held.
 //!
@@ -312,6 +313,11 @@ pub struct RunRecord {
     /// before it was recorded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<super::workers::RunResources>,
+    /// Its folder went away with its drive before what it left was checked ([`Inner::drive_went`]): a
+    /// `runs.json` saved in the drive's place lists it, and it was not deleted all the same
+    /// ([`is_listed`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drive_went: bool,
 }
 
 impl RunRecord {
@@ -353,6 +359,7 @@ impl RunRecord {
             run_dir: job.run_dir.clone(),
             retrying: false,
             resources: None,
+            drive_went: false,
         }
     }
 
@@ -575,9 +582,9 @@ pub type IdleRule<'a> = dyn Fn(&[RunRecord], &[TaskRecord]) -> Option<String> + 
 /// Why a stopped queue takes no job.
 const STOPPED: &str = "the training queue has stopped (the service is stopping or restarting); \
                        queue it again once the service is back";
-/// Why a retry is refused while the start still hashes what the run left ([`settle_open`]).
-const CHECKING: &str = "is still being checked after the last stop, which can take a minute for a \
-                        large one; try again shortly";
+/// Why a retry is refused while what the run left is still hashed ([`check_left`]).
+const CHECKING: &str = "is still being checked, which can take a minute for a large one; try again \
+                        shortly";
 /// Why a job whose message could not reach the queue's thread failed.
 const THREAD_GONE: &str = "the training thread has stopped, so this job never ran; restart the \
                            service and queue it again";
@@ -740,9 +747,10 @@ struct Stores {
     /// The lock was let go for that of the file at the path now, and this queue does not have that one
     /// ([`Inner::merge_found`]): the folder is another process's.
     lock_lost: bool,
-    /// The ledger entries this queue's start left open because the folder's drive was not there
-    /// ([`settle_open`]): [`TrainingService::refresh`] has them checked once it opened the folder with
-    /// them. None for a guest and for a store moved to ([`TrainingService::set_store`]).
+    /// The ledger entries left open because the folder's drive was not there: at this queue's start
+    /// ([`settle_open`]), or when a run ended ([`Inner::drive_went`]). [`TrainingService::refresh`] has
+    /// them checked once the drive is back. None for a guest and for a store moved to
+    /// ([`TrainingService::set_store`]).
     owed: Vec<ledger::Entry>,
     /// Another process's queue owns the folder: its records are read, never written, and every
     /// job and removal is refused ([`guest_refusal`]).
@@ -895,6 +903,11 @@ impl Stores {
         self.runs.as_deref().filter(|_| self.guest).map(folder_of)
     }
 
+    /// These are the files of the training folder `folder`.
+    fn is_in(&self, folder: &Path) -> bool {
+        self.runs.as_deref().map(folder_of).as_deref() == Some(folder)
+    }
+
     /// `runs.json` and [`Self::seen_runs`], when this queue writes it.
     fn runs_to_write(&self) -> Option<(PathBuf, Option<String>)> {
         let path = self.runs.clone().filter(|_| !self.hold_runs)?;
@@ -997,6 +1010,23 @@ impl Inner {
     fn settling(&self, due: &[Due]) {
         let ids = due.iter().map(|d| d.entry.run.clone());
         self.settling.lock_recover().extend(ids);
+    }
+
+    /// The folder of the run of `entry`, in the training folder `folder`, went away with its drive before
+    /// what the run left was checked: its entry stays open, for [`TrainingService::refresh`] or the next
+    /// start. A queue that stopped or moved meanwhile leaves it to the next start.
+    fn drive_went(&self, folder: &Path, entry: ledger::Entry) {
+        tracing::warn!(
+            run = %entry.run,
+            "{} went away before the run's checkpoint was checked: it is checked once its drive is \
+             connected",
+            folder.join(&entry.run).display()
+        );
+        self.update(&entry.run, |r| r.drive_went = true);
+        let mut stores = self.stores.lock_recover();
+        if !stores.guest && stores.is_in(folder) {
+            stores.owed.push(entry);
+        }
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut RunRecord)) {
@@ -1605,19 +1635,23 @@ impl TrainingService {
     /// file saved); else it reads the files again, so it shows the owner's records as they stand.
     /// A queue whose folder was not there looks whether it is, and opens it the same way. So does an
     /// owner that found no record in the folder and has saved none: records that are there now came with
-    /// a drive. Nothing for any other owner, a memory-only or a stopped queue. The checkpoints that the
-    /// start could not check without the drive ([`Stores::owed`]) are checked then.
+    /// a drive. The checkpoints that could not be checked without the drive ([`Stores::owed`]) are checked
+    /// then; that is all it does for any other owner ([`Self::check_returned`]). Nothing for a memory-only
+    /// or a stopped queue.
     pub fn refresh(&self) {
         // An owner's reads never wait for a save (`persist_lock`).
-        let (path, away, never_filled) = {
+        let look = {
             let stores = self.inner.stores.lock_recover();
             let never_filled = stores.never_filled();
             match &stores.runs {
                 Some(p) if stores.guest || stores.away.is_some() || never_filled => {
-                    (p.clone(), stores.away.is_some(), never_filled)
+                    Some((p.clone(), stores.away.is_some(), never_filled))
                 }
-                _ => return,
+                _ => None,
             }
+        };
+        let Some((path, away, never_filled)) = look else {
+            return self.check_returned();
         };
         // Asked with no lock held: a dead network drive would stop every page.
         if away && self.inner.folder_problem(&path).is_some() {
@@ -1676,6 +1710,50 @@ impl TrainingService {
         drop(order);
         check_left(&self.inner, folder, due);
         self.inner.notify_all();
+    }
+
+    /// The drive went under a queue that owned its folder: of the runs it owes a check
+    /// ([`Stores::owed`]), those whose folder is there again are checked now ([`check_left`]). One that
+    /// another process trains is not.
+    fn check_returned(&self) {
+        let (folder, owed) = {
+            let stores = self.inner.stores.lock_recover();
+            match &stores.runs {
+                Some(runs) if !stores.owed.is_empty() => (folder_of(runs), stores.owed.clone()),
+                _ => return,
+            }
+        };
+        // Asked with no lock held, as in [`Self::refresh`].
+        let back: HashSet<String> = owed
+            .into_iter()
+            .map(|e| e.run)
+            .filter(|run| {
+                let dir = folder.join(run);
+                dir.is_dir() && !matches!(busy::probe(&dir), busy::State::Live)
+            })
+            .collect();
+        if back.is_empty() {
+            return;
+        }
+        let due: Vec<Due> = {
+            let mut stores = self.inner.stores.lock_recover();
+            // Moved or stopped meanwhile.
+            if !stores.is_in(&folder) {
+                return;
+            }
+            let (due, owed): (Vec<_>, Vec<_>) = std::mem::take(&mut stores.owed)
+                .into_iter()
+                .partition(|e| back.contains(&e.run));
+            stores.owed = owed;
+            let due = due
+                .into_iter()
+                .map(|entry| Due { entry, there: true })
+                .collect::<Vec<_>>();
+            // Before another call finds them gone from `owed`: a retry meanwhile is told to try again.
+            self.inner.settling(&due);
+            due
+        };
+        check_left(&self.inner, folder, due);
     }
 
     /// A queue that is stopped from the start: no thread, no store, no records; every job is
@@ -2730,26 +2808,41 @@ fn record_start(inner: &Inner, job: &TrainJob) -> Option<PathBuf> {
 
 /// The end of a training, on the ledger: closed when it finished or was cancelled, failed with the
 /// hash of what it left. A run ended by the process's stop stays open: the next start settles it
-/// ([`settle_open`]). On the queue's thread, no lock of the queue held.
+/// ([`settle_open`]). So does one whose drive went, until the drive is back ([`Inner::drive_went`]);
+/// what is changed on the drive meanwhile is trusted (the owner's decision of 2026-12-25). On the
+/// queue's thread, no lock of the queue held.
 fn record_end(
     inner: &Inner,
     job: &TrainJob,
     folder: &Path,
     result: &Result<RunOutcome, TrainError>,
 ) {
+    let family = job.request.recipe.family;
+    let exiting = inner.exiting.load(Ordering::SeqCst);
     let done = match result {
-        Err(_) if inner.exiting.load(Ordering::SeqCst) => return,
-        Ok(_)
-        | Err(TrainError {
-            cancelled: true, ..
-        }) => inner.ledger.close(&job.id, folder),
+        Ok(_) => inner.ledger.close(&job.id, folder),
+        Err(e) if e.cancelled && !exiting => inner.ledger.close(&job.id, folder),
         Err(_) => {
-            let trainer = job.request.recipe.family.trainer();
-            let work = super::retry::work_dir(&job.run_dir);
-            // A stop during the hash ends it, and the entry stays open.
-            let Some(left) = ledger::read_failed(&job.id, trainer, &work, &inner.exiting) else {
-                return;
+            // None: a stop, before the hash or during it.
+            let left = if exiting {
+                None
+            } else {
+                let work = super::retry::work_dir(&job.run_dir);
+                ledger::read_failed(&job.id, family.trainer(), &work, &inner.exiting)
             };
+            // The run had its folder: one that is missing now went with its drive, whatever `runs.json` says.
+            if !matches!(left, Some(Some(_)))
+                && may_be_on_drive(folder, inner.ledger.data_root(), &job.id, false)
+            {
+                let entry = ledger::Entry {
+                    run: job.id.clone(),
+                    folder: folder.to_path_buf(),
+                    family,
+                    state: ledger::State::Open,
+                };
+                return inner.drive_went(folder, entry);
+            }
+            let Some(left) = left else { return };
             inner.ledger.fail(&job.id, folder, left)
         }
     };
@@ -2817,11 +2910,17 @@ fn settle_open(inner: &Arc<Inner>) {
 }
 
 /// Whether the run `run` of the training folder `folder`, whose ledger entry is open, may be on a drive
-/// that is not connected: its folder is missing, and `runs.json` does not list it either (`listed`). The
-/// folder may be there all the same: a mount point stays, and jobs can have written records into it. Never
-/// in the default folder of the data root, where a missing run was deleted.
+/// that is not connected: its folder is missing, and `runs.json` does not list it either (`listed`,
+/// [`is_listed`]). The folder may be there all the same: a mount point stays, and jobs can have written
+/// records into it. Never in the default folder of the data root, where a missing run was deleted.
 fn may_be_on_drive(folder: &Path, data_root: Option<&Path>, run: &str, listed: bool) -> bool {
     !listed && super::is_chosen(folder, data_root) && !folder.join(run).is_dir()
+}
+
+/// Whether `runs`, a folder's records, list the run `run` as one whose folder was there: when it is
+/// missing now, it was deleted.
+fn is_listed(runs: &[RunRecord], run: &str) -> bool {
+    runs.iter().any(|r| r.id == run && !r.drive_went)
 }
 
 /// Whether the service's start has to start the queue on `store` for the ledger's open entries `open`:
@@ -2834,9 +2933,8 @@ pub fn start_settles(store: &Path, data_root: Option<&Path>, open: &[ledger::Ent
         return !open.is_empty();
     }
     let runs = task::read_records::<RunRecord>(store);
-    let listed = |run: &str| runs.iter().any(|r| r.id == run);
     open.iter()
-        .any(|e| !may_be_on_drive(&folder, data_root, &e.run, listed(&e.run)))
+        .any(|e| !may_be_on_drive(&folder, data_root, &e.run, is_listed(&runs, &e.run)))
 }
 
 /// An open ledger entry to check now ([`check_left`]).
@@ -2857,8 +2955,7 @@ fn due_and_owed(
     let (mut due, mut owed) = (Vec::new(), Vec::new());
     for entry in open {
         let dir = folder.join(&entry.run);
-        let listed = runs.iter().any(|r| r.id == entry.run);
-        if may_be_on_drive(folder, data_root, &entry.run, listed) {
+        if may_be_on_drive(folder, data_root, &entry.run, is_listed(runs, &entry.run)) {
             owed.push(entry);
         } else if !matches!(busy::probe(&dir), busy::State::Live) {
             due.push(Due {
@@ -2872,13 +2969,20 @@ fn due_and_owed(
 
 /// Hash what the runs `due` of `folder` left and write it to the ledger, on a thread of its own. Their
 /// ids are in [`Inner::settling`] already. One not reached when the queue stops keeps its open entry, as
-/// does one whose folder goes meanwhile: the next start checks it.
+/// does one whose folder goes meanwhile ([`Inner::drive_went`]).
 fn check_left(inner: &Arc<Inner>, folder: PathBuf, due: Vec<Due>) {
     if due.is_empty() {
         return;
     }
-    /// However the thread ends, nobody waits for its runs any more.
+    /// The runs whose turn has not come. However the thread ends, nobody waits for them any more.
     struct Over(Arc<Inner>, Vec<String>);
+    impl Over {
+        fn reached(&mut self, run: &str) {
+            self.1.retain(|r| r != run);
+            self.0.settling.lock_recover().remove(run);
+            self.0.settled.notify_all();
+        }
+    }
     impl Drop for Over {
         fn drop(&mut self) {
             let mut settling = self.0.settling.lock_recover();
@@ -2889,14 +2993,14 @@ fn check_left(inner: &Arc<Inner>, folder: PathBuf, due: Vec<Due>) {
             self.0.settled.notify_all();
         }
     }
-    let over = Over(
+    let mut over = Over(
         Arc::clone(inner),
         due.iter().map(|d| d.entry.run.clone()).collect(),
     );
     let spawned = std::thread::Builder::new()
         .name("training-ledger".into())
         .spawn(move || {
-            let inner = &over.0;
+            let inner = Arc::clone(&over.0);
             for Due { entry: e, there } in due {
                 let dir = folder.join(&e.run);
                 let work = super::retry::work_dir(&dir);
@@ -2905,13 +3009,15 @@ fn check_left(inner: &Arc<Inner>, folder: PathBuf, due: Vec<Due>) {
                 else {
                     return;
                 };
-                if left.is_none() && there && !dir.is_dir() {
-                    tracing::warn!(run = %e.run, "{} went away while the run's checkpoint was checked: it is checked at the next start of the service", dir.display());
-                } else if let Err(x) = inner.ledger.fail(&e.run, &folder, left) {
+                let went = left.is_none() && there && !dir.is_dir();
+                if !went && let Err(x) = inner.ledger.fail(&e.run, &folder, left) {
                     tracing::error!(run = %e.run, "the training ledger was not written ({x:#}): restart the service to retry this run's export");
                 }
-                inner.settling.lock_recover().remove(&e.run);
-                inner.settled.notify_all();
+                over.reached(&e.run);
+                // Last: from here on a refresh may have it checked again.
+                if went {
+                    inner.drive_went(&folder, e);
+                }
             }
         });
     if let Err(e) = spawned {

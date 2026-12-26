@@ -2164,6 +2164,7 @@ pub(in crate::server) fn record(
         run_dir: PathBuf::from("/runs").join(id),
         retrying: false,
         resources: None,
+        drive_went: false,
     }
 }
 
