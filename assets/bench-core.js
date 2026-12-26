@@ -173,6 +173,8 @@
     if (f.unmet) out.push({cls: "chip bad", text: "target not met", tip: "The goal's target does not hold on the 95% bound of its cross-validated counts."});
     if (f.served) out.push({cls: "chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
     if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
+    // The server's reason is a sentence: in a table's cell it would push the other columns out of view.
+    if (f.notSavable) { var why = f.notSavable.replace(/^not savable: /, ""); out.push({cls: "chip warn", text: "not savable", tip: why.charAt(0).toUpperCase() + why.slice(1)}); }
     if (f.lowConfidence) out.push({cls: "chip warn", text: "low confidence", tip: f.lowConfidence});
     if (f.relative) out.push({cls: "chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its threshold cannot be saved."});
     if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every threshold scores about the same here: the pick says nothing about the threshold to use."});

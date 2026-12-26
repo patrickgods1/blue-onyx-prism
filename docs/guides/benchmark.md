@@ -780,6 +780,8 @@ command line `--goal`, `--tune-for`, `--threshold-objective` and `--goal-classes
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
   With `--threshold-search` it writes the values of the stored results, without a run.
+  For an installed service add `--config <file>` with the service's config and run the command as the service's
+  account: without it the command uses the config file beside the program and the results stored there.
 - The report, and the command line after a run, name the value that Tune saves ("Confidence threshold to
   save") and the image set it was picked on: choose that set in Tune to save the same value. For results that are
   not stored (`--no-save`) they say so instead. The run's own

@@ -1539,7 +1539,7 @@ async function open(o) {
   await flush();
   W.posts = () => W.reqs.filter(r => /apply-profiles/.test(r.url)).map(r => new URLSearchParams(r.sent));
   W.last = () => W.posts()[W.posts().length - 1];
-  W.rows = () => W.$('t-all').all().filter(e => e.tagName === 'TR').slice(1).map(tr => ({text: tr.textContent, radio: tr.all().filter(e => e.tagName === 'INPUT')[0] || null}));
+  W.rows = () => W.$('t-all').all().filter(e => e.tagName === 'TR').slice(1).map(tr => ({text: tr.textContent, why: (tr.all().filter(e => e.textContent === 'not savable')[0] || {attrs: {}}).attrs['data-tip'], radio: tr.all().filter(e => e.tagName === 'INPUT')[0] || null}));
   W.pick = (box, value, name) => { const r = W.$(box).all().filter(e => e.tagName === 'INPUT' && e.attrs.value === value && (!name || e.attrs.name === name))[0]; r.checked = true; r.dispatch('change'); };
   return W;
 }
@@ -1550,8 +1550,9 @@ async function open(o) {
     const rows = W.rows();
     assert.ok(!W.$('t-all').textContent.includes('0.77') && !W.$('t-all').textContent.includes('0.66'), W.$('t-all').textContent);
     assert.ok(/0\.42 \(0\.40–0\.44\)/.test(rows[1].text) && /0\.60 → 0\.70/.test(rows[1].text) && /4\.0 → 3\.0/.test(rows[1].text), rows[1].text);
-    assert.ok(rows[0].text.includes(NO), rows[0].text);
-    assert.ok(/no suggestion/.test(rows[6].text), 'a row without a pick says so: ' + rows[6].text);
+    // Why a row is not saved is behind its label: as text in the cell it pushed the other columns out of view.
+    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', undefined, undefined, 'This model is no longer in the config', 'Trained on these frames', undefined, 'No suggestion']);
+    assert.ok(!rows[0].text.includes('this is a result of') && rows[6].text.includes('not savable'), rows[0].text + rows[6].text);
     // No Run on for a result that is no configured model; else the device the model is set to.
     same(rows.map(r => r.radio && r.radio.checked), [null, true, false, null, true, true, true]);
     W.$('t-save-all').click(); await flush();

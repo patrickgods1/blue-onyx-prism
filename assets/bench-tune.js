@@ -447,8 +447,8 @@
       var p = pickOf(r) || {}, a = p.atSaved || {}, b = p.atSuggested || {}, no = notSavable(r), f = r.flags || {};
       var name = el("span", {}, [el("button", {type: "button", class: "link-like", text: r.model})]);
       name.firstChild.addEventListener("click", function () { st.model = r.model; st.device = r.device; loadTune(); window.scrollTo({top: 0, behavior: window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"}); });
-      // What the row's Suggested cell does not say: where it trained, and too little data for its own pick.
-      BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
+      // What the row's Suggested cell does not say: where it trained, why it is not saved, and too little data for its own pick.
+      BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, notSavable: no, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
       var radio = el("input", {type: "radio", name: "use-" + r.model, value: r.device, "aria-label": "Run " + r.model + " on " + r.device});
       var on = chosenDevice(r.model); radio.checked = !!on && BC.sameDevice(on, r.device);
       radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; $("t-all-confirm").hidden = true; if (st.tune && st.tune.model === r.model) renderSave(); } });
@@ -457,7 +457,7 @@
         el("td", {class: "bn-lead rc-title", "data-label": "Model"}, [name]),
         el("td", {"data-label": "Device"}, [el("code", {text: r.device})]),
         el("td", {class: "num", "data-label": "Saved", text: fmt.n2(p.saved)}),
-        el("td", {class: "num", "data-label": "Suggested", text: fmt.n2(p.threshold) + (BC.rangeText(p.plateau) ? " (" + BC.rangeText(p.plateau) + ")" : "") + (no ? " · " + no : "")}),
+        el("td", {class: "num", "data-label": "Suggested", text: fmt.n2(p.threshold) + (BC.rangeText(p.plateau) ? " (" + BC.rangeText(p.plateau) + ")" : "")}),
         el("td", {class: "num", "data-label": "Goal now → new", text: fmt.n2(a.value) + " → " + fmt.n2(b.value)}),
         el("td", {class: "num", "data-label": "FA/100 now → new", text: fmt.n1(a.fa100) + " → " + fmt.n1(b.fa100)}),
         el("td", {"data-label": "Run on"}, [st.cfg && !configModel(r.model) ? "-" : el("label", {class: "bn-radio-cell"}, [radio])])
