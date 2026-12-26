@@ -1,9 +1,9 @@
 //! `POST /v1/benchmark/report`: save the standalone HTML report of the saved results
 //! (`benchmark.json` beside the config, shown against the config now, the same view as the page
 //! and the CLI's `--report`) into a folder the admin chose, as
-//! `benchmark-report-<UTC time>.html`. The folder must pass [`crate::server::browse::allowed_path`]
-//! (inside the browsable folders or natively picked) and not lie inside the data root's protected
-//! folders ([`crate::config::check_output_folder`]); the file is written atomically. The results
+//! `benchmark-report-<YYYYMMDD-HHMMSS>.html`, the wall time in `timezone`. The folder must pass
+//! [`crate::server::browse::allowed_path`] (inside the browsable folders or natively picked) and not
+//! lie inside the data root's protected folders ([`crate::config::check_output_folder`]); the file is written atomically. The results
 //! themselves never move: `auto` device ordering reads them beside the config.
 
 use super::{devices_snapshot, json_fail, models_now};
@@ -21,7 +21,8 @@ use tracing::info;
 /// `POST /v1/benchmark/report` (urlencoded `dir`): 200 `{success, path, message}`; 400 without a
 /// folder or with a file, 403/404 for a folder outside the browsable folders (or inside a protected
 /// one) or missing, 404 when
-/// there are no saved results, 500 when the file cannot be written.
+/// there are no saved results, 500 with the reason when they or the stored predictions are there but
+/// do not load, or when the file cannot be written.
 pub(in crate::server) async fn save_report(
     State(state): State<Arc<AppState>>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
@@ -71,38 +72,43 @@ fn save_blocking(state: &AppState, raw: &str) -> Response {
             ),
         );
     }
-    let results = results_path(&state.config_path);
-    if !results.exists() {
-        return json_fail(
-            StatusCode::NOT_FOUND,
-            format!(
-                "No benchmark results to report yet ({} does not exist): run a benchmark in \
-                 step 1 Run first.",
-                results.display()
-            ),
-        );
-    }
-    let Some(mut r) = BenchmarkResults::load_or_warn(&results) else {
-        return json_fail(
+    let not_loaded = |what: &str, e: &anyhow::Error| {
+        tracing::warn!("{e:#}");
+        let why = super::why_not_loaded(what, e);
+        json_fail(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "The report was not saved: {} could not be read (see the log); run the benchmark \
-                 again to replace it.",
-                results.display()
-            ),
-        );
+            format!("The report was not saved. {why}"),
+        )
+    };
+    let results = results_path(&state.config_path);
+    let mut r = match BenchmarkResults::load(&results) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return json_fail(
+                StatusCode::NOT_FOUND,
+                format!(
+                    "No benchmark results to report yet ({} does not exist): run a benchmark in \
+                     step 1 Run first.",
+                    results.display()
+                ),
+            );
+        }
+        Err(e) => return not_loaded(super::RESULTS, &e),
+    };
+    // The report's figures at the thresholds of now come from them; without the file (older
+    // results) the stored curves have to do.
+    let preds = match crate::benchmark::search::StoredPreds::load_cached(
+        &crate::benchmark::search::preds_path(&state.config_path),
+    ) {
+        Ok(p) => p,
+        Err(e) => return not_loaded(super::PREDICTIONS, &e),
     };
     // Shown against the config now, like the page and the CLI's --report.
     let snap = devices_snapshot(state);
     let (_, now_cfg) = state.config.snapshot();
     let now = models_now(state, &now_cfg, &snap);
-    let preds = crate::benchmark::search::StoredPreds::load_cached(
-        &crate::benchmark::search::preds_path(&state.config_path),
-    )
-    .map_err(|e| tracing::warn!("{e:#}"))
-    .ok()
-    .flatten();
     crate::benchmark::current::rebase(&mut r, preds.as_deref(), &now);
+    crate::benchmark::trained_on::backfill(&mut r, &now_cfg);
     let path = report_path(&dir, crate::clock::zone(), chrono::Utc::now());
     let saves = crate::benchmark::export::Saves::of(
         &r,

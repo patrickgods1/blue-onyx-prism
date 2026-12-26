@@ -19,14 +19,16 @@
 //   (localStorage `prism.bench.columns`, via store); burstFacts(b): the texts of a
 //   row's burst test (load, request p50 · p95 · p99, last answer, refused, queue);
 //   burstTested(row), speedOf(row), p95Text(row): whether burst requests were sent, the p95 its
-//   speed is judged on (null: none) and its text ("no answer" for a burst nobody answered).
+//   speed is judged on (null: none) and its text ("no answer" for a burst nobody answered);
+//   p95Words(rows): the words for it over a table, a chart and the footnote.
 // - comboStates(run): the run poll's per-combo list ({model, device, state, text, now}).
 // - cpuReference(devices, dismissed): the CPU device to tick when 2+ devices and no CPU one are
 //   ticked (without a CPU reference nothing is recommended); null when none is needed.
 // - estimate(o): seconds a run takes from the last run's time per image ({seconds, known, pairs});
 //   with o.burst ({cameras, images, interval_ms}) each pair adds burstSeconds(b, ms per image)
-//   and `burst` is the share of it. pickMissing(images, models, devices): the Run bar's line
-//   naming only what is not ticked yet (null: nothing missing).
+//   and `burst` is the share of it. pickMissing(sets, models, devices): the Run bar's line
+//   naming only what is not ticked yet (null: nothing missing); imagesText(counts): the images of
+//   the ticked sets, those included whose number is not known.
 // - burstSeconds(b, perMs): about how long one combo's burst test takes (src/benchmark/burst.rs:
 //   BURSTS bursts, the next one K x I + 2 s after the one before and 2 s after its last answer;
 //   the worker's load counted as BURST_LOAD_S).
@@ -38,14 +40,15 @@
 // - labelsText(lc) / rescoredText(r): the shell's "labels changed" banner and Re-score result;
 //   vsBestText(d): a Compare row against the best; cvText(tune) / cvFact(folds, partly): how a pick
 //   was validated (cross-validated, partly in-sample, in-sample); countsLine(at, emptyFrames):
-//   Tune's misses and false alerts at one threshold; saveLine(tune, on, value): Tune's Save bar line;
+//   Tune's misses and false alerts at one threshold; saveLine(tune, on, value, to): Tune's Save bar line;
 //   configState(models, name): a model's config entry (enabled, key) for a notice;
 //   defaultNotRun(models, rows): the default model's name when no Compare row is that model
-//   (null: no default, no rows, or it was run);
+//   (null: no default, no rows, or it has one); missingWhy(m): why a model has no result here;
 //   headlineText(parts): Compare's headline with ties, and their list.
 // - History: historyModel(models, byModel, asked, default) (the model it opens on),
 //   blankColumn(values), trendEmpty(kind, entries, device, model) (why the trend is empty and
-//   what to do), runLabel(entry, when) (an A / B option: devices, when, images).
+//   what to do), trendTicks(n, room) (the runs that get a date), runLabel(entry, when) (an A / B
+//   option: devices, when, images).
 // - compareCsv(view): the Compare table as CSV.
 // - cellTag(tag) (also globalThis.BenchTags.cellTag): held-out per-camera tags the tag lists leave
 //   out (twin: `training::dataset::is_cell_tag`).
@@ -79,7 +82,7 @@
     {kind: "f2", label: "F2", long: "Miss fewer objects: recall counts more than precision"},
     {kind: "f05", label: "F0.5", long: "Fewer false alerts: precision counts more than recall"},
     {kind: "recall_at_fa", label: "Recall at ≤ N false alerts", long: "Most objects found with at most N false alerts per 100 empty frames", target: 5, step: 0.5, min: 0, max: 100, prefix: "N"},
-    {kind: "precision", label: "Recall with precision ≥ p", long: "Most objects found while at least p of the detections are right", target: 0.9, step: 0.01, min: 0.01, max: 0.99, prefix: "p"},
+    {kind: "precision", label: "Recall with precision ≥ p", long: "Most objects found while at least p of the boxes it reports are a labelled object (counted per box)", target: 0.9, step: 0.01, min: 0.01, max: 0.99, prefix: "p"},
     {kind: "recall", label: "Precision with recall ≥ r", long: "Fewest wrong detections while finding at least r of the objects", target: 0.9, step: 0.01, min: 0.01, max: 0.99, prefix: "r"},
     {kind: "youden", label: "Youden's J", long: "Alert rate on frames with an object minus the false-alert rate on empty frames", more: true},
     {kind: "fpr", label: "Alert rate with FPR ≤ x", long: "Most frames with an object alerted, at most x of empty frames alerting", target: 0.05, step: 0.01, min: 0.01, max: 0.99, prefix: "x", more: true},
@@ -184,6 +187,19 @@
   // (src/benchmark/eval/compare.rs).
   function speedOf(row) { var s = (row && row.speed) || {}, v = burstTested(row) ? s.burstP95Ms : s.p95Ms; return has(v) ? v : null; }
   function p95Text(row) { var v = speedOf(row); return v === null && burstTested(row) ? "no answer" : fmt.ms(v); }
+  // What the p95s of `rows` are, as the table's head, the chart's title and the footnote say it:
+  // one image at a time in every row, the burst's in every row, or `mixed` (each cell then says
+  // which it is). `idle`: a burst p95 is beside them, so p50 and p99 are named as the idle times.
+  function p95Words(rows) {
+    var n = (rows || []).filter(burstTested).length, mixed = n > 0 && n < rows.length;
+    var idle = "p95 = the whole request, one image at a time", burst = "p95 (burst) = the burst test's answered requests, queue wait included";
+    return {
+      mixed: mixed, idle: n > 0,
+      head: !n ? "p95" : mixed ? "p95 (burst when run)" : "p95 (burst)",
+      chart: !n ? "p95 latency" : mixed ? "p95 (burst when run)" : "burst p95",
+      foot: (!n ? idle : mixed ? idle + "; " + burst : burst) + "."
+    };
+  }
 
   // ---- Compare columns ------------------------------------------------------------------------
   var COLUMNS = [
@@ -336,15 +352,23 @@
     return out;
   }
   // The Run bar's line while a run cannot start: only what is missing ("Tick at least one image
-  // set"), from the images and the ticked models and devices (counts); null when nothing is.
-  function pickMissing(images, models, devices) {
+  // set"), from the ticked image sets, models and devices (counts); null when nothing is.
+  function pickMissing(sets, models, devices) {
     var miss = [];
-    if (!(images > 0)) miss.push("one image set");
+    if (!(sets > 0)) miss.push("one image set");
     if (!(models > 0)) miss.push("one model");
     if (!(devices > 0)) miss.push("one device");
     if (!miss.length) return null;
     var last = miss.pop();
     return "Tick at least " + (miss.length ? miss.join(", ") + " and " : "") + last;
+  }
+  // The images of the ticked sets: counts, one per set, 0 where the page does not know the number
+  // (a folder of your own, Your cameras while it counts).
+  function imagesText(counts) {
+    var n = 0, unknown = 0;
+    counts.forEach(function (c) { if (c > 0) n += c; else unknown++; });
+    if (!unknown) return fmt.int(n) + " images";
+    return (n ? fmt.int(n) + " images and " : "") + (unknown === 1 ? "a set" : unknown + " sets") + " whose number of images is not known";
   }
 
   // ---- old addresses ---------------------------------------------------------------------------
@@ -581,16 +605,20 @@
     var empty = emptyFrames > 0 ? " (" + fmt.int(at.emptyAlerts) + " of the " + n(emptyFrames, "empty frame", "empty frames") + ")" : "";
     return miss + " · " + fa + empty + ".";
   }
-  // Tune's Save bar line: why the pick cannot be saved, else what Save replaces and where the
-  // model runs (`on`: the device it runs on, or will after a chosen change; null = unknown). A
-  // threshold saved for one device applies only while the model runs on that device. `value`: the
-  // threshold Save would write; equal to the saved one (at two decimals), it says so.
-  function saveLine(t, on, value) {
+  // Tune's Save bar line: why the pick cannot be saved, else what Save replaces, where the model
+  // runs now (`on`; null = unknown or nowhere) and the other device saving moves it to (`to`,
+  // chosen but not saved yet; null = none). A threshold saved for one device applies only while the
+  // model runs on that device. `value`: the threshold Save would write; equal to the saved one (at
+  // two decimals), it says so.
+  function saveLine(t, on, value, to) {
     if (!t.savable) return t.notSavable || "This pick cannot be saved.";
     var same = t.saved && has(value) && fmt.n2(value) === fmt.n2(t.saved.threshold);
     var was = same ? fmt.n2(value) + " is already saved (" + t.saved.source + ")"
       : t.saved ? "Replaces " + fmt.n2(t.saved.threshold) + " (" + t.saved.source + ")" : "Nothing saved for " + t.device + " yet";
-    var where = !on ? "" : sameDevice(on, t.device) ? "; " + t.model + " runs on " + on : "; " + t.model + " runs on " + on + ", so it applies only once it runs on " + t.device;
+    var where = on ? "; " + t.model + " runs on " + on : "", then = to || on;
+    // It can run on `to` already without being set to it (its own device does not work).
+    if (to) where += !on ? "; saving moves " + t.model + " to " + to : sameDevice(on, to) ? ", saving keeps it there" : ", saving moves it to " + to;
+    if (then && !sameDevice(then, t.device)) where += ", so it applies only once it runs on " + t.device;
     return was + where + ".";
   }
   // Compare's headline when combos tie with the best, from the server's parts (headlineParts: the
@@ -605,7 +633,7 @@
     var whom = p.among || (p.withinBudget ? " within budget" : ""), dev = p.sameDevice;
     // The shared device is named once, at the end of the first half, where nothing else stands.
     var once = dev && !p.among, on = once ? "" : " on " + ties[0].device;
-    var range = p.range ? " (" + fmt.n2(p.range[0]) + (p.range[0] === p.range[1] ? "" : " to " + fmt.n2(p.range[1])) + ")" : "";
+    var range = p.range ? " (" + fmt.n2(p.range[0]) + (fmt.n2(p.range[0]) === fmt.n2(p.range[1]) ? "" : " to " + fmt.n2(p.range[1])) + ")" : "";
     var text = p.best.model + (once ? "" : " on " + p.best.device) + " has the best " + p.metric + whom + (once ? " on " + dev : "");
     text += k === 1 ? "; " + ties[0].model + on + " is" : "; " + k + (once ? " other models there" : dev ? " other models on " + dev : " other combos") + " are";
     text += " not clearly different" + range + (p.lowConfidence ? "; low confidence" : "") + "." + (p.notBurstTested || "");
@@ -630,8 +658,15 @@
     var on = (entries || []).filter(function (e) { return (e.devices || []).some(function (d) { return sameDevice(d.device, device); }); });
     if (!device || !on.length) return {text: "No run of " + model + " on " + (device || "any device") + " yet.", action: "run"};
     if (kind === "goal") return {text: "Its runs on " + device + " had no labelled images, so there is no goal metric to draw.", action: "p95"};
-    if (kind === "conf") return {text: "No saved threshold was recorded with its runs.", action: "p95"};
+    if (kind === "conf") return {text: "Its runs recorded no saved threshold for " + device + ".", action: "p95"};
     return {text: "Its runs on " + device + " recorded no p95.", action: null};
+  }
+  // The runs of a trend of `n` that get a date under them, at most `room`: every k-th, counted
+  // back from the newest.
+  function trendTicks(n, room) {
+    var k = Math.max(1, Math.ceil(n / Math.max(1, room))), out = [];
+    for (var i = n - 1; i >= 0; i -= k) out.unshift(i);
+    return out;
   }
   // A History run as the A / B selects name it: when, the images, the devices.
   function runLabel(e, when) {
@@ -646,7 +681,7 @@
     var m = (models || []).filter(function (x) { return String(x.name).toLowerCase() === want; })[0];
     return m ? {name: m.name, key: m.key || "", enabled: m.enabled !== false} : null;
   }
-  // Compare's "<default> (default) was not run on these images" note: the default model of
+  // Compare's "<default> (default) has no result on these images" note: the default model of
   // GET /v1/config's `models` when the table has rows and none is that model ("+served" rows
   // count as the model; names compared without case, as configState does).
   function defaultNotRun(models, rows) {
@@ -656,6 +691,8 @@
     var ran = rows.some(function (r) { return String(r.model || "").replace(/\+served$/, "").toLowerCase() === want; });
     return ran ? null : d.name;
   }
+  // Why a model of Compare's `missing` has no result on these images, and why it cannot be run.
+  function missingWhy(m) { return m.why + (m.blocked ? "; " + m.blocked : ""); }
   // The Compare details' "Cross-validation" fact.
   function cvFact(folds, partly) {
     var k = cvKind(folds, partly);
@@ -672,8 +709,8 @@
     targetProblem: targetProblem, goalPairs: goalPairs, tryParams: tryParams, withTry: withTry,
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
-    sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, burstTested: burstTested, speedOf: speedOf, p95Text: p95Text, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, runLabel: runLabel, store: store
+    sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, burstTested: burstTested, speedOf: speedOf, p95Text: p95Text, p95Words: p95Words, imagesText: imagesText, mapHash: mapHash, disagree: disagree,
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, missingWhy: missingWhy, cvKind: cvKind, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, trendTicks: trendTicks, runLabel: runLabel, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};

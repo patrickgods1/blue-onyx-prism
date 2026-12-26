@@ -10,7 +10,8 @@
 //!
 //! Saving: never for a pick on another model's detections (pseudo labels: relative,
 //! [`crate::benchmark::threshold::NOT_ON_LABELS`]) or a target not met on its bound; a
-//! low-confidence pick may be saved after a confirmation (`confirm`).
+//! low-confidence pick may be saved after a confirmation (`confirm`). The page's table and its
+//! Save all show and save the same views' suggestions ([`Pick`]).
 
 use super::assess::{Assessment, FLAT_NOTE, assess};
 use super::compare::GoalView;
@@ -73,6 +74,8 @@ pub struct GridRow {
     pub score: Option<f64>,
     /// The target's bound here (None without a target).
     pub bound: Option<f64>,
+    /// The tuning objective's value ([`super::pick::value`]), whether its target is met or not.
+    pub value: Option<f64>,
 }
 
 /// The suggested confidence.
@@ -407,6 +410,7 @@ pub fn build(
             fpr: x.fpr(),
             score: score(o, x),
             bound: bound(o, x),
+            value: value(o, x),
         })
         .collect();
     // The tuning objective's out-of-fold value and interval, and whether they rest on too little
@@ -516,6 +520,86 @@ pub fn build(
         group_unit: p.frames.group_unit().to_string(),
         classes_note: classes_note(&p, req.goal),
     })
+}
+
+/// One combo in the Tune page's table: its own Tune view on the shown set and goal, so the table,
+/// the card and Save all hold the same suggestion (a Compare row's is picked on the classes every
+/// compared model knows).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pick {
+    pub model: String,
+    pub device: String,
+    /// The suggestion.
+    pub threshold: Option<f32>,
+    pub plateau: Option<[f32; 2]>,
+    /// Why it must not be saved ([`TuneView::not_savable`]); None = savable.
+    pub not_savable: Option<String>,
+    pub low_confidence: Option<String>,
+    /// The confidence saved for the combo now ([`TuneView::saved`]).
+    pub saved: Option<f32>,
+    /// The figures there; None without a saved value or when it is off the grid.
+    pub at_saved: Option<PickPoint>,
+    pub at_suggested: Option<PickPoint>,
+}
+
+/// The figures at one grid value ([`GridRow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickPoint {
+    /// The tuning objective's value.
+    pub value: Option<f64>,
+    pub fa100: Option<f64>,
+}
+
+impl Pick {
+    pub fn of(v: &TuneView) -> Self {
+        let suggested = v.suggested.as_ref();
+        let saved = v.saved.as_ref().map(|s| s.threshold);
+        Self {
+            model: v.model.clone(),
+            device: v.device.clone(),
+            threshold: suggested.map(|s| s.threshold),
+            plateau: suggested.map(|s| s.plateau),
+            not_savable: v.not_savable.clone(),
+            low_confidence: v.low_confidence.clone(),
+            saved,
+            at_saved: saved.and_then(|t| PickPoint::at(v, t)),
+            at_suggested: suggested.and_then(|s| PickPoint::at(v, s.threshold)),
+        }
+    }
+
+    /// The pick of a combo whose Tune view failed: nothing to save, and why.
+    pub fn failed(model: &str, device: &str, why: &str) -> Self {
+        Self {
+            model: model.to_string(),
+            device: device.to_string(),
+            threshold: None,
+            plateau: None,
+            not_savable: Some(format!("not savable: {why}")),
+            low_confidence: None,
+            saved: None,
+            at_saved: None,
+            at_suggested: None,
+        }
+    }
+}
+
+impl PickPoint {
+    /// At the grid value nearest `t`, which rounds to it (a saved value has two decimals).
+    fn at(v: &TuneView, t: f32) -> Option<Self> {
+        v.grid
+            .iter()
+            .min_by(|a, b| {
+                let far = |r: &GridRow| (r.threshold - t).abs();
+                far(a).total_cmp(&far(b))
+            })
+            .filter(|r| (r.threshold - t).abs() <= 0.006)
+            .map(|r| Self {
+                value: r.value,
+                fa100: r.fa100,
+            })
+    }
 }
 
 /// One combo's suggested confidence as every "apply all" writes it ([`suggestions`]).
@@ -885,6 +969,19 @@ pub struct GoalSnap {
 }
 
 impl GoalSnap {
+    /// Whether `other` is the metric of the same goal: the same metric over the same classes.
+    /// Figures of two goals do not compare.
+    pub fn same_goal(&self, other: &Self) -> bool {
+        self.optimize_for == other.optimize_for && self.classes == other.classes
+    }
+
+    /// The goal metric's short name ("F1"); as stored when this version does not know it.
+    pub fn metric_name(&self) -> String {
+        self.optimize_for
+            .parse::<super::goal::Optimize>()
+            .map_or_else(|_| self.optimize_for.clone(), |o| o.short())
+    }
+
     /// The 95% interval; None without one, and for one without width, with low confidence, of a
     /// version before 0.3.1 (no [`Self::object_days`]): those stored it for a run on one camera
     /// day, where it says nothing ([`super::assess::Assessment::too_few`]).

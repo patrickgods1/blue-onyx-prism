@@ -666,12 +666,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     if ga.is_none() && gb.is_none() {
         return None;
     }
-    let name = |g: &crate::benchmark::eval::tune::GoalSnap| {
-        g.optimize_for
-            .parse::<crate::benchmark::eval::Optimize>()
-            .map(|o| o.short())
-            .unwrap_or_else(|_| g.optimize_for.clone())
-    };
+    let name = crate::benchmark::eval::tune::GoalSnap::metric_name;
     let mut c = MetricChange {
         metric: "goal".to_string(),
         device: Some(dev.to_string()),
@@ -689,7 +684,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         );
         return Some(c);
     };
-    if x.optimize_for != y.optimize_for || x.classes != y.classes {
+    if !x.same_goal(y) {
         c.verdict = Verdict::NotComparable;
         c.why = format!("another goal ({} -> {})", name(x), name(y));
         return Some(c);

@@ -126,6 +126,37 @@ async fn the_report_picks_for_the_configs_goal() {
     }
 }
 
+/// P11: results or stored predictions that are there and do not load are no report without them: the
+/// answer says which file and why, and nothing is written. Without the predictions file (older
+/// results) the report is made.
+#[tokio::test]
+async fn no_report_from_files_that_do_not_load() {
+    let (st, dir) = rooted();
+    let out = dir.join("reports");
+    std::fs::create_dir_all(&out).unwrap();
+    let results = results_path(&st.config_path);
+    let preds = crate::benchmark::search::preds_path(&st.config_path);
+    let (r, _) = crate::benchmark::search::tests::fixture();
+    let ask = || post("/v1/benchmark/report", &format!("dir={}", enc(&out)));
+    for (file, what) in [
+        (&results, "benchmark results did not load"),
+        (&preds, "stored predictions did not load"),
+    ] {
+        r.save(&results).unwrap();
+        std::fs::write(file, "{ broken").unwrap();
+        let (s, v) = call(&st, ask()).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+        let m = v["message"].as_str().unwrap();
+        assert!(m.starts_with("The report was not saved."), "{m}");
+        assert!(m.contains(what), "{m}");
+        assert!(m.contains(&file.display().to_string()), "{m}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+    std::fs::remove_file(&preds).unwrap();
+    let (s, v) = call(&st, ask()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 /// No report inside the data root's protected folders, also through a link; the folder
 /// holding the data root stays fine.
 #[tokio::test]

@@ -3219,12 +3219,22 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
-- `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`. The report
-  (`export/saves.rs`) and the command line print its value as the one Tune saves; `--apply-threshold` runs
-  first and saves what that run picks (`saves::how_to_save` is the one sentence on this). The sweep's own best
-  (`ThresholdAdvice`) is shown as the curve's only.
+- The Tune view's suggestion is the one rule every save uses. `tune::suggestions` gives it to `all=1` and
+  `--apply-threshold`, for the saved goal, and to the report (`export/saves.rs`) and the command line, which
+  print it as the value Tune saves; `--apply-threshold` runs first and saves what that run picks
+  (`saves::how_to_save` is the one sentence on this). The sweep's own best (`ThresholdAdvice`) is shown as the
+  curve's only.
+- The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
+  those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
+  compared model has, so another model in the table would change it.
+- A save writes a device only for a model whose device a person changed on the page (`newDevice` in
+  `bench-tune.js`): one written without that would stop following the global device. *Save all* writes only one
+  that its table has a row for, and names the others.
+- An "As served" row and a model that is not in the config are never saved (`no_model_of`,
+  `src/server/benchmark/eval.rs`).
 - The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
-  an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order (`speed_order`) does not look at the burst.
+  an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order
+  (`speed_order`) does not look at the burst.
 
 ### Threshold picks
 
@@ -3237,7 +3247,11 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 ### Threshold profiles
 
 - `POST /v1/benchmark/apply-profiles` / `--apply-threshold` save `device_thresholds`.
-- Re-ranking saved results: `benchmark/rescore.rs`.
+- Re-ranking saved results: `benchmark/rescore.rs`. Not while the predictions do not load: a pick from the
+  0.05 grid would replace the exact one for good (`run::rescore_saved`).
+- The answer to a saved device says what the save did (`save::Saved`): the reloads, a download that started, a
+  model that was not reloaded. All three apply routes name the config file that a save replaced.
+- The Goal dialog saves the goal and the accuracy weight in one `POST /v1/benchmark/goal`: both or none.
 
 ### Benchmark pages
 
@@ -3249,6 +3263,8 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
+- History shows a goal metric of another goal with that goal's name and compares it with nothing
+  (`GoalSnap::same_goal`; `otherGoal` in the answer).
 - History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
 - History's A/B opens on `pairs` (`history::default_pair`): the newest run against the pinned baseline
   when they compare, else the newest comparable pair.

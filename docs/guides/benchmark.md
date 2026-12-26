@@ -242,13 +242,14 @@ every device on one image set for the goal.
   and says whether the best is one of them.
 - Columns: the cross-validated goal metric with its 95% interval, recall, precision, false alerts
   per 100 empty frames (*FA/100*), the suggested threshold and p95 (short column heads, each with a
-  `?`; a shade marks columns past the box's edge).
+  `?`; a shade marks columns past the box's edge). Precision is counted per box, not per frame or alert.
+  Beside a burst p95 the cells and columns say which time is the burst's and which the idle one.
 - Chips: default, trained here, too slow (its tip says why), target not met, served, stale rules, low
   confidence.
 - Optional columns (remembered in the browser), and details per row with links to Tune and Images,
   the frames left out and why.
-- Models not run on these images (folded away past three, with a button to run them). An As served or
-  variant result is run from its model: the list says how.
+- Models without a result on these images, and why (folded away past three, with a button to run them). An
+  As served or variant result is run from its model: the list says how.
 - Which classes are counted, under the table: the ones every model here has, with car, truck and bus as
   one *vehicle*. Tune counts the model's own classes, so its figures can differ.
 - A scatter of the goal metric against p95 and the Day / Night / IR, Classes, Cameras and Speed
@@ -275,8 +276,9 @@ so it is saved per model and device in `device_thresholds`.
 - Save in a bar that stays at the window's foot and says what it replaces and where the model runs
   (a low-confidence pick asks first; a pick that cannot be saved says why; a model that is not
   enabled is said so, with a link to its Config row);
-- *All models and devices* saves every suggestion at once
-  (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo.
+- *All models and devices* shows the suggestion of every model on every device and saves them at once
+  (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo. What it leaves
+  out is named with the reason, for example an *As served* row: its threshold is saved on the model itself.
 
 On the Config page, choosing another device in a model's dropdown shows that device's saved
 profile, or pre-fills its benchmark best (Save keeps it). `/v1/status` shows each model's
@@ -314,14 +316,16 @@ One model:
 
 All models at once, in the table *All models and devices* below it:
 
-1. Pick each model's device under *Run on*. It starts at the device the model runs on now, not at the
+1. Pick each model's device under *Run on*. It starts at the device the model is set to, not at the
    benchmark's recommendation. That one is on the Config page, in the model's row ("benchmark recommends
-   ...").
+   ..."). A model whose device you do not change keeps its device setting.
 2. Press **Save all suggested and use chosen devices**, or **Save thresholds only** to leave the devices
    alone.
 
 A new device applies at once where it can; else the answer says that it waits for a restart and shows
-**Restart now**. **Undo** beside the answer puts the previous values back.
+**Restart now**. When the device needs a runtime that is not installed, it is downloaded, also with
+[`auto_download`](../reference/config.md#the-config-file) off, and the answer names the download. **Undo**
+beside the answer puts the previous values back.
 
 ### Confidence search
 
@@ -726,6 +730,10 @@ more than 5% of the requests is worse than one that did not; when both did, ther
 is there one against a run saved before 0.3.1, which did not record the refused requests: both values
 show, with the reason. A burst without an answer shows "no answer".
 
+The page shows one device at a time. A run that was made for another goal (another metric, target or other
+classes) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
+comparison of two runs has the earlier one first, and each change is the later run against the earlier one.
+
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
 combo's cross-validated pick and interval.
 
@@ -733,7 +741,13 @@ combo's cross-validated pick and interval.
 
 The Tune step's Save and Save all, `POST /v1/benchmark/apply-profiles` and `apply-threshold` with
 `all=1`, and `benchmark --apply-threshold` all write the Tune view's suggestion (the pick on every
-frame for the saved goal, its target judged on the 95% bound).
+frame for the goal, its target judged on the 95% bound). It is picked on the classes the model itself
+knows, so it does not depend on which other models you compare it with; Compare's *Suggested threshold* is
+picked on the classes all of them have and can differ.
+
+The page saves what it shows: the image set you chose there and, while you try a goal without saving it, that
+goal; the page then says so. The API's `all=1` and the command line take the saved goal and each model's own
+default set. `apply-threshold` is for scripts: the pages use `apply-profiles`.
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left
   alone and named.

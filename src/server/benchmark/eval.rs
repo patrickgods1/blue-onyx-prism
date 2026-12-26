@@ -3,15 +3,18 @@
 //!
 //! - `GET /v1/benchmark/compare?set=&scene=&goal=&tune_for=&classes=&budget=`: every combo on
 //!   one image set judged for the goal ([`crate::benchmark::eval::compare`]); `goal=` etc. try a
-//!   goal without saving it;
+//!   goal without saving it; `picks=1` adds `picks`, per row its Tune view's suggestion on that set
+//!   for that goal ([`tune::Pick`]: the Tune page's table);
 //! - `GET /v1/benchmark/tune?model=&device=&set=&goal=&tune_for=&classes=`: one combo's 0.01
 //!   grid, suggested pick, interval, targets and the saved value
 //!   ([`crate::benchmark::eval::tune`]);
 //! - `GET /v1/benchmark/tune/images?model=&device=&set=&threshold=&kind=miss|fa|all&camera=
 //!   &scene=&offset=&limit=`: the frames for the Tune strips and the Images page, worst first;
 //! - `POST /v1/benchmark/goal` (form: `optimize_for` (or `goal`), `tune_for`, `classes`,
-//!   `speed_budget_ms` (or `budget`); absent = unchanged, `classes=all` / `budget=none` clear):
-//!   validates and saves `benchmark.goal` through `save_config`, answers the new ranking.
+//!   `speed_budget_ms` (or `budget`); absent = unchanged, `classes=all` / `budget=none` clear;
+//!   `accuracy_weight`, the grade's): validates and saves `benchmark.goal` and the weight in one
+//!   `save_config`, answers the new ranking. A weight also re-grades the saved results
+//!   ([`super::run::rescore_saved`]).
 //!
 //! Answers are cached in memory ([`VIEWS`], at most [`CACHE_ENTRIES`], each dropped after
 //! [`crate::benchmark::search::CACHE_IDLE`] unread) per (results, stored predictions and labels
@@ -20,9 +23,10 @@
 
 use crate::benchmark::combos::{Inputs, Parts};
 use crate::benchmark::current::ModelNow;
-use crate::benchmark::eval::{Goal, compare, tune};
+use crate::benchmark::eval::{Goal, Optimize, compare, tune};
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::search::{CACHE_IDLE, IdleCache, StoredPreds, preds_path};
+use crate::benchmark::service::{RunRequest, parse_accuracy_weight};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
 use crate::server::answer::{Answer, Refused, json_fail};
@@ -143,6 +147,73 @@ impl Loaded {
             },
         )
     }
+
+    /// The Tune view of `model` on `device` (None: the one the view chooses), with what the config
+    /// says of it: the saved confidence, and whether a threshold can be saved under its name.
+    fn tune(
+        &self,
+        goal: &Goal,
+        model: &str,
+        device: Option<&str>,
+        set: Option<&str>,
+    ) -> anyhow::Result<tune::TuneView> {
+        let mut view = tune::build(
+            &self.results,
+            &self.preds,
+            tune::Request {
+                model,
+                device,
+                set,
+                goal,
+                weights: self.cfg.benchmark.weights,
+                saved: None,
+            },
+        )?;
+        view.saved = saved_of(&self.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
+            threshold: t,
+            source: s,
+        });
+        if let Some(why) = no_model_of(&self.cfg, &view.model) {
+            view.savable = false;
+            view.not_savable = Some(format!("not savable: {why}"));
+        }
+        Ok(view)
+    }
+
+    /// The suggestion of every row of `view`, from its Tune view on the same set and goal. A goal
+    /// that only ranks (AP50, the grade, ...) is asked with its tuning objective alone: the picks are
+    /// the same, without the intervals of the ranking, which no pick holds.
+    fn picks(&self, view: &compare::CompareView, goal: &Goal) -> Vec<tune::Pick> {
+        let set = view.set.as_ref().map(|s| s.id.as_str());
+        let goal = &Goal {
+            optimize_for: Optimize::Threshold(goal.tuning()),
+            ..goal.clone()
+        };
+        view.rows
+            .iter()
+            .map(|r| match self.tune(goal, &r.model, Some(&r.device), set) {
+                Ok(v) => tune::Pick::of(&v),
+                Err(e) => tune::Pick::failed(&r.model, &r.device, &format!("{e:#}")),
+            })
+            .collect()
+    }
+}
+
+/// Why no threshold can be saved under the result name `result`: it is another model's As served or
+/// variant result, or no model of the config. None: it is a configured model.
+fn no_model_of(cfg: &Config, result: &str) -> Option<String> {
+    if cfg.model(result).is_some() {
+        return None;
+    }
+    use crate::benchmark::variant;
+    Some(match variant::owner(cfg, result) {
+        Some(m) => {
+            let (name, kind) = (m.effective_name(), variant::is_served(result));
+            let kind = if kind { "As served" } else { "variant" };
+            format!("this is a result of {name} ({kind}); save the threshold on {name} itself")
+        }
+        None => "this model is no longer in the config".to_string(),
+    })
 }
 
 /// The saved goal with what the query tries.
@@ -216,16 +287,21 @@ fn compare_blocking(
             format!("scene '{s}': use all, day, night or ir"),
         ));
     }
+    let picks = field_in(m, "picks") == Some("1");
     let now = now_of(state, &cfg);
     let key = format!(
-        "compare|{}|{}|{set:?}|{scene:?}",
+        "compare|{}|{}|{set:?}|{scene:?}|{picks}",
         stamp_of(state, revision, &now),
         goal.key()
     );
     cached(key, || {
         let l = load(state, cfg, now)?;
         let view = l.compare(&goal, set.as_deref(), scene.as_deref());
-        Ok(serde_json::json!({ "success": true, "compare": view }))
+        let mut answer = serde_json::json!({ "success": true, "compare": view });
+        if picks && let Some(o) = answer.as_object_mut() {
+            o.insert("picks".into(), serde_json::json!(l.picks(&view, &goal)));
+        }
+        Ok(answer)
     })
 }
 
@@ -265,25 +341,9 @@ fn tune_blocking(
     );
     cached(key, || {
         let l = load(state, cfg, now)?;
-        let probe = tune::build(
-            &l.results,
-            &l.preds,
-            tune::Request {
-                model: &model,
-                device: device.as_deref(),
-                set: set.as_deref(),
-                goal: &goal,
-                weights: l.cfg.benchmark.weights,
-                saved: None,
-            },
-        )
-        .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
-        // The saved value of the device the view chose.
-        let mut view = probe;
-        view.saved = saved_of(&l.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
-            threshold: t,
-            source: s,
-        });
+        let view = l
+            .tune(&goal, &model, device.as_deref(), set.as_deref())
+            .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
         Ok(serde_json::json!({ "success": true, "tune": view }))
     })
 }
@@ -414,9 +474,15 @@ fn goal_blocking(state: &AppState, form: &[(String, String)]) -> Response {
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
+    let weight = field_in(&m, "accuracy_weight").map(parse_accuracy_weight);
+    let weights = match weight.transpose() {
+        Ok(w) => w,
+        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
     let saved = goal.clone();
-    let message = match save_config(state, "benchmark goal", move |c| {
+    let mut message = match save_config(state, "benchmark goal", move |c| {
         c.benchmark.set_goal(saved);
+        c.benchmark.weights = weights.unwrap_or(c.benchmark.weights);
         Ok(())
     }) {
         Ok(msg) => msg,
@@ -424,6 +490,10 @@ fn goal_blocking(state: &AppState, form: &[(String, String)]) -> Response {
     };
     // The config the save just published.
     let (_, cfg) = state.config.snapshot();
+    if weights.is_some() {
+        let req = RunRequest::defaults(&cfg.benchmark);
+        message.push_str(&super::run::rescore_saved(state, &req).1);
+    }
     let now = now_of(state, &cfg);
     let ranking = load(state, cfg, now)
         .ok()

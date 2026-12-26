@@ -2333,7 +2333,7 @@ label.check.unavailable { opacity: 0.65; }
   background-color: var(--card);
 }
 #c-table-wrap > table { background: transparent; }
-/* Compare's "Not run on these images" list folds away past a few rows. */
+/* Compare's "No result on these images" list folds away past a few rows. */
 #c-missing details > summary { cursor: pointer; }
 #c-missing details[open] > summary { margin-bottom: var(--sp-2); }
 /* Run's Start card and Tune's Save bar stay at the window's foot while the form or the strips

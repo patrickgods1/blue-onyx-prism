@@ -45,7 +45,32 @@ fn refuse(e: Refused) -> Response {
     json_error(status, message)
 }
 
-/// `{run_id, comparable, reasons}` of every entry (newest first) against the newest.
+/// The devices of `e` whose goal metric is of another goal than the newest one of `newest_first` on
+/// that device ([`crate::benchmark::eval::tune::GoalSnap::same_goal`]), with that goal in words.
+fn other_goals(e: &HistoryEntry, newest_first: &[&HistoryEntry]) -> HashMap<String, String> {
+    e.devices
+        .iter()
+        .filter_map(|d| {
+            let g = d.goal.as_ref()?;
+            let newest = newest_first
+                .iter()
+                .find_map(|n| n.device(&d.device)?.goal.as_ref())?;
+            if g.same_goal(newest) {
+                return None;
+            }
+            let (mine, theirs) = (g.metric_name(), newest.metric_name());
+            let name = if mine == theirs {
+                format!("{mine} over other classes")
+            } else {
+                mine
+            };
+            Some((d.device.clone(), name))
+        })
+        .collect()
+}
+
+/// `{run_id, comparable, reasons, otherGoal}` of every entry (newest first) against the newest;
+/// `otherGoal` = device -> the goal of its goal metric where it is another one ([`other_goals`]).
 fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
     let Some(newest) = newest_first.first() else {
         return Vec::new();
@@ -62,6 +87,7 @@ fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
                 "run_id": e.run_id,
                 "comparable": reasons.is_empty(),
                 "reasons": reasons,
+                "otherGoal": other_goals(e, newest_first),
             })
         })
         .collect()
@@ -83,8 +109,9 @@ fn shown(newest_first: &[&HistoryEntry]) -> serde_json::Value {
 
 /// `GET /v1/benchmark/history[?model=NAME]`: `models` = model -> entries newest first (only
 /// NAME when given), `comparability` = model -> per entry whether it is comparable with the
-/// model's newest entry, and why not; `pairs` = model -> `{a, b}`, the A / B pair the page opens
-/// on (later, earlier; [`default_pair`]; absent when no pair compares); `defaultModel` = the
+/// model's newest entry, and why not, and which goal metrics are of another goal; `pairs` = model
+/// -> `{a, b}`, the A / B pair the page opens on (later, earlier; [`default_pair`]; absent when no
+/// pair compares); `defaultModel` = the
 /// history's name of the model that serves `/v1/vision/detection` when it has runs (else null),
 /// which the page opens first.
 pub(in crate::server) async fn history_get(

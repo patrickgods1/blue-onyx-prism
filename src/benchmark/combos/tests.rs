@@ -425,7 +425,7 @@ fn a_model_on_other_images_is_listed_with_why_and_a_way_to_run_it() {
     assert_eq!(o.device.as_deref(), Some("ort:coreml"));
     assert_eq!(o.blocked, None);
     let f = v.missing.iter().find(|m| m.model == "fresh").unwrap();
-    assert_eq!(f.why, "not benchmarked yet");
+    assert_eq!(f.why, "no saved result yet");
     assert_eq!(f.blocked.as_deref(), Some("the model file is missing"));
     let s = v.set.as_ref().unwrap();
     assert_eq!(s.run.datasets, ["own"]);

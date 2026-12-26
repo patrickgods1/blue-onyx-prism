@@ -289,8 +289,8 @@ fn settings_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Respon
     }) {
         Ok(_) => {
             let (regraded, note) = rescore_saved(state, &req);
-            let mut message = format!(
-                "Benchmark defaults saved to {} (datasets: {}).",
+            let message = format!(
+                "Benchmark defaults saved to {} (datasets: {}).{note}",
                 state.config_path.display(),
                 req.datasets
                     .iter()
@@ -298,13 +298,6 @@ fn settings_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Respon
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            if regraded {
-                message.push_str(" The saved results were re-ranked for these settings.");
-            }
-            if let Some(n) = note {
-                message.push(' ');
-                message.push_str(&n);
-            }
             Json(serde_json::json!({
                 "success": true,
                 "message": message,
@@ -372,8 +365,20 @@ fn remove_dataset_blocking(state: &AppState, form: &[(String, String)]) -> Respo
 }
 
 /// Re-grade the saved results for `req`'s metric, weight and objective and save them when
-/// they changed: (changed, a note when it was not done).
-fn rescore_saved(state: &AppState, req: &RunRequest) -> (bool, Option<String>) {
+/// they changed: whether they did, and what the answer adds to its message (" The saved results
+/// were ...", or empty).
+pub(super) fn rescore_saved(state: &AppState, req: &RunRequest) -> (bool, String) {
+    match rescore_files(state, req) {
+        (true, _) => (
+            true,
+            " The saved results were re-ranked for these settings.".into(),
+        ),
+        (false, note) => (false, note.map_or_else(String::new, |n| format!(" {n}"))),
+    }
+}
+
+/// [`rescore_saved`]: (changed, a note when it was not done).
+fn rescore_files(state: &AppState, req: &RunRequest) -> (bool, Option<String>) {
     use crate::benchmark::search::{StoredPreds, preds_path};
     let path = results_path(&state.config_path);
     // The load-modify-save under the results lock; the run check under it too (a run's saves
@@ -419,10 +424,19 @@ fn rescore_saved(state: &AppState, req: &RunRequest) -> (bool, Option<String>) {
             );
         }
     };
-    let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| tracing::warn!("{e:#}"))
-        .ok()
-        .flatten();
+    // Without the file (results of older versions) the 0.05 grid; one that is there and does not
+    // load is no reason to save coarser advice over the exact one.
+    let preds = match StoredPreds::load_cached(&preds_path(&state.config_path)) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("{e:#}");
+            let why = super::why_not_loaded(super::PREDICTIONS, &e);
+            return (
+                false,
+                Some(format!("The saved results were not re-ranked. {why}")),
+            );
+        }
+    };
     let r = crate::benchmark::rescore::rescore(
         &mut results,
         preds.as_deref(),

@@ -1,9 +1,10 @@
 //! Saving a page's change to the config, and the restart from a page. [`save_config`] stores a
-//! route's edit, applies what can be applied now and words the message; [`what_to_correct`] ends the
-//! message of a refused save. [`schedule_restart`] ends this generation once the reply is out.
+//! route's edit, applies what can be applied now and words the message ([`save_config_parts`]: for a
+//! route that words its own answer); [`what_to_correct`] ends the message of a refused save.
+//! [`schedule_restart`] ends this generation once the reply is out.
 
 use super::AppState;
-use super::apply::apply_config_locked;
+use super::apply::{Applied, apply_config_locked};
 use crate::config::Config;
 use crate::sync::LockExt;
 use std::time::Duration;
@@ -11,6 +12,17 @@ use tracing::info;
 
 /// Delay between answering `POST /config/restart` and stopping the server, so the reply gets out.
 pub(super) const RESTART_DELAY: Duration = Duration::from_millis(250);
+
+/// What a save did, for a route that names its own changes in the answer. Such a route also says
+/// `kept`, and after a change of a device what `applied` describes: nothing else in its answer tells
+/// of a config file that was replaced, a download that started or a model that was not reloaded.
+pub(super) struct Saved {
+    /// The whole message, as [`save_config`] returns it.
+    pub message: String,
+    /// The config file held something else and was replaced: where it is kept.
+    pub kept: Option<String>,
+    pub applied: Applied,
+}
 
 /// Apply `edit` to the current config through the config store (one writer for everything:
 /// it bumps the revision and logs the change under `source`), write the file and apply what
@@ -22,6 +34,15 @@ pub(super) fn save_config(
     source: &str,
     edit: impl FnOnce(&mut Config) -> anyhow::Result<()>,
 ) -> anyhow::Result<String> {
+    Ok(save_config_parts(state, source, edit)?.message)
+}
+
+/// [`save_config`] with what it did beside the message.
+pub(super) fn save_config_parts(
+    state: &AppState,
+    source: &str,
+    edit: impl FnOnce(&mut Config) -> anyhow::Result<()>,
+) -> anyhow::Result<Saved> {
     // Write and apply under the apply lock: another applier (a page's config sync, the runner
     // after a restart) could otherwise apply this edit in between, and the message below would
     // miss what it reloaded ("Saved." without "Loading x on y; stopping z.").
@@ -40,12 +61,17 @@ pub(super) fn save_config(
                 state.config_path.display()
             ));
         }
-        return Ok(msg);
+        return Ok(Saved {
+            message: msg,
+            kept: None,
+            applied,
+        });
     }
     info!(path = %state.config_path.display(), revision = up.revision, source, "config saved from the web UI");
     let mut msg = format!("Saved to {}.", state.config_path.display());
-    if let Some(r) = &up.kept {
-        msg.push_str(&format!(" {}", r.line()));
+    let kept = up.kept.as_ref().map(|r| r.line());
+    if let Some(line) = &kept {
+        msg.push_str(&format!(" {line}"));
     }
     let live = up.record.as_ref().map(|r| r.live.clone());
     let live = live.unwrap_or_default();
@@ -66,7 +92,11 @@ pub(super) fn save_config(
         msg.push(' ');
         msg.push_str(pending.what_to_do());
     }
-    Ok(msg)
+    Ok(Saved {
+        message: msg,
+        kept,
+        applied,
+    })
 }
 
 /// The end of a refused save's message: what to correct (`which`: "value"), unless the config file
