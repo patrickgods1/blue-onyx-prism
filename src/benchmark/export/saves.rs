@@ -26,6 +26,15 @@ pub enum Kept {
 }
 
 impl Kept {
+    /// Of a run with `--no-save`, or whose predictions were (not) written ([`super::super::save::Saved`]).
+    pub(crate) fn of(no_save: bool, preds_saved: bool) -> Self {
+        match (no_save, preds_saved) {
+            (true, _) => Self::NotSaved,
+            (false, true) => Self::Stored,
+            (false, false) => Self::PredictionsNotSaved,
+        }
+    }
+
     /// How the values are saved, or why neither the page nor another command can save them: what is
     /// stored then is another run, whose values are not these.
     pub(crate) fn how(self, goal: &Goal, saved: &Goal) -> String {
@@ -36,7 +45,7 @@ impl Kept {
                 .into(),
             Self::PredictionsNotSaved => {
                 "The predictions of this run could not be stored, so neither the Benchmark page nor \
-                 another command can save these values: benchmark again."
+                 another command can save the values of the models it ran: benchmark them again."
                     .into()
             }
         }
@@ -46,9 +55,9 @@ impl Kept {
 /// How the suggestions for `goal` are saved, as sentences; `saved` is the config's goal. Tune saves
 /// the values themselves on the images they were picked on (each model's own default set; it opens on the
 /// one most models share), and so does the command from the stored results; without `--threshold-search`
-/// it benchmarks again and saves what that run picks. For another
-/// goal than the config's it names the options that pick for it (the speed budget does not change a
-/// pick).
+/// it benchmarks again and saves what that run picks. For another goal than the config's it names the
+/// options that pick for it (the speed budget does not change a pick). It says when `--config` is needed
+/// and not its path: a report is a file people pass on.
 pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
     let mut command = "benchmark --threshold-search --apply-threshold".to_string();
     let same = goal.tuning() == saved.tuning() && goal.classes == saved.classes;
@@ -77,8 +86,10 @@ pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
     format!(
         "Tune on the Benchmark page saves these values when {chosen}; it asks before it saves a \
          low-confidence one. `{command}` saves them from the stored results, those of every stored model \
-         unless --search-model names some. Without --threshold-search it benchmarks again, on the config's datasets \
-         unless --dataset names others (--max-images counts too), and saves what that run picks."
+         unless --search-model names some. It needs `--config FILE` when these results are not those of \
+         the config file beside the program, as with an installed service. Without --threshold-search it \
+         benchmarks again, on the config's datasets unless --dataset names others (--max-images counts \
+         too), and saves what that run picks."
     )
 }
 

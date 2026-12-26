@@ -347,7 +347,8 @@ fn how_to_save_names_what_saves_the_values() {
         "Tune on the Benchmark page saves these values when the images they were picked on are chosen \
          there; it asks before it saves a low-confidence one. `benchmark --threshold-search \
          --apply-threshold` saves them from the stored results, those of every stored model unless \
-         --search-model names some. Without --threshold-search it benchmarks again, on the config's datasets unless \
+         --search-model names some. It needs `--config FILE` when these results are not those of the \
+         config file beside the program, as with an installed service. Without --threshold-search it benchmarks again, on the config's datasets unless \
          --dataset names others (--max-images counts too), and saves what that run picks."
     );
     // A goal that needs no threshold picks for its `tune_for`, as the same objective does.
@@ -377,6 +378,17 @@ fn how_to_save_names_what_saves_the_values() {
             saved.describe()
         );
         assert!(s.contains(&there), "{s}");
+    }
+}
+
+/// Whether a later save still has the results of a run.
+#[test]
+fn what_is_stored_says_whether_a_save_has_it() {
+    use saves::Kept;
+    assert_eq!(Kept::of(false, true), Kept::Stored);
+    assert_eq!(Kept::of(false, false), Kept::PredictionsNotSaved);
+    for preds_saved in [false, true] {
+        assert_eq!(Kept::of(true, preds_saved), Kept::NotSaved);
     }
 }
 

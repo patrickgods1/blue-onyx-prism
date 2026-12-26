@@ -319,21 +319,20 @@ pub fn run(args: BenchArgs) -> Result<bool> {
 
     if cancel.load(Ordering::SeqCst) {
         // The finished models are kept, as the service keeps a cancelled run's.
-        let saved = if all_devices && !swept.is_empty() {
+        let end = if all_devices && !swept.is_empty() {
             let results =
                 BenchmarkResults::new(HardwareSummary::current(), versions, swept.clone())
                     .with_sets(&sets);
-            let end = ctx.save_results(results, &sets, cameras.as_ref(), &mut report);
-            // No document is printed after a Ctrl-C, so what it would say goes to stderr.
-            for w in report.warnings.iter().filter(|_| args.json) {
-                eprintln!("warning: {w}");
-            }
-            end?;
-            (!args.no_save).then(|| results_path(&config_path))
+            ctx.save_results(results, &sets, cameras.as_ref(), &mut report)
+                .map(|_| (!args.no_save).then(|| results_path(&config_path)))
         } else {
-            None
+            Ok(None)
         };
-        bail!("{}", cancelled_message(swept.len(), saved.as_deref()));
+        // No document is printed after a Ctrl-C, so what it would say goes to stderr.
+        if args.json {
+            report.problems().iter().for_each(|l| eprintln!("{l}"));
+        }
+        bail!("{}", cancelled_message(swept.len(), end?.as_deref()));
     }
 
     if all_devices && !swept.is_empty() {

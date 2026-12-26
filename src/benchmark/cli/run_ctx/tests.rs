@@ -101,3 +101,24 @@ fn results_that_are_not_saved_name_what_was_left_out() {
         format!("{plain}; not done for that reason: --apply, --report")
     );
 }
+
+/// With `--json` nothing is said while the run goes on; after a Ctrl-C, when no document follows, these
+/// lines have all of it.
+#[test]
+fn the_problems_of_a_quiet_run_are_kept_for_the_end() {
+    let mut report = Report::new(
+        Default::default(),
+        vec!["no such model".into()],
+        &[],
+        vec!["left out".into()],
+    );
+    report.warn(true, "an earlier result was dropped".into());
+    report.error(true, "a: no frames left".into());
+    let want = [
+        "warning: left out",
+        "warning: an earlier result was dropped",
+        "error: no such model",
+        "error: a: no frames left",
+    ];
+    assert_eq!(report.problems(), want);
+}

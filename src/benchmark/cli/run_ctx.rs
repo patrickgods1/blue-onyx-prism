@@ -362,7 +362,7 @@ impl RunCtx<'_> {
         report: &mut Report,
     ) -> Result<(BenchmarkResults, Kept)> {
         if self.args.no_save {
-            return Ok((results, Kept::NotSaved));
+            return Ok((results, Kept::of(true, false)));
         }
         let path = results_path(self.config_path);
         let saved = save::save(
@@ -387,12 +387,7 @@ impl RunCtx<'_> {
             println!("\nresults saved to {}", path.display());
         }
         report.results_file = Some(path.display().to_string());
-        let kept = if saved.preds_saved {
-            Kept::Stored
-        } else {
-            Kept::PredictionsNotSaved
-        };
-        Ok((saved.merged, kept))
+        Ok((saved.merged, Kept::of(false, saved.preds_saved)))
     }
 }
 

@@ -768,10 +768,10 @@ knows, so it does not depend on which other models you compare it with; Compare'
 picked on the classes all of them have and can differ.
 
 The page saves what it shows: the image set you chose there and, while you try a goal without saving it, that
-goal; the page then says so. The API's `all=1` and the command line take each model's own default set (your
-own labelled images first) and the saved goal; on the command line `--goal`, `--tune-for`,
-`--threshold-objective` and `--goal-classes` choose another. `apply-threshold` is for scripts: the pages use
-`apply-profiles`.
+goal; the page then says so. The API's `all=1` and the command line take each model's own default set (*Your
+cameras* where the model ran on them, else the labelled set with the most frames) and the saved goal; on the
+command line `--goal`, `--tune-for`, `--threshold-objective` and `--goal-classes` choose another.
+`apply-threshold` is for scripts: the pages use `apply-profiles`.
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left
   alone and named.

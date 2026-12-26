@@ -117,15 +117,17 @@ pub(in crate::benchmark::cli) fn print_header(
         .collect();
     println!("datasets: {}", names.join("; "));
     println!("warmup {warmup} | {repeat} timed run(s) per image");
-    for w in &report.warnings {
-        eprintln!("warning: {w}");
-    }
-    for e in &report.errors {
-        eprintln!("error: {e}");
-    }
+    report.problems().iter().for_each(|l| eprintln!("{l}"));
 }
 
 impl Report {
+    /// The warnings and errors so far, as the lines for stderr.
+    pub(in crate::benchmark::cli) fn problems(&self) -> Vec<String> {
+        let warnings = self.warnings.iter().map(|w| format!("warning: {w}"));
+        let errors = self.errors.iter().map(|e| format!("error: {e}"));
+        warnings.chain(errors).collect()
+    }
+
     /// An empty report of a run over `sets`, with the errors and warnings so far.
     pub(in crate::benchmark::cli) fn new(
         info: crate::backend::RuntimeInfo,
