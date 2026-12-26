@@ -4017,8 +4017,9 @@ spot.
 **Why.** `ACCEPT_SCORE` (0.6) was tuned for MM-Grounding-DINO + RF-DETR, a bulk accept reaches the exports,
 and SAM 3's full evaluation has not run.
 
-**Evidence.** `triage::triage` in [`training/autolabel/triage.rs`](../src/training/autolabel/triage.rs) and the
-test `a_box_sam3_found_is_never_accepted` in
+**Evidence.** `triage::triage` in
+[`training/autolabel/triage/propose.rs`](../src/training/autolabel/triage/propose.rs) and the test
+`a_box_sam3_found_is_never_accepted` in
 [`training/autolabel/triage/tests.rs`](../src/training/autolabel/triage/tests.rs); [SAM
 3](training/autolabel.md#sam-3-as-the-open-vocabulary-labeler).
 
