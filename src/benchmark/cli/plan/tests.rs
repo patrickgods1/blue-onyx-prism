@@ -1,0 +1,133 @@
+//! Tests of what a run is made of ([`super`]): the choice of image sets, several GPUs, the image cap.
+
+use super::*;
+use crate::benchmark::cli::tests::parse;
+
+#[test]
+fn dataset_precedence() {
+    let mut config = Config::default();
+    config.benchmark.datasets = vec![DatasetRef::Id("sample".into())];
+    let a = parse(&["x"]).unwrap();
+    assert_eq!(dataset_refs(&a, &config), config.benchmark.datasets);
+    let a = parse(&[
+        "x",
+        "--dataset",
+        "coco-cctv",
+        "--images",
+        "/srv/a",
+        "--gt",
+        "/srv/g.json",
+    ])
+    .unwrap();
+    let refs = dataset_refs(&a, &config);
+    assert_eq!(refs[0], DatasetRef::Id("coco-cctv".into()));
+    assert_eq!(refs[1].dir().unwrap().1, Some(PathBuf::from("/srv/g.json")));
+    // An unknown dataset is a clear error before any runtime is loaded.
+    let a = parse(&["x", "--dataset", "nope", "--model", "m.onnx"]).unwrap();
+    let err = load_sets(&a, &config).unwrap_err();
+    assert!(format!("{err:#}").contains("valid ids"), "{err:#}");
+}
+
+fn selection_of(opts: &[(&str, bool)]) -> crate::backend::Selection {
+    let options: Vec<_> = opts
+        .iter()
+        .map(|&(s, runnable)| crate::backend::select::DeviceOption {
+            spec: *spec::parse(s).unwrap().device().unwrap(),
+            label: format!("label of {s}"),
+            runnable,
+            reason: (!runnable).then(|| "not runnable".to_string()),
+            download: None,
+            after_restart: false,
+        })
+        .collect();
+    crate::backend::Selection {
+        auto: options
+            .iter()
+            .filter(|o| o.runnable)
+            .map(|o| o.spec)
+            .collect(),
+        options,
+        auto_measured: false,
+    }
+}
+
+fn names(gpus: &[(spec::Device, String)]) -> Vec<String> {
+    gpus.iter().map(|(d, _)| d.to_string()).collect()
+}
+
+/// The GTX 1070 Ti + UHD 630 machine: what a sweep would touch, and the refusal.
+#[test]
+fn a_sweep_over_several_gpus_needs_a_confirmation() {
+    let sel = selection_of(&[
+        ("ort:cuda:0", true),
+        ("ort:tensorrt:0", false),
+        ("openvino:gpu.0", true),
+        ("ort:directml:1", true),
+        ("openvino:cpu", true),
+        ("ort:cpu", true),
+    ]);
+    let all = sweep_gpus(&sel, None);
+    assert_eq!(
+        names(&all),
+        ["ort:cuda:0", "openvino:gpu.0", "ort:directml:1"],
+        "runnable GPU-class options only"
+    );
+    let dev = |s: &str| *spec::parse(s).unwrap().device().unwrap();
+    let one = [
+        dev("openvino:cpu"),
+        dev("ort:cuda:0"),
+        dev("ort:tensorrt:0"),
+    ];
+    assert_eq!(names(&sweep_gpus(&sel, Some(&one))), ["ort:cuda:0"]);
+    assert!(sweep_gpus(&sel, Some(&[])).is_empty());
+    let msg = several_gpus_refusal(&all);
+    assert!(msg.contains("3 GPU devices"), "{msg}");
+    // The gate: one GPU device goes, two need the confirmation, which lets them through.
+    assert!(gpu_gate(&all[..1], false).is_none(), "one GPU device");
+    assert!(gpu_gate(&[], false).is_none());
+    assert_eq!(
+        gpu_gate(&all[..2], false),
+        Some(several_gpus_refusal(&all[..2]))
+    );
+    assert!(gpu_gate(&all, true).is_none(), "confirmed");
+    assert!(
+        msg.contains("ort:cuda:0 (label of ort:cuda:0), openvino:gpu.0 (label of"),
+        "{msg}"
+    );
+    assert!(msg.contains("has hung a machine"), "{msg}");
+    assert!(msg.contains("--confirm-gpus") && msg.contains("benchmark.devices"));
+    assert!(
+        parse(&["x", "--apply", "--confirm-gpus"])
+            .unwrap()
+            .confirm_gpus
+    );
+    assert!(!parse(&["x", "--apply"]).unwrap().confirm_gpus);
+}
+
+/// RA-078: a CLI run over the service's cap is cut with a warning; `--no-image-cap` keeps all.
+#[test]
+fn cli_runs_are_capped_unless_told_not_to() {
+    let set = |n: usize| {
+        let mut s = ImageSet::sample();
+        let img = s.images[0].clone();
+        s.images = (0..n)
+            .map(|i| {
+                let mut x = img.clone();
+                x.file = format!("{i}.jpg");
+                x
+            })
+            .collect();
+        s
+    };
+    let cap = crate::benchmark::service::MAX_IMAGES_PER_RUN;
+    let (mut sets, mut warnings) = (vec![set(cap + 500)], Vec::new());
+    cap_run(&mut sets, &mut warnings, cap, false);
+    assert!(sets[0].images.len() <= cap);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let (mut sets, mut warnings) = (vec![set(cap + 500)], Vec::new());
+    cap_run(&mut sets, &mut warnings, cap, true);
+    assert_eq!(sets[0].images.len(), cap + 500);
+    assert!(warnings.is_empty());
+    let a = parse(&["x", "--no-image-cap"]).unwrap();
+    assert!(a.no_image_cap && !parse(&["x"]).unwrap().no_image_cap);
+}

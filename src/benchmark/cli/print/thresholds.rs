@@ -1,0 +1,442 @@
+//! The tables about confidence thresholds: `--threshold-search`, the best threshold per model with its
+//! curve, the frame ROC, and the cross-validated pick.
+
+use super::compare::estimate_text;
+use crate::benchmark::ModelResult;
+use crate::benchmark::threshold::{Objective, ThresholdAdvice};
+
+/// The heading of a threshold search and one summary row per model.
+pub(in crate::benchmark::cli) fn print_search_summary(
+    req: &crate::benchmark::search::SearchRequest,
+    out: &crate::benchmark::search::SearchOutput,
+) {
+    let mut filters = Vec::new();
+    if !req.datasets.is_empty() {
+        filters.push(format!("datasets {}", req.datasets.join(", ")));
+    }
+    if !req.tags.is_empty() {
+        filters.push(format!("tags {}", req.tags.join(" + ")));
+    }
+    if !req.classes.is_empty() {
+        filters.push(format!("classes {}", req.classes.join(", ")));
+    }
+    println!(
+        "== Confidence threshold search ({}; IoU {}; {}; {:.1} ms, no inference)",
+        req.objective.describe(),
+        req.iou,
+        if filters.is_empty() {
+            "all images".to_string()
+        } else {
+            filters.join("; ")
+        },
+        out.elapsed_ms
+    );
+    println!(
+        "  {:<20} {:<14} {:>5} {:>5} {:>5} {:>5}   {:>5} {:>5} {:>5} {:>5} {:>6}  {:>4} {:>4}  {:>5} {:>11} {:>11}",
+        "model",
+        "device",
+        "conf",
+        "P",
+        "R",
+        "F1",
+        "best",
+        "P",
+        "R",
+        "F1",
+        "dF1",
+        "imgs",
+        "objs",
+        "AUC",
+        "TPR/FPR cf",
+        "TPR/FPR bs"
+    );
+    for r in &out.results {
+        // "conf": the threshold configured now (the gain is against it).
+        let c = &r.now;
+        let b = r.best.as_ref();
+        println!(
+            "  {:<20} {:<14} {:>5.2} {:>5} {:>5} {:>5}   {:>5} {:>5} {:>5} {:>5} {:>6}  {:>4} {:>4}  {:>5} {:>11} {:>11}{}",
+            r.model,
+            r.device,
+            c.threshold,
+            pct1(c.precision),
+            pct1(c.recall),
+            pct1(c.f1),
+            b.map_or("-".into(), |b| format!(
+                "{:.2}{}",
+                b.threshold,
+                if b.met { "" } else { "!" }
+            )),
+            pct1(b.and_then(|b| b.point.precision)),
+            pct1(b.and_then(|b| b.point.recall)),
+            pct1(b.and_then(|b| b.point.f1)),
+            match (b.and_then(|b| b.point.f1), c.f1) {
+                (Some(x), Some(y)) => format!("{:+.1}", (x - y) * 100.0),
+                _ => "-".into(),
+            },
+            r.images,
+            r.gt,
+            pct1(r.roc.as_ref().and_then(|x| x.auc)),
+            tpr_fpr(c),
+            b.map_or("-".into(), |b| tpr_fpr(&b.point)),
+            if r.relative { "  (relative)" } else { "" }
+        );
+    }
+    for r in &out.results {
+        if r.relative && r.best.is_some() {
+            println!(
+                "  {} on {}: not applied, {}",
+                r.model,
+                r.device,
+                crate::benchmark::threshold::NOT_ON_LABELS
+            );
+        }
+        if r.preds_capped_images > 0 {
+            println!(
+                "  {} on {}: {} image(s) had more than {} predictions; only the most confident \
+                 were stored, so below their least confident stored one this search can differ \
+                 from the run",
+                r.model,
+                r.device,
+                r.preds_capped_images,
+                crate::benchmark::search::MAX_STORED_PREDS_PER_IMAGE
+            );
+        }
+    }
+}
+
+/// The threshold table of one searched model (nothing without a best threshold), with the
+/// best thresholds and frame ROC AUCs per dataset / class.
+pub(in crate::benchmark::cli) fn print_search_detail(r: &crate::benchmark::search::SearchResult) {
+    let Some(b) = &r.best else { return };
+    println!();
+    println!(
+        "  {} on {}: best {:.2} (best 0.01 step {:.2}, near-optimal range {}){}",
+        r.model,
+        r.device,
+        b.threshold,
+        b.exact_threshold.unwrap_or(b.threshold),
+        b.plateau
+            .map_or("-".into(), |[lo, hi]| format!("{lo:.2}..{hi:.2}")),
+        b.note.as_ref().map_or(String::new(), |n| format!("; {n}"))
+    );
+    println!(
+        "    {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>6}",
+        "conf", "P", "R", "F1", "F2", "FP/img", "TPR", "FPR", "FA/100"
+    );
+    let mut extra = vec![r.configured, b.point];
+    if let Some(c) = r.current {
+        extra.push(c);
+    }
+    for p in crate::benchmark::threshold::table_points(&r.grid, &extra) {
+        let mut marks = Vec::new();
+        if (b.threshold - p.threshold).abs() < 1e-6 {
+            marks.push("best");
+        }
+        if (r.configured.threshold - p.threshold).abs() < 1e-6 {
+            marks.push("configured");
+        }
+        if r.current
+            .is_some_and(|c| (c.threshold - p.threshold).abs() < 1e-6)
+        {
+            marks.push("in config now");
+        }
+        println!(
+            "    {:>5.2} {:>6} {:>6} {:>6} {:>6} {:>7.2} {:>6} {:>6} {:>6}{}",
+            p.threshold,
+            pct1(p.precision),
+            pct1(p.recall),
+            pct1(p.f1),
+            pct1(p.f2),
+            p.fp_per_image,
+            pct1(p.alert_rates().and_then(|f| f.tpr)),
+            pct1(p.alert_rates().and_then(|f| f.fpr)),
+            fa100(&p),
+            if marks.is_empty() {
+                String::new()
+            } else {
+                format!("  <- {}", marks.join(", "))
+            }
+        );
+    }
+    let groups: Vec<String> = r
+        .by_dataset
+        .iter()
+        .chain(&r.per_class)
+        .filter_map(|g| Some(format!("{} {:.2}", g.key, g.best.as_ref()?.threshold)))
+        .collect();
+    if !groups.is_empty() {
+        println!("    best by dataset/class: {}", groups.join(", "));
+    }
+    let aucs: Vec<String> = r
+        .by_dataset
+        .iter()
+        .filter_map(|g| Some(format!("{} {}", g.key, pct1(Some(g.roc_auc?)))))
+        .collect();
+    if !aucs.is_empty() {
+        println!("    frame ROC AUC by dataset: {}", aucs.join(", "));
+    }
+}
+
+/// How the server threshold relates to Blue Iris's own confidence settings.
+pub(crate) const BLUE_IRIS_NOTE: &str = "note: Blue Iris can send its own min_confidence with each request (it then replaces the server threshold for that request), and each camera's minimum confidence filters the returned objects again on top.";
+
+pub(in crate::benchmark::cli) fn pct1(v: Option<f64>) -> String {
+    v.map_or("-".to_string(), |v| format!("{:.1}", v * 100.0))
+}
+
+/// "91.0/6.2" (frame TPR / FPR in %), "-" without frame rates.
+/// Frame TPR / FPR over one sample per frame (`ThresholdPoint::alert_rates`).
+pub(super) fn tpr_fpr(p: &crate::benchmark::metrics::ThresholdPoint) -> String {
+    p.alert_rates()
+        .map_or("-".into(), |f| format!("{}/{}", pct1(f.tpr), pct1(f.fpr)))
+}
+
+/// False alerts per 100 empty frames, `-` without empty frames.
+fn fa100(p: &crate::benchmark::metrics::ThresholdPoint) -> String {
+    p.false_alerts
+        .and_then(|f| f.per_100())
+        .map_or("-".into(), |v| format!("{v:.1}"))
+}
+
+/// "person 97.1 (120+/80-), vehicle 93.0 (..)".
+pub(in crate::benchmark::cli) fn class_aucs(roc: &crate::benchmark::roc::FrameRoc) -> String {
+    roc.per_class
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {} ({}+/{}-)",
+                c.class,
+                pct1(c.auc),
+                c.positives,
+                c.negatives
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Frame-level ROC per model on the advice device: AUC, and frame TPR / FPR at the configured
+/// and the best threshold.
+pub(in crate::benchmark::cli) fn print_frame_roc(swept: &[ModelResult]) {
+    let rows: Vec<(
+        &ModelResult,
+        &ThresholdAdvice,
+        &crate::benchmark::roc::FrameRoc,
+    )> = swept
+        .iter()
+        .filter_map(|m| {
+            let a = m.threshold.as_ref()?;
+            Some((m, a, a.roc.as_ref()?))
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "== Frame-level ROC per model (a frame alerts when its top confidence >= the threshold; %)"
+    );
+    println!(
+        "  {:<20} {:<14} {:>5} {:>5}  {:>5} {:>11}  {:>5} {:>11}  per class",
+        "model", "device", "AUC", "micro", "conf", "TPR/FPR", "best", "TPR/FPR"
+    );
+    for (m, a, roc) in rows {
+        println!(
+            "  {:<20} {:<14} {:>5} {:>5}  {:>5.2} {:>11}  {:>5} {:>11}  {}",
+            m.model,
+            a.device,
+            pct1(roc.auc),
+            pct1(roc.micro_auc),
+            a.configured.threshold,
+            tpr_fpr(&a.configured),
+            a.best
+                .as_ref()
+                .map_or("-".into(), |b| format!("{:.2}", b.threshold)),
+            a.best.as_ref().map_or("-".into(), |b| tpr_fpr(&b.point)),
+            class_aucs(roc)
+        );
+    }
+    println!(
+        "  (AUC from the 0.05+ predictions: frames below 0.05 score 0, which slightly understates it)"
+    );
+}
+
+/// The best-threshold summary across models.
+pub(in crate::benchmark::cli) fn print_thresholds(swept: &[ModelResult], objective: Objective) {
+    let rows: Vec<(&ModelResult, &ThresholdAdvice)> = swept
+        .iter()
+        .filter_map(|m| m.threshold.as_ref().map(|a| (m, a)))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "== Best confidence threshold per model ({}; P/R/F1 in %)",
+        objective.describe()
+    );
+    println!(
+        "  {:<20} {:<14} {:>5} {:>5} {:>5} {:>5}   {:>5} {:>5} {:>5} {:>5}  {:>4} {:>4} {:>5}  night",
+        "model", "device", "conf", "P", "R", "F1", "best", "P", "R", "F1", "F2", "P90", "dF1"
+    );
+    for (m, a) in rows {
+        let c = &a.configured;
+        let alt = |o: Objective| {
+            a.alternatives
+                .iter()
+                .find(|p| p.objective == o.to_string())
+                .map_or("-".to_string(), |p| {
+                    format!("{:.2}{}", p.threshold, if p.met { "" } else { "!" })
+                })
+        };
+        let night = a
+            .by_dataset
+            .iter()
+            .chain(&a.by_tag)
+            .find(|g| g.key.contains("night"))
+            .and_then(|g| {
+                g.best
+                    .as_ref()
+                    .map(|b| format!("{:.2} ({})", b.threshold, g.key))
+            })
+            .unwrap_or_else(|| "-".into());
+        match &a.best {
+            Some(b) => println!(
+                "  {:<20} {:<14} {:>5.2} {:>5} {:>5} {:>5}   {:>5.2} {:>5} {:>5} {:>5}  {:>4} {:>4} {:>5}  {}{}",
+                m.model,
+                a.device,
+                c.threshold,
+                pct1(c.precision),
+                pct1(c.recall),
+                pct1(c.f1),
+                b.threshold,
+                pct1(b.point.precision),
+                pct1(b.point.recall),
+                pct1(b.point.f1),
+                alt(Objective::F2),
+                alt(Objective::Precision(0.9)),
+                match (b.point.f1, c.f1) {
+                    (Some(x), Some(y)) => format!("{:+.1}", (x - y) * 100.0),
+                    _ => "-".into(),
+                },
+                night,
+                if a.relative { "  (relative)" } else { "" }
+            ),
+            None => println!(
+                "  {:<20} {:<14} no ground truth for a curve",
+                m.model, a.device
+            ),
+        }
+    }
+    println!("  (! = precision 90% not reached; the most precise threshold is shown)");
+}
+
+/// The compact threshold table of one model's advice.
+pub(super) fn print_threshold_table(a: &ThresholdAdvice) {
+    let best = a.best.as_ref().map(|b| b.threshold);
+    let mut extra = vec![a.configured];
+    if let Some(b) = &a.best {
+        extra.push(b.point);
+    }
+    println!(
+        "  confidence threshold on {} ({}{}):",
+        a.device,
+        a.objective().describe(),
+        if a.relative { ", relative" } else { "" }
+    );
+    if let Some(why) = a.not_on_labels() {
+        println!("    not applied: {why}");
+    }
+    println!(
+        "    {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>6}",
+        "conf", "P", "R", "F1", "F2", "FP/img", "TPR", "FPR", "FA/100"
+    );
+    for p in crate::benchmark::threshold::table_points(&a.curve, &extra) {
+        let mut marks = Vec::new();
+        if best.is_some_and(|b| (b - p.threshold).abs() < 1e-6) {
+            marks.push("best");
+        }
+        if (a.configured.threshold - p.threshold).abs() < 1e-6 {
+            marks.push("configured");
+        }
+        println!(
+            "    {:>5.2} {:>6} {:>6} {:>6} {:>6} {:>7.2} {:>6} {:>6} {:>6}{}",
+            p.threshold,
+            pct1(p.precision),
+            pct1(p.recall),
+            pct1(p.f1),
+            pct1(p.f2),
+            p.fp_per_image,
+            pct1(p.alert_rates().and_then(|f| f.tpr)),
+            pct1(p.alert_rates().and_then(|f| f.fpr)),
+            fa100(&p),
+            if marks.is_empty() {
+                String::new()
+            } else {
+                format!("  <- {}", marks.join(", "))
+            }
+        );
+    }
+    let groups: Vec<String> = a
+        .by_dataset
+        .iter()
+        .chain(&a.by_tag)
+        .filter_map(|g| {
+            let b = g.best.as_ref()?;
+            Some(format!("{} {:.2}", g.key, b.threshold))
+        })
+        .collect();
+    if !groups.is_empty() {
+        println!("    best by dataset/tag: {}", groups.join(", "));
+    }
+    let classes: Vec<String> = a
+        .per_class
+        .iter()
+        .filter_map(|g| Some(format!("{} {:.2}", g.key, g.best.as_ref()?.threshold)))
+        .collect();
+    if !classes.is_empty() {
+        println!("    best by class: {}", classes.join(", "));
+    }
+}
+
+/// One line per searched combo: the cross-validated pick and the out-of-fold figure with its
+/// interval ([`crate::benchmark::eval::tune`]).
+pub(in crate::benchmark::cli) fn print_cv_pick(t: &crate::benchmark::eval::tune::TuneView) {
+    let Some(s) = &t.suggested else {
+        println!(
+            "  {} on {} ({}): no cross-validated pick for {}",
+            t.model, t.device, t.set_title, t.objective_name
+        );
+        return;
+    };
+    let mut extra = Vec::new();
+    if let Some(l) = &t.low_confidence {
+        extra.push(l.clone());
+    }
+    if let Some(tg) = &t.target {
+        extra.push(tg.text.clone());
+    }
+    if !t.pick_informative {
+        extra.push("pick not informative (flat curve)".to_string());
+    }
+    println!(
+        "  {} on {} ({}, {} frames, {} folds): cross-validated pick {:.2} (plateau {:.2}-{:.2}), \
+         {} {} out of fold{}",
+        t.model,
+        t.device,
+        t.set_title,
+        t.frames,
+        t.folds,
+        s.threshold,
+        s.plateau[0],
+        s.plateau[1],
+        t.objective_name,
+        estimate_text(s.metric.as_ref()),
+        if extra.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", extra.join("; "))
+        }
+    );
+}
