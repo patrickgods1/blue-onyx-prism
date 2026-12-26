@@ -6,7 +6,8 @@ use super::merge::{ApplyReport, FloorAt, apply, undismiss_found, vote};
 use super::propose::{Boxes, Proposal, night_review, to_boxes_counted};
 use super::{ACCEPT_SCORE, LabelersPath, labelers_path, map_label};
 use crate::collect::labels::{
-    BoxState, LabelBox, LabelFile, MATCH_IOU, Status, Triage, best_match, iou, unjudged_reject,
+    BoxState, LabelBox, LabelFile, MATCH_IOU, RejectReason, Status, Triage, best_match, bulk, iou,
+    unjudged_reject,
 };
 use crate::model::coco::same_class;
 use std::collections::BTreeMap;
@@ -85,14 +86,20 @@ pub fn disagreement(
 
 /// Whether the merge holds a `label` proposal at `bbox` against a box of that label that a person
 /// rejected ([`best_match`], as [`merge_proposals`](crate::collect::labels::merge_proposals) does), and
-/// so drops it. A person's: [`LabelBox::has_human_decision`], less the rejects nobody judged
-/// ([`unjudged_reject`]), since on a reviewed file that also says yes to a model hint the save default
-/// rejected.
+/// so drops it. A person's: [`LabelBox::has_human_decision`], which also says yes to these, and no person
+/// said of them that there is no such object:
+///
+/// - a box a person drew, moved or relabelled that then went with its class
+///   ([`bulk::OTHER_CLASS_REASON`]) or as a duplicate;
+/// - a reject nobody judged ([`unjudged_reject`]), such as a model hint the save default rejected. A hint
+///   a person rejected without a reason is stored the same, so it counts as one too.
 fn on_persons_reject(f: &LabelFile, label: &str, bbox: &[f32; 4]) -> bool {
     best_match(f.boxes.iter(), bbox).is_some_and(|b| {
         b.state == BoxState::Rejected
             && b.label == label
             && b.has_human_decision()
+            && b.reason.as_deref() != Some(bulk::OTHER_CLASS_REASON)
+            && b.reject_reason != Some(RejectReason::Duplicate)
             && !unjudged_reject(b)
     })
 }
@@ -214,9 +221,9 @@ pub fn apply_relabel_at(
             ..RelabelReport::default()
         };
     }
-    // First what the merge no longer sees: a dismissed box must not hide a person's reject beside it.
-    undismiss_found(f, &boxes, floor);
+    // Before the dismissed boxes it found again go: a find on one is new, also beside a person's reject.
     let why = disagreement(f, dets, model, classes);
+    undismiss_found(f, &boxes, floor);
     let existing = f.boxes.len();
     let merged = apply(f, boxes.clone());
     let votes = vote(f, &boxes, existing);

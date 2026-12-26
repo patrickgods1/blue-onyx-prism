@@ -842,6 +842,44 @@ fn an_export_with_a_class_filter_and_an_unreadable_folder_gives_no_advice_about_
     assert_eq!(h.short[0].why, FILTERED);
 }
 
+/// The listed day waits for review, and no day of the export hashes as held out: with a class filter the
+/// export holds one of its own out, and does not ask to review the listed one.
+#[test]
+fn an_export_with_a_class_filter_holds_out_a_day_beside_a_listed_one_that_waits() {
+    let t = Tmp::new("class-filter-waits");
+    let dir = t.0.join("dataset");
+    let waits = train_days("back", 1);
+    let front = by_hash(train_days("front", 2));
+    put_days(&dir, &waits);
+    put_days(&dir, &front);
+    let unreviewed = one_box(Status::Unreviewed, person());
+    super::super::write(&label_file(&dir, &waits[0]), &unreviewed).unwrap();
+    let list = HeldoutFile {
+        version: VERSION,
+        days: vec![HeldoutDay {
+            camera: waits[0].0.clone(),
+            date: waits[0].1.clone(),
+            added: "2026-11-01T00:00:00.000Z".into(),
+            reason: Reason::Hash,
+        }],
+    };
+    let bytes = serde_json::to_vec_pretty(&list).unwrap();
+    std::fs::write(dir.join(FILE), &bytes).unwrap();
+    let req = request(t.0.join("out"), SplitConfig::default(), unseen());
+    let r = export::run_filtered(&dir, &classes(), &req, &only("person")).unwrap();
+    assert_eq!(groups_of(&r, Split::Val), set(&front[..1]));
+    assert_eq!(groups_of(&r, Split::Train), set(&front[1..]));
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+    let h = r.heldout.unwrap();
+    assert!(h.added.is_empty(), "{h:?}");
+    let short: Vec<_> = h
+        .short
+        .iter()
+        .map(|s| (&*s.camera, s.held, &*s.why))
+        .collect();
+    assert_eq!(short, [("front", 1, FILTERED)]);
+}
+
 /// Which exports add days: the default split without a class named. Frames confirmed empty left out
 /// name none.
 #[test]

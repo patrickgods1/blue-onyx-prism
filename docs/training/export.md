@@ -136,8 +136,8 @@ named in `holdout_cameras`.
   2^64, fall below `holdout_fraction`. This is deterministic, and stable when days are added.
 - Once there are two or more camera-days, at least one goes to each side. The [days held out for
   good](#camera-days-held-out-for-good) can change that: none is held out when every day was trained on
-  already (an export with a class filter still holds one out, for that export only), or when a listed day waits
-  for its frames to be put right or reviewed.
+  already, or when a listed day waits for its frames to be put right or reviewed. An export with a class filter
+  still holds one out then, for that export only.
 
 ### Camera days held out for good
 
@@ -176,7 +176,8 @@ Each camera day an export holds out for good is listed in `<review folder>/heldo
   other day is added in its place. If the camera then has fewer than two held-out days in the export, the report
   names those days: put the frames right or review them, then export again. A listed day whose frames were
   skipped or deleted does not count, and the camera gets another one. Neither does a day of which the export
-  left a frame out because of `labels` or `include_empty`.
+  left a frame out because of `labels` or `include_empty`. An export with a class filter adds no day anyway, so
+  it neither counts nor names such days.
 - **The list only grows.** A file of a later `version` refuses the export as newer, one that does not parse as
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it
   from a backup or fix it by hand. Until it reads, the same list also stops every run (`train run`, the Train

@@ -737,6 +737,42 @@ fn a_detection_on_an_automatic_reject_is_still_new() {
     }
 }
 
+/// A box a person drew, moved or relabelled, then rejected with its class ("Reject those too?" after
+/// hiding it) or as a duplicate: nobody said that there is no car.
+#[test]
+fn a_detection_on_a_persons_box_that_went_with_its_class_or_as_a_duplicate_is_new() {
+    let base = |source| lb("car", CAR, source, BoxState::Accepted);
+    let touched = [
+        base(Source::Human),
+        LabelBox {
+            orig_bbox: Some([90.0, 100.0, 190.0, 200.0]),
+            ..base(Source::Model)
+        },
+        LabelBox {
+            model_label: Some("truck".into()),
+            ..base(Source::Model)
+        },
+    ];
+    let with_class = |b: &LabelBox| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(labels::bulk::OTHER_CLASS_REASON.into()),
+        ..b.clone()
+    };
+    let duplicate = |b: &LabelBox| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(labels::stacks::DUPLICATE_REASON.into()),
+        reject_reason: Some(labels::RejectReason::Duplicate),
+        ..b.clone()
+    };
+    for b in touched.iter().flat_map(|b| [with_class(b), duplicate(b)]) {
+        assert!(b.has_human_decision(), "{b:?}");
+        let mut f = frame(vec![b.clone()]);
+        let (_, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
+        assert_eq!(why.as_deref(), Some("re-label by m: 1 new box"), "{b:?}");
+        assert_eq!(f.status, Status::Unreviewed, "{b:?}");
+    }
+}
+
 /// The merge proposes a detection of another class on a rejected box, and so of a rejected box whose
 /// label is not spelled as in the class list: there is a box to look at.
 #[test]
@@ -787,22 +823,23 @@ fn a_class_change_on_a_rejected_box_counts_only_when_the_merge_proposes_it() {
     }
 }
 
-/// The run takes a dismissed box it finds again away before the merge, so the person's reject beside it
-/// decides.
+/// A dismissed box the detection lies best on, beside a box a person rejected: nobody looked at the
+/// dismissed one, and the run takes it away, so the frame comes back.
 #[test]
-fn a_dismissed_box_does_not_hide_the_reject_of_a_person() {
+fn a_find_on_a_dismissed_box_is_new_beside_the_reject_of_a_person() {
     let mut f = frame(vec![
-        dismissed("car", CAR),
+        dismissed("car", [90.0, 100.0, 190.0, 200.0]),
         lb(
             "car",
-            [110.0, 100.0, 210.0, 200.0],
+            [130.0, 100.0, 230.0, 200.0],
             Source::Model,
             BoxState::Rejected,
         ),
     ]);
     let (rep, why) = relabel(&mut f, &[d("car", CAR)], "m", &classes());
-    assert_eq!((rep.added, why), (0, None));
-    assert_eq!((f.status, f.boxes.len()), (Status::Reviewed, 1));
+    assert_eq!(why.as_deref(), Some("re-label by m: 1 new box"));
+    assert_eq!(f.status, Status::Unreviewed);
+    assert_eq!((rep.added, f.boxes.len()), (0, 1), "the merge drops it");
 }
 
 /// `boxes` as a reviewed file.

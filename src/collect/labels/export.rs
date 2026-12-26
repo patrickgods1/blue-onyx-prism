@@ -494,7 +494,8 @@ fn check_request(req: &ExportRequest, filter: &ClassFilter, classes: &[String]) 
 
 /// The split of `selected` by [`heldout::apply`] (the listed days held out, the list grown by an
 /// export that may add days ([`heldout::adds_days`]) and could list every folder): after the walk, under
-/// the list's lock for the decision only.
+/// the list's lock for the decision only. An export that adds none counts no listed day without a frame
+/// ([`Selection::label_days`]): that is there to keep others from being added in its place.
 fn frozen_split(
     dir: &Path,
     selected: &mut Selection,
@@ -516,10 +517,16 @@ fn frozen_split(
         Some(seen) => heldout::Growth::Unseen(seen),
         None => heldout::Growth::RunsUnread,
     };
+    let none = BTreeSet::new();
+    let label_days = if adds_days {
+        &selected.label_days
+    } else {
+        &none
+    };
     let (splits, report) = heldout::apply(
         dir,
         &groups,
-        &selected.label_days,
+        label_days,
         split,
         growth,
         std::time::SystemTime::now(),

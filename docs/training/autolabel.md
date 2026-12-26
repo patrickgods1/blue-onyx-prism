@@ -741,6 +741,8 @@ Auto-label tab's preset).
    A detection whose best match, of all boxes at IoU 0.5, is a box of its label that you rejected is neither
    *new* nor a *class change*: the merge drops it, so there is nothing to look at. A box that was rejected as a
    duplicate, by a rule, by score or class in bulk, or by saving the frame does not count as rejected by you.
+   Nor does a model's hint (suppressed, below threshold, verifier find) that you rejected without a reason: it is
+   stored like one that saving rejected.
 2. Any of them puts the frame back to `unreviewed` with
    `disagreement: "re-label by <model>: 1 new box, 1 missed"`, and the Review queue lists such frames
    first.

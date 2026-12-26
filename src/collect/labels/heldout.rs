@@ -19,7 +19,8 @@
 //!   not read, its class is not in the class list, it holds a pending box) or waits for review, counts
 //!   as held out: none is added in its place. While its camera has fewer than two held-out days in the
 //!   export, the report names the day. Skipped frames and deleted images are not coming back: a day
-//!   left with only those counts for nothing.
+//!   left with only those counts for nothing. An export that names a class adds none, so it asks for no
+//!   such day and holds out one of its own.
 //! - The file only grows. A file of a later version refuses the export as "newer"; a file that does
 //!   not parse refuses it as "damaged" and is never moved aside or replaced: a shorter list would
 //!   let held-out days flip to training.
@@ -165,7 +166,7 @@ pub struct Decision {
 }
 
 /// Whether `cfg` is the default split: the default fraction, no camera or day named.
-pub fn is_default_split(cfg: &SplitConfig) -> bool {
+fn is_default_split(cfg: &SplitConfig) -> bool {
     cfg.holdout_cameras.is_empty()
         && cfg.holdout_days.is_empty()
         && (cfg.holdout_fraction - DEFAULT_HOLDOUT_FRACTION).abs() < f32::EPSILON
@@ -180,12 +181,14 @@ pub fn adds_days(cfg: &SplitConfig, filter: &ClassFilter) -> bool {
 /// The split of `groups` (see the module doc): [`assign_splits`] with `cfg`, every `listed` day
 /// held out, and for the default split the days `growth` allows ([`Growth`]). `label_days` are the
 /// camera days with a label file that may give a frame again
-/// ([`super::export::Selection::label_days`]): a listed one that is not in `groups` counts as held out.
+/// ([`super::export::Selection::label_days`]; none of an export that adds no day): a listed one that is
+/// not in `groups` counts as held out.
 ///
 /// When no day hashes under the default fraction, [`assign_splits`] holds out the lowest-hash one, so
 /// that there is a held-out side. Here that comes last, and only when no listed day and no top-up is
 /// that side: then it is the lowest-hash day no run has seen, and none when all were (a run then holds
-/// out a share itself).
+/// out a share itself). Without [`Growth::Unseen`] nobody says what the runs have seen: it is the
+/// lowest-hash day, held out for this export only.
 ///
 /// The "one group each side" guard of the hash split never moves a listed day to train: when the
 /// listed days leave nothing in train, the highest-hash day that is not listed trains. Pure.
