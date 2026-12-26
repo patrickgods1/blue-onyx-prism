@@ -35,6 +35,8 @@ struct TrainFake {
     hang: bool,
     /// While it blocks: fail once the run's `work` is gone, as a trainer whose drive goes does.
     needs_work: bool,
+    /// And write a checkpoint again before it fails, at the same path: in the drive's place.
+    makes_work_again: bool,
     /// Fail the training with these output lines.
     fail_lines: Vec<&'static str>,
     /// Report these classes instead of the dataset's.
@@ -129,7 +131,7 @@ impl CommandRunner for TrainFake {
             on_line(&format!("trainer line {i}"));
         }
         if export_only {
-            if self.hang {
+            if self.hang && !self.needs_work {
                 while !cancel.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -162,7 +164,12 @@ impl CommandRunner for TrainFake {
                     );
                     break;
                 }
-                if self.needs_work && !arg_after(cmd, "--work").unwrap().exists() {
+                let work = arg_after(cmd, "--work").unwrap();
+                if self.needs_work && !work.exists() {
+                    if self.makes_work_again {
+                        std::fs::create_dir_all(work.join("run/weights")).unwrap();
+                        std::fs::write(work.join("run/weights/best.pt"), b"another").unwrap();
+                    }
                     return Err(anyhow::Error::new(ChildFailed {
                         program: "python".into(),
                         status: "exit status: 1".into(),

@@ -817,19 +817,17 @@ fn an_interrupted_run_whose_folder_was_deleted_has_no_checkpoint() {
     gone(it, &folder);
 }
 
-/// A run in training whose checkpoint is written; it fails once its folder goes, or waits for the stop.
+/// A run in training whose checkpoint is written. With `needs_work` it fails once its folder goes, else it
+/// waits for the stop.
 #[cfg(unix)]
-fn training(p: Place, folder: PathBuf, needs_work: bool) -> (Interrupted, Arc<TrainingService>) {
+fn training(p: Place, folder: PathBuf, fake: TrainFake) -> (Interrupted, Arc<TrainingService>) {
     let job = p.job(&folder);
-    let svc = p.start(
-        &folder,
-        TrainFake {
-            checkpoint: true,
-            hang: true,
-            needs_work,
-            ..TrainFake::new()
-        },
-    );
+    let fake = TrainFake {
+        checkpoint: true,
+        hang: true,
+        ..fake
+    };
+    let svc = p.start(&folder, fake);
     svc.enqueue(job.clone()).unwrap();
     // The run writes nothing more after its epoch.
     let epochs = job.run_dir.join("history.jsonl");
@@ -847,7 +845,11 @@ fn a_run_whose_drive_goes_while_it_trains_can_be_retried_once_it_is_back() {
     let p = Place::new("folder-goes-training");
     let folder = p.drive().join("training");
     std::fs::create_dir(p.drive()).unwrap();
-    let (it, svc) = training(p, folder, true);
+    let fake = TrainFake {
+        needs_work: true,
+        ..TrainFake::new()
+    };
+    let (it, svc) = training(p, folder, fake);
     it.unplug();
     let r = svc.wait(&it.job.id, WAIT).unwrap();
     assert_eq!(r.state, RunState::Failed);
@@ -862,35 +864,52 @@ fn a_run_whose_drive_goes_while_it_trains_can_be_retried_once_it_is_back() {
 }
 
 /// The same where a mount point stays, and the queue saves its records into it, the run's among them: a
-/// start that finds them there does not take the run for deleted, whether it failed or was stopped.
+/// start that finds them there does not take the run for deleted. Not when it failed after its trainer made
+/// its folder again there, not when it was stopped, and not when the process crashed under it.
 #[cfg(unix)]
 #[test]
 fn records_saved_in_a_drives_place_do_not_make_its_run_a_deleted_one() {
-    for stopped in [false, true] {
+    for end in ["failed", "stopped", "crashed"] {
         let p = Place::new("folder-goes-mount");
         let folder = p.drive().join("training");
         std::fs::create_dir(p.drive()).unwrap();
-        let (it, svc) = training(p, folder, !stopped);
+        let fake = TrainFake {
+            needs_work: end == "failed",
+            makes_work_again: true,
+            ..TrainFake::new()
+        };
+        let (it, svc) = training(p, folder, fake);
+        let id = it.job.id.as_str();
         it.unplug();
-        if !stopped {
-            svc.wait(&it.job.id, WAIT).unwrap();
+        if end == "failed" {
+            let r = svc.wait(id, WAIT).unwrap();
+            assert_eq!(r.state, RunState::Failed);
+        } else {
+            let e = svc.finish(id).unwrap_err();
+            assert!(e.contains("is not there"), "{e}");
+            assert!(!it.p.drive().exists(), "Finish now does not make it");
         }
         std::fs::create_dir_all(&it.folder).unwrap();
         stop(&svc);
         drop(svc);
-        assert_eq!(runs_in(&it.folder), [it.job.id.as_str()]);
-        assert_eq!(it.state(), State::Open, "stopped: {stopped}");
-        let entry = it.entry(&it.job.id);
         let store = it.folder.join(RUNS_FILE);
-        assert!(!service::start_settles(
-            &store,
-            Some(&it.p.data()),
-            &[entry]
-        ));
+        assert_eq!(runs_in(&it.folder), [id]);
+        if end == "crashed" {
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+            let r = v[0].as_object_mut().unwrap();
+            assert!(r.remove("drive_went").is_some());
+            r.insert("state".into(), "running".into());
+            std::fs::write(&store, v.to_string()).unwrap();
+        }
+        assert_eq!(it.state(), State::Open, "{end}");
+        let data = it.p.data();
+        let open = [it.entry(id)];
+        assert!(!service::start_settles(&store, Some(&data), &open), "{end}");
 
         let svc = it.p.start(&it.folder, TrainFake::new());
-        svc.wait_settled(&it.job.id);
-        assert_eq!(it.state(), State::Open, "stopped: {stopped}");
+        svc.wait_settled(id);
+        assert_eq!(it.state(), State::Open, "{end}");
         // The drive over it, while the service runs.
         std::fs::rename(it.p.drive(), it.p.tmp.join("under the mount")).unwrap();
         it.plug();
@@ -905,7 +924,11 @@ fn records_saved_in_a_drives_place_do_not_make_its_run_a_deleted_one() {
 fn a_run_deleted_from_the_default_folder_while_it_trains_has_no_checkpoint() {
     let p = Place::new("folder-goes-default");
     let folder = p.data().join("training");
-    let (it, svc) = training(p, folder, true);
+    let fake = TrainFake {
+        needs_work: true,
+        ..TrainFake::new()
+    };
+    let (it, svc) = training(p, folder, fake);
     std::fs::rename(&it.job.run_dir, it.p.tmp.join("deleted")).unwrap();
     let r = svc.wait(&it.job.id, WAIT).unwrap();
     assert_eq!(r.state, RunState::Failed);
@@ -913,8 +936,34 @@ fn a_run_deleted_from_the_default_folder_while_it_trains_has_no_checkpoint() {
     stop(&svc);
 }
 
+/// A run that fails before it trains, here before it has a folder, left nothing on any drive: no
+/// checkpoint, for good.
+#[test]
+fn a_run_that_never_trained_does_not_wait_for_a_drive() {
+    let p = Place::new("folder-never-trained");
+    let folder = p.drive().join("training");
+    p.fill(&folder);
+    let fake = Arc::new(TrainFake::new());
+    let svc = TrainingService::start_with(
+        fake.clone(),
+        fake,
+        Arc::new(NameTaken),
+        Some(folder.join(RUNS_FILE)),
+        Ledger::in_root(&p.data()),
+    );
+    let id = svc.enqueue(p.job(&folder)).unwrap();
+    let r = svc.wait(&id, WAIT).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    assert!(!folder.join(&id).exists());
+    let v = Ledger::in_root(&p.data()).entries().unwrap();
+    let e = v.into_iter().find(|e| e.run == id).unwrap();
+    assert_eq!(e.state, State::Failed { checkpoint: None });
+    stop(&svc);
+}
+
 /// A run's folder goes while its checkpoint is checked, under a queue that owns the training folder: it is
-/// checked once the folder is there again. No other open entry is.
+/// checked once the folder is there again. No other open entry is, and one whose run is removed with its
+/// files is closed.
 #[test]
 fn a_check_the_drive_broke_off_is_made_up_for_without_a_restart() {
     let p = Place::new("folder-check-again");
@@ -922,31 +971,38 @@ fn a_check_the_drive_broke_off_is_made_up_for_without_a_restart() {
     p.fill(&folder);
     let svc = p.start(&folder, TrainFake::new());
     let ledger = Ledger::in_root(&p.data());
-    let state = |run: &str| {
+    let entry = |run: &str| {
         let v = ledger.entries().unwrap();
         v.into_iter().find(|e| e.run == run).unwrap()
     };
-    for run in ["gone", "other"] {
+    let runs = ["gone", "other", "old-1"];
+    for run in runs {
         ledger.open(run, &folder, TrainFamily::Yolo26).unwrap();
     }
-    svc.check_one(&folder, state("gone"));
-    svc.wait_settled("gone");
-    assert_eq!(state("gone").state, State::Open);
-    for run in ["gone", "other"] {
-        let weights = folder.join(run).join("work/run/weights");
-        std::fs::create_dir_all(&weights).unwrap();
-        std::fs::write(weights.join("best.pt"), b"trained").unwrap();
+    for run in ["gone", "old-1"] {
+        svc.check_one(&folder, entry(run));
+        svc.wait_settled(run);
+        assert_eq!(entry(run).state, State::Open);
+    }
+    svc.remove_with_files("old-1", |_| Ok(())).unwrap();
+    for run in runs {
+        let dir = folder.join(run);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/dataset.json"), b"{}").unwrap();
+        std::fs::create_dir_all(dir.join("work/run/weights")).unwrap();
+        std::fs::write(dir.join("work/run/weights/best.pt"), b"trained").unwrap();
     }
     until("the check", || {
         svc.refresh();
-        state("gone").state != State::Open
+        entry("gone").state != State::Open
     });
     assert!(matches!(
-        state("gone").state,
+        entry("gone").state,
         State::Failed {
             checkpoint: Some(_)
         }
     ));
-    assert_eq!(state("other").state, State::Open);
+    assert_eq!(entry("other").state, State::Open);
+    assert_eq!(entry("old-1").state, State::Closed);
     stop(&svc);
 }

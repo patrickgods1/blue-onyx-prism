@@ -114,9 +114,26 @@ fn a_link_in_the_loaded_folder_is_no_checkpoint() {
     put(&d.join("elsewhere"), b"w");
     std::os::unix::fs::symlink(d.join("elsewhere"), d.join("hf-best/model.safetensors")).unwrap();
     assert!(Checkpoint::read(Trainer::Transformers, &d, &NO).is_err());
-    assert_eq!(read_failed("r", Trainer::Transformers, &d, &NO), Some(None));
+    assert_eq!(
+        read_failed("r", Trainer::Transformers, &d, &NO),
+        Some(Ok(None))
+    );
     let stop = AtomicBool::new(true);
     assert_eq!(read_failed("r", Trainer::Transformers, &d, &stop), None);
+}
+
+/// Only the answers of a device that is gone say that a checkpoint's drive went; a file that is locked,
+/// refused or missing does not.
+#[cfg(unix)]
+#[test]
+fn only_a_device_that_does_not_answer_is_gone() {
+    let e = |code| {
+        let io = std::io::Error::from_raw_os_error(code);
+        device_gone(&anyhow::Error::new(io).context("reading best.pt"))
+    };
+    assert!(e(5) && e(6) && e(19));
+    assert!(!e(2) && !e(13));
+    assert!(!device_gone(&anyhow!("a link or a special file")));
 }
 
 /// An entry is made once and changes once.

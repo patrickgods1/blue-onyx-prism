@@ -71,8 +71,8 @@
 //! because the process is stopping is not hashed (the stop has a deadline): its entry stays open,
 //! and the next start of an owner settles the folder's open entries on a thread of its own
 //! ([`settle_open`]), so a start never waits for it. Those that a start finds without the folder's drive
-//! it settles once the queue opened the folder with the drive ([`TrainingService::refresh`]), and so is a
-//! run's whose drive went while it trained ([`Inner::drive_went`]). No other open entry is settled: a
+//! it settles once the drive is back ([`TrainingService::refresh`]), and so it does with the entry of a run
+//! whose drive went while it trained ([`Inner::drive_went`]). No other open entry is settled: a
 //! guest, a guest that became the owner and a move to another folder ([`TrainingService::set_store`])
 //! leave the entries alone, and so does a start for a run whose busy marker is held (another process
 //! trains it still).
@@ -313,9 +313,9 @@ pub struct RunRecord {
     /// before it was recorded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<super::workers::RunResources>,
-    /// Its folder went away with its drive before what it left was checked ([`Inner::drive_went`]): a
-    /// `runs.json` saved in the drive's place lists it, and it was not deleted all the same
-    /// ([`is_listed`]).
+    /// Its folder was not there when its end was recorded, or could not be asked: its drive may have gone,
+    /// and a `runs.json` saved in the drive's place that lists it does not say that it was deleted
+    /// ([`is_listed`]). Only of a run that trained ([`trained`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drive_went: bool,
 }
@@ -460,6 +460,9 @@ fn open_records(path: &Path) -> (task::Loaded<RunRecord>, bool) {
 /// [`open_records`]'s rule for one record; whether it was busy.
 fn end_busy(r: &mut RunRecord) -> bool {
     let busy_now = r.state.is_busy();
+    if left_unseen(r) {
+        r.drive_went = !run_is_there(&r.run_dir);
+    }
     match busy::probe(&r.run_dir) {
         busy::State::Live => {
             if busy_now {
@@ -481,6 +484,23 @@ fn end_busy(r: &mut RunRecord) -> bool {
         }
     }
     busy_now
+}
+
+/// The run got as far as its training: only then can it have left a checkpoint.
+fn trained(stage: Option<TrainStage>) -> bool {
+    stage.is_some_and(|s| s.number() >= TrainStage::Train.number())
+}
+
+/// Nobody looked at the end of this run, which trained, whether its folder is there: the process crashed
+/// under it.
+fn left_unseen(r: &RunRecord) -> bool {
+    r.state.is_active() && trained(r.stage)
+}
+
+/// The run folder `dir` is there, with what the run had before it trained. The folder alone says nothing:
+/// a trainer that outlives its drive makes it again, in the mount point.
+fn run_is_there(dir: &Path) -> bool {
+    dir.join("data").join("dataset.json").is_file()
 }
 
 /// Why run `r` cannot be removed with its files or retried: a training in another process (or a
@@ -1014,17 +1034,22 @@ impl Inner {
 
     /// The folder of the run of `entry`, in the training folder `folder`, went away with its drive before
     /// what the run left was checked: its entry stays open, for [`TrainingService::refresh`] or the next
-    /// start. A queue that stopped or moved meanwhile leaves it to the next start.
-    fn drive_went(&self, folder: &Path, entry: ledger::Entry) {
+    /// start. Only for the next start when the queue stopped or moved meanwhile, or when `unreadable`: the
+    /// folder still seems to be there, and every refresh would try again.
+    fn drive_went(&self, folder: &Path, entry: ledger::Entry, unreadable: bool) {
         tracing::warn!(
             run = %entry.run,
-            "{} went away before the run's checkpoint was checked: it is checked once its drive is \
-             connected",
-            folder.join(&entry.run).display()
+            "{} went away before the run's checkpoint was checked: it is checked {}",
+            folder.join(&entry.run).display(),
+            if unreadable {
+                "at the next start of the service"
+            } else {
+                "once its drive is connected"
+            }
         );
         self.update(&entry.run, |r| r.drive_went = true);
         let mut stores = self.stores.lock_recover();
-        if !stores.guest && stores.is_in(folder) {
+        if !unreadable && !stores.guest && stores.is_in(folder) {
             stores.owed.push(entry);
         }
     }
@@ -1332,6 +1357,8 @@ impl Inner {
             .iter_mut()
             .filter(|r| pick(r.state))
         {
+            // Its thread hangs, maybe on its drive: not asked here.
+            r.drive_went |= left_unseen(r);
             interrupt(r);
             r.finished.get_or_insert_with(|| stamp.clone());
             n += 1;
@@ -1729,7 +1756,7 @@ impl TrainingService {
             .map(|e| e.run)
             .filter(|run| {
                 let dir = folder.join(run);
-                dir.is_dir() && !matches!(busy::probe(&dir), busy::State::Live)
+                run_is_there(&dir) && !matches!(busy::probe(&dir), busy::State::Live)
             })
             .collect();
         if back.is_empty() {
@@ -2305,6 +2332,13 @@ impl TrainingService {
         if cancelling {
             return Err(format!("run {id} is being cancelled"));
         }
+        // Never made in its drive's place.
+        if !r.run_dir.is_dir() {
+            return Err(format!(
+                "the folder of run {id} is not there ({}); connect its drive",
+                r.run_dir.display()
+            ));
+        }
         let path = super::job::stop_file(&r.run_dir);
         let written = path
             .parent()
@@ -2501,8 +2535,9 @@ impl TrainingService {
     /// Forget the finished run `id` and delete its folder ([`super::retry::delete_run_files`]),
     /// in that order of checks: nothing is forgotten when the files cannot go. Refused while a
     /// training in another process holds the folder ([`run_in_use`]), whatever the record says.
-    /// `admit` is held throughout: a retry of the run is queued only when the delete failed.
-    /// Returns the record.
+    /// `admit` is held throughout: a retry of the run is queued only when the delete failed. An open
+    /// ledger entry of the run is closed: nothing that is in its folder later is its checkpoint. Returns
+    /// the record.
     pub fn remove_with_files(
         &self,
         id: &str,
@@ -2529,6 +2564,16 @@ impl TrainingService {
                  close what uses them and try again"
             )
         })?;
+        if let Some(folder) = self.inner.training_folder(&r.run_dir) {
+            self.inner
+                .stores
+                .lock_recover()
+                .owed
+                .retain(|e| e.run != id);
+            if let Err(e) = self.inner.ledger.close(id, &folder) {
+                tracing::error!(run = %id, "the removal of the run was not written to the training ledger ({e:#})");
+            }
+        }
         self.remove(id)?;
         Ok(r)
     }
@@ -2822,32 +2867,70 @@ fn record_end(
     let done = match result {
         Ok(_) => inner.ledger.close(&job.id, folder),
         Err(e) if e.cancelled && !exiting => inner.ledger.close(&job.id, folder),
-        Err(_) => {
+        Err(e) => {
             // None: a stop, before the hash or during it.
-            let left = if exiting {
-                None
-            } else {
+            let look = || {
+                if exiting {
+                    return None;
+                }
                 let work = super::retry::work_dir(&job.run_dir);
                 ledger::read_failed(&job.id, family.trainer(), &work, &inner.exiting)
             };
-            // The run had its folder: one that is missing now went with its drive, whatever `runs.json` says.
-            if !matches!(left, Some(Some(_)))
-                && may_be_on_drive(folder, inner.ledger.data_root(), &job.id, false)
-            {
-                let entry = ledger::Entry {
-                    run: job.id.clone(),
-                    folder: folder.to_path_buf(),
-                    family,
-                    state: ledger::State::Open,
-                };
-                return inner.drive_went(folder, entry);
-            }
-            let Some(left) = left else { return };
+            // A run that trained had its folder. One that did not has no checkpoint.
+            let had = trained(e.stage);
+            let left = match look_at(folder, inner.ledger.data_root(), &job.id, had, look) {
+                Looked::Left(left) => left,
+                Looked::Stopped => return,
+                Looked::DriveWent { unreadable } => {
+                    let entry = ledger::Entry {
+                        run: job.id.clone(),
+                        folder: folder.to_path_buf(),
+                        family,
+                        state: ledger::State::Open,
+                    };
+                    return inner.drive_went(folder, entry, unreadable);
+                }
+            };
             inner.ledger.fail(&job.id, folder, left)
         }
     };
     if let Err(e) = done {
         tracing::error!(run = %job.id, "the end of the run was not written to the training ledger ({e:#}); the next start of the service does it");
+    }
+}
+
+/// What [`look_at`] found.
+enum Looked {
+    /// The run left this.
+    Left(Option<ledger::Checkpoint>),
+    /// The queue stops.
+    Stopped,
+    /// The run's drive went. `unreadable`: its folder still seems to be there.
+    DriveWent { unreadable: bool },
+}
+
+/// What the run `run` of the training folder `folder` left, by `read` ([`ledger::read_failed`]). `had`: its
+/// folder was there before. When it is not there before or after the read, its drive went, and what was read
+/// says nothing. Never in the default folder of the data root, where a missing run was deleted. (Files that
+/// someone deletes by hand from a chosen folder just then look the same.)
+fn look_at(
+    folder: &Path,
+    data_root: Option<&Path>,
+    run: &str,
+    had: bool,
+    read: impl FnOnce() -> Option<Result<Option<ledger::Checkpoint>, ledger::Unreachable>>,
+) -> Looked {
+    let on_drive = had && super::is_chosen(folder, data_root);
+    let dir = folder.join(run);
+    let before = run_is_there(&dir);
+    let left = read();
+    if on_drive && !(before && run_is_there(&dir)) {
+        return Looked::DriveWent { unreadable: false };
+    }
+    match left {
+        None => Looked::Stopped,
+        Some(Err(ledger::Unreachable)) if on_drive => Looked::DriveWent { unreadable: true },
+        Some(left) => Looked::Left(left.unwrap_or_default()),
     }
 }
 
@@ -2865,7 +2948,7 @@ thread_local! {
 /// Without the folder's drive a checkpoint that is there would count as none for good. So every entry
 /// stays open while the folder is not there ([`Stores::away`]), else the entry of each run that may be on
 /// a drive ([`may_be_on_drive`]). They are owed ([`Stores::owed`]) until [`TrainingService::refresh`]
-/// opens the folder with the drive, or a later start. What is changed on the drive until then is trusted
+/// finds the drive, or a later start does. What is changed on the drive until then is trusted
 /// (the owner's decision of 2026-12-25).
 fn settle_open(inner: &Arc<Inner>) {
     #[cfg(test)]
@@ -2914,13 +2997,14 @@ fn settle_open(inner: &Arc<Inner>) {
 /// [`is_listed`]). The folder may be there all the same: a mount point stays, and jobs can have written
 /// records into it. Never in the default folder of the data root, where a missing run was deleted.
 fn may_be_on_drive(folder: &Path, data_root: Option<&Path>, run: &str, listed: bool) -> bool {
-    !listed && super::is_chosen(folder, data_root) && !folder.join(run).is_dir()
+    !listed && super::is_chosen(folder, data_root) && !run_is_there(&folder.join(run))
 }
 
 /// Whether `runs`, a folder's records, list the run `run` as one whose folder was there: when it is
 /// missing now, it was deleted.
 fn is_listed(runs: &[RunRecord], run: &str) -> bool {
-    runs.iter().any(|r| r.id == run && !r.drive_went)
+    runs.iter()
+        .any(|r| r.id == run && !r.drive_went && !left_unseen(r))
 }
 
 /// Whether the service's start has to start the queue on `store` for the ledger's open entries `open`:
@@ -2959,7 +3043,7 @@ fn due_and_owed(
             owed.push(entry);
         } else if !matches!(busy::probe(&dir), busy::State::Live) {
             due.push(Due {
-                there: dir.is_dir(),
+                there: run_is_there(&dir),
                 entry,
             });
         }
@@ -3004,19 +3088,21 @@ fn check_left(inner: &Arc<Inner>, folder: PathBuf, due: Vec<Due>) {
             for Due { entry: e, there } in due {
                 let dir = folder.join(&e.run);
                 let work = super::retry::work_dir(&dir);
-                let Some(left) =
-                    ledger::read_failed(&e.run, e.family.trainer(), &work, &inner.stop)
-                else {
-                    return;
-                };
-                let went = left.is_none() && there && !dir.is_dir();
-                if !went && let Err(x) = inner.ledger.fail(&e.run, &folder, left) {
-                    tracing::error!(run = %e.run, "the training ledger was not written ({x:#}): restart the service to retry this run's export");
-                }
-                over.reached(&e.run);
-                // Last: from here on a refresh may have it checked again.
-                if went {
-                    inner.drive_went(&folder, e);
+                let read =
+                    || ledger::read_failed(&e.run, e.family.trainer(), &work, &inner.stop);
+                match look_at(&folder, inner.ledger.data_root(), &e.run, there, read) {
+                    Looked::Stopped => return,
+                    Looked::Left(left) => {
+                        if let Err(x) = inner.ledger.fail(&e.run, &folder, left) {
+                            tracing::error!(run = %e.run, "the training ledger was not written ({x:#}): restart the service to retry this run's export");
+                        }
+                        over.reached(&e.run);
+                    }
+                    Looked::DriveWent { unreadable } => {
+                        // First: once it is owed again, a refresh may have it checked.
+                        over.reached(&e.run);
+                        inner.drive_went(&folder, e, unreadable);
+                    }
                 }
             }
         });
