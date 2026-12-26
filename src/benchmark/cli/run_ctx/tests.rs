@@ -113,6 +113,7 @@ fn the_problems_of_a_quiet_run_are_kept_for_the_end() {
         vec!["left out".into()],
     );
     report.warn(true, "an earlier result was dropped".into());
+    report.logged(vec!["a copy of the results is kept".into()]);
     report.error(true, "a: no frames left".into());
     let want = [
         "warning: left out",
@@ -120,5 +121,14 @@ fn the_problems_of_a_quiet_run_are_kept_for_the_end() {
         "error: no such model",
         "error: a: no frames left",
     ];
-    assert_eq!(report.problems(), want);
+    assert_eq!(
+        report.problems(),
+        want,
+        "what the log has said is not said again"
+    );
+    assert!(
+        report
+            .warnings
+            .contains(&"a copy of the results is kept".to_string())
+    );
 }
