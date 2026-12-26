@@ -8,7 +8,7 @@
 //!   warnings about it;
 //! - `service_config`: the service's config file: where it is, and what a new one holds;
 //! - `logging`: the global subscriber, its level at runtime, the flush at the end;
-//! - `log_files`: the daily log files and what bounds them;
+//! - `log_files`: the daily log files;
 //! - [`shown`]: the commands a person is told to run.
 
 mod access;

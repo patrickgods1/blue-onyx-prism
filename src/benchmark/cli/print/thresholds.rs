@@ -2,6 +2,7 @@
 //! curve, the frame ROC, and the cross-validated pick.
 
 use super::compare::estimate_text;
+use super::pct1;
 use crate::benchmark::ModelResult;
 use crate::benchmark::threshold::{Objective, ThresholdAdvice};
 
@@ -180,10 +181,6 @@ pub(in crate::benchmark::cli) fn print_search_detail(r: &crate::benchmark::searc
 
 /// How the server threshold relates to Blue Iris's own confidence settings.
 pub(crate) const BLUE_IRIS_NOTE: &str = "note: Blue Iris can send its own min_confidence with each request (it then replaces the server threshold for that request), and each camera's minimum confidence filters the returned objects again on top.";
-
-pub(in crate::benchmark::cli) fn pct1(v: Option<f64>) -> String {
-    v.map_or("-".to_string(), |v| format!("{:.1}", v * 100.0))
-}
 
 /// "91.0/6.2" (frame TPR / FPR in %), "-" without frame rates.
 /// Frame TPR / FPR over one sample per frame (`ThresholdPoint::alert_rates`).

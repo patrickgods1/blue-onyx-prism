@@ -2,7 +2,7 @@
 //! defaults a new one gets ([`service_default_config`]), and loading it, with the values of an older
 //! format written back once ([`for_service_at`]).
 
-use super::resolve::seed_default_model;
+use super::resolve::{format_moves_at, seed_default_model};
 use crate::config::{Config, LogLevel};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -126,14 +126,6 @@ fn for_service_at_in(path: &Path, exe_dir: &Path) -> Result<Config> {
     };
     seed_default_model(&mut config, path);
     Ok(config)
-}
-
-/// How many values a load of the config file at `path` moves because the file is of an older
-/// format ([`crate::config::format_moves`]; [`Config::load`] logs them). 0 without a file.
-pub(super) fn format_moves_at(path: &Path) -> usize {
-    std::fs::read_to_string(path)
-        .map(|t| crate::config::format_moves(t.strip_prefix('\u{feff}').unwrap_or(&t)).len())
-        .unwrap_or_default()
 }
 
 /// The service's existing config at `path` ([`Config::load`]); a file of an older format whose
