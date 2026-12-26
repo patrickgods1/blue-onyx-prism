@@ -2,7 +2,8 @@
 //! device results).
 
 use super::*;
-use crate::benchmark::{StageStats, Stats};
+use crate::benchmark::threshold::Objective;
+use crate::benchmark::{Detection, RunResult, StageStats, Stats};
 
 pub(crate) fn det(label: &str, conf: f32, b: [usize; 4]) -> Detection {
     Detection {

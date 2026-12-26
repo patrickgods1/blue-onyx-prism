@@ -1,6 +1,10 @@
 //! Tests of the benchmark results ([`super`]): the agreement of devices, merging, damaged and
 //! unreadable files, the order of the rows, regrading and the stored sets.
 
+use super::super::grade::Grade;
+use super::super::images::{GroundTruth, SetKind};
+use super::super::threshold::Objective;
+use super::super::{Detection, RunResult};
 use super::test_support::*;
 use super::*;
 

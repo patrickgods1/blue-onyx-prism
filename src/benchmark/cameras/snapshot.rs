@@ -134,7 +134,7 @@ impl GtSnapshot {
 
     /// The file at `path`; None when there is none. A later format, or a file that does not
     /// parse, is an error, and so is one that cannot be read (an
-    /// `report::Unreadable` in the chain, after
+    /// `report::load::Unreadable` in the chain, after
     /// [`crate::json_aside::read_retrying`]'s tries). A load never moves the file; a run's save
     /// sets a damaged or later-format one aside first and refuses to write over an unreadable one
     /// ([`super::write_snapshot`], QA-051).
