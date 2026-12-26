@@ -143,7 +143,8 @@ struct State {
     last: Option<Poll>,
     busy: Option<Action>,
     error: Option<(String, Instant)>,
-    poke: mpsc::Sender<()>,
+    /// Tells the poll thread that an action ended: it asks everything at once.
+    poke: mpsc::Sender<Outcome>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -189,18 +190,18 @@ impl State {
 
     fn finish_action(&mut self, action: Action, outcome: Outcome) {
         self.busy = None;
-        match outcome {
+        match &outcome {
             Outcome::Done => tracing::info!("service {} done", action.verb()),
             Outcome::Cancelled => {
                 tracing::info!("service {}: cancelled by the user", action.verb())
             }
             Outcome::Failed(m) => {
                 tracing::warn!("service {} failed: {m}", action.verb());
-                elevate::show_error(&m);
-                self.error = Some((m, Instant::now()));
+                elevate::show_error(m);
+                self.error = Some((m.clone(), Instant::now()));
             }
         }
-        let _ = self.poke.send(());
+        let _ = self.poke.send(outcome);
     }
 }
 
@@ -219,7 +220,7 @@ fn query_service() -> Option<ServiceState> {
     }
 }
 
-fn poll_loop(mut finder: Finder, proxy: EventLoopProxy<UserEvent>, poke: mpsc::Receiver<()>) {
+fn poll_loop(mut finder: Finder, proxy: EventLoopProxy<UserEvent>, poke: mpsc::Receiver<Outcome>) {
     let mut schedule = Schedule::default();
     // The first round counts as poked: everything is asked.
     let mut poked = true;
@@ -229,7 +230,7 @@ fn poll_loop(mut finder: Finder, proxy: EventLoopProxy<UserEvent>, poke: mpsc::R
             let state = query_service();
             schedule.queried(Instant::now(), state);
         }
-        let silent = schedule.silent_too_long(Instant::now(), poked, &http);
+        let silent = schedule.silent_too_long(Instant::now(), &http);
         let wait = schedule.next_wait(Instant::now(), poked, &http);
         let poll = Poll {
             service: schedule.service(),
@@ -241,8 +242,11 @@ fn poll_loop(mut finder: Finder, proxy: EventLoopProxy<UserEvent>, poke: mpsc::R
             return;
         }
         poked = match poke.recv_timeout(wait) {
-            Ok(()) => {
-                while poke.try_recv().is_ok() {}
+            Ok(outcome) => {
+                schedule.action_ended(&outcome);
+                while let Ok(outcome) = poke.try_recv() {
+                    schedule.action_ended(&outcome);
+                }
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,

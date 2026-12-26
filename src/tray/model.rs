@@ -13,9 +13,10 @@ pub const PRODUCT: &str = "Blue Onyx Prism";
 const MAX_DETAIL_CHARS: usize = 70;
 /// Windows truncates tray tooltips at 127 UTF-16 units; keep a margin on every OS.
 const MAX_TOOLTIP_CHARS: usize = 120;
-/// Tooltip line while the service runs but gives no status answer: the tray may ask the wrong port
-/// (docs/guides/install.md "Tray / menu bar icon").
-const PORT_HINT: &str = "Another port? Start the tray with --port";
+/// Tooltip line while the service runs but gives no status answer: the tray may ask the wrong port, its
+/// own guess or a `--port` that was typed (docs/guides/install.md "Tray / menu bar icon"). At 40
+/// characters it fits below "starting, nothing answers yet at" any IPv4 address.
+const PORT_HINT: &str = "Wrong port? Start the tray with --port N";
 
 /// Overall state as the tray shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +103,10 @@ pub fn display(inp: &Inputs<'_>) -> Display {
             ServiceState::Stopping => (Health::Stopping, "stopping".to_string()),
             ServiceState::Starting => match (inp.http, inp.silent_at) {
                 (Some(HttpStatus::Answer(r)), _) => from_report(r),
-                (Some(HttpStatus::Invalid(e)), Some(_)) => {
-                    (Health::Starting, format!("starting ({})", unreadable(e)))
-                }
+                (Some(HttpStatus::Invalid(e)), at @ Some(_)) => (
+                    Health::Starting,
+                    format!("starting ({})", unreadable(e, at)),
+                ),
                 (_, Some(at)) => (
                     Health::Starting,
                     format!("starting, nothing answers yet at http://{at}"),
@@ -113,8 +115,8 @@ pub fn display(inp: &Inputs<'_>) -> Display {
             },
             ServiceState::Running => match (inp.http, inp.silent_at) {
                 (Some(HttpStatus::Answer(r)), _) => from_report(r),
-                (Some(HttpStatus::Invalid(e)), _) => {
-                    (Health::Unknown, format!("running ({})", unreadable(e)))
+                (Some(HttpStatus::Invalid(e)), at) => {
+                    (Health::Unknown, format!("running ({})", unreadable(e, at)))
                 }
                 (_, Some(at)) => (
                     Health::Starting,
@@ -189,8 +191,9 @@ fn with_line(status_line: &str, line: &str) -> String {
 }
 
 /// The tooltip line when the server is of another version than this app; `None` when it is the same
-/// or does not say. Only when the server is the newer one does opening the app again help: the app was
-/// open while both were updated.
+/// or does not say. The advice comes only when the server is the newer one: the app was open while both
+/// were updated. "The new one" and not "it again": an upgrade from an archive leaves the old program
+/// folder in place, with the old app in it. An app newer than the server gains nothing from it.
 fn other_version(r: &StatusReport) -> Option<String> {
     let service = r.version.as_deref().filter(|v| *v != crate::VERSION)?;
     let both = format!("Service {service}, this app {}", crate::VERSION);
@@ -199,15 +202,17 @@ fn other_version(r: &StatusReport) -> Option<String> {
         (Ok(service), Ok(app)) if service > app
     );
     Some(if newer {
-        format!("{both}: quit it and open it again")
+        format!("{both}: quit it and open the new one")
     } else {
         both
     })
 }
 
-/// Why an answer is no status report.
-fn unreadable(e: &str) -> String {
-    format!("status unreadable: {}", clip(e, MAX_DETAIL_CHARS))
+/// Why an answer is no status report, with the address it came from once that lasts
+/// ([`Inputs::silent_at`]).
+fn unreadable(e: &str, at: Option<SocketAddr>) -> String {
+    let at = at.map(|a| format!(" at http://{a}")).unwrap_or_default();
+    format!("status unreadable{at}: {}", clip(e, MAX_DETAIL_CHARS))
 }
 
 /// Health and text from a `/v1/status` answer.
@@ -423,6 +428,10 @@ mod tests {
         );
         assert!(d.tooltip.ends_with(PORT_HINT), "{}", d.tooltip);
 
+        // The longest IPv4 address fits too.
+        let d = silent(ServiceState::Starting, &http, "192.168.100.200:32168");
+        assert_eq!(d.tooltip, format!("{}\n{PORT_HINT}", d.status_line));
+
         // A long address: the hint stays whole.
         let at = "[2001:db8:1111:2222:3333:4444:5555:6666]:32168";
         let d = silent(ServiceState::Running, &http, at);
@@ -442,12 +451,21 @@ mod tests {
             let d = silent(service, &http, "127.0.0.1:32168");
             assert_eq!(
                 d.status_line,
-                format!("Blue Onyx Prism: {text} (status unreadable: HTTP 404)")
+                format!(
+                    "Blue Onyx Prism: {text} (status unreadable at http://127.0.0.1:32168: HTTP 404)"
+                )
             );
             assert!(d.tooltip.ends_with(PORT_HINT), "{}", d.tooltip);
         }
+        // Before the time is up: no address, no hint.
         let d = show(Some(ServiceState::Running), &http);
-        assert!(!d.tooltip.contains(PORT_HINT), "not before the time is up");
+        assert_eq!(
+            d.status_line,
+            "Blue Onyx Prism: running (status unreadable: HTTP 404)"
+        );
+        assert!(!d.tooltip.contains(PORT_HINT), "{}", d.tooltip);
+        let d = show(Some(ServiceState::Starting), &http);
+        assert_eq!(d.status_line, "Blue Onyx Prism: starting");
     }
 
     #[test]
@@ -466,11 +484,11 @@ mod tests {
         let newer = tooltip(Some("99.0.0"));
         assert!(
             newer.ends_with(&format!(
-                "\nService 99.0.0, this app {app}: quit it and open it again"
+                "\nService 99.0.0, this app {app}: quit it and open the new one"
             )),
             "{newer}"
         );
-        // Opening the app again does not help against an older server, or an unknown version.
+        // Another app does not help against an older server, or an unknown version.
         for other in ["0.0.1", "nightly"] {
             let t = tooltip(Some(other));
             assert!(
@@ -498,7 +516,7 @@ mod tests {
         });
         let t = show(Some(ServiceState::Running), &http).tooltip;
         assert_eq!(t.chars().count(), MAX_TOOLTIP_CHARS);
-        assert!(t.ends_with("quit it and open it again"), "{t}");
+        assert!(t.ends_with("quit it and open the new one"), "{t}");
     }
 
     #[test]

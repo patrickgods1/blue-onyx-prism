@@ -131,7 +131,8 @@ open *Blue Onyx Prism* from the Start Menu (Windows) or from *Applications* (mac
 `systemctl`.
 
 **When it says that nothing answers at an address**, the service has been running or starting for a minute
-without an answer there. Either the service has a problem, which its
+without an answer there. With *status unreadable at* an address something does answer there, usually another
+program that has that port. Either the service has a problem, which its
 [log](troubleshooting.md#config-file-log-and-commands-on-each-system) names, or it uses another port than the
 one shown. The icon takes the port from the service's config, but on macOS your account may not read that
 file, and on Windows the icon does not know a data folder you chose with `-DataRoot`. Choose *Quit Tray*, then
@@ -146,9 +147,9 @@ this computer, `--port` does not help an icon that cannot read the config: it as
 answers then. Open the web UI in the browser instead, at `https://<that address>:32169/`.
 
 **When its tooltip names two versions**, the service and the icon app are of different versions, for example
-because the app stayed open during an update. If the service is the newer one, quit the app and open it again;
-if it is the older one, restart the service, and if that changes nothing, install the [update](#upgrading)
-again.
+because the app stayed open during an update. If the service is the newer one, quit the app and open the new
+one: after an upgrade from an archive that is the one in the new program folder. If the service is the older
+one, restart it, and if that changes nothing, install the [update](#upgrading) again.
 
 ### Uninstalling keeps your data
 

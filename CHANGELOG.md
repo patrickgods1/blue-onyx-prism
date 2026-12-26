@@ -555,7 +555,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   "starting (waiting for the web server)" until you quit it and opened it again; now it finds the new one by
   itself, where it may read the service's config file (on macOS it usually may not). When nothing answers for
   a minute it says so and names the address it asks
-  ([Tray / menu bar icon](docs/guides/install.md#tray--menu-bar-icon)).
+  ([Tray / menu bar icon](docs/guides/install.md#tray--menu-bar-icon)). Started with `--port`, it keeps that
+  port and follows only `bind_address`.
 - ***Open Web UI* of the tray / menu bar app opens the right page after a change of `https_port`.** It went to
   the old port, and on macOS usually to 32169 whatever the port was.
 - **The tray / menu bar app says when it and the service are of different versions**, in its tooltip, for

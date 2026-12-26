@@ -37,7 +37,8 @@ use std::process::ExitCode;
 )]
 pub struct TrayArgs {
     /// HTTP port of the service, and the only one the tray then asks (default: the installed service
-    /// config's port when it can be read, else 32168; a changed one is followed).
+    /// config's port when it can be read, else 32168; a changed one is followed). The address follows
+    /// the config's `bind_address` either way.
     #[arg(long)]
     pub port: Option<u16>,
     /// HTTPS port of the web UI, which "Open Web UI" then opens directly (default: it opens the HTTP

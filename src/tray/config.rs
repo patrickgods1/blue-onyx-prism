@@ -6,7 +6,7 @@
 //!   at the start and again only in a round without a status answer. The address it names then is asked
 //!   too, and becomes the tray's when a status answer comes from it, not before: a port that is saved
 //!   takes effect only when the service's process starts again, so until then the old one is right.
-//!   With `--port` the address never changes.
+//!   With `--port` the port never changes; the host still follows `bind_address` in the same way.
 //! - **The page it opens** ([`web_ui_url`]): the plain port of the server that answers, which sends the
 //!   browser on to the HTTPS port in use. The tray so needs no HTTPS port of its own; `--https-port`
 //!   opens that one directly.
@@ -89,8 +89,8 @@ pub fn service_addr(arg_port: Option<u16>, listen: ServiceListen) -> SocketAddr 
 /// Which address the tray asks, round by round (rules: module doc).
 #[derive(Debug)]
 pub struct Finder {
-    /// `--port` was given: `known` is the only address.
-    typed: bool,
+    /// `--port`: the only port that is asked.
+    typed: Option<u16>,
     /// Where the service answered last, or is expected before it ever did.
     known: SocketAddr,
 }
@@ -99,7 +99,7 @@ impl Finder {
     /// Starts at `arg_port` (`--port`) and `listen`, the config as read at the start.
     pub fn new(arg_port: Option<u16>, listen: ServiceListen) -> Self {
         Self {
-            typed: arg_port.is_some(),
+            typed: arg_port,
             known: service_addr(arg_port, listen),
         }
     }
@@ -117,10 +117,10 @@ impl Finder {
         read: impl FnOnce() -> Option<ServiceListen>,
     ) -> (SocketAddr, HttpStatus) {
         let http = probe(self.known);
-        if self.typed || matches!(http, HttpStatus::Answer(_)) {
+        if matches!(http, HttpStatus::Answer(_)) {
             return (self.known, http);
         }
-        let configured = read().map(|listen| service_addr(None, listen));
+        let configured = read().map(|listen| service_addr(self.typed, listen));
         let Some(addr) = configured.filter(|a| *a != self.known) else {
             return (self.known, http);
         };
@@ -358,6 +358,25 @@ mod tests {
         assert_eq!(round(&mut f, &[32168], port(4000)), (local(32168), true));
     }
 
+    /// Another program on the config's port is no status answer either: the tray stays where it was.
+    #[test]
+    fn another_program_on_the_new_port_does_not_move_the_tray() {
+        let not_found = HttpStatus::Invalid("HTTP 404".into());
+        let mut f = Finder::new(None, ServiceListen::default());
+        let (addr, http) = f.ask(
+            |a| {
+                if a.port() == 4000 {
+                    not_found.clone()
+                } else {
+                    HttpStatus::Unreachable
+                }
+            },
+            || port(4000),
+        );
+        assert_eq!((addr, http), (local(4000), not_found));
+        assert_eq!(f.known(), local(32168));
+    }
+
     #[test]
     fn a_config_that_cannot_be_read_keeps_the_address() {
         let mut f = Finder::new(None, port(4000).unwrap());
@@ -379,6 +398,34 @@ mod tests {
         );
         assert_eq!((addr, http), (local(5000), HttpStatus::Unreachable));
         assert_eq!(f.known(), local(5000));
+    }
+
+    /// `--port` fixes the port, not the host: a changed `bind_address`, or one the first read could not
+    /// see, is taken over like a new port, once a status answer comes from there.
+    #[test]
+    fn a_typed_port_still_follows_the_bind_address() {
+        let config = ServiceListen {
+            port: Some(4000),
+            bind_address: Some("192.168.1.5".parse().unwrap()),
+        };
+        let want: SocketAddr = "192.168.1.5:5000".parse().unwrap();
+        // As when the config could not be read at the start.
+        let mut f = Finder::new(Some(5000), ServiceListen::default());
+        assert_eq!(f.known(), local(5000));
+        assert_eq!(round(&mut f, &[], Some(config)), (want, false));
+        assert_eq!(f.known(), local(5000), "not before it answers");
+        let (addr, http) = f.ask(
+            |a| {
+                if a == want {
+                    answer()
+                } else {
+                    HttpStatus::Unreachable
+                }
+            },
+            || Some(config),
+        );
+        assert_eq!((addr, http), (want, answer()));
+        assert_eq!(f.known(), want);
     }
 
     #[test]

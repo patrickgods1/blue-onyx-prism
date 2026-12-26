@@ -3882,12 +3882,13 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   without a status answer, and the address it names is taken over only when a status answer comes from it:
   `port` and `bind_address` apply with a new process, so a saved one is not in force yet, and a new
   `generation` in `/v1/status` says nothing about it. A config that cannot be read or parsed changes nothing.
-  With `--port` the tray asks that port only.
+  With `--port` the tray asks that port only; its host follows `bind_address` in the same way.
 - **The page the tray opens** (`tray::config::web_ui_url`) is the plain port of the server that answers.
   `server::plain_gate` redirects the browser to the HTTPS port really bound, or says why there is none.
 - **A service that stays silent** (`tray::schedule::Schedule::silent_too_long`): running or starting for
-  `SILENT_FOR` (60 s) without a status answer. The menu then names the address, and the tooltip names
-  `--port`.
+  `SILENT_FOR` (60 s) without a status answer, counted anew after an action that was done, not after one that
+  was declined or failed. Unless an action runs, the menu then names the address, also when something there
+  answers without a status report, and the tooltip names `--port` (the error of a failed action comes first).
 - The tray compares the `version` of `/v1/status` with its own and names both in the tooltip when they differ.
   `uptimeSecs` stays out of `tray::probe::HttpStatus`: `Schedule::next_wait` takes any difference for a
   change, so the tray would poll every 3 s for ever.
