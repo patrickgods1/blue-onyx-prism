@@ -446,10 +446,12 @@ impl AutolabelJob {
         Some(s)
     }
 
-    /// The end of the advice to run again after frames that could not be saved.
+    /// The end of the advice to run again after frames that could not be saved. With `again=1` or for
+    /// missed labels no marker is skipped (and without `again=1` an older run's markers are, on the frames
+    /// not saved too).
     fn only_the_rest(&self) -> &'static str {
-        if self.request.frames.again() {
-            " without again=1: it labels only the frames not saved"
+        if self.request.frames.again() || self.request.missing_only {
+            ": it looks at all of its frames again"
         } else {
             ": it labels only the frames not saved"
         }

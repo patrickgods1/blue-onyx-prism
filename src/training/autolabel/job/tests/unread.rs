@@ -326,6 +326,52 @@ fn a_labelers_run_whose_folder_goes_during_the_writes_keeps_its_proposals() {
     }
 }
 
+/// The same after a Cancel: its summary names the folder. A run with `again=1` looks at all of its frames
+/// again, since the markers of an older run are on the frames not saved too.
+#[test]
+fn a_cancelled_run_names_the_folder_that_went() {
+    let t = TempDir::new("autolabel-cancel-writes");
+    frames(&t, 12, false);
+    let (dir, away) = (t.join("dataset"), t.join("away"));
+    let mut cfg = config(&t);
+    cfg.collect.review_dir = Some(dir.clone());
+    let req = AutolabelRequest::new(FrameFilter::parse("again=1", "unreviewed").unwrap());
+    let job = plan_autolabel(&cfg, req, &host()).unwrap();
+    let fake = LabelFake {
+        stop_after: Some(11),
+        ..LabelFake::default()
+    };
+    let out = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |p| {
+                if let TaskReport::Stage {
+                    step: 5, detail, ..
+                } = p
+                    && detail.starts_with("0 of ")
+                {
+                    crate::fsx::rename_waiting(&dir, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(out.result["cancelled"], true, "{}", out.result);
+    let s = &out.summary;
+    assert!(
+        s.contains(". The folder under review is not available"),
+        "{s}"
+    );
+    assert!(
+        s.contains("run the same auto-label again: it looks at all of its frames again."),
+        "{s}"
+    );
+    assert!(!s.contains("free disk space"), "{s}");
+}
+
 /// *Find missing labels*: the reviewed and unreviewed frames of the summary are those checked, so
 /// they add up to the frames it names.
 #[test]

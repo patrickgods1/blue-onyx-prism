@@ -548,11 +548,11 @@ impl AutolabelJob {
         } + &no_result
             + &unread
             + &gone_note(&queued)
-            + &not_queued
             // The folder can only be gone here after a Cancel.
-            + &self
-                .folder_went(&rep)
-                .map_or_else(|| self.write_note(&rep), |why| format!(". {why}"));
+            + &match self.folder_went(&rep) {
+                Some(why) => format!(". {why}"),
+                None => not_queued + &self.write_note(&rep),
+            };
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&rep)?,
