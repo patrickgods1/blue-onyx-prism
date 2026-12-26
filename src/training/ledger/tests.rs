@@ -165,7 +165,11 @@ fn an_entry_changes_exactly_once() {
     let v = Ledger::in_root(&d).entries().unwrap();
     assert_eq!(v.len(), 2);
     assert_eq!((&v[0].state, &v[1].state), (&State::Closed, &State::Open));
-    assert!(kept(&v, "r", &f, fam).unwrap_err().contains("did not fail"));
+    assert!(
+        kept(&v, "r", &f, fam)
+            .unwrap_err()
+            .contains("was cancelled or was removed")
+    );
     assert!(
         kept(&v, "x", &f, fam)
             .unwrap_err()
