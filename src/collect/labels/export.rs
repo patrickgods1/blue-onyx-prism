@@ -503,8 +503,14 @@ fn frozen_split(
         Some(seen) => heldout::Growth::Unseen(seen),
         None => heldout::Growth::RunsUnread,
     };
-    let (splits, report) =
-        heldout::apply(dir, &groups, split, growth, std::time::SystemTime::now())?;
+    let (splits, report) = heldout::apply(
+        dir,
+        &groups,
+        &selected.label_days,
+        split,
+        growth,
+        std::time::SystemTime::now(),
+    )?;
     set_splits(&mut selected.frames, &splits);
     if selected.unreadable_folders > 0 && heldout::is_default_split(split) {
         selected.warnings.push(format!(
@@ -516,9 +522,10 @@ fn frozen_split(
     if policy.seen.is_none() && heldout::is_default_split(split) {
         selected.warnings.push(
             "the frame lists of past training runs (<training dir>/<run>/data/train.txt, \
-             valid.txt) could not all be read, so no camera day was added for a camera with too \
-             few held-out days: one of them may have been trained on. Check the training folder, \
-             then export again"
+             valid.txt), or the exports a queued run will train on, could not all be read, so no \
+             camera day was added for a camera with too few held-out days: one of them may have \
+             been trained on. Check the training folder and the exports of the queued runs, then \
+             export again (the log names what could not be read)"
                 .into(),
         );
     }

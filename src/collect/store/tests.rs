@@ -2400,6 +2400,34 @@ fn sizes_without_a_camera_that_was_not_listed_bring_the_next_pass_sooner() {
     assert!(due_after(&st, &s, FULL_PASS_INTERVAL).is_some());
 }
 
+/// N103: while the figures are not whole a pass comes every hour, and only the days that were not read
+/// are read again: the day cache is dropped once a day then, and at the hourly pass otherwise.
+#[test]
+fn the_day_cache_outlives_the_hourly_pass_while_the_sizes_are_not_whole() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    // Whether a pass `since` after the cache was dropped drops it again. None: the system runs for less.
+    let dropped = |st: &mut Store, since: Duration| {
+        let then = Instant::now().checked_sub(since)?;
+        st.days_since = Some(then);
+        st.prune(&s);
+        Some(st.days_since != Some(then))
+    };
+    let broken = layout::break_off(&tmp.0.join("ir/yard"), 0);
+    st.use_dir(&tmp.0);
+    assert!(st.incomplete);
+    assert_ne!(dropped(&mut st, DAY_CACHE_TRUST), Some(true));
+    assert_ne!(dropped(&mut st, FULL_PASS_INTERVAL), Some(false));
+    assert!(st.incomplete);
+    drop(broken);
+    st.prune(&s);
+    assert!(!st.incomplete);
+    assert_ne!(dropped(&mut st, DAY_CACHE_TRUST), Some(false));
+}
+
 /// A daily pass over a folder that suddenly lists nothing (an empty mount point): the sizes are 0 and
 /// not taken for whole, so the next pass comes within the hour, and nothing is deleted.
 #[test]

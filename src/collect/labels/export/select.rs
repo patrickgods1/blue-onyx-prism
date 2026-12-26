@@ -10,7 +10,7 @@
 //! A reviewed frame that lost its image or sidecar and a folder that cannot be listed cannot be
 //! exported; the report counts them (`lost_frames`, `unreadable_folders`) and warns.
 
-use super::split::{Split, SplitConfig, assign_splits, groups_of, set_splits};
+use super::split::{Group, Split, SplitConfig, assign_splits, groups_of, set_splits};
 use super::{ExportFrame, ExportStep, ProgressFn, StopFn, flat_name};
 use crate::collect::labels::scan::Unseen;
 use crate::collect::labels::{BoxState, Frame, LabelBox, LabelFile, SizeFloor, Status};
@@ -118,6 +118,10 @@ pub struct Selection {
     pub unsure: BTreeSet<String>,
     /// The folders of [`Self::unreadable_folders`]: their frames are unknown too.
     pub unreadable_dirs: Vec<PathBuf>,
+    /// The camera days with a label file, whether or not it gave a frame, without the days the class
+    /// filter left a frame out of: those held out for good count as held also without a frame
+    /// (`super::super::heldout::decide`).
+    pub label_days: BTreeSet<Group>,
 }
 
 /// Whether the label file at `path` is, or may be, of a reviewed frame.
@@ -247,6 +251,13 @@ pub(super) fn select_with(
         .filter(|(_, path)| may_be_reviewed(path))
         .map(|(rel, _)| rel.clone())
         .collect();
+    let mut label_days: BTreeSet<Group> = scan
+        .files
+        .iter()
+        .chain(&scan.orphans)
+        .filter_map(|(rel, _)| layout::parse_rel(rel))
+        .map(|r| (r.camera, r.date))
+        .collect();
     // Read on the walk's threads, judged here in the list's order, so the warnings keep theirs.
     let walker = Walker::new(dir);
     let read = super::super::queue::over_days(&scan.files, &|day| {
@@ -308,6 +319,7 @@ pub(super) fn select_with(
         }
         if !filter.keeps(&labels) {
             filtered_out += 1;
+            label_days.remove(&(frame.rel.camera, frame.rel.date));
             continue;
         }
         revisions.insert(flat_name(&frame.rel), revision);
@@ -347,6 +359,7 @@ pub(super) fn select_with(
         changed,
         unsure,
         unreadable_dirs: scan.unreadable,
+        label_days,
     }
 }
 

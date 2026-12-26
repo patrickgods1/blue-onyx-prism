@@ -314,6 +314,45 @@ fn a_day_not_listed_to_its_end_is_not_kept() {
     }
 }
 
+/// N103: "not found" alone does not say that a file is gone: a share that is away answers it for every
+/// file. Only a day folder that is there without the file does.
+#[test]
+fn a_file_not_found_is_known_gone_only_beside_its_day_folder() {
+    use std::io::{Error, ErrorKind};
+    let d = Tmp::new();
+    let day = d.path().join("ir/cam/2026-01-01");
+    let file = day.join("a.json");
+    let not_found = Error::from(ErrorKind::NotFound);
+    assert!(not_known(&not_found, &file, &day), "the folder is away");
+    std::fs::create_dir_all(&day).unwrap();
+    assert!(!not_known(&not_found, &file, &day), "gone");
+    assert!(not_known(&Error::from(ErrorKind::TimedOut), &file, &day));
+    std::fs::write(&file, b"{}").unwrap();
+    assert!(not_known(&not_found, &file, &day), "back since");
+}
+
+/// N103: an index that is not found but not gone either (a dangling link here, a share that dropped for
+/// a moment): its frames look like someone's own, so the day is not kept and the figures are not whole.
+#[cfg(unix)]
+#[test]
+fn a_day_whose_index_is_not_known_to_be_gone_is_not_kept() {
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    dataset_frame(p, rel, "a", 100, 200);
+    let index = p.join(rel).join(crate::collect::layout::INDEX_FILE);
+    std::fs::remove_file(&index).unwrap();
+    std::os::unix::fs::symlink("away", &index).unwrap();
+    let mut cache = DayCache::default();
+    let mut incomplete = || {
+        let w = walk_dataset(p, later(), true, &|| false, &mut cache);
+        (w.incomplete, cache.len())
+    };
+    assert_eq!(incomplete(), (true, 0));
+    std::fs::remove_file(&index).unwrap();
+    assert_eq!(incomplete(), (false, 1), "no index at all");
+}
+
 /// B5: the sizes are not read to the end either once the collector thread is asked to stop.
 #[test]
 fn a_survey_ends_at_a_stop() {

@@ -101,8 +101,8 @@ struct DayWalk {
     repair: bool,
     /// Walked with `clean` (only then is `repair` known).
     cleaned: bool,
-    /// Something of the day could not be read, its index or its listing to the end: not kept in the
-    /// cache, so the next walk asks again.
+    /// Something of the day could not be read (its index, a file, its listing to the end): not kept in
+    /// the cache, so the next walk asks again.
     unread: bool,
 }
 
@@ -177,7 +177,7 @@ impl DayCache {
 /// is only counted, as the collector goes by these figures until its next pass.
 ///
 /// A day taken from the cache is not cleaned this time (its leftovers wait for the walk that
-/// reads it again; the cache's owner clears it at least hourly).
+/// reads it again; the cache's owner clears it now and then).
 ///
 /// A frame whose image and sidecar are in but whose index line is not (a kill between the two) is
 /// not repaired: the caps still count and delete it, and adding its line would race the writer.
@@ -265,10 +265,9 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         out.unread = true;
         return out;
     };
-    // Not listed to its end, or an entry could not be asked about; one deleted meanwhile has moved the
-    // folder's time.
+    // Not listed to its end, or a file could not be asked about ([`not_known`]); one deleted meanwhile
+    // has moved the folder's time.
     let mut cut = false;
-    let failed = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
     let gone = |stem: &str| layout::file_gone(&day.join(format!("{stem}.jpg")), day);
     // What is still in the folder, and the stems of its images.
     let mut left = 0usize;
@@ -287,17 +286,17 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             break;
         };
         left += 1;
+        let path = ent.path();
         let ft = match ent.file_type() {
             Ok(ft) => ft,
             Err(e) => {
-                cut |= failed(&e);
+                cut |= not_known(&e, &path, day);
                 continue;
             }
         };
         if !ft.is_file() {
             continue;
         }
-        let path = ent.path();
         let name = ent.file_name().to_string_lossy().into_owned();
         // Not ours (`._<name>` AppleDouble, `.DS_Store`): no frame, never read or deleted.
         if layout::is_os_metadata(&name) {
@@ -307,7 +306,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         let meta = match ent.metadata() {
             Ok(m) => m,
             Err(e) => {
-                cut |= failed(&e);
+                cut |= not_known(&e, &path, day);
                 continue;
             }
         };
@@ -346,9 +345,14 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         }
         let stem = name.strip_suffix(".jpg").unwrap_or(&name);
         images.insert(stem.to_string());
-        let sidecar = std::fs::symlink_metadata(path.with_extension("json"))
-            .ok()
-            .filter(|m| m.file_type().is_file());
+        let beside = path.with_extension("json");
+        let sidecar = match std::fs::symlink_metadata(&beside) {
+            Ok(m) => Some(m).filter(|m| m.file_type().is_file()),
+            Err(e) => {
+                cut |= not_known(&e, &beside, day);
+                None
+            }
+        };
         let size = meta
             .len()
             .saturating_add(sidecar.as_ref().map_or(0, |m| m.len()));
@@ -383,6 +387,13 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         });
     out.unread = cut || index.is_some_and(|i| i.unread);
     out
+}
+
+/// Whether the error `e` of looking at `path` leaves open what is there: any but a "not found" of a file
+/// that is certainly gone from `day` ([`crate::collect::layout::file_gone`]). A share that is away
+/// answers "not found" for each of its files.
+fn not_known(e: &std::io::Error, path: &Path, day: &Path) -> bool {
+    e.kind() != std::io::ErrorKind::NotFound || !crate::collect::layout::file_gone(path, day)
 }
 
 /// The frame stems a day folder's `index.jsonl` names ([`crate::collect::layout::index_stems`]).

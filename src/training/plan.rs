@@ -1,5 +1,5 @@
 //! Planning a training run: its dataset options ([`options_for`]) with the camera days held out for good
-//! ([`frozen_heldout`]), the days any run saw ([`seen_days`]), the preview of its plan
+//! ([`frozen_heldout`]), the days any run saw or will see ([`seen_days`]), the preview of its plan
 //! ([`preview_plan`], [`preview_parts`]), what it still has to download ([`tools_needs`]), the checks
 //! before it queues ([`check_jobs`]) and the job itself ([`plan_job`]). Writes nothing.
 
@@ -8,12 +8,14 @@ use super::job::{TrainJob, TrainRequest};
 use super::recipe::TrainRecipe;
 use super::{
     capability, check_public_download, commit, dataset, folder_problem, job, preflight,
-    public_subset_dir, public_subset_installed, recipe, service, training_dir,
+    public_subset_dir, public_subset_installed, recipe, service, task, training_dir,
 };
 use crate::config::Config;
 use crate::resources::catalog::Platform;
 use crate::resources::export::train::TrainPaths;
-use anyhow::{Result, bail};
+use crate::storage::busy;
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The dataset options of `request` on `config`: the `training` section's assembly defaults
@@ -83,10 +85,11 @@ pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<Stri
 /// The camera days (`camera`, `date`) any training run trained or validated on: the frames of
 /// every `<training dir>/<run>/data/train.txt` and `valid.txt`, each image as the frame it was made
 /// from ([`dataset::seen_sources`]; public images name no day). A run folder without `train.txt`
-/// (a run that never wrote its dataset) adds nothing. None when the training folder is not
-/// available ([`folder_problem`]) or it or a list does not read: a day may then have been trained on
-/// unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
-pub fn seen_days(config: &Config) -> Option<std::collections::BTreeSet<(String, String)>> {
+/// (a run that never wrote its dataset) adds nothing. With them the days a queued run will train on
+/// ([`coming_days`]). None when the training folder is not available ([`folder_problem`]) or it, a
+/// list, the run records or the export of a queued run does not read: a day may then have been trained
+/// on unseen ([`crate::collect::labels::heldout::HeldoutPolicy::seen`]).
+pub fn seen_days(config: &Config) -> Option<BTreeSet<(String, String)>> {
     if let Some(why) = folder_problem(config) {
         tracing::warn!("which days were trained on is not known: {why}");
         return None;
@@ -94,8 +97,8 @@ pub fn seen_days(config: &Config) -> Option<std::collections::BTreeSet<(String, 
     seen_days_in(&training_dir(config))
 }
 
-fn seen_days_in(dir: &Path) -> Option<std::collections::BTreeSet<(String, String)>> {
-    let mut days = std::collections::BTreeSet::new();
+fn seen_days_in(dir: &Path) -> Option<BTreeSet<(String, String)>> {
+    let mut days = BTreeSet::new();
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(days),
@@ -104,6 +107,14 @@ fn seen_days_in(dir: &Path) -> Option<std::collections::BTreeSet<(String, String
             return None;
         }
     };
+    // Before the run folders: a run that writes its lists meanwhile is then in one of the two.
+    match coming_days(dir) {
+        Ok(d) => days.extend(d),
+        Err(e) => {
+            tracing::warn!("which days a queued run will train on is not known: {e:#}");
+            return None;
+        }
+    }
     for entry in rd {
         let data = match entry {
             Ok(e) => e.path().join("data"),
@@ -140,6 +151,52 @@ fn seen_days_in(dir: &Path) -> Option<std::collections::BTreeSet<(String, String
         }
     }
     Some(days)
+}
+
+/// The camera days the queued and running runs of the training folder `dir` will train or validate on:
+/// those of their exports ([`export_days`]), as long as a run's dataset is not finished
+/// (`dataset.json`, written last); then its own lists say it. A record whose queue is gone waits for
+/// nothing ([`task::queue_owned`], [`busy::probe`]). An error when the records or an export do not read.
+fn coming_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    let file = dir.join(service::RUNS_FILE);
+    let runs = match task::try_read_records::<service::RunRecord>(&file) {
+        Ok(r) => r,
+        // Nothing was ever queued. "Not found" alone may be a share that is away.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && crate::collect::layout::file_gone(&file, dir) =>
+        {
+            return Ok(BTreeSet::new());
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    let owned = task::queue_owned(&task::queue_lock_file(&file));
+    let exports: BTreeSet<&PathBuf> = runs
+        .iter()
+        .filter(|r| r.state.is_busy())
+        .filter(|r| owned || matches!(busy::probe(&r.run_dir), busy::State::Live))
+        .filter(|r| !r.run_dir.join("data").join("dataset.json").is_file())
+        .flat_map(|r| &r.request.datasets)
+        .collect();
+    let mut days = BTreeSet::new();
+    for export in exports {
+        days.extend(export_days(export)?);
+    }
+    Ok(days)
+}
+
+/// The camera days a run of the export folder `dir` may train or validate on: those of the frames it does
+/// not hold out, or of every frame when it holds out all (a run then splits them itself).
+fn export_days(dir: &Path) -> Result<BTreeSet<(String, String)>> {
+    let source = dataset::read_export(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let held = |f: &dataset::Frame| f.split == dataset::SplitHint::Heldout;
+    let all_held = source.frames.iter().all(held);
+    Ok(source
+        .frames
+        .iter()
+        .filter(|f| all_held || !held(f))
+        .map(|f| (f.camera.clone(), f.day.clone()))
+        .collect())
 }
 
 /// The plan a run of `request` would train on, without writing anything: the sources read like

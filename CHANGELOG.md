@@ -404,6 +404,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Folders that cannot be read no longer change the camera days held out for good.** An export could take a camera
   whose held-out days were in such a folder for one without any, and hold out more of its days for good. Now it adds
   none and says why.
+- **A camera day that a training run used, or that a queued run will use, is no longer held out for good.** An export
+  could put such a day on the list of days kept for testing only. Training then lost it, and the model that had
+  trained on it was compared on its own training frames. Days that are on the list stay there
+  ([Camera days held out for good](docs/training/export.md#camera-days-held-out-for-good)).
+- **An export no longer holds out more days because the frames of the held-out ones could not be used.** When their
+  label files could not be read, had a class you took off the class list, or were sent back to review, their
+  camera counted as one without held-out days, and up to two more of its days were kept from training for good.
+- **The dataset's sizes are right again soon after a network share dropped for a moment.** Frames of a day whose
+  files were not found then could count as images you put there by hand, outside the size limit, for up to a day.
+  And one day folder that can never be read no longer makes the service read the whole dataset every hour.
 - **Collect no longer says that collecting is stopped after you changed its settings.** After a stop for a full disk
   the reason stayed until the next frame was saved. Now it goes when you change the collection settings; if the disk
   is still full, it comes back with the next frame to save.
