@@ -4,8 +4,11 @@ use super::super::tests::request;
 use super::super::{BenchmarkService, RunState};
 use super::*;
 use crate::backend::spec;
+use crate::benchmark::eval::Goal;
 use crate::benchmark::grade::{AccuracyMetric, Weights};
+use crate::benchmark::results_io;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 /// G1: a request without devices runs a model on its own device only, whatever else the
@@ -20,8 +23,22 @@ fn no_devices_means_the_models_own_device() {
     );
     assert_eq!(own_device(None), None);
 
-    let dir = std::env::temp_dir().join(format!("bop-own-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("own");
+    let svc = BenchmarkService::new();
+    svc.start(one_model(&dir), request(&["m"])).unwrap();
+    assert!(svc.wait_idle(Duration::from_secs(30)));
+    let st = svc.status();
+    assert_eq!(st.state, RunState::Done, "{st:?}");
+    let devices: Vec<&str> = st.models[0]
+        .devices
+        .iter()
+        .map(|d| d.device.as_str())
+        .collect();
+    assert_eq!(devices, ["ort:cuda:0"], "{st:?}");
+}
+
+/// A server in `dir` with the model `m` on `ort:cuda:0` and no runtime.
+fn one_model(dir: &Path) -> RunContext {
     let model = dir.join("m.onnx");
     std::fs::write(&model, b"not a model").unwrap();
     let config = Config {
@@ -32,7 +49,7 @@ fn no_devices_means_the_models_own_device() {
             family: crate::model::ModelFamilyKind::Yolo5,
             ..Default::default()
         }],
-        download_dir: Some(dir.clone()),
+        download_dir: Some(dir.to_path_buf()),
         ..Default::default()
     };
     let rt = Runtimes::new_with(
@@ -46,7 +63,7 @@ fn no_devices_means_the_models_own_device() {
             cuda_libs_dir: None,
         },
     );
-    let ctx = RunContext {
+    RunContext {
         config,
         results_path: dir.join("benchmark.json"),
         runtimes: Some(Arc::new(Mutex::new(rt))),
@@ -54,19 +71,67 @@ fn no_devices_means_the_models_own_device() {
         resources: None,
         profile: None,
         metrics: None,
-    };
+    }
+}
+
+/// A burst test that gave up on its worker leaves it on the device, so the breadcrumb keeps the
+/// device's name while the results are saved.
+#[test]
+fn a_device_the_burst_test_left_busy_stays_on_record() {
+    use crate::benchmark::burst::BurstResult;
+    use crate::benchmark::report::test_support::{dev, model, scene};
+    let reapers = crate::worker::Reapers::leaked();
+    let gpu = spec::parse("ort:cuda:0").unwrap().device().copied();
+    let mut r = model(vec![dev("ort:cuda:0", 20.0, scene())], None);
+    assert!(!left_busy(reapers, gpu, &r));
+    // Its worker never loaded: the compile may still run.
+    let run = r.devices[0].run.as_mut().unwrap();
+    run.burst = Some(BurstResult {
+        error: Some("its worker did not load".into()),
+        ..Default::default()
+    });
+    assert!(left_busy(reapers, gpu, &r));
+    r.devices[0].run.as_mut().unwrap().burst = Some(BurstResult::default());
+    assert!(!left_busy(reapers, gpu, &r));
+    // An inference that has not returned, before it counts as a hang.
+    let call = Arc::new(());
+    let alive = Arc::downgrade(&call);
+    let now = Instant::now();
+    let counts_from = now + crate::backend::hang::BLOCKED_AFTER;
+    reapers.hangs().mark("ort:cuda:0", now, counts_from, alive);
+    assert!(left_busy(reapers, gpu, &r));
+    drop(call);
+    assert!(!left_busy(reapers, gpu, &r));
+}
+
+/// A Cancel used to have no effect while another process held the results file, for up to ten
+/// minutes. Now the run ends, and says that its last model is not saved.
+#[test]
+fn a_cancel_ends_the_wait_for_another_process() {
+    let dir = crate::test_dirs::TempDir::new("cancel-save");
+    let ctx = one_model(&dir);
+    let results = ctx.results_path.clone();
+    let other = std::fs::File::create(dir.join(results_io::LOCK_FILE)).unwrap();
+    fs4::FileExt::try_lock(&other).unwrap();
     let svc = BenchmarkService::new();
     svc.start(ctx, request(&["m"])).unwrap();
+    let started = Instant::now();
+    while svc.status().models.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(svc.is_running(), "it waits for the lock");
+    assert!(svc.cancel());
     assert!(svc.wait_idle(Duration::from_secs(30)));
     let st = svc.status();
-    assert_eq!(st.state, RunState::Done, "{st:?}");
-    let devices: Vec<&str> = st.models[0]
-        .devices
-        .iter()
-        .map(|d| d.device.as_str())
-        .collect();
-    assert_eq!(devices, ["ort:cuda:0"], "{st:?}");
-    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(st.state, RunState::Cancelled, "{st:?}");
+    assert!(
+        st.message
+            .as_deref()
+            .is_some_and(|m| m.contains("not saved")),
+        "{st:?}"
+    );
+    assert!(!results.exists());
 }
 
 fn model(name: &str, datasets: &[&str]) -> ModelResult {
@@ -132,8 +197,7 @@ fn per_model_saves_equal_one_merge() {
                 retain_sets: None,
                 finalized: false,
                 bookkeeping_ms: 0.0,
-                snapshot_written: false,
-                snapshot: None,
+                snapshot: RunSnapshot::default(),
             };
             let mut file = prev.clone();
             let n = models.len();
@@ -164,7 +228,7 @@ fn per_model_saves_equal_one_merge() {
 }
 
 /// The CLI's one save of a run and the service's save per model, both through
-/// [`super::super::super::save::commit`] and the file, write the same `benchmark.json` (QA-123).
+/// [`save::save`] and the file, write the same `benchmark.json` (QA-123).
 #[test]
 fn cli_and_service_saves_write_the_same_file() {
     // Every stamp fixed, the models' too: `ModelResult::failed` stamps the current second, and
@@ -177,7 +241,19 @@ fn cli_and_service_saves_write_the_same_file() {
         }
         r
     };
-    let grade = (AccuracyMetric::default(), Weights::default());
+    let goal = Goal::default();
+    fn what<'a>(path: &'a Path, results: BenchmarkResults, goal: &'a Goal) -> Save<'a> {
+        Save {
+            path,
+            results,
+            sets: &[],
+            cameras: None,
+            goal,
+            metric: AccuracyMetric::default(),
+            weights: Weights::default(),
+            cancelled: None,
+        }
+    }
     let run_sets = || vec![info("s1", "new"), info("s3", "new")];
     let prevs = [
         Some(results(
@@ -194,24 +270,17 @@ fn cli_and_service_saves_write_the_same_file() {
     ];
     for prev in prevs {
         let dir = crate::test_dirs::TempDir::new("bench-save");
-        let (cli, svc) = (dir.join("cli.json"), dir.join("svc.json"));
+        // The history and the predictions are found by the folder.
+        let (cli, svc) = (dir.join("cli/r.json"), dir.join("svc/r.json"));
         if let Some(p) = &prev {
             p.save(&cli).unwrap();
             p.save(&svc).unwrap();
         }
         let models = || vec![model("a", &[]), model("c", &["s1", "s3"])];
         // The CLI: one merge of the whole run.
-        let (loaded, _) = BenchmarkResults::load_for_merge(&cli).unwrap();
         let new = fixed(results("hw", models(), run_sets()));
-        let c = super::super::super::save::commit(
-            &cli,
-            loaded,
-            new,
-            BenchmarkResults::merge,
-            None,
-            grade,
-        )
-        .unwrap();
+        let mut once = RunSnapshot::default();
+        let c = save::save(what(&cli, new, &goal), &mut once, BenchmarkResults::merge).unwrap();
         assert_eq!(
             c.merge_warning.is_some(),
             prev.as_ref().is_some_and(|p| p.hardware.cpu == "other")
@@ -226,21 +295,14 @@ fn cli_and_service_saves_write_the_same_file() {
             retain_sets: None,
             finalized: false,
             bookkeeping_ms: 0.0,
-            snapshot_written: false,
-            snapshot: None,
+            snapshot: RunSnapshot::default(),
         };
         let n = models().len();
         for (i, m) in models().into_iter().enumerate() {
-            let (loaded, _) = BenchmarkResults::load_for_merge(&svc).unwrap();
             let new = fixed(results("hw", vec![m], run_sets()));
-            super::super::super::save::commit(
-                &svc,
-                loaded,
-                new,
-                |p, n2| saver.merge(p, n2, i + 1 == n),
-                None,
-                grade,
-            )
+            save::save(what(&svc, new, &goal), &mut once, |p, n2| {
+                saver.merge(p, n2, i + 1 == n)
+            })
             .unwrap();
         }
         assert_eq!(

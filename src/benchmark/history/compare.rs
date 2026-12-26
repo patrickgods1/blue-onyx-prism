@@ -957,8 +957,9 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
 }
 
-/// "9% faster; accuracy about the same; confidence 0.41 -> 0.42, no real change (rounding)",
-/// on `b`'s main device ([`HistoryEntry::main_device`], else the first compared one).
+/// "9% faster; worse in the burst test; accuracy about the same; confidence 0.41 -> 0.42, no real
+/// change (rounding)" (the burst test only with a verdict), on `b`'s main device
+/// ([`HistoryEntry::main_device`], else the first compared one).
 fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
     let main = b
         .main_device()
@@ -974,6 +975,13 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
             Verdict::Worse => format!("{} slower", pct(rel)),
             _ => "speed about the same".to_string(),
         });
+    }
+    // Not "slower": a run that refused too many requests is worse whatever its p95 says.
+    let burst = metrics.iter().find(|m| on(m) && m.metric == "burst_p95_ms");
+    match burst.map(|m| m.verdict) {
+        Some(Verdict::Better) => parts.push("better in the burst test".to_string()),
+        Some(Verdict::Worse) => parts.push("worse in the burst test".to_string()),
+        _ => {}
     }
     let acc: Vec<&MetricChange> = metrics
         .iter()

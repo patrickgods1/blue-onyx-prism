@@ -12,6 +12,7 @@ use crate::backend::{Runtimes, spec};
 use crate::benchmark::grade::AccuracyMetric;
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
+use crate::benchmark::save::{self, RunSnapshot, Save};
 use crate::benchmark::service::breadcrumb::Trail;
 use crate::benchmark::threshold::Objective;
 use crate::benchmark::{
@@ -300,7 +301,7 @@ impl RunCtx<'_> {
             print_thresholds(swept, self.objective);
             print_frame_roc(swept);
         }
-        let merged = self.save_results(results, swept, sets, cameras, report)?;
+        let merged = self.save_results(results, sets, cameras, report)?;
         let view = self.compare(&merged, swept);
         if !args.json {
             print_compare(&view);
@@ -349,7 +350,6 @@ impl RunCtx<'_> {
     pub(super) fn save_results(
         &self,
         results: BenchmarkResults,
-        swept: &[ModelResult],
         sets: &[ImageSet],
         cameras: Option<&images::CamerasLoaded>,
         report: &mut Report,
@@ -358,53 +358,29 @@ impl RunCtx<'_> {
             return Ok(results);
         }
         let path = results_path(self.config_path);
-        // One load-modify-save at a time, in this process and against the service.
-        let _held = crate::benchmark::results_io::lock(
-            &path,
-            crate::benchmark::results_io::Holder::Writer,
-        )?;
-        let (prev, warnings) = BenchmarkResults::load_for_merge(&path)?;
-        // The labels Your cameras was scored against, before the results that leave them out;
-        // with the frames the kept runs of `prev` still score.
-        let snapshot =
-            crate::benchmark::cameras::write_snapshot(&path, sets, cameras, prev.as_ref())?;
-        for w in warnings {
-            report.warn(self.args.json, w);
-        }
-        let crate::benchmark::save::Committed {
-            merged,
-            seeds,
-            merge_warning,
-            ..
-        } = crate::benchmark::save::commit(
-            &path,
-            prev,
-            results,
+        let saved = save::save(
+            Save {
+                path: &path,
+                results,
+                sets,
+                cameras,
+                goal: self.goal,
+                metric: self.metric,
+                weights: self.weights,
+                // After a Ctrl-C the finished models are still saved; a second one quits.
+                cancelled: None,
+            },
+            &mut RunSnapshot::default(),
             BenchmarkResults::merge,
-            snapshot.as_ref(),
-            (self.metric, self.weights),
         )?;
-        if let Some(w) = merge_warning {
-            report.warn(self.args.json, w);
-        }
-        for w in crate::benchmark::search::save_beside(&path, &merged, swept) {
-            report.warn(self.args.json, w);
-        }
-        let names: Vec<String> = swept.iter().map(|m| m.model.clone()).collect();
-        for w in crate::benchmark::history::record(
-            &path,
-            &seeds,
-            &merged,
-            &names,
-            Some((self.goal, self.weights)),
-        ) {
+        for w in saved.merge_warning.into_iter().chain(saved.warnings) {
             report.warn(self.args.json, w);
         }
         if !self.args.json {
             println!("\nresults saved to {}", path.display());
         }
         report.results_file = Some(path.display().to_string());
-        Ok(merged)
+        Ok(saved.merged)
     }
 
     /// The Compare view of `merged` on its default set for the run's goal (the stored

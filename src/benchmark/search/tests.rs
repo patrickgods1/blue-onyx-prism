@@ -350,6 +350,39 @@ fn search_hand_computed_and_filters() {
     assert!(csv.contains("\nm,0.05,"), "{csv}");
 }
 
+/// `night` in a search is `night` of the run's own columns: the computed scene, whatever the
+/// manifest says, and the manifest's tag only where no scene was recorded.
+#[test]
+fn a_scene_filter_goes_by_the_computed_scene() {
+    use crate::image_stats::Scene;
+    let (mut results, preds) = fixture();
+    // Of a folder without tags.
+    let a = &mut results.image_sets[0].images[0];
+    a.tags.clear();
+    a.scene = Some(Scene::Night);
+    // Tagged by hand, but the service would call it day.
+    let b = &mut results.image_sets[0].images[1];
+    b.tags = vec!["night".into(), "yard".into()];
+    b.scene = Some(Scene::Day);
+    let images = |tags: &[&str]| {
+        let req = SearchRequest {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            datasets: vec!["night-set".into()],
+            ..Default::default()
+        };
+        let out = search(&results, &preds, &req, &|_, _| None).unwrap();
+        out.results.first().map(|r| (r.images, r.gt))
+    };
+    assert_eq!(images(&["night"]), Some((1, 2)), "a.jpg");
+    assert_eq!(images(&["day"]), Some((1, 1)), "b.jpg");
+    assert_eq!(
+        images(&["yard"]),
+        Some((1, 1)),
+        "any other tag is the manifest's"
+    );
+    assert_eq!(images(&["night", "yard"]), None);
+}
+
 /// Frame ROC and the frame objectives from the stored predictions alone.
 #[test]
 fn search_frame_roc_and_youden() {

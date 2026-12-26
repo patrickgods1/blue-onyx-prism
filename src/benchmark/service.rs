@@ -466,7 +466,7 @@ impl BenchmarkService {
             ),
             None => tracing::warn!(
                 "benchmark thread abandoned after waiting {waited} s for it to stop (it was not \
-                 on a device yet)"
+                 on a device)"
             ),
         }
         false

@@ -131,7 +131,6 @@ impl SetImage {
         }
     }
 
-    /// `res:` bucket of this image.
     /// `res:` bucket: the manifest's `res:` tag when it names a known bucket, else derived from
     /// the size.
     pub fn resolution(&self) -> &'static str {
@@ -180,6 +179,14 @@ pub fn in_split(tags: &[String], computed: Option<crate::image_stats::Scene>, ke
         Some(s) if SCENE_KEYS.contains(&key) => s.as_str() == key,
         _ => tags.iter().any(|t| t == key),
     }
+}
+
+/// Width and height from the header of the image `path`, whose content says which kind it is, as
+/// when it is decoded: a PNG named `.jpg` is an image.
+pub(super) fn image_size(path: &Path) -> image::ImageResult<(u32, u32)> {
+    image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_dimensions()
 }
 
 pub(super) fn add_resolution_tag(tags: &mut Vec<String>, w: u32, h: u32) {
@@ -253,8 +260,7 @@ impl ImageSet {
 
     /// One image file (`--image`), no ground truth.
     pub fn single_file(path: &Path) -> Result<Self> {
-        let (w, h) =
-            image::image_dimensions(path).with_context(|| format!("reading {}", path.display()))?;
+        let (w, h) = image_size(path).with_context(|| format!("reading {}", path.display()))?;
         let mut tags = Vec::new();
         add_resolution_tag(&mut tags, w, h);
         Ok(Self {
@@ -360,7 +366,7 @@ pub fn safe_file_name(f: &str) -> bool {
 pub(crate) fn manifest_image(i: &ManifestImage, path: PathBuf) -> SetImage {
     let (w, h) = match (i.width, i.height) {
         (Some(w), Some(h)) => (w, h),
-        _ => image::image_dimensions(&path).unwrap_or((0, 0)),
+        _ => image_size(&path).unwrap_or((0, 0)),
     };
     let mut tags = i.tags.clone();
     add_resolution_tag(&mut tags, w, h);

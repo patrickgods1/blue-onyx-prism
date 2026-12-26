@@ -6,7 +6,7 @@
 //! contain `+`, so a bare prefix rule would drop another model's results).
 
 use super::history::{self, History};
-use super::report::BenchmarkResults;
+use super::report::{BenchmarkResults, load_or_move_aside};
 use super::search::StoredPreds;
 use crate::registry::normalize_name;
 use anyhow::Result;
@@ -35,7 +35,10 @@ pub fn configured_names(config: &crate::config::Config) -> HashSet<String> {
 /// Drop model `name` (normalized match) from the results file `results_file` and the
 /// predictions and history files beside it, with its `+served` entry and its `+<variant>`
 /// entries whose full normalized name is not in `keep` (the models still in the config).
-/// Files without the model are not rewritten; a missing file is nothing to drop.
+/// Files without the model are not rewritten; a missing file is nothing to drop. What a rewrite
+/// would lose of the other models (an entry this version cannot read) is copied aside first. A
+/// results file that does not load stays as it is and fails the call, and so does a predictions
+/// file that cannot be read, once the model's history is dropped.
 pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> Result<Forgotten> {
     let key = normalize_name(name);
     let same = |m: &str| {
@@ -52,27 +55,18 @@ pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> 
     // One load-modify-save of the results files at a time.
     let _held = super::results_io::lock(results_file, super::results_io::Holder::Writer)?;
 
-    if let Some(mut r) = BenchmarkResults::load(results_file)? {
-        let before = r.models.len();
+    // Loaded for a merge only when there is something to save: that load may move a file aside.
+    let listed = BenchmarkResults::load(results_file)?
+        .is_some_and(|r| r.models.iter().any(|m| same(&m.model)));
+    if listed && let (Some(mut r), _) = BenchmarkResults::load_for_merge(results_file)? {
         r.models.retain(|m| !same(&m.model));
-        if r.models.len() != before {
-            let models = &r.models;
-            r.image_sets
-                .retain(|s| models.iter().any(|m| m.datasets.contains(&s.id)));
-            r.save(results_file)?;
-            out.results = true;
-        }
+        r.retain_referenced_sets();
+        r.save(results_file)?;
+        out.results = true;
     }
 
     let preds_file = results_file.with_file_name(super::search::PREDS_FILE);
-    if let Some(mut p) = StoredPreds::load(&preds_file)? {
-        let before = p.runs.len();
-        p.runs.retain(|r| !same(&r.model));
-        out.preds = before - p.runs.len();
-        if out.preds > 0 {
-            p.save(&preds_file)?;
-        }
-    }
+    let preds = forget_preds(&preds_file, same);
 
     let history_file = history::history_path(results_file);
     if history_file.is_file() {
@@ -83,7 +77,22 @@ pub fn forget_model(results_file: &Path, name: &str, keep: &HashSet<String>) -> 
         })?;
         out.history = n;
     }
+    out.preds = preds?;
     Ok(out)
+}
+
+/// Drop the stored runs of the models `same` names; returns how many.
+fn forget_preds(preds_file: &Path, same: impl Fn(&str) -> bool) -> Result<usize> {
+    let (Some(mut p), _) = load_or_move_aside(preds_file, StoredPreds::load_counted)? else {
+        return Ok(0);
+    };
+    let before = p.runs.len();
+    p.runs.retain(|r| !same(&r.model));
+    let dropped = before - p.runs.len();
+    if dropped > 0 {
+        p.save(preds_file)?;
+    }
+    Ok(dropped)
 }
 
 #[cfg(test)]
@@ -92,8 +101,7 @@ mod tests {
 
     #[test]
     fn forgets_the_model_everywhere_and_keeps_the_others() {
-        let dir = std::env::temp_dir().join(format!("bop-forget-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dirs::TempDir::new("forget");
         let results = dir.join("benchmark.json");
         let model = |name: &str, sets: &[&str]| {
             let mut m = super::super::report::ModelResult::failed(name, "m.onnx", "x".into());
@@ -171,6 +179,116 @@ mod tests {
         assert_eq!(kept, ["gone-1+x", "gone-12", "keep", "keep+served"]);
         // Nothing left to drop: nothing rewritten.
         assert!(!forget_model(&results, "gone-1", &keep).unwrap().any());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The asides of file `name` in `dir`.
+    fn asides(dir: &Path, name: &str) -> Vec<std::path::PathBuf> {
+        crate::json_aside::asides(&dir.join(name), super::super::report::ASIDE_TAG)
+    }
+
+    /// `benchmark.json` with a result of each of `names`, the history of each and no predictions.
+    fn saved(dir: &Path, names: &[&str]) -> std::path::PathBuf {
+        let results = dir.join("benchmark.json");
+        let models = names
+            .iter()
+            .map(|n| super::super::report::ModelResult::failed(n, "m.onnx", "x".into()))
+            .collect();
+        BenchmarkResults::new(Default::default(), Default::default(), models)
+            .save(&results)
+            .unwrap();
+        let models: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|n| {
+                let runs = serde_json::json!([{"run_id": "r1", "model": n}]);
+                (n.to_string(), runs)
+            })
+            .collect();
+        std::fs::write(
+            history::history_path(&results),
+            serde_json::json!({"version": 1, "models": models}).to_string(),
+        )
+        .unwrap();
+        results
+    }
+
+    /// Removing one model used to lose what this version could not read of the others.
+    #[test]
+    fn what_does_not_load_of_another_model_is_copied_aside() {
+        let dir = crate::test_dirs::TempDir::new("forget-later");
+        let results = saved(&dir, &["gone", "later"]);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&results).unwrap()).unwrap();
+        v["models"][1]["devices"] = "of a later version".into();
+        let before = v.to_string();
+        std::fs::write(&results, &before).unwrap();
+        let preds = dir.join(super::super::search::PREDS_FILE);
+        let preds_before = serde_json::json!({"version": "1", "runs": [
+            {"model": "gone", "device": "ort:cpu", "configured": 0.5, "eval_confidence": 0.05},
+            {"model": "later", "device": 7},
+        ]})
+        .to_string();
+        std::fs::write(&preds, &preds_before).unwrap();
+
+        // A model that is in neither file changes neither.
+        assert!(
+            !forget_model(&results, "other", &HashSet::new())
+                .unwrap()
+                .any()
+        );
+        assert_eq!(std::fs::read_to_string(&results).unwrap(), before);
+        assert!(asides(&dir, "benchmark.json").is_empty());
+
+        let f = forget_model(&results, "gone", &HashSet::new()).unwrap();
+        assert_eq!((f.results, f.preds, f.history), (true, 1, 1));
+        for (name, whole) in [
+            ("benchmark.json", &before),
+            (super::super::search::PREDS_FILE, &preds_before),
+        ] {
+            let kept = asides(&dir, name);
+            assert_eq!(kept.len(), 1, "{name}");
+            assert_eq!(&std::fs::read_to_string(&kept[0]).unwrap(), whole, "{name}");
+        }
+    }
+
+    /// Predictions that do not load no longer end the removal before the history: damaged ones are
+    /// set aside, and ones that cannot be read stay and are reported.
+    #[test]
+    fn predictions_that_do_not_load_leave_no_history_behind() {
+        for damaged in [true, false] {
+            let dir = crate::test_dirs::TempDir::new("forget-preds");
+            let results = saved(&dir, &["gone", "keep"]);
+            let preds = dir.join(super::super::search::PREDS_FILE);
+            if damaged {
+                std::fs::write(&preds, "{nope").unwrap();
+            } else {
+                // A folder in the file's place cannot be read on any system.
+                std::fs::create_dir(&preds).unwrap();
+            }
+            let got = forget_model(&results, "gone", &HashSet::new());
+            if damaged {
+                assert_eq!(got.unwrap().history, 1);
+                assert_eq!(asides(&dir, super::super::search::PREDS_FILE).len(), 1);
+            } else {
+                let e = format!("{:#}", got.unwrap_err());
+                assert!(e.contains("cannot be read"), "{e}");
+                assert!(preds.is_dir());
+            }
+            let h = History::load(&history::history_path(&results))
+                .unwrap()
+                .unwrap();
+            assert_eq!(h.models.keys().collect::<Vec<_>>(), ["keep"]);
+        }
+    }
+
+    /// The pages say what is wrong with a damaged results file; removing a model must not turn
+    /// that into "no results yet".
+    #[test]
+    fn a_damaged_results_file_stays_where_it_is() {
+        let dir = crate::test_dirs::TempDir::new("forget-damaged");
+        let results = saved(&dir, &["gone"]);
+        std::fs::write(&results, "{nope").unwrap();
+        assert!(forget_model(&results, "gone", &HashSet::new()).is_err());
+        assert_eq!(std::fs::read_to_string(&results).unwrap(), "{nope");
+        assert!(asides(&dir, "benchmark.json").is_empty());
     }
 }

@@ -10,6 +10,7 @@ use crate::backend::spec::Device;
 use crate::backend::{CoreOptions, Runtimes};
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
+use crate::benchmark::save::{self, RunSnapshot, Save};
 use crate::benchmark::{
     Bench, BenchmarkResults, ModelResult, Phase, Progress, SweepOptions, configured_device,
     find_model, is_cancelled, job_for_config, no_pseudo_gt_device, pick_reference,
@@ -100,8 +101,7 @@ pub fn run(ctx: &RunContext, req: &RunRequest, h: &RunHandle) -> Result<String> 
         retain_sets: None,
         finalized: false,
         bookkeeping_ms: 0.0,
-        snapshot_written: false,
-        snapshot: None,
+        snapshot: RunSnapshot::default(),
     };
 
     for (mi, (name, entry)) in entries.iter().enumerate() {
@@ -123,8 +123,12 @@ pub fn run(ctx: &RunContext, req: &RunRequest, h: &RunHandle) -> Result<String> 
         }
     }
 
-    if !finished.is_empty() && !saver.finalized {
-        run.finalize(&saver)?;
+    if !finished.is_empty()
+        && !saver.finalized
+        && let Err(e) = run.finalize(&saver)
+    {
+        // Every result is saved, and `outcome` says how the run ended.
+        tracing::warn!("benchmark: image sets no model uses stay in the results file: {e:#}");
     }
     if !finished.is_empty() {
         tracing::info!(
@@ -376,7 +380,9 @@ impl ServiceRun<'_> {
                 pb.progress = Some(&progress);
                 pb.priority = Some(&self.priority);
                 self.trail.note(&device.to_string(), &job.name);
-                match pseudo_ground_truth(&pb, &self.runtimes, &job, device, sets) {
+                let made = pseudo_ground_truth(&pb, &self.runtimes, &job, device, sets);
+                self.trail.step_done();
+                match made {
                     Ok(_) => {
                         if self.in_run(&job.name) {
                             h.warn(format!(
@@ -517,12 +523,16 @@ impl ServiceRun<'_> {
             threshold_objective: req.threshold_objective,
         };
         let run_id = self.run_id.clone();
+        let mut last = None;
         let mut r = super::super::sweep::sweep_with(
             &bench,
             &self.runtimes,
             &job,
             &opts,
-            &mut |device| self.trail.note(&device.to_string(), &job.name),
+            &mut |device| {
+                last = Some(*device);
+                self.trail.note(&device.to_string(), &job.name);
+            },
             &mut |partial| {
                 overall.runs_done.fetch_add(1, Ordering::Relaxed);
                 let mut p = partial.summary();
@@ -530,6 +540,9 @@ impl ServiceRun<'_> {
                 h.set_current(p);
             },
         )?;
+        if !left_busy(bench.reapers, last, &r) {
+            self.trail.step_done();
+        }
         r.run_id = Some(self.run_id.clone());
         r.left_out = left_out;
         for w in r.shared_load_warnings() {
@@ -548,11 +561,9 @@ impl ServiceRun<'_> {
         Ok(r)
     }
 
-    /// Merge one finished model into the results file (and the stored predictions) as soon as
-    /// it finishes, so a run holds one model's full results at a time (BM-11), and record it in
-    /// the run history (a failed model is not recorded; a history problem is only a warning).
-    /// `last`: the run's last model, whose save also drops the image sets no model refers to
-    /// any more.
+    /// Save one finished model ([`save::save`]) as soon as it finishes, so a run holds one model's
+    /// full results at a time (BM-11). `last`: the run's last model, whose save also drops the
+    /// image sets no model refers to any more.
     fn save(
         &self,
         saver: &mut Saver,
@@ -561,86 +572,44 @@ impl ServiceRun<'_> {
         last: bool,
     ) -> Result<()> {
         let (ctx, req) = (self.ctx, self.req);
-        let key = crate::registry::normalize_name(&model.model);
-        let t = Instant::now();
-        // One load-modify-save of the results and the files saved with them at a time, in this
-        // process and against a `benchmark` command.
-        let _held = super::super::results_io::lock(
-            &ctx.results_path,
-            super::super::results_io::Holder::Writer,
-        )?;
+        let name = model.model.clone();
         let results =
             BenchmarkResults::new(saver.hardware.clone(), saver.versions.clone(), vec![model])
                 .with_sets(sets);
-        let (prev, warnings) = BenchmarkResults::load_for_merge(&ctx.results_path)?;
-        if !saver.snapshot_written {
-            // The labels Your cameras is scored against, before the results that leave them out;
-            // with the frames the kept runs of `prev` still score.
-            saver.snapshot = super::super::cameras::write_snapshot(
-                &ctx.results_path,
-                sets,
-                self.cameras.as_ref(),
-                prev.as_ref(),
-            )?;
-            saver.snapshot_written = true;
-        }
-        let load_ms = super::super::run::ms(t.elapsed());
-        for w in warnings {
-            self.h.warn(w);
-        }
-        let name = results.models.first().map(|m| m.model.clone());
-        let snapshot = saver.snapshot.clone();
-        let super::super::save::Committed {
-            merged,
-            seeds,
-            merge_warning,
-            write,
-        } = super::super::save::commit(
-            &ctx.results_path,
-            prev,
-            results,
-            |prev, new| saver.merge(prev, new, last),
-            snapshot.as_ref(),
-            (req.accuracy_metric, req.weights),
-        )?;
-        if let Some(w) = merge_warning {
-            self.h.warn(w);
-        }
-        let save_ms = super::super::run::ms(write);
-        let merge_ms = super::super::run::ms(t.elapsed()) - load_ms - save_ms;
         // The goal in force, with what this run's form chose.
         let mut bench_cfg = ctx.config.benchmark.clone();
         bench_cfg.set_legacy(req.threshold_objective, req.accuracy_metric);
-        for w in super::super::history::record(
-            &ctx.results_path,
-            &seeds,
-            &merged,
-            name.as_slice(),
-            Some((&bench_cfg.goal, req.weights)),
-        ) {
+        let what = Save {
+            path: &ctx.results_path,
+            results,
+            sets,
+            cameras: self.cameras.as_ref(),
+            goal: &bench_cfg.goal,
+            metric: req.accuracy_metric,
+            weights: req.weights,
+            cancelled: Some(self.h.cancel_flag()),
+        };
+        let mut snapshot = std::mem::take(&mut saver.snapshot);
+        let saved = save::save(what, &mut snapshot, |prev, new| {
+            saver.merge(prev, new, last)
+        })?;
+        saver.snapshot = snapshot;
+        if let Some(w) = saved.merge_warning {
             self.h.warn(w);
         }
-        let history_ms = super::super::run::ms(t.elapsed()) - load_ms - merge_ms - save_ms;
-        // The model's entry in `merged` still has its evaluation predictions (not serialized).
-        let new = merged
-            .models
-            .iter()
-            .find(|m| crate::registry::normalize_name(&m.model) == key);
-        for w in super::super::search::save_beside(
-            &ctx.results_path,
-            &merged,
-            new.map_or(&[][..], std::slice::from_ref),
-        ) {
-            self.h.with(|g| g.warnings.push(w));
-        }
-        let total_ms = super::super::run::ms(t.elapsed());
-        let preds_ms = total_ms - load_ms - merge_ms - save_ms - history_ms;
-        saver.bookkeeping_ms += total_ms;
+        self.h.with(|g| g.warnings.extend(saved.warnings));
+        let took = saved.took;
+        let ms = super::super::run::ms;
+        saver.bookkeeping_ms += ms(took.total());
         tracing::info!(
-            "benchmark {}: results bookkeeping {total_ms:.0} ms (read {load_ms:.0}, merge and \
-             regrade {merge_ms:.0}, write benchmark.json {save_ms:.0}, history {history_ms:.0}, \
-             predictions {preds_ms:.0})",
-            name.as_deref().unwrap_or("?")
+            "benchmark {name}: results bookkeeping {:.0} ms (read {:.0}, merge and regrade {:.0}, \
+             write benchmark.json {:.0}, history {:.0}, predictions {:.0})",
+            ms(took.total()),
+            ms(took.load),
+            ms(took.merge),
+            ms(took.write),
+            ms(took.history),
+            ms(took.preds)
         );
         saver.finalized = last;
         Ok(())
@@ -653,8 +622,8 @@ impl ServiceRun<'_> {
             return Ok(());
         }
         let path = &self.ctx.results_path;
-        let _held = super::super::results_io::lock(path, super::super::results_io::Holder::Writer)?;
-        let Some(mut r) = BenchmarkResults::load(path)? else {
+        let _held = super::super::results_io::lock_for_run(path, self.h.cancel_flag())?;
+        let (Some(mut r), _) = BenchmarkResults::load_for_merge(path)? else {
             return Ok(());
         };
         let before = r.image_sets.len();
@@ -664,6 +633,21 @@ impl ServiceRun<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether something may still run on `last`, the device a sweep ended on, although the sweep
+/// returned `r`: a burst test leaves a worker behind that hangs or still compiles, and a crash
+/// while the results are saved can then be that device's doing. Any call that has not returned
+/// counts, also one that is not a hang yet. `last` None: no device started, so what is on record
+/// stays.
+fn left_busy(reapers: &crate::worker::Reapers, last: Option<Device>, r: &ModelResult) -> bool {
+    let later = Instant::now() + crate::backend::hang::WARM_UP_LIMIT;
+    let burst_failed = r
+        .devices
+        .iter()
+        .filter_map(|d| d.run.as_ref()?.burst.as_ref())
+        .any(|b| b.error.is_some());
+    burst_failed || last.is_none_or(|d| reapers.hung(&d, later).is_some())
 }
 
 /// How a run merges its models into the results file one at a time (BM-11) so that the final
@@ -683,10 +667,8 @@ struct Saver {
     /// Wall time of every [`ServiceRun::save`] so far (reading and rewriting benchmark.json, the
     /// history and benchmark-preds.json), logged at the end of the run.
     bookkeeping_ms: f64,
-    /// The run's "Your cameras" snapshot is written (before its first save).
-    snapshot_written: bool,
-    /// Its identity, recorded in every save of the run ([`super::super::cameras::snapshot::stamp`]).
-    snapshot: Option<super::super::cameras::snapshot::SnapshotId>,
+    /// The run's "Your cameras" snapshot, written by its first save.
+    snapshot: RunSnapshot,
 }
 
 impl Saver {

@@ -6,7 +6,8 @@
 //! model plus one pinned baseline, so the page can say what changed since the previous run and
 //! whether that change is real ([`compare`]). A model with no history is seeded from its
 //! `benchmark.json` result ([`seed_entries`]), so the first run after an upgrade already has a
-//! baseline. Failed and cancelled models are never recorded.
+//! baseline. Failed and cancelled models are never recorded. A save that would drop or replace the
+//! only record of a saved result puts that result in here first ([`keep_replaced`]).
 //!
 //! [`trust`] grades how much a result can be trusted, [`view`] adds the history-derived fields
 //! to `GET /v1/benchmark`. All of it is pure except the file functions here. A file of a later
@@ -829,6 +830,49 @@ pub fn add_goal(
     }
 }
 
+/// Called before `merged` replaces the results file `results_file`: a saved result that the save
+/// would leave nowhere goes into the history first, so whatever ends the save after this, one of
+/// the two files holds it. `seeds` are the entries of the file as it is now ([`seed_entries`] of
+/// it); one is at risk when `merged` no longer holds that run of its model (another run replaced
+/// it, a failed one too, or the merge dropped it) and the history has no entry of the model at
+/// all. A run that is missing beside other runs of its model was deleted by a person, or its
+/// record failed and said so: it is not brought back. A new history file starts from every seed,
+/// as in [`record`]. Returns warnings (also logged); an error means that the results at risk are
+/// not in the history. Nothing is written when nothing is at risk.
+pub(crate) fn keep_replaced(
+    results_file: &Path,
+    seeds: &[HistoryEntry],
+    merged: &BenchmarkResults,
+) -> Result<Vec<String>> {
+    // By model: the models of one run share its id.
+    let gone = |s: &HistoryEntry| merged.find(&s.model).is_none_or(|m| run_key(m) != s.run_id);
+    let path = history_path(results_file);
+    // Usually every model has its history and nothing is written. A file that does not load is
+    // the update's to deal with.
+    let at_risk = match History::load_with_warnings(&path) {
+        Ok((h, _)) => {
+            let h = h.unwrap_or_default();
+            seeds
+                .iter()
+                .any(|s| gone(s) && h.entries(&s.model).is_empty())
+        }
+        Err(_) => seeds.iter().any(gone),
+    };
+    if !at_risk {
+        return Ok(Vec::new());
+    }
+    let fresh = !path.exists();
+    let ((), warnings) = History::update(&path, None, |h| {
+        for s in seeds {
+            if (fresh || gone(s)) && h.entries(&s.model).is_empty() {
+                h.append(s.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(warnings)
+}
+
 /// Record the finished models `models` of `merged` (just saved to `results_file`) in the
 /// history beside it. `seeds` are the entries of the results file before this save
 /// ([`seed_entries`] of it): a missing history file starts from all of them, and a model with
@@ -878,7 +922,7 @@ pub fn record(
         Err(e) => {
             let w = format!(
                 "The benchmark history ({}) was not updated: {e:#}. The results themselves were \
-                 saved; check that the folder is writable, the next run records again.",
+                 saved, but this run is missing from History. Check that the folder is writable.",
                 path.display()
             );
             tracing::warn!("{w}");

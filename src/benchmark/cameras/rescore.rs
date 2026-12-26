@@ -345,6 +345,9 @@ pub fn rescore_locked(
     // QA-050: every read that can fail comes before the first write, so a damaged preds file
     // leaves the snapshot and the results as they were (not a new snapshot beside old results).
     let preds = StoredPreds::load(preds_path)?;
+    // Results this version cannot read are not in `results`: the whole file is copied aside
+    // before the save below drops them, or nothing is saved.
+    BenchmarkResults::load_for_merge(results_path)?;
     let id = new_snap.save(&gt_path)?;
     new_info.snapshot = Some(id);
     new_info.labels_stale = None;
