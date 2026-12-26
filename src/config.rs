@@ -1,5 +1,5 @@
 //! Service configuration: a JSON file next to the executable, merged with CLI flags.
-//! Merge rule: a flag given on the command line overrides the file value (`cli::merge_cli`; an
+//! Merge rule: a flag given on the command line overrides the file value (`cli::resolve::merge_cli`; an
 //! absent flag leaves the file value alone), the result is validated and written back to the
 //! file, except the one-off flags (`--force-cpu`, `--save-ref-image`), which apply to that run
 //! only, to its end or until a page switches them off, and are never written back

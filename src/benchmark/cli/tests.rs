@@ -1,7 +1,13 @@
-//! Tests of the benchmark command ([`super`]): its flags and the goal they give, the choice of
-//! image sets, saving thresholds, several GPUs, Ctrl-C and the breadcrumb.
+//! Tests of the benchmark command ([`super`]): its flags and the goal they give, as served or not, the
+//! stored predictions, saving thresholds, the breadcrumb. The parts have their own.
 
+use super::plan::served_mode;
+use super::search::apply_thresholds;
 use super::*;
+use crate::benchmark::grade::AccuracyMetric;
+use crate::benchmark::images::ImageSet;
+use crate::benchmark::threshold::Objective;
+use crate::config::ModelConfig;
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -10,7 +16,7 @@ struct Cli {
     args: BenchArgs,
 }
 
-fn parse(argv: &[&str]) -> Result<BenchArgs, clap::Error> {
+pub(super) fn parse(argv: &[&str]) -> Result<BenchArgs, clap::Error> {
     Cli::try_parse_from(argv).map(|c| c.args)
 }
 
@@ -449,107 +455,6 @@ fn apply_thresholds_writes_the_suggestions() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn dataset_precedence() {
-    let mut config = Config::default();
-    config.benchmark.datasets = vec![DatasetRef::Id("sample".into())];
-    let a = parse(&["x"]).unwrap();
-    assert_eq!(dataset_refs(&a, &config), config.benchmark.datasets);
-    let a = parse(&[
-        "x",
-        "--dataset",
-        "coco-cctv",
-        "--images",
-        "/srv/a",
-        "--gt",
-        "/srv/g.json",
-    ])
-    .unwrap();
-    let refs = dataset_refs(&a, &config);
-    assert_eq!(refs[0], DatasetRef::Id("coco-cctv".into()));
-    assert_eq!(refs[1].dir().unwrap().1, Some(PathBuf::from("/srv/g.json")));
-    // An unknown dataset is a clear error before any runtime is loaded.
-    let a = parse(&["x", "--dataset", "nope", "--model", "m.onnx"]).unwrap();
-    let err = load_sets(&a, &config).unwrap_err();
-    assert!(format!("{err:#}").contains("valid ids"), "{err:#}");
-}
-
-fn selection_of(opts: &[(&str, bool)]) -> crate::backend::Selection {
-    let options: Vec<_> = opts
-        .iter()
-        .map(|&(s, runnable)| crate::backend::select::DeviceOption {
-            spec: *spec::parse(s).unwrap().device().unwrap(),
-            label: format!("label of {s}"),
-            runnable,
-            reason: (!runnable).then(|| "not runnable".to_string()),
-            download: None,
-            after_restart: false,
-        })
-        .collect();
-    crate::backend::Selection {
-        auto: options
-            .iter()
-            .filter(|o| o.runnable)
-            .map(|o| o.spec)
-            .collect(),
-        options,
-        auto_measured: false,
-    }
-}
-
-fn names(gpus: &[(spec::Device, String)]) -> Vec<String> {
-    gpus.iter().map(|(d, _)| d.to_string()).collect()
-}
-
-/// The GTX 1070 Ti + UHD 630 machine: what a sweep would touch, and the refusal.
-#[test]
-fn a_sweep_over_several_gpus_needs_a_confirmation() {
-    let sel = selection_of(&[
-        ("ort:cuda:0", true),
-        ("ort:tensorrt:0", false),
-        ("openvino:gpu.0", true),
-        ("ort:directml:1", true),
-        ("openvino:cpu", true),
-        ("ort:cpu", true),
-    ]);
-    let all = sweep_gpus(&sel, None);
-    assert_eq!(
-        names(&all),
-        ["ort:cuda:0", "openvino:gpu.0", "ort:directml:1"],
-        "runnable GPU-class options only"
-    );
-    let dev = |s: &str| *spec::parse(s).unwrap().device().unwrap();
-    let one = [
-        dev("openvino:cpu"),
-        dev("ort:cuda:0"),
-        dev("ort:tensorrt:0"),
-    ];
-    assert_eq!(names(&sweep_gpus(&sel, Some(&one))), ["ort:cuda:0"]);
-    assert!(sweep_gpus(&sel, Some(&[])).is_empty());
-    let msg = several_gpus_refusal(&all);
-    assert!(msg.contains("3 GPU devices"), "{msg}");
-    // The gate: one GPU device goes, two need the confirmation, which lets them through.
-    assert!(gpu_gate(&all[..1], false).is_none(), "one GPU device");
-    assert!(gpu_gate(&[], false).is_none());
-    assert_eq!(
-        gpu_gate(&all[..2], false),
-        Some(several_gpus_refusal(&all[..2]))
-    );
-    assert!(gpu_gate(&all, true).is_none(), "confirmed");
-    assert!(
-        msg.contains("ort:cuda:0 (label of ort:cuda:0), openvino:gpu.0 (label of"),
-        "{msg}"
-    );
-    assert!(msg.contains("has hung a machine"), "{msg}");
-    assert!(msg.contains("--confirm-gpus") && msg.contains("benchmark.devices"));
-    assert!(
-        parse(&["x", "--apply", "--confirm-gpus"])
-            .unwrap()
-            .confirm_gpus
-    );
-    assert!(!parse(&["x", "--apply"]).unwrap().confirm_gpus);
-}
-
 /// A sweep's breadcrumb is the service's: noted before a device starts, held while the CLI
 /// lives (so the service never reports it), left behind when the process dies there.
 #[test]
@@ -568,74 +473,6 @@ fn the_cli_trail_is_the_service_breadcrumb() {
     drop(trail);
     assert!(!file.exists(), "a run that ends leaves nothing");
     std::fs::remove_dir_all(&dir).ok();
-}
-
-/// Interrupts from a channel (None: it closed), for [`interrupt_loop`].
-struct Fake(tokio::sync::mpsc::UnboundedReceiver<()>);
-
-impl Interrupt for Fake {
-    async fn next(&mut self) -> Option<()> {
-        self.0.recv().await
-    }
-}
-
-/// Never an interrupt.
-struct Quiet;
-
-impl Interrupt for Quiet {
-    async fn next(&mut self) -> Option<()> {
-        std::future::pending().await
-    }
-}
-
-/// Audit 2026-11 phase 1: the first interrupt cancels the run, a second quits; a run that
-/// ends stops the listening.
-#[tokio::test]
-async fn the_first_interrupt_cancels_and_the_second_quits() {
-    // Two interrupts.
-    let (sig_tx, sig_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let (_done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-    let (cancel, quit) = (AtomicBool::new(false), AtomicBool::new(false));
-    sig_tx.send(()).unwrap();
-    sig_tx.send(()).unwrap();
-    let mut fake = Fake(sig_rx);
-    interrupt_loop(done_rx, &mut fake, &cancel, || {
-        quit.store(true, Ordering::SeqCst);
-    })
-    .await;
-    assert!(cancel.load(Ordering::SeqCst) && quit.load(Ordering::SeqCst));
-
-    // One interrupt, then the run ends: cancelled, never quit.
-    let (sig_tx, sig_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-    let (cancel, quit) = (AtomicBool::new(false), AtomicBool::new(false));
-    sig_tx.send(()).unwrap();
-    let ended = async {
-        while !cancel.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-        done_tx.send(()).unwrap();
-    };
-    let mut fake = Fake(sig_rx);
-    let listen = interrupt_loop(done_rx, &mut fake, &cancel, || {
-        quit.store(true, Ordering::SeqCst);
-    });
-    tokio::join!(listen, ended);
-    assert!(cancel.load(Ordering::SeqCst) && !quit.load(Ordering::SeqCst));
-    drop(sig_tx);
-
-    // No interrupt: the run's end stops it, nothing cancelled.
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-    let cancel = AtomicBool::new(false);
-    done_tx.send(()).unwrap();
-    interrupt_loop(done_rx, &mut Quiet, &cancel, || panic!("quit")).await;
-    assert!(!cancel.load(Ordering::SeqCst));
-    // Signals that cannot be listened to: nothing happens either.
-    let (sig_tx, sig_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    drop(sig_tx);
-    let (_keep, done_rx) = tokio::sync::oneshot::channel::<()>();
-    interrupt_loop(done_rx, &mut Fake(sig_rx), &cancel, || panic!("quit")).await;
-    assert!(!cancel.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -677,32 +514,4 @@ fn float_and_count_flags_are_range_checked() {
     assert!(parse(&["x", "--warmup", "101"]).is_err());
     let a = parse(&["x", "--repeat", "1000", "--warmup", "0"]).unwrap();
     assert_eq!((a.repeat, a.warmup), (Some(1000), Some(0)));
-}
-
-/// RA-078: a CLI run over the service's cap is cut with a warning; `--no-image-cap` keeps all.
-#[test]
-fn cli_runs_are_capped_unless_told_not_to() {
-    let set = |n: usize| {
-        let mut s = ImageSet::sample();
-        let img = s.images[0].clone();
-        s.images = (0..n)
-            .map(|i| {
-                let mut x = img.clone();
-                x.file = format!("{i}.jpg");
-                x
-            })
-            .collect();
-        s
-    };
-    let cap = crate::benchmark::service::MAX_IMAGES_PER_RUN;
-    let (mut sets, mut warnings) = (vec![set(cap + 500)], Vec::new());
-    cap_run(&mut sets, &mut warnings, cap, false);
-    assert!(sets[0].images.len() <= cap);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    let (mut sets, mut warnings) = (vec![set(cap + 500)], Vec::new());
-    cap_run(&mut sets, &mut warnings, cap, true);
-    assert_eq!(sets[0].images.len(), cap + 500);
-    assert!(warnings.is_empty());
-    let a = parse(&["x", "--no-image-cap"]).unwrap();
-    assert!(a.no_image_cap && !parse(&["x"]).unwrap().no_image_cap);
 }

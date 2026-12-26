@@ -2,6 +2,7 @@
 //! brute force, targets that are not met, and what may be applied.
 
 use super::super::metrics::Counts;
+use super::super::roc::FrameRates;
 use super::*;
 use crate::benchmark::metrics::SWEEP_THRESHOLDS;
 

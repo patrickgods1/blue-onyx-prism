@@ -3,6 +3,7 @@
 
 use super::super::test_support::*;
 use super::*;
+use crate::benchmark::grade::Grade;
 
 #[test]
 fn recommends_fastest_agreeing_device() {

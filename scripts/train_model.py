@@ -128,7 +128,7 @@ SELECT_KEYS = {
 # A class counts in the class averages a run selects its epoch and converges on only with at least
 # this many validation boxes (`supported_rows`): with fewer, one box flipping moves the class by
 # more than 5 points, and a class of 1-7 boxes would weigh as much as hundreds of persons. Twin:
-# `MIN_CLASS_GT` in src/benchmark/metrics.rs (parity-tested).
+# `MIN_CLASS_GT` in src/benchmark/metrics/summary.rs (parity-tested).
 MIN_CLASS_BOXES = 20
 # The metrics with a supported-class twin `<id>_sup` (`class_metrics`; `iou` is pooled over the
 # matched boxes of every class, so it has none).
@@ -1055,7 +1055,7 @@ def mean_iou(ious) -> dict:
 def supported_rows(counts, min_boxes: int = MIN_CLASS_BOXES):
     """The indexes of the classes a class average is taken over: those with at least `min_boxes`
     ground-truth boxes (`counts`, in class order), and False; when none has, every class with
-    ground truth and True (fell back). Twin of src/benchmark/metrics.rs `supported`."""
+    ground truth and True (fell back). Twin of src/benchmark/metrics/summary.rs `supported`."""
     m = max(1, int(min_boxes))
     strong = [i for i, n in enumerate(counts) if n >= m]
     if not strong:
@@ -1067,7 +1067,7 @@ def ap_from_matches(scores, matched, n_gt):
     """AP of one class, 101-point interpolated precision (COCO): `scores` / `matched` (1 = a true
     positive) of every detection of the class over all images, `n_gt` its ground-truth boxes. None
     when `n_gt` is 0. Detections sort by score, highest first (ties keep their order); the precision
-    envelope is taken from the right; the sum runs left to right. Twin of src/benchmark/metrics.rs
+    envelope is taken from the right; the sum runs left to right. Twin of src/benchmark/metrics/summary.rs
     `average_precision` (parity-tested, exact)."""
     if n_gt <= 0:
         return None

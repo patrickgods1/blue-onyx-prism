@@ -1,4 +1,4 @@
-//! Read ahead (`run.rs`): the pipelined timed loop gives bit-identical predictions, the same
+//! Read ahead (`run/timed_loop.rs`): the pipelined timed loop gives bit-identical predictions, the same
 //! per-image results in the same order, the same `on_image` order, the same errors and the same
 //! cancel behaviour as the serial loop. Driven through the fake backend (`backend::fake`) whose
 //! synchronous inference is a function of each frame's pixels, over real JPEG and PNG files.
@@ -6,6 +6,9 @@
 use super::*;
 use crate::backend::fake::{FakeScript, InferFn, yolo26_output};
 use crate::benchmark::images::{ImageTransform, SetImage, SetKind};
+use crate::config::Config;
+use crate::model::ModelFamilyKind;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A temp folder removed on drop.
