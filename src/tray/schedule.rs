@@ -10,7 +10,11 @@
 //! [`POLL_FAST`] for [`FAST_FOR`] after an action or a change of what the tray shows, and while
 //! the service is starting or stopping; otherwise [`POLL_IDLE`]. An idle tray thus sends four
 //! status requests a minute and asks launchd twice a minute (it was 20 of each).
+//!
+//! It also counts how long a service that runs or starts gives no status answer: after
+//! [`SILENT_FOR`] the tray names the address it asks ([`Schedule::silent_too_long`]).
 
+use super::elevate::Outcome;
 use super::probe::HttpStatus;
 use crate::service_ctl::ServiceState;
 use std::time::{Duration, Instant};
@@ -32,6 +36,11 @@ pub const FAST_FOR: Duration = Duration::from_secs(30);
 /// asks the service manager again.
 pub const SERVICE_REFRESH: Duration = Duration::from_secs(30);
 
+/// How long a service that runs or starts may give no status answer before the tray says so and
+/// names the address it asks. The HTTP listener is up before the models load, so a normal start is
+/// long done by then.
+pub const SILENT_FOR: Duration = Duration::from_secs(60);
+
 /// The poll thread's memory of past rounds.
 #[derive(Debug, Default)]
 pub struct Schedule {
@@ -41,6 +50,9 @@ pub struct Schedule {
     shown: Option<(Option<ServiceState>, HttpStatus)>,
     /// The last action or change: polls are fast until [`FAST_FOR`] after it.
     fast_since: Option<Instant>,
+    /// Since when the service runs or starts without a status answer, at most since the last action that
+    /// was done.
+    silent_since: Option<Instant>,
 }
 
 impl Schedule {
@@ -64,6 +76,31 @@ impl Schedule {
     /// The last known service state (what the tray shows between queries).
     pub fn service(&self) -> Option<ServiceState> {
         self.queried.and_then(|(_, s)| s)
+    }
+
+    /// An action of the tray ended. One that was done gives the service a new minute to answer
+    /// ([`Self::silent_too_long`]); one that was declined or failed changes nothing about its silence.
+    pub fn action_ended(&mut self, outcome: &Outcome) {
+        if matches!(outcome, Outcome::Done) {
+            self.silent_since = None;
+        }
+    }
+
+    /// Whether the service has been running or starting for [`SILENT_FOR`] without a status answer.
+    /// The time counts from the last action that was done ([`Self::action_ended`]) and never while the
+    /// service is stopped or stopping; it goes on between Running and Starting, which a service that
+    /// keeps crashing alternates between. Call it once each round, after [`Self::queried`].
+    pub fn silent_too_long(&mut self, now: Instant, http: &HttpStatus) -> bool {
+        let up = matches!(
+            self.service(),
+            Some(ServiceState::Running | ServiceState::Starting)
+        );
+        if !up || matches!(http, HttpStatus::Answer(_)) {
+            self.silent_since = None;
+            return false;
+        }
+        let since = *self.silent_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= SILENT_FOR
     }
 
     /// Record what this round shows; returns the wait before the next round.
@@ -214,5 +251,73 @@ mod tests {
             s.next_wait(at(530), false, &HttpStatus::Unreachable),
             POLL_IDLE
         );
+    }
+
+    #[test]
+    fn a_silent_service_is_named_after_a_minute() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let silent = HttpStatus::Unreachable;
+        let mut s = Schedule::default();
+        s.queried(t0, Some(ServiceState::Running));
+        assert!(!s.silent_too_long(t0, &silent));
+        assert!(!s.silent_too_long(at(59), &silent));
+        assert!(s.silent_too_long(at(61), &silent));
+        // Another program's answer is none, and a crash loop goes between the two states.
+        s.queried(at(62), Some(ServiceState::Starting));
+        assert!(s.silent_too_long(at(62), &HttpStatus::Invalid("HTTP 404".into())));
+        // A status answer ends it, and the time starts anew after it.
+        assert!(!s.silent_too_long(at(63), &answer("initializing")));
+        assert!(!s.silent_too_long(at(64), &silent));
+        assert!(!s.silent_too_long(at(123), &silent));
+        assert!(s.silent_too_long(at(124), &silent));
+        // So does an action that was done.
+        s.action_ended(&Outcome::Done);
+        assert!(!s.silent_too_long(at(125), &silent));
+        assert!(!s.silent_too_long(at(184), &silent));
+        assert!(s.silent_too_long(at(185), &silent));
+    }
+
+    /// A declined password prompt or a failed action did nothing: the text stays, and so does the time.
+    #[test]
+    fn an_action_that_did_nothing_does_not_start_the_minute_anew() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let silent = HttpStatus::Unreachable;
+        for nothing in [Outcome::Cancelled, Outcome::Failed("no rights".into())] {
+            let mut s = Schedule::default();
+            s.queried(t0, Some(ServiceState::Running));
+            assert!(!s.silent_too_long(t0, &silent));
+            s.action_ended(&nothing);
+            assert!(!s.silent_too_long(at(59), &silent), "{nothing:?}");
+            assert!(s.silent_too_long(at(60), &silent), "{nothing:?}");
+            s.action_ended(&nothing);
+            assert!(s.silent_too_long(at(61), &silent), "{nothing:?}");
+        }
+    }
+
+    /// A service that was stopped for an hour has not been silent for an hour when it starts.
+    #[test]
+    fn the_time_a_service_was_stopped_does_not_count() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let silent = HttpStatus::Unreachable;
+        let mut s = Schedule::default();
+        s.queried(t0, Some(ServiceState::Running));
+        assert!(!s.silent_too_long(t0, &silent));
+        for other in [
+            Some(ServiceState::Stopping),
+            Some(ServiceState::Stopped),
+            Some(ServiceState::NotInstalled),
+            None,
+        ] {
+            s.queried(at(100), other);
+            assert!(!s.silent_too_long(at(3600), &silent), "{other:?}");
+        }
+        s.queried(at(3601), Some(ServiceState::Starting));
+        assert!(!s.silent_too_long(at(3601), &silent));
+        s.queried(at(3602), Some(ServiceState::Running));
+        assert!(!s.silent_too_long(at(3660), &silent));
+        assert!(s.silent_too_long(at(3661), &silent));
     }
 }

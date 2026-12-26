@@ -1,6 +1,7 @@
 //! Where this machine reaches its own service, for a listener bound to `bind_address`: the address to
-//! connect to ([`local_ip`]) and the web UI's URL to print or open ([`web_url`]). Used by the
-//! service, the commands and the tray app, so that none of them names an address nobody answers on.
+//! connect to ([`local_ip`]), the web UI's URL to print or open ([`web_url`]), and the plain port's,
+//! which sends a browser on to the web UI ([`plain_url`]). Used by the service, the commands and the
+//! tray app, so that none of them names an address nobody answers on.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -18,11 +19,22 @@ pub fn local_ip(bind: IpAddr) -> IpAddr {
 /// generated certificate always holds) when `bind` is loopback or every interface, else
 /// `https://<bind>:<port>/`.
 pub fn web_url(bind: IpAddr, port: u16) -> String {
+    url("https", bind, port)
+}
+
+/// The same for the plain HTTP port. A browser that opens it is redirected to the web UI on the HTTPS
+/// port that is really bound, under the same host name, or reads why there is none
+/// (`server::plain_gate`).
+pub fn plain_url(bind: IpAddr, port: u16) -> String {
+    url("http", bind, port)
+}
+
+fn url(scheme: &str, bind: IpAddr, port: u16) -> String {
     let ip = local_ip(bind);
     if ip.is_loopback() {
-        format!("https://localhost:{port}/")
+        format!("{scheme}://localhost:{port}/")
     } else {
-        format!("https://{}/", SocketAddr::new(ip, port))
+        format!("{scheme}://{}/", SocketAddr::new(ip, port))
     }
 }
 
@@ -43,6 +55,8 @@ mod tests {
             let at: IpAddr = bind.parse().unwrap();
             assert_eq!(local_ip(at), ip.parse::<IpAddr>().unwrap(), "{bind}");
             assert_eq!(web_url(at, 8443), url, "{bind}");
+            let plain = url.replace("https://", "http://");
+            assert_eq!(plain_url(at, 8443), plain, "{bind}");
         }
     }
 }
