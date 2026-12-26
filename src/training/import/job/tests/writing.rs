@@ -1,7 +1,9 @@
 //! The end of an import: what its write does when an image, a folder or the disk goes, or on Cancel.
 
 use super::*;
-use crate::collect::layout::{FrameStep, REVIEW_QUEUE_FILE, fail_frames_at, read_review};
+use crate::collect::layout::{
+    FrameStep, REVIEW_QUEUE_FILE, before_queueing, fail_frames_at, read_review,
+};
 use crate::test_dirs::TempDir;
 
 /// A planned dHash import of `n` pictures a day apart (none a duplicate of another) in
@@ -163,7 +165,7 @@ fn a_cancelled_write_says_what_it_kept_and_a_full_disk_stays_an_error() {
     assert_eq!(out.result["frames"], 10, "{}", out.result);
     assert!(
         out.summary
-            .starts_with("stopped by Cancel after 10 of 12 frames; 10 frames from snaps"),
+            .starts_with("stopped after 10 of 12 frames; 10 frames from snaps"),
         "{}",
         out.summary
     );
@@ -186,4 +188,123 @@ fn a_cancelled_write_says_what_it_kept_and_a_full_disk_stays_an_error() {
         "{e}"
     );
     assert!(e.contains("10 frame(s) were written to "), "{e}");
+}
+
+/// The task's own Cancel, pressed while the frames are written: what was written is kept and said, and
+/// the steps after an import do not run.
+#[test]
+fn a_cancel_of_the_task_keeps_the_frames_written() {
+    let t = TempDir::new("import-task-cancel");
+    // Three of the twelve are in the dataset already: the import passes over them.
+    run(&snaps(&t, 3), &ImportFake::new(0, 0)).0.unwrap();
+    let mut job = snaps(&t, 12);
+    job.finish = Some(crate::training::finish::Finish {
+        accept_auto: true,
+        ..Default::default()
+    });
+    let cancel = AtomicBool::new(false);
+    let fake = ImportFake::new(0, 0);
+    let out = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |p| {
+                if matches!(p, TaskReport::Stage { detail: TEN, .. }) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(out.result["cancelled"], true, "{}", out.result);
+    let kept = out.result["frames"].as_u64().unwrap();
+    assert!((1..10).contains(&kept), "some were passed over: {kept}");
+    // The place in the list, not the count of new frames.
+    assert!(
+        out.summary.starts_with(&format!(
+            "stopped after 10 of 12 frames; {kept} frames from"
+        )),
+        "{}",
+        out.summary
+    );
+    assert_eq!(out.result.get("finish"), None, "{}", out.result);
+}
+
+/// Make the review queue of `job` unusable just before its frames are queued.
+fn break_the_queue(job: &ImportJob) {
+    let queue = job.dataset_dir.join(REVIEW_QUEUE_FILE);
+    before_queueing(move || std::fs::create_dir(&queue).unwrap());
+}
+
+/// The frames are in the dataset and cannot be queued: a later import skips them, so it says that they
+/// are there and where to find them, and lists the import. In the error, also of a write that stopped;
+/// after a Cancel in the summary, because a cancelled task's record takes no error.
+#[test]
+fn an_import_whose_queueing_fails_says_that_the_frames_are_there() {
+    let failed = "but queueing them for review failed: find them with the frame filters on the \
+                  Review tab";
+    let task = |job: &ImportJob, on: &mut dyn FnMut(&str)| {
+        break_the_queue(job);
+        let fake = ImportFake::new(0, 0);
+        let ctx = TaskContext {
+            runner: &fake,
+            fetcher: &fake,
+        };
+        job.run(
+            ctx,
+            &mut |p| {
+                if let TaskReport::Stage { detail, .. } = p {
+                    on(detail);
+                }
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    let listed = |job: &ImportJob| write::read_imports(&job.dataset_dir)[0].frames;
+
+    let t = TempDir::new("import-queue-fails");
+    let job = snaps(&t, 3);
+    let e = format!("{:#}", task(&job, &mut |_| {}).unwrap_err());
+    assert!(e.starts_with("3 frame(s) were written to "), "{e}");
+    assert!(e.contains(failed) && e.contains(REVIEW_QUEUE_FILE), "{e}");
+    assert_eq!(listed(&job), 3);
+
+    let t = TempDir::new("import-queue-fails-too");
+    let job = snaps(&t, 12);
+    let r = task(&job, &mut |detail| {
+        if detail == TEN {
+            let kind = std::io::ErrorKind::PermissionDenied;
+            fail_frames_at(Some((FrameStep::Image, kind)));
+        }
+    });
+    fail_frames_at(None);
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.starts_with("10 frame(s) were written to "), "{e}");
+    assert!(e.contains(failed) && e.contains("writing "), "{e}");
+    assert_eq!(listed(&job), 10);
+
+    let t = TempDir::new("import-queue-fails-cancelled");
+    let job = snaps(&t, 12);
+    let g = guard(&job);
+    break_the_queue(&job);
+    let out = write_with(&job, &g, &mut |_, detail| {
+        if detail == TEN {
+            g.stop.store(true, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    assert!(out.summary.contains(failed), "{}", out.summary);
+    assert!(
+        !out.summary.contains("queued for review"),
+        "{}",
+        out.summary
+    );
+    assert!(
+        warnings(&out.result).iter().any(|w| w.contains(failed)),
+        "{}",
+        out.result
+    );
+    assert_eq!(listed(&job), 10);
 }

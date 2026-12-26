@@ -145,10 +145,10 @@ impl FoldPredictor for LocalPredictor {
         let runtimes_s = t0.elapsed().as_secs_f64();
         let entry = model_entry(model);
         let mut d = skipping_unreadable(
-            "refine check",
             images,
             &mut |imgs| detector.detect(&self.config, &entry, None, imgs, threshold, cancel),
             &readable,
+            &mut |l| tracing::warn!("refine check: {l}"),
             cancel,
         )?;
         d.load_s = d.load_s.map(|l| l + runtimes_s);

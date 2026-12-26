@@ -21,7 +21,7 @@ fn mb(b: u64) -> String {
 
 impl AutolabelJob {
     /// Stages 2 to 5 of a run with a model; returns whether a cancel stopped the labelling
-    /// (`keep_on_cancel`) and the frames labelled.
+    /// (`keep_on_cancel`) and the frames without a result.
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage machine's state, passed down once"
@@ -37,7 +37,7 @@ impl AutolabelJob {
         cancel: &AtomicBool,
         rep: &mut AutolabelReport,
         changed: &mut Vec<String>,
-    ) -> Result<(bool, usize)> {
+    ) -> Result<(bool, Vec<String>)> {
         let r = &self.request;
         rep.labeler = labeler.to_string();
         rep.model = Some(plan.id.clone());
@@ -104,8 +104,21 @@ impl AutolabelJob {
                 cancel,
             )
         };
-        let dets = skipping_unreadable("auto-label", &images, &mut detect, &readable, cancel)
-            .map_err(|e| {
+        // Once the folder under review is gone, every image is: none is read any more.
+        let folder_gone = std::cell::Cell::new(false);
+        let look = |i: &Image| {
+            if folder_gone.get() {
+                bail!("the folder under review is not available");
+            }
+            readable(i).inspect_err(|_| folder_gone.set(self.check_folder().is_err()))
+        };
+        let mut log = |l: &str| {
+            let l = format!("auto-label: {l}");
+            tracing::warn!("{l}");
+            report(TaskReport::Line(&l));
+        };
+        let dets =
+            skipping_unreadable(&images, &mut detect, &look, &mut log, cancel).map_err(|e| {
                 if entry.family == crate::model::ModelFamilyKind::Auto
                     && e.downcast_ref::<crate::resources::export::Cancelled>()
                         .is_none()
@@ -119,6 +132,9 @@ impl AutolabelJob {
                     e
                 }
             })?;
+        if folder_gone.get() {
+            self.check_folder()?;
+        }
         if !dets.device.is_empty() {
             rep.device = Some(dets.device.clone());
         }
@@ -249,7 +265,12 @@ impl AutolabelJob {
                 rep.count_relabel(&t);
             }
         }
-        Ok((stopped, todo.len()))
+        let without = frames
+            .iter()
+            .filter(|f| !dets.frames.contains_key(&f.rel))
+            .map(|f| f.rel.clone())
+            .collect();
+        Ok((stopped, without))
     }
 
     /// Download or export catalog model `res` into the models folder (stage 2); the export

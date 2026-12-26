@@ -23,9 +23,11 @@
 //! before the write ([`disk::check`]) and watched while helpers run ([`disk::Guard`]): a trip or
 //! a full disk stops the helpers through the cancel flag and ends the import with advice.
 //!
-//! A kept image that is gone or damaged when it is written is left out and counted, unless the folder
-//! it came from went too, which stops the import. A Cancel during the write keeps the frames written
-//! and ends with a summary that says how many (`ImportReport::cancelled`).
+//! A kept image that is gone or cannot be read when it is written is left out and counted, unless the
+//! folder it came from went too, which stops the import. A Cancel during the write keeps the frames
+//! written and ends with a summary that says how many (`ImportReport::cancelled`). Frames that were
+//! written but could not be queued for review stay too, are listed in `imports.jsonl` and named in the
+//! error (a later import of the same source skips them, so it would never queue them).
 //!
 //! The work folder is held busy while the import runs ([`crate::storage::Busy`]) and removed when
 //! it ends, unless `keep_work`; a removal that fails (a file still open) leaves the folder with its
@@ -293,10 +295,9 @@ impl ImportJob {
         }
     }
 
-    /// Queue the written frames `rels` for review and list the import in `imports.jsonl`;
-    /// returns the frames per scene and the cameras ([`written_tally`] of `frames` at `written`,
-    /// the indices [`write::Step::Written`] reported) and what was queued: a frame deleted since it
-    /// was written is not, and is told, not an error.
+    /// Queue the written frames `rels` for review and list the import in `imports.jsonl`, also when
+    /// the queueing failed; the frames per scene and the cameras are the [`written_tally`] of
+    /// `frames` at `written`, the indices [`write::Step::Written`] reported.
     fn record_written(
         &self,
         frames: &[write::Frame],
@@ -305,25 +306,46 @@ impl ImportJob {
         license: &str,
         kind: &str,
         attribution: Option<String>,
-    ) -> Result<(BTreeMap<String, usize>, Vec<String>, Queued)> {
-        let queued = append_review(&self.dataset_dir, rels)
-            .context("queueing the imported frames for review")?;
+    ) -> Recorded {
         let (scenes, cameras) = written_tally(frames, written);
-        write::append_import(
-            &self.dataset_dir,
-            &ImportLine {
-                id: self.id.clone(),
-                created: crate::collect::utc_rfc3339(SystemTime::now()),
-                source: self.request.source.describe(),
-                kind: kind.into(),
-                license: license.to_string(),
-                attribution,
-                frames: rels.len(),
-                cameras: cameras.clone(),
-                scenes: scenes.clone(),
-            },
-        )?;
-        Ok((scenes, cameras, queued))
+        let line = ImportLine {
+            id: self.id.clone(),
+            created: crate::collect::utc_rfc3339(SystemTime::now()),
+            source: self.request.source.describe(),
+            kind: kind.into(),
+            license: license.to_string(),
+            attribution,
+            frames: rels.len(),
+            cameras: cameras.clone(),
+            scenes: scenes.clone(),
+        };
+        let queued = append_review(&self.dataset_dir, rels)
+            .context("queueing the imported frames for review");
+        // Nothing makes a folder that went.
+        let listed = if queued.is_ok() || self.dataset_dir.is_dir() {
+            write::append_import(&self.dataset_dir, &line)
+        } else {
+            Ok(())
+        };
+        crate::collect::global().rescan_if_running(&self.dataset_dir);
+        let (queued, problem) = match (queued, listed) {
+            (Err(e), _) => {
+                let what = "queueing them for review failed: find them with the frame filters on \
+                            the Review tab";
+                (None, Some((what, e)))
+            }
+            (Ok(q), Err(e)) => (
+                Some(q),
+                Some(("the list of imports could not be written", e)),
+            ),
+            (Ok(q), Ok(())) => (Some(q), None),
+        };
+        Recorded {
+            scenes,
+            cameras,
+            queued,
+            problem,
+        }
     }
 
     /// Run `import_footage.py --self-check` (step 2, after the environment is set up) and report
@@ -983,7 +1005,7 @@ impl ImportJob {
             }
             Err(p) => {
                 if !p.rels.is_empty() {
-                    let queued = self.record_written(
+                    let done = self.record_written(
                         &frames,
                         &written_at,
                         &p.rels,
@@ -991,20 +1013,21 @@ impl ImportJob {
                         kind,
                         attribution.clone(),
                     );
-                    crate::collect::global().rescan_if_running(&self.dataset_dir);
                     guard.note(format!(
-                        "{} frame(s) were written to {} before it stopped{}",
+                        "{} frame(s) were written to {} before it stopped{}{}",
                         p.rels.len(),
                         self.dataset_dir.display(),
-                        match queued {
-                            Ok((_, _, q)) => match q.gone_text() {
-                                None => " (queued for review)".to_string(),
-                                Some(gone) => {
-                                    format!(" ({} queued for review; {gone})", q.queued())
-                                }
-                            },
-                            Err(_) => String::new(),
-                        }
+                        match done.queued.map(|q| (q.queued(), q.gone_text())) {
+                            Some((_, None)) => " (queued for review)".to_string(),
+                            Some((n, Some(gone))) => format!(" ({n} queued for review; {gone})"),
+                            None => String::new(),
+                        },
+                        done.problem
+                            .map(|(what, e)| {
+                                tracing::warn!("import {}: {what} ({e:#})", self.id);
+                                format!(", but {what}")
+                            })
+                            .unwrap_or_default()
                     ));
                 }
                 return Err(p.error);
@@ -1030,10 +1053,32 @@ impl ImportJob {
                  skipped"
             ));
         }
-        let (scenes, cameras, queued) =
-            self.record_written(&frames, &written_at, &rels, &license, kind, attribution)?;
-        crate::collect::global().rescan_if_running(&self.dataset_dir);
-        let gone = queued.gone_text();
+        let Recorded {
+            scenes,
+            cameras,
+            queued,
+            problem,
+        } = self.record_written(&frames, &written_at, &rels, &license, kind, attribution);
+        let problem = match problem {
+            Some((what, e)) => {
+                let text = format!(
+                    "{} frame(s) were written to {}, but {what}",
+                    rels.len(),
+                    self.dataset_dir.display()
+                );
+                // A cancelled task's record takes no error: its summary says it.
+                if !cancel.load(Ordering::SeqCst) || guard.tripped().is_some() {
+                    guard.note(text);
+                    return Err(e);
+                }
+                let text = format!("{text} ({e:#})");
+                tracing::warn!("import {}: {text}", self.id);
+                warnings.push(text.clone());
+                format!("; {text}")
+            }
+            None => String::new(),
+        };
+        let gone = queued.as_ref().and_then(Queued::gone_text);
         warnings.extend(gone.clone());
         // The work folder goes in `run_guarded`, with the hold on it.
         self.step(report, 7, 100, &format!("{} frames", rels.len()));
@@ -1060,11 +1105,12 @@ impl ImportJob {
             cancelled: stopped,
         };
         let summary = format!(
-            "{}{} frames from {} ({} candidates, {} unique; {}) in {}; {}queued for review{}{}",
+            "{}{} frames from {} ({} candidates, {} unique; {}) in {}{}{}{}{problem}",
+            // (The service's stop comes the same way: the text names no cause.)
             if stopped {
                 format!(
-                    "stopped by Cancel after {} of {n_write} frames; ",
-                    rep.frames
+                    "stopped after {} of {n_write} frames; ",
+                    rep.frames + skipped + rep.unread
                 )
             } else {
                 String::new()
@@ -1079,10 +1125,10 @@ impl ImportJob {
                 .collect::<Vec<_>>()
                 .join(", "),
             self.dataset_dir.display(),
-            if gone.is_some() {
-                format!("{} ", queued.queued())
-            } else {
-                String::new()
+            match &queued {
+                Some(q) if gone.is_some() => format!("; {} queued for review", q.queued()),
+                Some(_) => "; queued for review".to_string(),
+                None => String::new(),
             },
             gone.map(|g| format!("; {g}")).unwrap_or_default(),
             unread_note.map(|n| format!("; {n}")).unwrap_or_default()
@@ -1092,6 +1138,17 @@ impl ImportJob {
             result: serde_json::to_value(&rep)?,
         })
     }
+}
+
+/// What [`ImportJob::record_written`] did with the frames written.
+struct Recorded {
+    scenes: BTreeMap<String, usize>,
+    cameras: Vec<String>,
+    /// None when queueing them failed. A frame deleted since it was written is not queued, and is told
+    /// ([`Queued::gone_text`]), not an error.
+    queued: Option<Queued>,
+    /// The first of the two that failed: what to say of the frames, and the cause.
+    problem: Option<(&'static str, anyhow::Error)>,
 }
 
 /// Sets its flag when dropped (also when the stages panic).
@@ -1132,7 +1189,17 @@ impl ImportJob {
                 }
             });
             let _done = SetOnDrop(&finished);
-            self.stages(ctx, report, &guard)
+            // Mirrored after every report too, so a cancel seen there counts at the next check.
+            self.stages(
+                ctx,
+                &mut |p| {
+                    report(p);
+                    if cancel.load(Ordering::Relaxed) {
+                        guard.stop.store(true, Ordering::SeqCst);
+                    }
+                },
+                &guard,
+            )
         });
         let r = r.map_err(|e| self.explain(e, &guard));
         if !self.request.keep_work {
@@ -1142,7 +1209,7 @@ impl ImportJob {
     }
 
     /// Whether what `file` was read from is still there (the path imported, or the work folder of the
-    /// extracted frames): then only the file is gone or damaged, else every one after it is too.
+    /// extracted frames): then only the file is gone or cannot be read, else every one after it is too.
     fn root_is_there(&self, file: &Path) -> bool {
         let root = match &self.request.source {
             ImportSource::Path(p) if !file.starts_with(&self.work) => p,

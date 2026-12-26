@@ -1830,7 +1830,7 @@ fn a_cancelled_labelers_run_keeps_the_finished_frames_and_a_rerun_resumes() {
     );
     assert!(
         out.summary
-            .starts_with("stopped by Cancel after 3 of 5 frames; those 3 were saved for review"),
+            .starts_with("stopped after 3 of 5 frames; those 3 were saved for review"),
         "{}",
         out.summary
     );
@@ -2099,8 +2099,7 @@ fn a_cancelled_model_run_keeps_the_finished_frames() {
     );
     assert_eq!(rep["added"], 3, "{rep}");
     assert!(
-        out.summary
-            .starts_with("stopped by Cancel after 3 of 4 frames"),
+        out.summary.starts_with("stopped after 3 of 4 frames"),
         "{}",
         out.summary
     );
@@ -2648,7 +2647,7 @@ fn a_failed_run_says_so_when_it_reopened_frames() {
     };
     let text = format!("{:#}", run_job(&job, &fake).unwrap_err());
     assert!(text.contains("failed after 1 of 3"), "{text}");
-    assert!(text.contains("1 frames reopened"), "{text}");
+    assert!(text.contains("1 frame reopened"), "{text}");
     assert!(text.contains("leave exports"), "{text}");
     let reopened: Vec<LabelFile> = rels
         .iter()

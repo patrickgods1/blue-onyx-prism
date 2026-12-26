@@ -287,6 +287,33 @@ fn folders_that_cannot_be_read_are_counted_and_the_path_itself_is_an_error() {
     );
 }
 
+/// A drive that goes while its folders are listed leaves no short list, but an error.
+#[test]
+fn a_folder_that_goes_while_it_is_listed_is_an_error() {
+    let t = crate::test_dirs::TempDir::new("import-goes");
+    let clips = t.join("clips");
+    std::fs::create_dir_all(clips.join("sub")).unwrap();
+    std::fs::write(clips.join("Cam.20240101_010101.mp4"), b"vid").unwrap();
+    std::fs::write(clips.join("sub/Cam.20240101_020202.mp4"), b"vid").unwrap();
+    // Asked before each folder: it goes between the first and the second.
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let goes = || {
+        if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            std::fs::remove_dir_all(&clips).unwrap();
+        }
+        false
+    };
+    let budget = Budget {
+        cancel: Some(&goes),
+        ..Budget::default()
+    };
+    let e = discover_with(&clips, &budget).unwrap_err().to_string();
+    assert!(
+        e.starts_with(&format!("cannot read {}: ", clips.display())),
+        "{e}"
+    );
+}
+
 #[test]
 fn segments_of_one_recording_follow_each_other() {
     // Out of order, a gap (no part 3), another recording, another folder, a plain clip and a

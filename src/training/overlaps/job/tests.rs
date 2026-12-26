@@ -783,7 +783,9 @@ fn a_folder_that_goes_during_the_run_ends_it_with_an_error() {
     job.headroom = || None;
     let (from, to) = (dir.clone(), away.clone());
     let fake = ZoomFake {
-        meanwhile: Mutex::new(Some(Box::new(move || std::fs::rename(from, to).unwrap()))),
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            crate::fsx::rename_waiting(&from, &to).unwrap()
+        }))),
         ..ZoomFake::default()
     };
     let e = format!("{:#}", run(&job, &fake).unwrap_err());
@@ -793,7 +795,7 @@ fn a_folder_that_goes_during_the_run_ends_it_with_an_error() {
     assert!(!dir.exists(), "nothing is made in its place");
     assert!(labels_of(&away, &rel).overlap_suggestions.is_empty());
     // One frame gone from a folder that is there is a warning, as before.
-    std::fs::rename(&away, &dir).unwrap();
+    crate::fsx::rename_waiting(&away, &dir).unwrap();
     let kept = nested(&dir, "b");
     let jpg = Frame::resolve(&dir, &rel).unwrap().jpg;
     let fake = ZoomFake {

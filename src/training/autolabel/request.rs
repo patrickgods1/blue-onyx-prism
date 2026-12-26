@@ -121,7 +121,7 @@ pub struct AutolabelRequest {
     pub allow_large: bool,
     /// A cancel while the frames are labelled keeps the finished ones: they are triaged and
     /// written like a finished run's (with the `auto_run` marker, so a rerun of the same
-    /// labelers resumes after them) and the run ends with a "stopped by Cancel" summary. Off: a
+    /// labelers resumes after them) and the run ends with a "stopped after" summary. Off: a
     /// cancel discards everything.
     #[serde(default = "yes")]
     pub keep_on_cancel: bool,

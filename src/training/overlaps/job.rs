@@ -120,12 +120,9 @@ impl OverlapsJob {
         review_folder_problem(&self.dataset_dir, self.dataset_absent)
     }
 
-    /// Stage 1: the work of this run ([`select::select`]); fails when the folder went since the plan
-    /// or during the walk.
+    /// Stage 1: the work of this run ([`select::select`]); fails when the folder went since the plan,
+    /// also during the walk.
     pub fn select(&self) -> Result<Selection> {
-        if let Some(p) = self.folder_problem() {
-            bail!("{p}");
-        }
         let s = select::select(
             &self.dataset_dir,
             &self.request.frames,
@@ -331,8 +328,10 @@ impl OverlapsJob {
             n(w.frames),
         ));
         summary.push_str(&unread);
-        if !rep.warnings.is_empty() {
-            summary.push_str(&format!("; {} warnings", rep.warnings.len()));
+        // Beside the files that could not be read, just said.
+        let warnings = rep.warnings.len() - usize::from(!unread.is_empty());
+        if warnings > 0 {
+            summary.push_str(&format!("; {warnings} warnings"));
         }
         if let Some(e) = failed {
             return Err(e.context(format!(

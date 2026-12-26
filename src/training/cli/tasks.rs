@@ -474,6 +474,9 @@ pub(super) fn cmd_overlaps(config: &Config, a: &OverlapsArgs) -> Result<bool> {
              pairs answered before, {} frames skipped or checked by a reviewer",
             s.frame_count, s.pairs, s.no_zoom, s.crops, s.answered, s.passed_over
         );
+        if let Some(t) = super::super::autolabel::preview::unread_text(s.unreadable) {
+            println!("warning: {t}");
+        }
         if s.crops > 0
             && let Some(why) =
                 super::super::overlaps::job::commit_problem((job.headroom)().as_ref())

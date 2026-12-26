@@ -1260,6 +1260,16 @@ async fn overlap_suggestions_round_trip_the_page_and_the_route_counts_every_stat
         (v["pairs"].as_u64(), v["passed_over"].as_u64()),
         (Some(0), Some(1))
     );
+    assert_eq!(v["unreadable"], 0);
+    assert_eq!(v["unread"], serde_json::Value::Null);
+    // A label file that cannot be read is told, not taken for a frame without overlaps.
+    std::fs::write(&path, "{not json").unwrap();
+    let (_, v) = json(&d.state, post_json("/v1/review/suggest-overlaps", body)).await;
+    assert_eq!(v["unreadable"], 1, "{v}");
+    let unread = "1 file or folder could not be read, so its frames are left out";
+    assert_eq!(v["unread"], unread);
+    let message = v["message"].as_str().unwrap();
+    assert!(message.ends_with(&format!(". {unread}.")), "{message}");
     // A bad filter and an unknown field are refused.
     let bad = r#"{"dry_run":true,"scene":"dusk"}"#;
     let (st, _) = json(&d.state, post_json("/v1/review/suggest-overlaps", bad)).await;

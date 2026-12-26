@@ -1141,8 +1141,8 @@ lock already held elsewhere refuses the check before anything trains.
   a report marked `cancelled` and a summary saying how many folds ran. A cancel before any fold finished is a
   plain cancel.
 - **A failed fold** (training fails, the fold's frames are found in its training lists, none of its frames
-  could be written, or the folder under review went) stops the job and fails it. The folds before keep their
-  suggestions and the report, with a warning that the check stopped. A fold model is throwaway: there is
+  could be read or written, or the folder under review went) stops the job and fails it. The folds before keep
+  their suggestions and the report, with a warning that the check stopped. A fold model is throwaway: there is
   nothing to retry, run the check again.
 - **A rerun** checks every fold again. The folds are the same for the same frames; unanswered suggestions are
   replaced, answered ones stay (but for those whose box is gone). See [What a rerun

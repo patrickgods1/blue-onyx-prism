@@ -298,6 +298,15 @@ impl AutolabelReport {
         self.disagreements += usize::from(t.disagreement.is_some());
     }
 
+    /// The reviewed frames this run reopened, for an error's text (empty when none).
+    pub(super) fn reopened_note(&self) -> String {
+        if self.reopened == 0 {
+            return String::new();
+        }
+        let s = if self.reopened == 1 { "" } else { "s" };
+        format!("; {} frame{s} reopened: {REOPENED_WARNING}", self.reopened)
+    }
+
     /// The votes of a labelers or model run, for its summary (empty when it cast none).
     pub(super) fn votes_note(&self) -> String {
         if self.votes == 0 {
@@ -389,13 +398,19 @@ impl AutolabelReport {
     }
 }
 
-/// What a run says of the `n` of its `total` frames that got no result
+/// What a run says of the frames `without` a result, of its `total`
 /// ([`AutolabelReport::frames_no_result`]).
-pub(super) fn no_result_text(n: usize, total: usize) -> String {
-    let what = if n == total {
-        format!("none of the {total} frames got a result")
+pub(super) fn no_result_text(without: &[String], total: usize) -> String {
+    let n = without.len();
+    let first = without.first().map_or("", String::as_str);
+    let what = if total == 1 {
+        format!("the only frame got no result ({first})")
+    } else if n == total {
+        format!("none of the {total} frames got a result (first: {first})")
+    } else if n == 1 {
+        format!("1 of {total} frames got no result and was left as it was ({first})")
     } else {
-        format!("{n} of {total} frames got no result and were left as they were")
+        format!("{n} of {total} frames got no result and were left as they were (first: {first})")
     };
     format!("{what}; the log says why, for example an image that is gone or cannot be read")
 }

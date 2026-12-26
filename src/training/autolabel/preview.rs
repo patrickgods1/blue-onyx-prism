@@ -224,8 +224,8 @@ pub struct AutolabelPreview {
 
 /// What to say of the `n` files and folders a walk over the frames could not read (a sidecar or
 /// label file, but also a day's index, the review queue or a folder); None when it read them all. The
-/// preview, the run and the overlap check say it.
-pub(in crate::training) fn unread_text(n: u64) -> Option<String> {
+/// preview, the run and the overlap check (its count before a start too) say it.
+pub(crate) fn unread_text(n: u64) -> Option<String> {
     match n {
         0 => None,
         1 => Some("1 file or folder could not be read, so its frames are left out".to_string()),

@@ -10,9 +10,10 @@ use crate::model::ModelFamilyKind;
 use crate::resources::catalog::TrainFamily;
 use crate::training::autolabel::relabel::{Detections, Image};
 use crate::training::autolabel::triage::Det;
+use crate::training::refine::job::SELECTING;
 use crate::training::refine::predict::{FoldModel, FoldPredictor};
 use crate::training::refine::{RefineJob, plan_refine, preview_text};
-use crate::training::task::{Task, TaskContext, TaskKind};
+use crate::training::task::{Task, TaskContext, TaskKind, TaskReport};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -757,7 +758,7 @@ impl FoldPredictor for ModelFake {
             });
         }
         if let Some((from, to)) = &self.goes {
-            std::fs::rename(from, to).unwrap();
+            crate::fsx::rename_waiting(from, to).unwrap();
             return Ok(Detections::default());
         }
         let dets = vec![
@@ -1026,6 +1027,56 @@ fn a_folder_that_goes_during_the_models_pass_fails_the_check() {
     assert!(e.contains(&f.dataset.display().to_string()), "{e}");
     assert!(!f.dataset.exists(), "nothing is made in its place");
     assert_eq!(files(&away), before);
+}
+
+/// The folder under review goes after the selection: the check names it before the model runs, and
+/// is no check whose frames were all deleted.
+#[test]
+fn a_folder_that_goes_before_the_models_pass_fails_the_check() {
+    let f = fixture("folder-goes-before", false);
+    let mut c = config(&f);
+    c.collect.review_dir = Some(f.dataset.clone());
+    let mut job = plan_refine(
+        &c,
+        RefineRequest {
+            model: Some("mine".into()),
+            ..RefineRequest::default()
+        },
+        &host(),
+    )
+    .unwrap();
+    let model = Arc::new(ModelFake::default());
+    job.predictor = Some(model.clone());
+    let away = f.root.join("away");
+    let fake = crate::resources::export::fake::Fake::new();
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |r| {
+                if let TaskReport::Stage {
+                    stage,
+                    step_percent,
+                    ..
+                } = r
+                    && stage == SELECTING
+                    && step_percent == 100
+                {
+                    crate::fsx::rename_waiting(&f.dataset, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(model.asked.lock().unwrap().is_empty(), "no model ran");
+    assert!(!f.dataset.exists(), "nothing is made in its place");
 }
 
 #[test]

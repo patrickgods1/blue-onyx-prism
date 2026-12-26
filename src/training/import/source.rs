@@ -214,9 +214,13 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
         }
         return Ok(d);
     }
-    // A folder that cannot be listed is no empty one.
-    std::fs::read_dir(path).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
     d.stopped = walk(path, budget, &mut d);
+    if d.stopped != Some(Stop::Cancelled) {
+        // A folder that cannot be listed is no empty one. After the walk: its drive may have gone
+        // during it, and what is not there any more counts as deleted.
+        std::fs::read_dir(path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    }
     d.truncated = d.stopped.is_some();
     d.videos.sort();
     d.images.sort();

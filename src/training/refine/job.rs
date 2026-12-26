@@ -380,9 +380,10 @@ impl RefineJob {
 
     /// Write the suggestions `who` found (`found`, judged with `jctx`) for the frames `held` and
     /// count them into `acc`; an error when every frame with a result failed to write (then nothing
-    /// of the pass was saved: a fold does not count as done, a quick check fails), or when frames got
-    /// no result or failed and the folder under review is not available. Else frames that got no
-    /// result are a warning, unless the pass was cancelled.
+    /// of the pass was saved: a fold does not count as done, a quick check fails), when no frame got a
+    /// result, or when some got none or failed and the folder under review is not available. Else
+    /// frames that got no result are a warning, unless the pass was cancelled. What was written
+    /// counts in `acc` either way.
     #[allow(
         clippy::too_many_arguments,
         reason = "who wrote, the frames, the results, the judge, the tally and the progress"
@@ -405,6 +406,7 @@ impl RefineJob {
             progress,
         );
         acc.note_failures(&w);
+        count_written(acc, &w);
         if w.missing > 0 && !found.cancelled {
             acc.rep.warnings.push(who.missing(w.missing));
         }
@@ -426,7 +428,9 @@ impl RefineJob {
                 )
             );
         }
-        count_written(acc, &w);
+        if w.attempted == 0 && w.missing > 0 && !found.cancelled {
+            bail!("{}", who.none_read(w.missing));
+        }
         Ok(w)
     }
 
@@ -564,13 +568,9 @@ impl RefineJob {
         let at = i + 2;
         let name = format!("checking fold {n} of {k}");
         let fold_dir = folds.join(format!("fold-{n}"));
+        let (fold, train, gone) = self.fold_frames(s, i);
         // The folder under review may have gone since the last fold (an unplugged drive): that is
         // no fold of gone frames.
-        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
-            bail!("fold {n} of {k}: {why}");
-        }
-        let (fold, train, gone) = self.fold_frames(s, i);
-        // Again: it may have gone while the frames were looked at.
         if gone > 0
             && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
         {

@@ -8,6 +8,8 @@ use anyhow::Context as _;
 
 /// A detector like the real one: one pass over the images, failed whole by one it cannot read.
 struct ReadingDetector {
+    /// False: it answers without a look at the images (they went after it had read them).
+    reads: bool,
     dets: BTreeMap<String, Vec<Det>>,
     /// Done once, as the model starts.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -19,6 +21,7 @@ fn reading(
     meanwhile: impl FnOnce() + Send + 'static,
 ) -> Arc<dyn Detector> {
     Arc::new(ReadingDetector {
+        reads: true,
         dets,
         meanwhile: Mutex::new(Some(Box::new(meanwhile))),
     })
@@ -40,7 +43,9 @@ impl Detector for ReadingDetector {
         }
         let mut frames = BTreeMap::new();
         for i in images {
-            readable(i).with_context(|| format!("image {}", i.frame))?;
+            if self.reads {
+                readable(i).with_context(|| format!("image {}", i.frame))?;
+            }
             let dets = self.dets.get(&i.frame).cloned().unwrap_or_default();
             frames.insert(i.frame.clone(), dets);
         }
@@ -95,7 +100,10 @@ fn a_model_run_labels_the_frames_it_can_read() {
     );
     assert_eq!(rep["frames_failed"], 0, "{rep}");
     assert!(
-        out.summary.contains("2 of 3 frames got no result"),
+        out.summary.contains(&format!(
+            "2 of 3 frames got no result and were left as they were (first: {})",
+            rels[0]
+        )),
         "{}",
         out.summary
     );
@@ -162,22 +170,115 @@ fn a_model_run_that_can_read_no_frame_fails() {
         let (from, to) = (dir.clone(), t.join("away"));
         let detector = reading(BTreeMap::new(), move || {
             if folder_goes {
-                std::fs::rename(from, to).unwrap();
+                crate::fsx::rename_waiting(&from, &to).unwrap();
             } else {
                 for i in images {
                     std::fs::write(i, DAMAGED).unwrap();
                 }
             }
         });
-        let e = run_job(&model_job(&cfg, "", detector), &LabelFake::default()).unwrap_err();
+        let mut log = Vec::new();
+        let e = model_job(&cfg, "", detector)
+            .run(
+                TaskContext {
+                    runner: &LabelFake::default(),
+                    fetcher: &LabelFake::default(),
+                },
+                &mut |p| {
+                    if let TaskReport::Line(l) = p {
+                        log.push(l.to_string());
+                    }
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
         let e = format!("{e:#}");
+        // The job's own log names the images; once the folder is gone, no other one is read.
+        let named = log
+            .iter()
+            .find(|l| l.contains("2 of 2 frames cannot be read"));
+        let named = named.unwrap_or_else(|| panic!("{log:?}"));
+        assert!(rels.iter().all(|r| named.contains(r.as_str())), "{named}");
+        assert_eq!(
+            named.contains("the folder under review is not available"),
+            folder_goes,
+            "{named}"
+        );
         if folder_goes {
-            assert!(e.contains("folder under review is not available"), "{e}");
+            assert!(
+                e.contains("The folder under review is not available"),
+                "{e}"
+            );
             assert!(!dir.exists());
         } else {
-            assert!(e.contains("none of the 2 frames got a result"), "{e}");
+            assert!(
+                e.contains("none of the 2 frames got a result (first: "),
+                "{e}"
+            );
         }
     }
+}
+
+/// The folder goes after the model read the images: no label file can be written, and the run says
+/// why instead of advising to free disk space.
+#[test]
+fn a_model_run_whose_folder_goes_before_the_writes_names_it() {
+    let t = TempDir::new("autolabel-model-writes");
+    frames(&t, 2, false);
+    let dir = t.join("dataset");
+    let mut cfg = config(&t);
+    cfg.collect.review_dir = Some(dir.clone());
+    let (from, to) = (dir.clone(), t.join("away"));
+    let detector = Arc::new(ReadingDetector {
+        reads: false,
+        dets: BTreeMap::new(),
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            crate::fsx::rename_waiting(&from, &to).unwrap();
+        }))),
+    });
+    let e = run_job(&model_job(&cfg, "", detector), &LabelFake::default()).unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    assert!(!dir.exists(), "nothing is made in its place");
+}
+
+/// *Find missing labels*: the reviewed and unreviewed frames of the summary are those checked, so
+/// they add up to the frames it names.
+#[test]
+fn the_kinds_of_frames_checked_add_up() {
+    let t = TempDir::new("autolabel-missing-counts");
+    let rels = frames(&t, 4, false);
+    let dir = t.join("dataset");
+    let cfg = config(&t);
+    let paths = label_paths(&dir, &rels);
+    for path in &paths[..2] {
+        labels::write(path, &reviewed_car(vec![])).unwrap();
+    }
+    let damaged = [jpg(&dir, &rels[0]), jpg(&dir, &rels[2])];
+    let detector = reading(BTreeMap::new(), move || {
+        for i in damaged {
+            std::fs::write(i, DAMAGED).unwrap();
+        }
+    });
+    let mut req = AutolabelRequest::new(FrameFilter::parse("", "unreviewed").unwrap());
+    req.with_model = Some("IPcam-general".into());
+    req.missing_only = true;
+    let mut job = plan_autolabel(&cfg, req, &no_gpu()).unwrap();
+    job.detector = Some(detector);
+    let out = run_job(&job, &LabelFake::default()).unwrap();
+    assert_eq!(out.result["taken_reviewed"], 2, "{}", out.result);
+    assert!(
+        out.summary
+            .starts_with("2 frames checked for missing labels by IPcam-general")
+            && out
+                .summary
+                .contains("(1 reviewed or sent back, 1 unreviewed)"),
+        "{}",
+        out.summary
+    );
 }
 
 /// The labelers' script leaves out a frame it cannot read: the run counts it, and a run without any
@@ -208,7 +309,10 @@ fn a_labelers_run_counts_the_frames_without_a_result() {
         out.result
     );
     assert!(
-        out.summary.contains("1 of 3 frames got no result"),
+        out.summary.contains(&format!(
+            "1 of 3 frames got no result and was left as it was ({})",
+            rels[0]
+        )),
         "{}",
         out.summary
     );
@@ -265,6 +369,30 @@ fn a_run_whose_queueing_fails_says_that_the_frames_are_saved() {
     ));
     assert!(rels.iter().all(|r| labels_of(&dir, r).auto_run.is_some()));
     assert!(!job.work.exists(), "every proposal is written");
+}
+
+/// The error counts the reviewed frames the run reopened too: they left the exports.
+#[test]
+fn a_run_whose_queueing_fails_says_what_it_reopened() {
+    let t = TempDir::new("autolabel-queue-reopened");
+    let rels = frames(&t, 1, false);
+    let dir = t.join("dataset");
+    labels::write(&label_paths(&dir, &rels)[0], &reviewed_car(vec![])).unwrap();
+    let job = sam3_over(&config(&t), "status=reviewed");
+    let fake = LabelFake {
+        boxes: Some(sam3_boxes()),
+        ..LabelFake::default()
+    };
+    break_the_queue(&dir);
+    let e = format!("{:#}", run_job(&job, &fake).unwrap_err());
+    assert!(
+        e.starts_with("1 frame was labelled and saved, but queueing it for review failed: find it"),
+        "{e}"
+    );
+    assert!(
+        e.contains("1 frame reopened: reopened frames leave exports"),
+        "{e}"
+    );
 }
 
 /// A label file that cannot be read leaves its frame out: the run says so like its preview, also

@@ -133,7 +133,7 @@ are not thrown away:
 1. The labelers' script writes `proposals.jsonl` line by line (flushed per frame).
 2. The run triages and writes those frames exactly like a finished run's (pending boxes, the `auto_run`
    marker, the review queue; a line cut off by the kill is skipped) and removes its work folder.
-3. It ends with `stopped by Cancel after 412 of 2,098 frames; those 412 were saved for review (...)`;
+3. It ends with `stopped after 412 of 2,098 frames; those 412 were saved for review (...)`;
    its report has `cancelled: true`, `frames_done`, `frames_total`.
 
 A run with a model does the same with the frames the model finished. Running the same auto-label again
@@ -151,10 +151,11 @@ drive is not mounted. The work folder goes once every frame is written. While so
 the proposals of those alone, and each later sweep tries only them; the log says why. If that cannot be put
 right, delete the folder by hand to drop them.
 
-**Frames it cannot read.** A frame whose image is gone or damaged gets no result. It is left as it was,
+**Frames it cannot read.** A frame whose image is gone or cannot be read gets no result. It is left as it was,
 without a marker, so the next run takes it again; the other frames are labelled. The summary says how many
-frames got no result, and how many files or folders could not be read when the frames were selected. The log
-names the images. A run in which no frame got a result fails.
+frames got no result and names the first. The job's log says why (for a run with a model, of the first few
+images). A run in which no frame got a result fails. The summary also says how many files or folders could not
+be read when the frames were selected.
 
 **If queueing fails.** The frames are labelled and saved, but not in the review queue. The error says so. Find
 them on the Review tab with *Frames: all collected* and the other filters.

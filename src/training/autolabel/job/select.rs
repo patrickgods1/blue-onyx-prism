@@ -62,7 +62,6 @@ impl AutolabelJob {
     /// Stage 1: the frames of this run; notes about a model's training record go to `warnings`. The
     /// run and [`Self::preview`] both come here.
     pub(super) fn select_for_run(&self, warnings: &mut Vec<String>) -> Result<Selection> {
-        self.check_folder()?;
         let r = &self.request;
         let seen = match &self.model {
             Some(plan) if r.missing_only => Some(self.seen(plan, warnings)?),
@@ -70,6 +69,8 @@ impl AutolabelJob {
         };
         let mut sel = self.select(!r.frames.again() && !r.missing_only, seen.as_ref())?;
         sel.seen = seen;
+        // After the walk: the folder may have gone during it.
+        self.check_folder()?;
         Ok(sel)
     }
 

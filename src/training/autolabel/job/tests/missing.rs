@@ -737,7 +737,7 @@ fn a_cancel_keeps_the_finished_frames_and_says_a_rerun_looks_again() {
     assert_eq!(out.result["cancelled"], true);
     assert_eq!(out.result["candidates"], 1);
     assert!(
-        out.summary.starts_with("stopped by Cancel after 1 of 2"),
+        out.summary.starts_with("stopped after 1 of 2"),
         "{}",
         out.summary
     );
