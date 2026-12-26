@@ -23,7 +23,8 @@ fn jpeg(gray: bool) -> Vec<u8> {
 /// [`write_frames`] with UTC folders and stems (never the process-wide zone, which other
 /// tests may change).
 fn utc(dir: &Path, import_id: &str, frames: &[Frame]) -> Result<(Vec<String>, usize)> {
-    write_frames_with(dir, Zone::Utc, import_id, frames, &mut |_| Ok(())).map_err(|p| p.error)
+    write_frames_with(dir, Zone::Utc, import_id, frames, &mut stop_at_unreadable)
+        .map_err(|p| p.error)
 }
 
 #[test]

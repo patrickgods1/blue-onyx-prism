@@ -8,7 +8,7 @@ use crate::collect::labels::{self, Triage};
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{Resource, ResourceKind};
 use crate::training::autolabel::models::{self, Install, ModelPlan, Target};
-use crate::training::autolabel::relabel::{Detector, Image};
+use crate::training::autolabel::relabel::{Detector, Image, readable, skipping_unreadable};
 use crate::training::autolabel::triage;
 use crate::training::pyenv::check;
 use crate::training::task::{TaskContext, TaskReport};
@@ -94,15 +94,17 @@ impl AutolabelJob {
                 &local
             }
         };
-        let dets = det
-            .detect(
+        let mut detect = |imgs: &[Image]| {
+            det.detect(
                 &config,
                 &entry,
                 r.device.as_deref(),
-                &images,
+                imgs,
                 r.threshold,
                 cancel,
             )
+        };
+        let dets = skipping_unreadable("auto-label", &images, &mut detect, &readable, cancel)
             .map_err(|e| {
                 if entry.family == crate::model::ModelFamilyKind::Auto
                     && e.downcast_ref::<crate::resources::export::Cancelled>()
@@ -121,20 +123,22 @@ impl AutolabelJob {
             rep.device = Some(dets.device.clone());
         }
         // A cancel with `keep_on_cancel`: the frames the model finished are written below
-        // (no cancel checks there), the others are left as they are.
+        // (no cancel checks there), the others are left as they are. So is, in every run, a frame
+        // without a result (its image is gone or cannot be read): "nothing found" would mark it as
+        // looked at.
         let stopped = r.keep_on_cancel && (dets.cancelled || cancelled(cancel));
         if dets.cancelled && !stopped {
             return Err(anyhow!(crate::resources::export::Cancelled));
         }
         let todo: Vec<&Selected> = frames
             .iter()
-            .filter(|f| !dets.cancelled || dets.frames.contains_key(&f.rel))
+            .filter(|f| dets.frames.contains_key(&f.rel))
             .collect();
         self.step(report, 4, 100, &format!("{}: done", plan.name));
         if !stopped {
             check(cancel)?;
         }
-        // 5. Map, triage, merge; every frame gets the marker.
+        // 5. Map, triage, merge; every frame with a result gets the marker.
         for (i, f) in todo.iter().copied().enumerate() {
             if i % 10 == 0 {
                 let pct = u8::try_from(i * 100 / todo.len().max(1)).unwrap_or(100);

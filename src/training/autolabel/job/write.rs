@@ -126,8 +126,9 @@ impl AutolabelJob {
                 // The line the killed script was writing.
                 Err(_) if partial && i + 1 == lines.len() => continue,
                 Err(e) => {
-                    rep.warnings
-                        .push(format!("a proposals line does not parse: {e}"));
+                    let text = format!("a proposals line does not parse: {e}");
+                    tracing::warn!("auto-label: {text}");
+                    rep.warnings.push(text);
                     continue;
                 }
             };

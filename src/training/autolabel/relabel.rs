@@ -2,9 +2,10 @@
 //! self-training loop): the frames go through the benchmark's per-image pipeline
 //! ([`crate::benchmark::Bench`]: decode, preprocess, infer, postprocess, the code the workers
 //! run), at a given confidence, on the device the model is configured for or the run's device.
-//! [`Detector`] is the seam the job uses (tests fake it). A job the service queues holds a
-//! [`CurrentDetector`], which asks for the current registry generation's runtimes only when it
-//! detects ([`RuntimesResolver`]).
+//! [`Detector`] is the seam the job uses (tests fake it). A frame that cannot be read gets no result
+//! and does not fail the others ([`skipping_unreadable`], for the dataset check too). A job the
+//! service queues holds a [`CurrentDetector`], which asks for the current registry generation's
+//! runtimes only when it detects ([`RuntimesResolver`]).
 
 use super::triage::Det;
 use crate::backend::{CoreOptions, Runtimes};
@@ -16,7 +17,7 @@ use crate::sync::LockExt;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A frame to detect on.
@@ -266,11 +267,87 @@ fn dets_of(preds: &[ImagePred], threshold: f32) -> Vec<Det> {
         .collect()
 }
 
+/// Whether the detection pipeline can read `img`: its bytes as the benchmark reads them
+/// ([`SetImage::bytes`]: gone, unreadable or too large fails) through the decoder the workers use
+/// ([`crate::image::decode`]: a damaged JPEG fails).
+pub fn readable(img: &Image) -> Result<()> {
+    let set = SetImage {
+        file: img.frame.clone(),
+        path: Some(img.path.clone()),
+        width: img.width,
+        height: img.height,
+        tags: Vec::new(),
+        gt: None,
+    };
+    let bytes = set.bytes()?;
+    crate::image::decode(&bytes).map(|_| ())
+}
+
+/// Most unreadable frames named in the log line of [`skipping_unreadable`].
+const NAMED: usize = 5;
+
+/// `detect` over `images`, surviving frames the pipeline cannot read: the detector runs every
+/// image in one pass and fails it whole on one bad image, so after a failure (not a cancel) every
+/// image is checked with `readable`, those that fail are left out of the answer (the caller counts
+/// a frame without a result, never judging it as "nothing found") and the rest run once more. A
+/// failure with every image readable, or a second failure, is the error; a cancel during the check
+/// answers no frame, [`Detections::cancelled`]. The good case costs nothing extra. `who` starts the
+/// log line.
+pub fn skipping_unreadable(
+    who: &str,
+    images: &[Image],
+    detect: &mut dyn FnMut(&[Image]) -> Result<Detections>,
+    readable: &dyn Fn(&Image) -> Result<()>,
+    cancel: &AtomicBool,
+) -> Result<Detections> {
+    let first = match detect(images) {
+        Err(e) if !crate::training::pyenv::is_cancel(&e) => e,
+        r => return r,
+    };
+    let mut bad: Vec<String> = Vec::new();
+    let mut good: Vec<Image> = Vec::new();
+    for i in images {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Detections {
+                cancelled: true,
+                ..Detections::default()
+            });
+        }
+        match readable(i) {
+            Ok(()) => good.push(i.clone()),
+            Err(e) => bad.push(format!("{}: {e:#}", i.frame)),
+        }
+    }
+    if bad.is_empty() {
+        return Err(first);
+    }
+    tracing::warn!(
+        "{who}: {} of {} frames cannot be read and get no result ({}{})",
+        bad.len(),
+        images.len(),
+        bad.iter()
+            .take(NAMED)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; "),
+        if bad.len() > NAMED { "; ..." } else { "" }
+    );
+    if good.is_empty() {
+        return Ok(Detections::default());
+    }
+    detect(&good).with_context(|| {
+        format!(
+            "running again without the {} frame(s) that cannot be read (first failure: {first:#})",
+            bad.len()
+        )
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     /// A queued job's detector asks for the runtimes when it detects, once per detection, and
     /// keeps none of them afterwards (audit 2026-11, RA-100).
@@ -318,5 +395,110 @@ mod tests {
             // The resolver's clone and the test's: the detection kept none.
             assert_eq!(Arc::strong_count(&rt), 2);
         }
+    }
+
+    fn image(frame: &str, path: PathBuf) -> Image {
+        Image {
+            frame: frame.into(),
+            path,
+            width: 8,
+            height: 8,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_frame_is_left_out_and_the_others_are_answered() {
+        let dir = crate::test_dirs::TempDir::new("relabel-unreadable");
+        let good = dir.join("good.jpg");
+        ::image::RgbImage::new(8, 8).save(&good).unwrap();
+        let broken = dir.join("broken.jpg");
+        std::fs::write(&broken, [0xFF, 0xD8, 0xFF, 0x00, 1, 2, 3]).unwrap();
+        let images = [
+            image("ir/a/2026-10-21/1.jpg", good.clone()),
+            image("ir/a/2026-10-21/2.jpg", broken.clone()),
+            image("ir/a/2026-10-21/3.jpg", dir.join("gone.jpg")),
+            image("ir/a/2026-10-21/4.jpg", good.clone()),
+        ];
+        readable(&images[0]).unwrap();
+        assert!(readable(&images[1]).is_err(), "a damaged JPEG");
+        assert!(
+            readable(&images[2]).is_err(),
+            "a frame deleted since the selection"
+        );
+        let cancel = AtomicBool::new(false);
+        // A detector like the real one: one pass, failed whole by one image it cannot read.
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut detect = |imgs: &[Image]| -> Result<Detections> {
+            calls
+                .borrow_mut()
+                .push(imgs.iter().map(|i| i.frame.clone()).collect::<Vec<_>>());
+            for i in imgs {
+                readable(i).with_context(|| format!("image {}", i.frame))?;
+            }
+            Ok(Detections {
+                frames: imgs.iter().map(|i| (i.frame.clone(), Vec::new())).collect(),
+                device: "ort:cpu".into(),
+                cancelled: false,
+                load_s: None,
+            })
+        };
+        let d = skipping_unreadable("test", &images, &mut detect, &readable, &cancel).unwrap();
+        let answered: Vec<&str> = d.frames.keys().map(String::as_str).collect();
+        assert_eq!(answered, ["ir/a/2026-10-21/1.jpg", "ir/a/2026-10-21/4.jpg"]);
+        assert!(!d.cancelled);
+        assert_eq!(
+            calls.borrow().len(),
+            2,
+            "the batch, then the readable frames once"
+        );
+        // All readable: one pass. A failure with every frame readable is the error.
+        calls.borrow_mut().clear();
+        let ok = [images[0].clone(), images[3].clone()];
+        assert_eq!(
+            skipping_unreadable("test", &ok, &mut detect, &readable, &cancel)
+                .unwrap()
+                .frames
+                .len(),
+            2
+        );
+        assert_eq!(calls.borrow().len(), 1);
+        let mut broken_model = |_: &[Image]| -> Result<Detections> { bail!("no device") };
+        let e =
+            skipping_unreadable("test", &ok, &mut broken_model, &readable, &cancel).unwrap_err();
+        assert_eq!(e.to_string(), "no device");
+        // Nothing readable: no answer, no error (the caller says so of every frame).
+        let none = [images[1].clone(), images[2].clone()];
+        assert!(
+            skipping_unreadable("test", &none, &mut detect, &readable, &cancel)
+                .unwrap()
+                .frames
+                .is_empty()
+        );
+    }
+
+    /// A cancel neither starts the look at every image nor waits for its end.
+    #[test]
+    fn a_cancel_does_not_look_at_every_image() {
+        let images = [
+            image("ir/a/2026-10-21/1.jpg", PathBuf::from("1.jpg")),
+            image("ir/a/2026-10-21/2.jpg", PathBuf::from("2.jpg")),
+        ];
+        let cancel = AtomicBool::new(false);
+        let looked = AtomicUsize::new(0);
+        let look = |_: &Image| -> Result<()> {
+            looked.fetch_add(1, Ordering::Relaxed);
+            // Cancel pressed during the look.
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        };
+        let mut stopped =
+            |_: &[Image]| -> Result<Detections> { Err(crate::benchmark::Cancelled.into()) };
+        let e = skipping_unreadable("test", &images, &mut stopped, &look, &cancel).unwrap_err();
+        assert!(crate::benchmark::is_cancelled(&e), "{e:#}");
+        assert_eq!(looked.load(Ordering::Relaxed), 0);
+        let mut failing = |_: &[Image]| -> Result<Detections> { bail!("a bad image") };
+        let d = skipping_unreadable("test", &images, &mut failing, &look, &cancel).unwrap();
+        assert!(d.cancelled && d.frames.is_empty(), "{d:?}");
+        assert_eq!(looked.load(Ordering::Relaxed), 1);
     }
 }

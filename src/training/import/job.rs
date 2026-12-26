@@ -23,6 +23,10 @@
 //! before the write ([`disk::check`]) and watched while helpers run ([`disk::Guard`]): a trip or
 //! a full disk stops the helpers through the cancel flag and ends the import with advice.
 //!
+//! A kept image that is gone or damaged when it is written is left out and counted, unless the folder
+//! it came from went too, which stops the import. A Cancel during the write keeps the frames written
+//! and ends with a summary that says how many (`ImportReport::cancelled`).
+//!
 //! The work folder is held busy while the import runs ([`crate::storage::Busy`]) and removed when
 //! it ends, unless `keep_work`; a removal that fails (a file still open) leaves the folder with its
 //! marker to the next storage sweep.
@@ -161,6 +165,10 @@ pub struct ImportReport {
     /// The first written frames (`<scene>/<camera>/<date>/<stem>.jpg`).
     pub sample: Vec<String>,
     pub warnings: Vec<String>,
+    /// Kept frames that were not written: their image was gone or could not be read.
+    pub unread: usize,
+    /// Stopped by Cancel while writing: `frames` of the kept ones are in the dataset.
+    pub cancelled: bool,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -914,6 +922,8 @@ impl ImportJob {
         let full_dir = self.work.join("full");
         // The frames written (`Step::Written`), in order: what imports.jsonl counts (QA-108).
         let mut written_at: Vec<usize> = Vec::new();
+        // The images that could not be read (`Step::Unreadable`).
+        let mut unread: Vec<&Path> = Vec::new();
         let written = write::write_frames_with(
             &self.dataset_dir,
             zone,
@@ -944,6 +954,13 @@ impl ImportJob {
                     }
                     Ok(())
                 }
+                write::Step::Unreadable(k) => match frames.get(k) {
+                    Some(f) if self.root_is_there(&f.file) => {
+                        unread.push(&f.file);
+                        Ok(())
+                    }
+                    _ => bail!("the folder of frame {k} is gone"),
+                },
             },
         );
         let kind = match &r.source {
@@ -952,8 +969,18 @@ impl ImportJob {
             ImportSource::Dataset(_) => "dataset",
         };
         let attribution = dataset_res.map(|_| catalog::MEVA_ATTRIBUTION.to_string());
-        let (rels, skipped) = match written {
-            Ok(x) => x,
+        let (rels, skipped, stopped) = match written {
+            Ok((rels, skipped)) => (rels, skipped, false),
+            // The user's Cancel: the frames written stay, and the outcome says how many, because the
+            // record of a cancelled task takes no error. A trip stops the write the same way and is
+            // an error below, with its advice.
+            Err(p)
+                if !p.rels.is_empty()
+                    && guard.tripped().is_none()
+                    && pyenv::is_cancel(&p.error) =>
+            {
+                (p.rels, p.skipped, true)
+            }
             Err(p) => {
                 if !p.rels.is_empty() {
                     let queued = self.record_written(
@@ -983,6 +1010,20 @@ impl ImportJob {
                 return Err(p.error);
             }
         };
+        let unread_note = unread.first().map(|first| {
+            format!(
+                "{} frame(s) were not written, because their image is gone or cannot be read (first: \
+                 {})",
+                unread.len(),
+                first.display()
+            )
+        });
+        if let Some(note) = &unread_note {
+            if rels.is_empty() && skipped == 0 {
+                bail!("{note}");
+            }
+            warnings.push(note.clone());
+        }
         if skipped > 0 {
             warnings.push(format!(
                 "{skipped} frame(s) were imported before (same camera, time and picture) and \
@@ -1015,9 +1056,19 @@ impl ImportJob {
             dataset_dir: self.dataset_dir.clone(),
             sample: rels.iter().take(20).cloned().collect(),
             warnings,
+            unread: unread.len(),
+            cancelled: stopped,
         };
         let summary = format!(
-            "{} frames from {} ({} candidates, {} unique; {}) in {}; {}queued for review{}",
+            "{}{} frames from {} ({} candidates, {} unique; {}) in {}; {}queued for review{}{}",
+            if stopped {
+                format!(
+                    "stopped by Cancel after {} of {n_write} frames; ",
+                    rep.frames
+                )
+            } else {
+                String::new()
+            },
             rep.frames,
             rep.source,
             rep.candidates,
@@ -1033,7 +1084,8 @@ impl ImportJob {
             } else {
                 String::new()
             },
-            gone.map(|g| format!("; {g}")).unwrap_or_default()
+            gone.map(|g| format!("; {g}")).unwrap_or_default(),
+            unread_note.map(|n| format!("; {n}")).unwrap_or_default()
         );
         Ok(TaskOutcome {
             summary,
@@ -1089,6 +1141,16 @@ impl ImportJob {
         r
     }
 
+    /// Whether what `file` was read from is still there (the path imported, or the work folder of the
+    /// extracted frames): then only the file is gone or damaged, else every one after it is too.
+    fn root_is_there(&self, file: &Path) -> bool {
+        let root = match &self.request.source {
+            ImportSource::Path(p) if !file.starts_with(&self.work) => p,
+            _ => &self.work,
+        };
+        root.try_exists().unwrap_or(false)
+    }
+
     /// Why no frame can be written to the dataset folder now: its drive is gone, say. Nothing of an
     /// import makes the folder then.
     fn folder_problem(&self) -> Option<String> {
@@ -1097,20 +1159,24 @@ impl ImportJob {
 
     /// The import's error for `e`: the guard's message when it tripped or the disk is full
     /// (with what was written and the work folder's fate), that the dataset folder is gone when it
-    /// is (with what was written), else `e`.
+    /// is (with what was written), else `e`, with what was written before it.
     fn explain(&self, e: anyhow::Error, guard: &Guard) -> anyhow::Error {
         let trip = match guard.tripped() {
             Some(t) => t,
             None if disk::is_disk_full(&e) => Trip::Full,
             None => {
-                let stopped = guard.stop.load(Ordering::SeqCst);
-                return match self.folder_problem().filter(|_| !stopped) {
+                // A Cancel is no error to explain.
+                if guard.stop.load(Ordering::SeqCst) {
+                    return e;
+                }
+                let notes = guard.notes();
+                return match self.folder_problem() {
                     Some(p) if !e.to_string().contains(&p) => {
-                        let notes = guard.notes();
                         let sep = if notes.is_empty() { "" } else { " " };
                         e.context(format!("{p}{sep}{}", notes.join("; ")))
                     }
-                    _ => e,
+                    _ if notes.is_empty() => e,
+                    _ => e.context(notes.join("; ")),
                 };
             }
         };

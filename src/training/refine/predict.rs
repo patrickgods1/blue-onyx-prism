@@ -4,19 +4,19 @@
 //! entry built for the fold's ONNX and class file ([`model_entry`]) on a copy of the config that is
 //! never saved: a fold model never appears in the config, the Config page or `/v1/vision/custom`.
 //! A frame the pipeline cannot read (deleted since the selection, a damaged JPEG) is left out of
-//! the answer instead of failing the fold ([`skipping_unreadable`]); the benchmark and auto-label
-//! paths are unchanged. A quick check ([`super::quick`]) runs its configured model the same way,
-//! with that model's own entry ([`FoldModel::entry`]) instead of a built one.
+//! the answer instead of failing the fold ([`skipping_unreadable`]). A quick check ([`super::quick`])
+//! runs its configured model the same way, with that model's own entry ([`FoldModel::entry`]) instead
+//! of a built one.
 
 use crate::backend::Runtimes;
-use crate::benchmark::images::SetImage;
 use crate::config::{Config, ModelConfig};
 use crate::model::ModelFamilyKind;
 use crate::sync::LockExt;
 use crate::training::autolabel::relabel::{
-    Detections, Detector, Image, LocalDetector, RuntimesResolver, own_runtimes,
+    Detections, Detector, Image, LocalDetector, RuntimesResolver, own_runtimes, readable,
+    skipping_unreadable,
 };
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -145,84 +145,15 @@ impl FoldPredictor for LocalPredictor {
         let runtimes_s = t0.elapsed().as_secs_f64();
         let entry = model_entry(model);
         let mut d = skipping_unreadable(
+            "refine check",
             images,
             &mut |imgs| detector.detect(&self.config, &entry, None, imgs, threshold, cancel),
             &readable,
+            cancel,
         )?;
         d.load_s = d.load_s.map(|l| l + runtimes_s);
         Ok(d)
     }
-}
-
-/// Whether the detection pipeline can read `img`: its bytes as the benchmark reads them
-/// ([`SetImage::bytes`]: gone, unreadable or too large fails) through the decoder the workers use
-/// ([`crate::image::decode`]: a damaged JPEG fails).
-pub fn readable(img: &Image) -> Result<()> {
-    let set = SetImage {
-        file: img.frame.clone(),
-        path: Some(img.path.clone()),
-        width: img.width,
-        height: img.height,
-        tags: Vec::new(),
-        gt: None,
-    };
-    let bytes = set.bytes()?;
-    crate::image::decode(&bytes).map(|_| ())
-}
-
-/// Most unreadable frames named in the log line of [`skipping_unreadable`].
-const NAMED: usize = 5;
-
-/// `detect` over `images`, surviving frames the pipeline cannot read: the detector runs every
-/// image in one pass and fails it whole on one bad image, so after a failure (not a cancel) every
-/// image is checked with `readable`, those that fail are left out of the answer (the job's writer
-/// passes over a frame without a result, with a warning, never judging it as "nothing found") and
-/// the rest run once more. A failure with every image readable, or a second failure, is the
-/// error. The good case costs nothing extra.
-pub fn skipping_unreadable(
-    images: &[Image],
-    detect: &mut dyn FnMut(&[Image]) -> Result<Detections>,
-    readable: &dyn Fn(&Image) -> Result<()>,
-) -> Result<Detections> {
-    let first = match detect(images) {
-        Ok(d) => return Ok(d),
-        Err(e) => e,
-    };
-    let mut bad: Vec<String> = Vec::new();
-    let good: Vec<Image> = images
-        .iter()
-        .filter(|i| match readable(i) {
-            Ok(()) => true,
-            Err(e) => {
-                bad.push(format!("{}: {e:#}", i.frame));
-                false
-            }
-        })
-        .cloned()
-        .collect();
-    if bad.is_empty() {
-        return Err(first);
-    }
-    tracing::warn!(
-        "refine check: {} of {} frames cannot be read and are not checked ({}{})",
-        bad.len(),
-        images.len(),
-        bad.iter()
-            .take(NAMED)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("; "),
-        if bad.len() > NAMED { "; ..." } else { "" }
-    );
-    if good.is_empty() {
-        return Ok(Detections::default());
-    }
-    detect(&good).with_context(|| {
-        format!(
-            "running again without the {} frame(s) that cannot be read (first failure: {first:#})",
-            bad.len()
-        )
-    })
 }
 
 #[cfg(test)]

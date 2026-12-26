@@ -248,6 +248,45 @@ fn the_file_cap_stops_at_once_and_only_claims_more_when_there_is_more() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A folder that cannot be listed is not an empty one: below the path it is counted, the path itself
+/// is an error that says why.
+#[cfg(unix)]
+#[test]
+fn folders_that_cannot_be_read_are_counted_and_the_path_itself_is_an_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let closed = |dir: &Path| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    };
+    let t = crate::test_dirs::TempDir::new("import-closed");
+    let sub = t.join("closed");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("Cam.20240101_010101.mp4"), b"vid").unwrap();
+    std::fs::write(t.join("Cam.20240101_020202.mp4"), b"vid").unwrap();
+    closed(&sub);
+    if std::fs::read_dir(&sub).is_ok() {
+        // Root reads everything.
+        return;
+    }
+    let d = discover(&t).unwrap();
+    assert_eq!((d.videos.len(), d.unreadable), (1, 1));
+    assert_eq!(
+        d.warnings(),
+        ["1 file(s) or folder(s) could not be read and are left out"]
+    );
+    // Said beside "nothing found" too.
+    std::fs::remove_file(t.join("Cam.20240101_020202.mp4")).unwrap();
+    let e = discover(&t).unwrap_err().to_string();
+    assert!(
+        e.contains("has no video") && e.contains("could not be read"),
+        "{e}"
+    );
+    let e = discover(&sub).unwrap_err().to_string();
+    assert!(
+        e.starts_with(&format!("cannot read {}: ", sub.display())),
+        "{e}"
+    );
+}
+
 #[test]
 fn segments_of_one_recording_follow_each_other() {
     // Out of order, a gap (no part 3), another recording, another folder, a plain clip and a

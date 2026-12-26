@@ -2387,6 +2387,8 @@ Key files: `collect/labels/overlaps.rs` (pure rules), `training/overlaps/` (the 
 
 - The run writes through `overlaps::apply` under `labels::update`.
 - It never changes a box's state, the frame's status, `reviewed_at` or `overlaps_checked`.
+- Files it cannot read are counted and named in the summary (`Selection::unreadable`). A folder under review
+  that goes during the run ends it as an error, never as a finished run.
 - A suggestion's `why` has at most `MAX_WHY_LEN` (300) characters: `overlaps::suggest` cuts a longer one after
   a whole word, and `overlaps::shorten` does the same to a stored one wherever a label file is read. The page
   sends suggestions back as served, so a longer one would make its frame impossible to save. The check of
@@ -2446,6 +2448,14 @@ parts in `job/`, `report.rs`), `collect/labels/refine.rs`, `src/server/refine/`,
 - Fold training registers and benchmarks nothing (`NoHooks`).
 - The check holds the training lock from after the selection to the last fold's write.
 - `tighten` comes only from the closer look (`refine/tighten.rs`).
+
+### Frames and folders that go during a check
+
+- A frame whose image is gone or cannot be read gets no result and is counted in a warning. The model runs on
+  the others (`relabel::skipping_unreadable`, shared with auto-label).
+- When frames got no result or could not be written, `RefineJob::write_into` asks
+  `CollectConfig::review_folder_problem` again. A folder that went fails the fold or the quick check; it never
+  counts as done.
 
 ### Staleness and JS twins
 
@@ -2838,6 +2848,15 @@ Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `
 - Import selects frames by scene change + dHash + SigLIP k-center.
 - The licence is confirmed and free space checked.
 
+### Images an import cannot read
+
+- A folder or file the listing cannot read is counted in a warning (`Discovered::unreadable`). The chosen
+  folder itself is an error.
+- A kept image that is gone or damaged at the write is left out and counted (`ImportReport::unread`). It stops
+  the import when the folder it came from went, or when no frame could be written.
+- A Cancel during the write keeps the frames written and says how many. A full disk stays an error, also when
+  frames were written.
+
 ### Downloading a video URL
 
 The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in
@@ -2857,6 +2876,15 @@ The URL comes from a signed-in user and the site's answers from anywhere, so the
 
 - Auto-label proposes pending `auto` boxes: MM-Grounding-DINO + RF-DETR L, with VLM / SigLIP checks.
 - A VLM no ranks a box, never hides it.
+
+### Frames without a result
+
+- A frame without a result (its image is gone or damaged, or its proposals line does not parse) is left as it
+  was: no marker, no reopening, never "found nothing". The report counts it (`frames_no_result`).
+- A run in which no frame got a result fails.
+- A model run detects through `relabel::skipping_unreadable`: when a pass fails, the images that cannot be read
+  are left out and the others run once more.
+- What the selection cannot read is counted (`preview::unread_text`), in the preview and in the run's summary.
 
 ### Auto-label reruns
 

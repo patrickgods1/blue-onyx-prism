@@ -68,7 +68,7 @@ use crate::resources::export::train::TrainPaths;
 use crate::training::capability::Accelerator;
 use crate::training::pyenv::{check, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskRecord, TaskReport};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -84,8 +84,8 @@ mod write;
 
 pub use recover::{Recovered, recover_crashed};
 pub(super) use report::REOPENED_WARNING;
-use report::gone_note;
 pub use report::{AutolabelReport, LabelerMs, labeler_ms};
+use report::{gone_note, no_result_text};
 use select::Selection;
 
 /// Stages of a run.
@@ -262,8 +262,16 @@ impl AutolabelJob {
             skipped_trained,
             taken_unreviewed,
             seen,
+            unreadable,
             ..
         } = selection;
+        // Not in `training_notes`: the summary's end says it, whatever the run.
+        let unread = super::preview::unread_text(unreadable);
+        if let Some(w) = &unread {
+            tracing::warn!("auto-label: {w}");
+            rep.warnings.push(w.clone());
+        }
+        let unread = unread.map(|w| format!("; {w}")).unwrap_or_default();
         rep.skipped_done = skipped;
         rep.skipped_trained = skipped_trained;
         if r.missing_only {
@@ -275,7 +283,7 @@ impl AutolabelJob {
                 "no frame to check for missing labels in {}: {skipped_trained} reviewed frame(s) \
                  matching {} were left out because {labeler} trained on them, and frames not \
                  reviewed or confirmed empty never count; review more frames, or use a model that \
-                 did not train on these",
+                 did not train on these{unread}",
                 self.dataset_dir.display(),
                 r.frames.describe()
             );
@@ -284,7 +292,7 @@ impl AutolabelJob {
             bail!(
                 "all {skipped} frame(s) matching {} were auto-labelled by {labeler} for these \
                  classes already; add again=1 to the frame filter (Review tab: tick \"Label \
-                 again\") to label them again",
+                 again\") to label them again{unread}",
                 r.frames.describe()
             );
         }
@@ -297,7 +305,7 @@ impl AutolabelJob {
                 );
             }
             bail!(
-                "no frame matches {} in {}; import footage or send frames to review first",
+                "no frame matches {} in {}; import footage or send frames to review first{unread}",
                 r.frames.describe(),
                 self.dataset_dir.display()
             );
@@ -347,6 +355,25 @@ impl AutolabelJob {
             // Nothing finished: a plain cancel.
             return Err(anyhow!(crate::resources::export::Cancelled));
         }
+        if frames_done == 0 {
+            // Every image gone at once is most likely the drive: that sentence says what to do.
+            self.check_folder()?;
+            bail!("{}", no_result_text(frames.len(), frames.len()));
+        }
+        // A stopped run counts what it did not get to in its own words.
+        rep.frames_no_result = if stopped {
+            0
+        } else {
+            frames.len() - frames_done
+        };
+        let no_result = if rep.frames_no_result > 0 {
+            let text = no_result_text(rep.frames_no_result, frames.len());
+            tracing::warn!("auto-label: {text}");
+            rep.warnings.push(text.clone());
+            format!("; {text}")
+        } else {
+            String::new()
+        };
         rep.cancelled = stopped;
         rep.frames_total = frames.len();
         rep.frames_done = frames_done;
@@ -357,8 +384,24 @@ impl AutolabelJob {
         if rep.frames_failed > 0 && rep.frames_saved == 0 && !stopped {
             bail!("{}", self.write_note(&rep).trim_start_matches("; "));
         }
-        let queued = append_review(&self.dataset_dir, &changed)
-            .context("queueing the labelled frames for review")?;
+        let (queued, not_queued) = match append_review(&self.dataset_dir, &changed) {
+            Ok(q) => (q, String::new()),
+            Err(e) => {
+                let why = format!(
+                    "{} frames were labelled and saved, but queueing them for review failed: find \
+                     them with the frame filters on the Review tab",
+                    rep.frames_saved
+                );
+                // A cancelled task's record takes no error: its summary says it.
+                if !stopped && !cancelled(cancel) {
+                    return Err(e.context(format!("{why}{}", self.write_note(&rep))));
+                }
+                let text = format!("{why} ({e:#})");
+                tracing::warn!("auto-label: {text}");
+                rep.warnings.push(text.clone());
+                (layout::Queued::default(), format!("; {text}"))
+            }
+        };
         rep.sample = changed
             .iter()
             .filter(|rel| !queued.gone.contains(rel))
@@ -494,7 +537,10 @@ impl AutolabelJob {
             summary + &rep.labelers_notes()
         } else {
             summary + &rep.votes_note()
-        } + &gone_note(&queued)
+        } + &no_result
+            + &unread
+            + &gone_note(&queued)
+            + &not_queued
             + &self.write_note(&rep);
         Ok(TaskOutcome {
             summary,

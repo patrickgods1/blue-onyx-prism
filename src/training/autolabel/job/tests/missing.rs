@@ -352,6 +352,14 @@ fn reviewed_frames_keep_the_limit_and_unreviewed_ones_come_after_up_to_their_own
     capped.request.missing_unreviewed_limit = 2;
     let p = capped.preview().unwrap();
     assert_eq!((p.taken, p.taken_unreviewed), (5, 2), "{p:?}");
+    // The limit takes every reviewed frame, so raising it brings none of the other four.
+    assert_eq!((p.over_limit, p.over_unreviewed_limit), (0, 4), "{p:?}");
+    let cap = "4 more unreviewed frames stay out of this run, which takes at most 2 of them";
+    assert!(p.warnings.iter().any(|w| w.starts_with(cap)), "{p:?}");
+    assert!(
+        !p.warnings.iter().any(|w| w.contains("Raise Limit")),
+        "{p:?}"
+    );
     let out = run_job(&capped, &LabelFake::default()).unwrap();
     assert_eq!(
         (
@@ -376,6 +384,12 @@ fn reviewed_frames_keep_the_limit_and_unreviewed_ones_come_after_up_to_their_own
     assert_eq!(
         (p.taken_by_status.reviewed, p.taken_unreviewed),
         (2, 6),
+        "{p:?}"
+    );
+    let partial = "Partial pass: limit 2 takes 2 of the 3 reviewed or sent-back frames, so 1 stay";
+    assert!(p.warnings.iter().any(|w| w.starts_with(partial)), "{p:?}");
+    assert!(
+        p.warnings.iter().any(|w| w.contains("Raise Limit to 3")),
         "{p:?}"
     );
 }

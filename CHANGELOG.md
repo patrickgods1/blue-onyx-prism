@@ -249,6 +249,19 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   under review unplugged, the bulk tools, the camera spots, auto-label with its preview and the overlap check
   answered as if nothing matched, and a spot could make an empty folder in the drive's place. A class list saved
   meanwhile says that the waiting boxes were not rejected, and how to have it done later.
+- **One damaged or missing image no longer stops labelling with a model.** The other frames are labelled. The
+  frame itself is left as it was, and the summary says how many frames got no result.
+- **Auto-label says what it left out.** A run in which no frame got a result ended as done, and files it could
+  not read were mentioned only in the preview. When the labelled frames cannot be put in the review queue, the
+  error now says that they are saved and where to find them. *Find missing labels* now also says how many
+  unreviewed frames stay out because of their own limit.
+- **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
+  Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
+- **An import that stops while it writes says how many frames are already in the dataset.** This also holds
+  after a Cancel.
+- **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
+  under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
+  folder. The overlap check also says how many files it could not read.
 - **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
   button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
   of the button did nothing; now it starts the run.

@@ -23,9 +23,9 @@
 //!
 //! **Frames gone meanwhile.** The selection is one snapshot; each fold leaves out the frames whose
 //! image or label file went since ([`RefineJob::fold_frames`]), and a frame the fold model cannot
-//! read gets no result ([`super::predict::skipping_unreadable`]): both are counted in a warning, the
-//! fold goes on. A folder under review that is not available stops the check with the Review
-//! page's words.
+//! read gets no result ([`crate::training::autolabel::relabel::skipping_unreadable`]): both are
+//! counted in a warning, the fold goes on. A folder under review that is not available stops the
+//! check with the Review page's words, also when it goes during a pass ([`RefineJob::write_into`]).
 //!
 //! **Cancel** between or inside folds keeps the suggestions of the finished folds (a fold is
 //! written whole or not at all) and ends with a partial report and summary (`Ok`; a cancel before
@@ -380,8 +380,9 @@ impl RefineJob {
 
     /// Write the suggestions `who` found (`found`, judged with `jctx`) for the frames `held` and
     /// count them into `acc`; an error when every frame with a result failed to write (then nothing
-    /// of the pass was saved: a fold does not count as done, a quick check fails). Frames that got
-    /// no result are a warning unless the pass was cancelled.
+    /// of the pass was saved: a fold does not count as done, a quick check fails), or when frames got
+    /// no result or failed and the folder under review is not available. Else frames that got no
+    /// result are a warning, unless the pass was cancelled.
     #[allow(
         clippy::too_many_arguments,
         reason = "who wrote, the frames, the results, the judge, the tally and the progress"
@@ -406,6 +407,15 @@ impl RefineJob {
         acc.note_failures(&w);
         if w.missing > 0 && !found.cancelled {
             acc.rep.warnings.push(who.missing(w.missing));
+        }
+        // A drive that went is no pass of unreadable frames.
+        if w.missing + w.failed > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            let text = who.folder_gone(&why, w.frames);
+            // A cancelled check drops the error.
+            tracing::warn!("refine check: {text}");
+            bail!("{text}");
         }
         if w.all_failed() {
             bail!(
@@ -560,6 +570,12 @@ impl RefineJob {
             bail!("fold {n} of {k}: {why}");
         }
         let (fold, train, gone) = self.fold_frames(s, i);
+        // Again: it may have gone while the frames were looked at.
+        if gone > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            bail!("{}", Who::Fold { n, k }.folder_gone(&why, 0));
+        }
         if gone > 0 {
             acc.rep.warnings.push(format!(
                 "fold {n} of {k}: {gone} selected frame(s) are gone (deleted or moved since the \

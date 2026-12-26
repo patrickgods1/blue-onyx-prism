@@ -120,6 +120,8 @@ struct LabelFake {
     broken_during_run: Vec<PathBuf>,
     /// Night frames whose enhanced copy failed (`"enhanced": false` on their line).
     not_enhanced: Vec<String>,
+    /// Frames whose image the script cannot read: it says so and writes no line.
+    unreadable: Vec<String>,
 }
 
 /// Make [`labels::update`] fail on the label file at `path`, on every OS, as a full disk or a lost
@@ -170,6 +172,13 @@ impl CommandRunner for LabelFake {
                 return Err(anyhow!(crate::resources::export::Cancelled));
             }
             let f: serde_json::Value = serde_json::from_str(l).unwrap();
+            if self.unreadable.iter().any(|e| f["frame"] == e.as_str()) {
+                let ev = serde_json::json!({"event": "frame", "index": i + 1, "frames": 2,
+                                            "frame": f["frame"], "boxes": 0,
+                                            "error": "cannot identify image file"});
+                on_line(&format!("@autolabel {ev}"));
+                continue;
+            }
             if self.empty.iter().any(|e| f["frame"] == e.as_str()) {
                 let line = serde_json::json!({"frame": f["frame"], "boxes": []});
                 text.push_str(&line.to_string());
@@ -2236,6 +2245,7 @@ fn a_chained_run_rejects_low_boxes_then_accepts_then_switches_the_folder() {
 }
 
 mod missing;
+mod unread;
 
 /// A reviewed file with one drawn car where the fake labelers find theirs, plus `extra` boxes.
 fn reviewed_car(extra: Vec<labels::LabelBox>) -> LabelFile {
@@ -3864,6 +3874,10 @@ fn a_recovered_run_is_never_written_twice() {
     assert_eq!(first.queued, 3);
     assert!(!job.work.join(PROPOSALS_FILE).exists());
     assert!(job.work.join(APPLIED_FILE).is_file());
+    // Through the rename that waits for a virus scanner on Windows: a plain one fails there, and the
+    // next sweep would write the proposals again.
+    let seen = crate::fsx::watch::under(&job.work);
+    assert!(seen.contains(&format!("rename {APPLIED_FILE}")), "{seen:?}");
     let labels: Vec<LabelFile> = rels.iter().map(|r| labels_of(&dir, r)).collect();
     let queue = std::fs::read(dir.join(crate::collect::layout::REVIEW_QUEUE_FILE)).unwrap();
 

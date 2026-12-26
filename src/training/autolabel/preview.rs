@@ -167,6 +167,8 @@ pub struct Counts {
     pub taken_night: usize,
     /// Of `taken`, the unreviewed frames of a `missing_only` run.
     pub taken_unreviewed: usize,
+    /// Unreviewed frames of such a run that their own cap leaves out.
+    pub over_unreviewed_limit: usize,
 }
 
 /// `POST /v1/autolabel/preview`, `train autolabel --dry-run`.
@@ -198,6 +200,10 @@ pub struct AutolabelPreview {
     pub skipped_trained: usize,
     /// Frames to label that `limit` leaves for another run.
     pub over_limit: usize,
+    /// Unreviewed frames of a `missing_only` run that their own cap
+    /// ([`AutolabelRequest::missing_unreviewed_limit`]) leaves out; not in [`Self::over_limit`],
+    /// because a higher `limit` does not bring them.
+    pub over_unreviewed_limit: usize,
     /// Frames whose sidecar or label file does not read.
     pub unreadable: u64,
     /// Distinct prompt phrases of the open-vocabulary labeler.
@@ -214,6 +220,19 @@ pub struct AutolabelPreview {
     /// The frames [`Self::taken`] counts, in run order.
     #[serde(skip)]
     pub frames: Vec<String>,
+}
+
+/// What to say of the `n` files and folders a walk over the frames could not read (a sidecar or
+/// label file, but also a day's index, the review queue or a folder); None when it read them all. The
+/// preview, the run and the overlap check say it.
+pub(in crate::training) fn unread_text(n: u64) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 file or folder could not be read, so its frames are left out".to_string()),
+        n => Some(format!(
+            "{n} files or folders could not be read, so their frames are left out"
+        )),
+    }
 }
 
 const fn plural(n: usize) -> &'static str {
@@ -248,7 +267,8 @@ impl AutolabelPreview {
             taken_unreviewed: counts.taken_unreviewed,
             skipped_done: counts.skipped_done,
             skipped_trained: counts.skipped_trained,
-            over_limit: left - taken,
+            over_limit: left - taken - counts.over_unreviewed_limit,
+            over_unreviewed_limit: counts.over_unreviewed_limit,
             unreadable: counts.unreadable,
             phrases,
             estimate: estimate(r, phrases, taken, counts.taken_night),
@@ -316,12 +336,18 @@ impl AutolabelPreview {
     fn warnings_for(&self, r: &AutolabelRequest) -> Vec<String> {
         let mut w = Vec::new();
         if self.over_limit > 0 {
-            let left = self.taken + self.over_limit;
+            // The unreviewed frames of a `missing_only` run do not count for `limit`.
+            let takes = self.taken - self.taken_unreviewed;
+            let left = takes + self.over_limit;
+            let which = if r.missing_only && r.missing_unreviewed {
+                "reviewed or sent-back frames"
+            } else {
+                "frames left to label"
+            };
             let mut text = format!(
-                "Partial pass: limit {} takes {} of the {left} frames left to label, so {} stay \
-                 out of this run. Raise Limit to {} to take {}",
+                "Partial pass: limit {} takes {takes} of the {left} {which}, so {} stay out of this \
+                 run. Raise Limit to {} to take {}",
                 self.limit,
-                self.taken,
                 self.over_limit,
                 left.min(MAX_LIMIT),
                 if left > MAX_LIMIT {
@@ -336,6 +362,19 @@ impl AutolabelPreview {
                 text.push_str(", or run it again for the next ones.");
             }
             w.push(text);
+        }
+        if self.over_unreviewed_limit > 0 {
+            w.push(format!(
+                "{} more unreviewed frame{} out of this run, which takes at most {} of them: \
+                 --missing-unreviewed-limit on the command line changes that.",
+                self.over_unreviewed_limit,
+                if self.over_unreviewed_limit == 1 {
+                    " stays"
+                } else {
+                    "s stay"
+                },
+                r.missing_unreviewed_limit
+            ));
         }
         let reviewed = self.taken_by_status.reviewed;
         if reviewed > 0 {
@@ -376,17 +415,7 @@ impl AutolabelPreview {
                 plural(self.skipped_trained)
             ));
         }
-        if self.unreadable > 0 {
-            // A sidecar or label file, but also a day's index, the review queue or a folder.
-            w.push(if self.unreadable == 1 {
-                "1 file or folder could not be read, so its frames are left out.".to_string()
-            } else {
-                format!(
-                    "{} files or folders could not be read, so their frames are left out.",
-                    self.unreadable
-                )
-            });
-        }
+        w.extend(unread_text(self.unreadable).map(|t| format!("{t}.")));
         w
     }
 }

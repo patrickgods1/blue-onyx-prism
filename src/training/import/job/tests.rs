@@ -13,6 +13,8 @@ use crate::training::service::{RunState, TrainingService};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod writing;
+
 pub(super) struct Tmp(pub(super) PathBuf);
 
 impl Drop for Tmp {

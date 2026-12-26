@@ -38,6 +38,22 @@ impl Who<'_> {
         }
     }
 
+    /// The error when the folder under review went during the pass (`why`:
+    /// [`crate::collect::config::CollectConfig::review_folder_problem`]), after `written` frames got
+    /// their suggestions.
+    pub(super) fn folder_gone(self, why: &str, written: usize) -> String {
+        let prefix = match self {
+            Who::Fold { n, k } => format!("fold {n} of {k}: "),
+            Who::Model(_) => String::new(),
+        };
+        let saved = if written > 0 {
+            format!(" The suggestions of {written} frame(s) were written before it went.")
+        } else {
+            String::new()
+        };
+        format!("{prefix}{why}{saved}")
+    }
+
     /// The error when none of the `attempted` frames could be written (`why`: the first failure).
     pub(super) fn none_written(self, attempted: usize, why: &str) -> String {
         match self {

@@ -697,7 +697,8 @@ Use the full check for the frames every model has seen; the quick check is for w
 
 It takes the training lock after the selection, as a fold check. A Cancel during the pass writes nothing (a
 plain cancel); a failed pass fails the check with nothing written; a Cancel during the closer look keeps what
-the pass wrote. Pause holds the closer look's helper only. The title is
+the pass wrote. When the folder under review goes during the pass, the check fails and names it; suggestions
+already written stay. Pause holds the closer look's helper only. The title is
 *quick refine check with <model> (N frames it never saw, <filter>)*.
 
 ### The quick check's report

@@ -151,6 +151,9 @@ pub struct AutolabelReport {
     /// `limit`) and the unreviewed ones after them (up to `missing_unreviewed_limit`).
     pub taken_reviewed: usize,
     pub taken_unreviewed: usize,
+    /// Frames of a run that was not cancelled that got no result, and so no marker: their image is
+    /// gone or cannot be read, or the labelers' line for them does not parse.
+    pub frames_no_result: usize,
 }
 
 /// One labeler's per-frame time over a run, in milliseconds (nearest-rank percentiles, as the
@@ -384,6 +387,17 @@ impl AutolabelReport {
         s.push_str(&self.votes_note());
         s
     }
+}
+
+/// What a run says of the `n` of its `total` frames that got no result
+/// ([`AutolabelReport::frames_no_result`]).
+pub(super) fn no_result_text(n: usize, total: usize) -> String {
+    let what = if n == total {
+        format!("none of the {total} frames got a result")
+    } else {
+        format!("{n} of {total} frames got no result and were left as they were")
+    };
+    format!("{what}; the log says why, for example an image that is gone or cannot be read")
 }
 
 impl AutolabelJob {

@@ -39,12 +39,14 @@ pub(super) struct Selection {
     /// The frames the model of a `missing_only` run trained and validated on, for the write stage's
     /// own check ([`AutolabelJob::run_model`]).
     pub(super) seen: Option<super::super::Seen>,
+    /// Unreviewed frames of a `missing_only` run past their own cap.
+    over_unreviewed_limit: usize,
     /// Left out by the marker.
     pub(super) skipped_done: usize,
     /// Left out because the model trained on them.
     pub(super) skipped_trained: usize,
-    /// Frames the queue could not read.
-    unreadable: u64,
+    /// Files and folders the queue could not read ([`queue::Queue::unreadable`]).
+    pub(super) unreadable: u64,
 }
 
 impl AutolabelJob {
@@ -148,6 +150,7 @@ impl AutolabelJob {
                 out.frames.len() >= f.limit
             };
             if full {
+                out.over_unreviewed_limit += usize::from(unreviewed);
                 continue;
             }
             out.taken.add(item.status);
@@ -198,6 +201,7 @@ impl AutolabelJob {
             taken: sel.taken,
             taken_night: sel.taken_night,
             taken_unreviewed: sel.taken_unreviewed,
+            over_unreviewed_limit: sel.over_unreviewed_limit,
             skipped_done: sel.skipped_done,
             skipped_trained: sel.skipped_trained,
             unreadable: sel.unreadable,

@@ -151,6 +151,14 @@ drive is not mounted. The work folder goes once every frame is written. While so
 the proposals of those alone, and each later sweep tries only them; the log says why. If that cannot be put
 right, delete the folder by hand to drop them.
 
+**Frames it cannot read.** A frame whose image is gone or damaged gets no result. It is left as it was,
+without a marker, so the next run takes it again; the other frames are labelled. The summary says how many
+frames got no result, and how many files or folders could not be read when the frames were selected. The log
+names the images. A run in which no frame got a result fails.
+
+**If queueing fails.** The frames are labelled and saved, but not in the review queue. The error says so. Find
+them on the Review tab with *Frames: all collected* and the other filters.
+
 ### Per-frame times of a run
 
 A labelers run keeps its per-frame times after its work folder is removed:
@@ -810,7 +818,7 @@ confirmed empty or sent back (`triage::unreviewed_scope`), leaving out the frame
   unreviewed frames come after them, up to 2,000 (`autolabel::MISSING_UNREVIEWED_LIMIT`; CLI
   `--missing-unreviewed-limit N`), so a large folder never pushes reviewed frames out.
 - A rerun takes the same unreviewed frames first (nothing marks them), so raise the cap rather than
-  rerunning to reach more.
+  rerunning to reach more. The preview says how many stay out because of it.
 - The write checks the model's frames again: a frame it trained or validated on that a reviewer reopened
   while the model ran never takes the unreviewed path.
 
@@ -877,6 +885,8 @@ low priority, pause, and Cancel keeps the finished crops.
   weights through the pinned download if they are missing), *zoom check*
   (`scripts/autolabel.py --zoom-pairs`) and *writing suggestions*. A failed script keeps what finished
   too.
+- The summary counts the files and folders that could not be read; their frames are left out. When the folder
+  under review goes during the run, the run fails and names it.
 - It needs an NVIDIA GPU or Apple silicon, about 500 MB of VRAM and on Windows about 2.6 GB of memory
   commit (plus 1 GB kept spare, the paging file's growth counted with its 16 GB drive margin), checked
   before the environment's first process when there is a crop to check ([Memory commit check before a
