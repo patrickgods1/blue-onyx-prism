@@ -4,7 +4,7 @@
 use super::plan::{OwnSets, Planned};
 use super::print::{
     ModelReport, Report, model_report, print_all_devices, print_compare, print_frame_roc,
-    print_model, print_ranking, print_thresholds,
+    print_model, print_ranking, print_saves, print_thresholds,
 };
 use super::search::{apply_thresholds, threshold_search_cli};
 use super::{BenchArgs, compare_view};
@@ -295,7 +295,7 @@ impl RunCtx<'_> {
             .with_sets(sets);
         report.ranking = results.ranking();
         if !args.json && report.ranking.len() > 1 {
-            print_ranking(&report.ranking);
+            print_ranking(swept, &report.ranking);
         }
         if !args.json {
             print_thresholds(swept, self.objective);
@@ -316,7 +316,8 @@ impl RunCtx<'_> {
         if args.apply {
             report.applied = self.apply_devices(&plain)?;
         }
-        if args.apply_threshold {
+        // What a save writes: written here, or named beside the curves' own best values.
+        if args.apply_threshold || !args.json {
             let preds = crate::benchmark::search::StoredPreds::merge(None, &merged, swept);
             let names: Vec<String> = plain.iter().map(|m| m.model.clone()).collect();
             let suggested = crate::benchmark::eval::tune::suggestions(
@@ -326,7 +327,12 @@ impl RunCtx<'_> {
                 self.weights,
                 Some(&names),
             );
-            report.applied_thresholds = apply_thresholds(&suggested, self.config_path, args.json)?;
+            if args.apply_threshold {
+                report.applied_thresholds =
+                    apply_thresholds(&suggested, self.config_path, args.json)?;
+            } else {
+                print_saves(&suggested, self.goal);
+            }
         }
         if let Some(out) = &args.report {
             self.write_report(&merged, swept, out)?;
@@ -436,7 +442,7 @@ impl RunCtx<'_> {
                 println!("Restart the server to load the models on their new devices.");
             }
             for m in swept.iter().filter(|m| m.recommended.is_none()) {
-                println!("  {}: unchanged ({})", m.model, m.recommendation);
+                println!("  {}: unchanged ({})", m.model, m.recommendation_text());
             }
             if cfg.force_cpu {
                 println!(
@@ -478,7 +484,8 @@ impl RunCtx<'_> {
         let now = crate::benchmark::current::from_config(&now_cfg, &device, &|_| None);
         let mut view = merged.clone();
         crate::benchmark::current::rebase(&mut view, Some(&preds), &now);
-        export::write(&view, out)?;
+        let saves = export::Saves::of(&view, Some(&preds), self.goal, self.weights, &now_cfg);
+        export::write(&view, &saves, out)?;
         if !self.args.json {
             println!("report written to {}", out.display());
         }

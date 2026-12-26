@@ -4,7 +4,10 @@
 use super::pct1;
 use crate::benchmark::grade::AccuracyMetric;
 
-pub(in crate::benchmark::cli) fn print_ranking(rows: &[crate::benchmark::report::RankRow]) {
+pub(in crate::benchmark::cli) fn print_ranking(
+    models: &[crate::benchmark::ModelResult],
+    rows: &[crate::benchmark::report::RankRow],
+) {
     println!();
     let metric = rows.first().map_or(AccuracyMetric::Ap50, |r| r.metric);
     println!(
@@ -36,6 +39,7 @@ pub(in crate::benchmark::cli) fn print_ranking(rows: &[crate::benchmark::report:
             pct1(r.roc_auc)
         );
     }
+    println!("  {}", crate::benchmark::report::best_text(models, rows));
 }
 
 /// "0.812 ± 0.021" of an estimate (`-` without one).
@@ -146,7 +150,7 @@ pub(in crate::benchmark::cli) fn print_compare(v: &crate::benchmark::eval::compa
         "  # = rank group (rows sharing it are not clearly different, paired bootstrap, or cannot \
          be told apart without an interval); conf = \
          the suggested confidence (picked on every frame); figures cross-validated over camera \
-         days (single images on other sets), \u{b1} = 95% interval."
+         days (single images where none is known), \u{b1} = 95% interval."
     );
 }
 

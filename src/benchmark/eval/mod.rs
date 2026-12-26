@@ -8,6 +8,7 @@
 //! - [`tally`]: per-image counts on the 0.01 grid (the definitions of every count);
 //! - [`pick`]: the grid pick with targets judged on their 95% Wilson bound;
 //! - [`cv`]: cross-validation over camera days (or single images): folds, out-of-fold counts;
+//! - `frames`: the frames of one combo with their groups, built one way for every view;
 //! - [`stats`]: Wilson intervals, the seeded bootstrap, percentile intervals, paired
 //!   differences;
 //! - [`rankfree`]: AP50, AP50-95 and frame ROC AUC with group weights;
@@ -19,6 +20,7 @@
 pub mod assess;
 pub mod compare;
 pub mod cv;
+mod frames;
 pub mod goal;
 pub mod pick;
 pub mod rank;

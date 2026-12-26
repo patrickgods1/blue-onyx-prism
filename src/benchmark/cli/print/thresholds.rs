@@ -1,5 +1,5 @@
-//! The tables about confidence thresholds: `--threshold-search`, the best threshold per model with its
-//! curve, the frame ROC, and the cross-validated pick.
+//! The tables about confidence thresholds: `--threshold-search`, the threshold curve per model with
+//! its best value, the frame ROC, the cross-validated pick, and what a save writes ([`print_saves`]).
 
 use super::compare::estimate_text;
 use super::pct1;
@@ -112,7 +112,7 @@ pub(in crate::benchmark::cli) fn print_search_detail(r: &crate::benchmark::searc
     let Some(b) = &r.best else { return };
     println!();
     println!(
-        "  {} on {}: best {:.2} (best 0.01 step {:.2}, near-optimal range {}){}",
+        "  {} on {}: curve's best {:.2} (best 0.01 step {:.2}, near-optimal range {}){}",
         r.model,
         r.device,
         b.threshold,
@@ -259,7 +259,36 @@ pub(in crate::benchmark::cli) fn print_frame_roc(swept: &[ModelResult]) {
     );
 }
 
-/// The best-threshold summary across models.
+/// What a save writes for each combo ([`crate::benchmark::eval::tune::suggestions`]): the one value
+/// to type into a config, unlike the curves' own best ones.
+pub(in crate::benchmark::cli) fn print_saves(
+    suggested: &[crate::benchmark::eval::tune::Suggested],
+    goal: &crate::benchmark::eval::Goal,
+) {
+    if suggested.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "== Confidence threshold to save (goal: {}; --apply-threshold writes these)",
+        goal.describe()
+    );
+    for s in suggested {
+        let note = s.refusal.as_ref().or(s.low_confidence.as_ref());
+        println!(
+            "  {:<20} {:<14} {:>5}{}",
+            s.model,
+            s.device,
+            match (s.threshold, &s.refusal) {
+                (Some(t), None) => format!("{t:.2}"),
+                _ => "-".into(),
+            },
+            note.map_or(String::new(), |n| format!("  ({n})"))
+        );
+    }
+}
+
+/// The best of each model's threshold curve, across models.
 pub(in crate::benchmark::cli) fn print_thresholds(swept: &[ModelResult], objective: Objective) {
     let rows: Vec<(&ModelResult, &ThresholdAdvice)> = swept
         .iter()
@@ -270,7 +299,8 @@ pub(in crate::benchmark::cli) fn print_thresholds(swept: &[ModelResult], objecti
     }
     println!();
     println!(
-        "== Best confidence threshold per model ({}; P/R/F1 in %)",
+        "== Threshold curve on all frames per model ({}; P/R/F1 in %; best = the curve's, not \
+         what is saved)",
         objective.describe()
     );
     println!(
@@ -337,13 +367,13 @@ pub(super) fn print_threshold_table(a: &ThresholdAdvice) {
         extra.push(b.point);
     }
     println!(
-        "  confidence threshold on {} ({}{}):",
+        "  threshold curve on {} ({}{}):",
         a.device,
         a.objective().describe(),
         if a.relative { ", relative" } else { "" }
     );
     if let Some(why) = a.not_on_labels() {
-        println!("    not applied: {why}");
+        println!("    relative: {why}");
     }
     println!(
         "    {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>6}",
@@ -352,7 +382,7 @@ pub(super) fn print_threshold_table(a: &ThresholdAdvice) {
     for p in crate::benchmark::threshold::table_points(&a.curve, &extra) {
         let mut marks = Vec::new();
         if best.is_some_and(|b| (b - p.threshold).abs() < 1e-6) {
-            marks.push("best");
+            marks.push("curve's best");
         }
         if (a.configured.threshold - p.threshold).abs() < 1e-6 {
             marks.push("configured");

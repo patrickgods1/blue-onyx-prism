@@ -5,9 +5,10 @@
 //! then ([`ModelResult::configured`]). After "Apply threshold" or a device change those are
 //! history: the Benchmark page, `/v1/benchmark` and the exported reports compare the best
 //! threshold with the one configured *now*. [`rebase`] fills [`ThresholdAdvice::now`] (and each
-//! group's `now`) at the model's current effective threshold, rewrites the threshold part of
-//! the recommendation text, and sets [`ModelResult::configured`] to the device the config
-//! resolves to now. Nothing rebased is saved.
+//! group's `now`) at the model's current effective threshold, leaves the threshold sentence of
+//! older versions out of the recommendation ([`ModelResult::recommendation_text`]), and sets
+//! [`ModelResult::configured`] to the device the config resolves to now. Nothing rebased is
+//! saved.
 //!
 //! The counts at the new threshold are exact: from the stored predictions
 //! ([`super::search::points_at`], checked against the run's own counts at its threshold, so
@@ -129,25 +130,23 @@ pub fn rebase_model(
     if let Some(d) = &n.device {
         m.configured = Some(d.clone());
     }
+    m.recommendation = m.recommendation_text().to_string();
     if let Some(a) = m.threshold.as_mut() {
-        m.recommendation = rebase_advice(a, &m.model, &m.recommendation, sets, preds, n);
+        rebase_advice(a, &m.model, sets, preds, n);
     }
 }
 
 /// Fill [`ThresholdAdvice::now`] of `model`'s advice for `n`, at the threshold the config gives
 /// the advice's device ([`ModelNow::threshold_for`] of [`ThresholdAdvice::device`]: its
 /// confidence profile, else the model's / global threshold), since the curves are that
-/// device's; returns `recommendation` (which ends with the advice's summary, see
-/// `ModelResult::finish`) with that summary rewritten.
-pub fn rebase_advice(
+/// device's.
+fn rebase_advice(
     a: &mut ThresholdAdvice,
     model: &str,
-    recommendation: &str,
     sets: &[ImageSetInfo],
     preds: Option<&StoredPreds>,
     n: &ModelNow,
-) -> String {
-    let old = a.summary();
+) {
     let t = n.threshold_for(&a.device);
     let running = n.running.filter(|r| (r - t).abs() > 1e-6);
     a.now = None;
@@ -196,13 +195,6 @@ pub fn rebase_advice(
             point,
             source,
         });
-    }
-    match (old, a.summary()) {
-        (Some(old), Some(new)) => match recommendation.strip_suffix(&old) {
-            Some(head) => format!("{head}{new}"),
-            None => recommendation.to_string(),
-        },
-        _ => recommendation.to_string(),
     }
 }
 

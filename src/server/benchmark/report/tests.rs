@@ -95,6 +95,37 @@ async fn saves_the_report_into_an_allowed_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// B4: the values to save are picked for the config's goal, as the page's are.
+#[tokio::test]
+async fn the_report_picks_for_the_configs_goal() {
+    let (st, dir) = rooted();
+    let out = dir.join("reports");
+    std::fs::create_dir_all(&out).unwrap();
+    let (results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    results.save(&results_path(&st.config_path)).unwrap();
+    preds
+        .save(&crate::benchmark::search::preds_path(&st.config_path))
+        .unwrap();
+    for (goal, unmet) in [("f1", false), ("precision:0.95", true)] {
+        save_config(&st, "test", move |c| {
+            c.benchmark.goal.optimize_for = goal.parse().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let (s, v) = call(
+            &st,
+            post("/v1/benchmark/report", &format!("dir={}", enc(&out))),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let html = std::fs::read_to_string(v["path"].as_str().unwrap()).unwrap();
+        assert!(html.contains("Confidence threshold to save"), "{goal}");
+        assert!(!html.contains("no stored predictions"), "{goal}");
+        // dfine-s is never that precise.
+        assert_eq!(html.contains("the target is not met"), unmet, "{goal}");
+    }
+}
+
 /// No report inside the data root's protected folders, also through a link; the folder
 /// holding the data root stays fine.
 #[tokio::test]

@@ -277,7 +277,7 @@ fn benchmark_summary_drops_per_image_data() {
             "models": [{
                 "model": "m",
                 "recommended": "ort:cpu",
-                "recommendation": "use ort:cpu",
+                "recommendation": "use ort:cpu; P/R at the best confidence threshold 0.28 (F1): P -",
                 "devices": [{"device": "ort:cpu", "label": "CPU", "error": "boom"}],
             }],
         })
@@ -286,6 +286,8 @@ fn benchmark_summary_drops_per_image_data() {
     .unwrap();
     let s = benchmark_summary(&path).unwrap().unwrap();
     assert_eq!(s["models"][0]["recommended"], "ort:cpu");
+    // Without the threshold sentence of versions before 0.3.1.
+    assert_eq!(s["models"][0]["recommendation"], "use ort:cpu");
     assert_eq!(s["models"][0]["devices"][0]["error"], "boom");
     assert!(s["models"][0]["devices"][0]["totalP50Ms"].is_null());
 }

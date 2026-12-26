@@ -91,6 +91,49 @@ fn a_folds_pick_never_sees_the_fold() {
     assert_eq!(pooled.objects(), 4 * (10 - fold0.len()) + 40 * fold0.len());
 }
 
+/// A fold that borrows the pick says what its other folds lacked: objects, frames without one, or
+/// (a precision without any detection) detections.
+#[test]
+fn a_borrowed_pick_says_what_was_missing() {
+    let n = 10;
+    let ids = ids(5);
+    let g = Groups::new(ids.iter().map(String::as_str));
+    let (found, empty, missed) = (img(4, 6, 0, 0, n), img(0, 0, 1, 3, n), img(4, 0, 0, 0, n));
+    let one_of = |first: &ImageTally, rest: &ImageTally| {
+        let mut v = vec![rest.clone(); 5];
+        v[0] = first.clone();
+        v
+    };
+    let precision = Objective::Precision(0.9);
+    for (objective, images, what) in [
+        (
+            Objective::F1,
+            one_of(&found, &empty),
+            "labelled object of the counted classes",
+        ),
+        (
+            Objective::Youden,
+            one_of(&found, &empty),
+            "labelled object of the counted classes",
+        ),
+        (
+            Objective::Youden,
+            one_of(&empty, &found),
+            "frame without an object of the counted classes",
+        ),
+        (
+            precision,
+            one_of(&found, &missed),
+            "detection of the counted classes",
+        ),
+    ] {
+        let cv = cross_validate(objective, &images, &g, n);
+        assert_eq!((cv.borrowed, cv.missing), (1, vec![what]), "{objective:?}");
+    }
+    let cv = cross_validate(Objective::F1, &one_of(&empty, &found), &g, n);
+    assert_eq!((cv.borrowed, cv.missing), (0, vec![]));
+}
+
 #[test]
 fn one_group_is_in_sample() {
     let n = 10;

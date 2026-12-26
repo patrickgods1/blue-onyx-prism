@@ -12,19 +12,20 @@
 //! [`crate::benchmark::threshold::NOT_ON_LABELS`]) or a target not met on its bound; a
 //! low-confidence pick may be saved after a confirmation (`confirm`).
 
-use super::assess::{Assessment, FLAT_NOTE, Input, assess};
+use super::assess::{Assessment, FLAT_NOTE, assess};
 use super::compare::GoalView;
+use super::frames::Frames;
 use super::goal::{Goal, objective_short};
 use super::pick::{bound, met, score, target, value};
 use super::stats::Estimate;
 use super::tally::sum_all;
 use crate::benchmark::combos::sets::{CompareSet, compare_sets};
 use crate::benchmark::images::GroundTruth;
-use crate::benchmark::metrics::{ClassMap, EvalImage, image_counts};
-use crate::benchmark::report::BenchmarkResults;
+use crate::benchmark::metrics::{ClassMap, image_counts};
+use crate::benchmark::report::{BenchmarkResults, ImageInfo};
 use crate::benchmark::search::{StoredPreds, StoredRun};
 use crate::benchmark::threshold::{NOT_ON_LABELS, grid};
-use crate::benchmark::{RunResult, eval_input, frame_classes, is_reference};
+use crate::benchmark::{RunResult, eval_input, is_reference};
 use crate::registry::normalize_name;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -149,6 +150,11 @@ pub struct TuneView {
     /// Save asks for a confirmation first (low confidence).
     pub confirm: bool,
     pub elapsed_ms: f64,
+    /// What the groups are: `camera days`, `images`, or `camera days and single images`.
+    pub group_unit: String,
+    /// Which classes are counted here and whose they are ("Counted: person, car: this model's own
+    /// classes.").
+    pub classes_note: String,
 }
 
 /// The run of `model` to tune ([`StoredPreds::run_for`], the rule Search uses) and its result.
@@ -189,66 +195,35 @@ fn counted(map: &ClassMap, goal: &Goal) -> Vec<String> {
     v
 }
 
-/// One frame of a combo's tune set.
-#[derive(Debug)]
-struct TuneFrame<'a> {
-    set: &'a str,
-    file: &'a str,
-    tags: &'a [String],
-    scene: Option<crate::image_stats::Scene>,
-    eval: EvalImage,
-    frame_classes: Vec<String>,
-    group: String,
-    day: Option<String>,
-    width: u32,
-    height: u32,
-}
-
-/// The frames of `run` on `cs` in the model's own label space, counted classes only.
+/// The frames of `run` on `cs` in the model's own label space, counted classes only, and per
+/// frame its set's id and its image.
 fn frames_of<'a>(
     cs: &CompareSet<'a>,
     run: &StoredRun,
     map: &ClassMap,
     classes: &[String],
-) -> Vec<TuneFrame<'a>> {
+) -> (Frames, Vec<(&'a str, &'a ImageInfo)>) {
     let index: HashMap<(&str, &str), usize> = run
         .images
         .iter()
         .enumerate()
         .map(|(k, i)| ((i.set.as_str(), i.file.as_str()), k))
         .collect();
-    cs.images
-        .iter()
-        .filter_map(|img| {
-            let k = *index.get(&(img.set.id.as_str(), img.info.file.as_str()))?;
-            let gt = img.info.objects.as_deref()?;
-            let (_, mut eval, allowed) =
-                eval_input(map, img.set.scored_labels.as_deref(), gt, &run.preds(k));
-            eval.gt.retain(|g| classes.contains(&g.label));
-            eval.preds.retain(|p| classes.contains(&p.label));
-            if let Some(a) = &mut eval.annotated {
-                a.retain(|c| classes.contains(c));
-            }
-            let mut fc = frame_classes(map, allowed.as_deref());
-            fc.retain(|c| classes.contains(c));
-            Some(TuneFrame {
-                width: img.info.width,
-                height: img.info.height,
-                set: img.set.id.as_str(),
-                file: img.info.file.as_str(),
-                tags: &img.info.tags,
-                scene: img.info.scene,
-                eval,
-                frame_classes: fc,
-                group: img
-                    .info
-                    .group
-                    .clone()
-                    .unwrap_or_else(|| format!("{}/{}", img.set.id, img.info.file)),
-                day: img.info.camera_day(),
-            })
-        })
-        .collect()
+    let mut frames = Frames::default();
+    let mut infos = Vec::new();
+    for img in &cs.images {
+        let (set, info) = (img.set.id.as_str(), img.info);
+        let (Some(&k), Some(gt)) = (
+            index.get(&(set, info.file.as_str())),
+            info.objects.as_deref(),
+        ) else {
+            continue;
+        };
+        let (_, eval, _) = eval_input(map, img.set.scored_labels.as_deref(), gt, &run.preds(k));
+        frames.push(set, info, eval, classes);
+        infos.push((set, info));
+    }
+    (frames, infos)
 }
 
 /// The sets `run` covers (its images of each, real labels first): (set, its images in the run).
@@ -295,7 +270,9 @@ struct Prepared<'a> {
     set: CompareSet<'a>,
     sets: Vec<String>,
     classes: Vec<String>,
-    frames: Vec<TuneFrame<'a>>,
+    frames: Frames,
+    /// Per frame: its set's id and its image.
+    infos: Vec<(&'a str, &'a ImageInfo)>,
     relative: bool,
 }
 
@@ -337,7 +314,7 @@ fn prepare<'a>(
             map.classes.join(", ")
         );
     }
-    let frames = frames_of(&chosen, run, &map, &classes);
+    let (frames, infos) = frames_of(&chosen, run, &map, &classes);
     let relative = chosen.datasets.iter().any(|d| !d.ground_truth.is_real());
     Ok(Prepared {
         run,
@@ -346,6 +323,7 @@ fn prepare<'a>(
         sets: ids,
         classes,
         frames,
+        infos,
         relative,
     })
 }
@@ -355,24 +333,35 @@ fn assess_prepared(
     goal: &Goal,
     weights: crate::benchmark::grade::Weights,
 ) -> Assessment {
-    let images: Vec<EvalImage> = p.frames.iter().map(|f| f.eval.clone()).collect();
-    let fcs: Vec<Vec<String>> = p.frames.iter().map(|f| f.frame_classes.clone()).collect();
-    let groups: Vec<String> = p.frames.iter().map(|f| f.group.clone()).collect();
-    let days: Vec<Option<String>> = p.frames.iter().map(|f| f.day.clone()).collect();
-    assess(Input {
-        images: &images,
-        frame_classes: &fcs,
-        groups: &groups,
-        days: &days,
-        classes: &p.classes,
-        goal,
-        // The set's p50, as Compare grades it.
-        p50_ms: p.rr.and_then(|r| {
-            super::compare::p50_on(&r.per_image, p.frames.iter().map(|f| (f.set, f.file)))
-        }),
-        weights,
-        relative: p.relative,
-    })
+    // The set's p50, as Compare grades it.
+    let p50_ms = p.rr.and_then(|r| {
+        let keys = p.infos.iter().map(|(set, i)| (*set, i.file.as_str()));
+        super::compare::p50_on(&r.per_image, keys)
+    });
+    assess(
+        p.frames
+            .input(&p.classes, goal, p50_ms, weights, p.relative),
+    )
+}
+
+/// [`TuneView::classes_note`]. It names what Compare counts otherwise, since the two pages then
+/// show other figures for one combo.
+fn classes_note(p: &Prepared<'_>, goal: &Goal) -> String {
+    let limit = if goal.classes.is_empty() {
+        ""
+    } else {
+        ", limited to the goal's"
+    };
+    let split = |c: &String| crate::benchmark::combos::score::fold(c) != c;
+    let vehicle = if p.classes.iter().any(split) {
+        " Compare counts car, truck and bus as one vehicle."
+    } else {
+        ""
+    };
+    format!(
+        "Counted: {}: this model's own classes{limit}.{vehicle}",
+        p.classes.join(", ")
+    )
 }
 
 /// The Tune view (see the module docs).
@@ -420,16 +409,18 @@ pub fn build(
             bound: bound(o, x),
         })
         .collect();
-    // The tuning objective's out-of-fold value and interval (the goal metric when the goal is
-    // a threshold objective; else recomputed for the tuning objective).
-    let metric = if req.goal.optimize_for.rank_only() {
+    // The tuning objective's out-of-fold value and interval, and whether they rest on too little
+    // (the goal metric's when the goal is a threshold objective; else recomputed for the tuning
+    // objective: the pick is what is saved here).
+    let (metric, low_confidence) = if req.goal.optimize_for.rank_only() {
         let tuned = Goal {
             optimize_for: super::goal::Optimize::Threshold(o),
             ..req.goal.clone()
         };
-        assess_prepared(&p, &tuned, req.weights).metric
+        let tuned = assess_prepared(&p, &tuned, req.weights);
+        (tuned.metric, tuned.low_confidence)
     } else {
-        a.metric
+        (a.metric, a.low_confidence.clone())
     };
     let suggested = a.suggested.and_then(|s| {
         Some(Suggestion {
@@ -498,7 +489,7 @@ pub fn build(
         goal: GoalView::of(req.goal),
         objective: o.to_string(),
         objective_name: objective_short(o),
-        frames: p.frames.len(),
+        frames: p.infos.len(),
         objects: a.objects,
         empty_frames: points.first().map_or(0, |x| x.empty),
         groups: a.groups.len(),
@@ -507,7 +498,8 @@ pub fn build(
         classes: p.classes.clone(),
         grid: grid_rows,
         suggested,
-        low_confidence: a.low_confidence.clone(),
+        confirm: low_confidence.is_some(),
+        low_confidence,
         pick_informative: a.pick_informative(),
         flat_note: (!a.pick_informative()).then(|| FLAT_NOTE.to_string()),
         target: target_state,
@@ -520,8 +512,9 @@ pub fn build(
         relative: p.relative,
         savable: not_savable.is_none(),
         not_savable,
-        confirm: a.low_confidence.is_some(),
         elapsed_ms: started.elapsed().as_secs_f64() * 1e3,
+        group_unit: p.frames.group_unit().to_string(),
+        classes_note: classes_note(&p, req.goal),
     })
 }
 
@@ -742,7 +735,7 @@ pub fn images(
             .find_map(|t| t.strip_prefix(prefix))
             .map(str::to_string)
     };
-    let scene_of = |f: &TuneFrame<'_>| {
+    let scene_of = |f: &ImageInfo| {
         f.scene.map(|s| s.as_str().to_string()).or_else(|| {
             ["day", "night", "ir"]
                 .iter()
@@ -751,20 +744,21 @@ pub fn images(
         })
     };
     let mut cameras: Vec<String> = p
-        .frames
+        .infos
         .iter()
-        .filter_map(|f| tag(f.tags, "camera:"))
+        .filter_map(|(_, f)| tag(&f.tags, "camera:"))
         .collect();
     cameras.sort();
     cameras.dedup();
     let cameras_set = p.set.id == crate::benchmark::cameras::ID;
     let mut frames: Vec<ExampleFrame> = p
-        .frames
+        .infos
         .iter()
-        .filter(|f| camera.is_none_or(|c| tag(f.tags, "camera:").as_deref() == Some(c)))
-        .filter(|f| scene.is_none_or(|s| scene_of(f).as_deref() == Some(s)))
-        .filter_map(|f| {
-            let (c, kept, m) = image_counts(&f.eval, threshold);
+        .zip(&p.frames.images)
+        .filter(|((_, f), _)| camera.is_none_or(|c| tag(&f.tags, "camera:").as_deref() == Some(c)))
+        .filter(|((_, f), _)| scene.is_none_or(|s| scene_of(f).as_deref() == Some(s)))
+        .filter_map(|(&(set, f), eval)| {
+            let (c, kept, m) = image_counts(eval, threshold);
             let top_false = kept
                 .iter()
                 .zip(&m.pred)
@@ -777,22 +771,21 @@ pub fn images(
                 Kind::All => true,
             };
             wanted.then(|| ExampleFrame {
-                set: f.set.to_string(),
-                file: f.file.to_string(),
+                set: set.to_string(),
+                file: f.file.clone(),
                 width: f.width,
                 height: f.height,
                 review: cameras_set
-                    .then(|| crate::collect::labels::export::parse_flat_name(f.file))
+                    .then(|| crate::collect::labels::export::parse_flat_name(&f.file))
                     .flatten()
                     .map(|rel| rel.jpg()),
-                camera: tag(f.tags, "camera:"),
+                camera: tag(&f.tags, "camera:"),
                 scene: scene_of(f),
-                date: tag(f.tags, "date:"),
+                date: tag(&f.tags, "date:"),
                 missed: c.fn_,
                 false_positives: c.fp,
                 top_false,
-                gt: f
-                    .eval
+                gt: eval
                     .gt
                     .iter()
                     .zip(&m.gt_matched)
@@ -902,18 +895,6 @@ impl GoalSnap {
     }
 }
 
-/// One frame of [`run_snapshot`].
-struct SnapFrame<'a> {
-    /// Its set has real labels.
-    real: bool,
-    eval: EvalImage,
-    frame_classes: Vec<String>,
-    group: String,
-    day: Option<String>,
-    /// Its set's id and its file.
-    key: (&'a str, &'a str),
-}
-
 /// The [`GoalSnap`] of `run` (the stored form of a device run) over every frame it scored with
 /// real labels (else every scored frame, relative); None when nothing is scored. A grade's
 /// speed is the p50 of `per_image` (the device run's request times) on those frames, as
@@ -927,7 +908,7 @@ pub fn run_snapshot(
 ) -> Option<GoalSnap> {
     let sets: HashMap<&str, &crate::benchmark::report::ImageSetInfo> =
         image_sets.iter().map(|s| (s.id.as_str(), s)).collect();
-    let infos: HashMap<(&str, &str), &crate::benchmark::report::ImageInfo> = image_sets
+    let infos: HashMap<(&str, &str), &ImageInfo> = image_sets
         .iter()
         .flat_map(|s| {
             s.images
@@ -940,61 +921,38 @@ pub fn run_snapshot(
     if classes.is_empty() {
         return None;
     }
-    let mut frames: Vec<SnapFrame<'_>> = Vec::new();
+    let mut scored = Vec::new();
     for (k, img) in run.images.iter().enumerate() {
-        let Some(set) = sets.get(img.set.as_str()) else {
+        let Some(&set) = sets.get(img.set.as_str()) else {
             continue;
         };
         if matches!(&set.ground_truth, GroundTruth::Pseudo(r) if is_reference(r, &run.model)) {
             continue;
         }
-        let Some(info) = infos.get(&(img.set.as_str(), img.file.as_str())) else {
+        let Some(&info) = infos.get(&(img.set.as_str(), img.file.as_str())) else {
             continue;
         };
-        let Some(gt) = &info.objects else { continue };
-        let (_, mut eval, allowed) =
-            eval_input(&map, set.scored_labels.as_deref(), gt, &run.preds(k));
-        eval.gt.retain(|g| classes.contains(&g.label));
-        eval.preds.retain(|p| classes.contains(&p.label));
-        if let Some(a) = &mut eval.annotated {
-            a.retain(|c| classes.contains(c));
+        if let Some(gt) = &info.objects {
+            scored.push((k, set, info, gt));
         }
-        let mut fc = frame_classes(&map, allowed.as_deref());
-        fc.retain(|c| classes.contains(c));
-        let group = info
-            .group
-            .clone()
-            .unwrap_or_else(|| format!("{}/{}", set.id, info.file));
-        frames.push(SnapFrame {
-            real: set.ground_truth.is_real(),
-            eval,
-            frame_classes: fc,
-            group,
-            day: info.camera_day(),
-            key: (img.set.as_str(), img.file.as_str()),
-        });
     }
-    let real = frames.iter().any(|f| f.real);
-    frames.retain(|f| f.real == real);
-    if frames.is_empty() {
+    let real = scored
+        .iter()
+        .any(|(_, set, _, _)| set.ground_truth.is_real());
+    scored.retain(|(_, set, _, _)| set.ground_truth.is_real() == real);
+    if scored.is_empty() {
         return None;
     }
-    let images: Vec<EvalImage> = frames.iter().map(|f| f.eval.clone()).collect();
-    let fcs: Vec<Vec<String>> = frames.iter().map(|f| f.frame_classes.clone()).collect();
-    let groups: Vec<String> = frames.iter().map(|f| f.group.clone()).collect();
-    let days: Vec<Option<String>> = frames.iter().map(|f| f.day.clone()).collect();
-    let p50_ms = super::compare::p50_on(per_image, frames.iter().map(|f| f.key));
-    let a = assess(Input {
-        images: &images,
-        frame_classes: &fcs,
-        groups: &groups,
-        days: &days,
-        classes: &classes,
-        goal,
-        p50_ms,
-        weights,
-        relative: !real,
-    });
+    let mut frames = Frames::default();
+    for &(k, set, info, gt) in &scored {
+        let (_, eval, _) = eval_input(&map, set.scored_labels.as_deref(), gt, &run.preds(k));
+        frames.push(&set.id, info, eval, &classes);
+    }
+    let keys = scored
+        .iter()
+        .map(|(_, set, info, _)| (set.id.as_str(), info.file.as_str()));
+    let p50_ms = super::compare::p50_on(per_image, keys);
+    let a = assess(frames.input(&classes, goal, p50_ms, weights, !real));
     let m = a.metric?;
     Some(GoalSnap {
         optimize_for: goal.optimize_for.to_string(),
@@ -1005,7 +963,7 @@ pub fn run_snapshot(
         confidence: a.suggested_threshold(),
         low_confidence: a.low_confidence.is_some(),
         object_days: Some(a.object_days),
-        frames: images.len(),
+        frames: scored.len(),
         objects: a.objects,
         classes,
     })

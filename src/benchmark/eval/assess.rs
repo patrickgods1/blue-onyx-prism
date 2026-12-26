@@ -7,8 +7,9 @@
 //!   classes) there is no cross-validated claim: the figures are the in-sample ones at the pick
 //!   on every frame, flagged [`Assessment::low_confidence`] with the reason (the interval is
 //!   still computed from [`MIN_INTERVAL_DAYS`] camera days with objects on). A fold that had to
-//!   borrow the pick on every frame ([`Cv::borrowed`]: no counted object on its other folds)
-//!   makes the figures partly in-sample: low confidence too, with that note ([`borrowed_note`]).
+//!   borrow the pick on every frame ([`Cv::borrowed`]: its other folds lack what a pick needs)
+//!   makes the figures partly in-sample: low confidence too, and the note says what was missing
+//!   ([`borrowed_note`]).
 //! - **Goal metric**: a threshold objective's value ([`super::pick::value`]) of the reported
 //!   counts; a rank-only goal's AP50 / AP50-95 / frame ROC AUC over every frame (no threshold),
 //!   or the overall grade points (accuracy score from AP50 and the small-object recall at the
@@ -24,9 +25,11 @@
 //!   [`MIN_INTERVAL_DAYS`] camera days there is no interval ([`Assessment::too_few`]: every
 //!   resample draws what is known about finding them from one camera day, so any difference
 //!   would look certain): the bounds and every resample are None, and no two combos differ
-//!   clearly. Camera days count wherever the frames name them ([`Input::days`]), also on a set
-//!   folded image by image; an image without one counts for itself. The labels alone decide it,
-//!   so every combo on the same frames gets the same answer.
+//!   clearly. The ROC AUC and Youden's J rest on the frames without an object as much, so for
+//!   them the rule holds for those frames too. An image without a camera day counts for itself.
+//!   The labels alone decide it, so every combo on the same frames gets the same answer.
+//! - **No accuracy, no grade metric**: without a labelled object the grade is the speed's alone,
+//!   which says nothing about finding objects: the goal metric is None then.
 //! - **Flat curve**: every grid value scores within the plateau of the best
 //!   ([`super::pick::GridPick::flat`], e.g. every scored frame is answered by the night model or
 //!   held at a fixed night threshold): [`Assessment::pick_informative`] is false.
@@ -47,15 +50,53 @@ pub const THRESHOLD_RESAMPLES: usize = 1000;
 /// Bootstrap resamples of AP50, AP50-95, ROC AUC and the grade (each recomputes the metric from
 /// the match records).
 pub const RANK_RESAMPLES: usize = 200;
-/// Fewer groups than this: low confidence (the plan's rule: camera days on Your cameras).
+/// Fewer groups (camera days, or images without one) than this: low confidence.
 pub const MIN_GROUPS: usize = MIN_CAMERA_DAYS;
-/// Fewer camera days (else images) with a labelled object of the counted classes: no interval.
+/// Fewer camera days (else images) with a labelled object of the counted classes (and, for a
+/// metric that needs them, with a frame without one): no interval.
 pub const MIN_INTERVAL_DAYS: usize = 2;
 
 /// Why a pick on a flat curve says nothing.
 pub const FLAT_NOTE: &str = "Every threshold from 0.05 to 1.00 scores within 0.002 of the best \
      on these frames (for example every scored frame is answered by the night model or held at a \
      fixed night threshold): the pick says nothing about the threshold to use.";
+
+/// What too few camera days hold for an interval ([`Assessment::too_few`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooFew {
+    /// "camera days", or (no frame names one) "images".
+    pub unit: &'static str,
+    /// Frames without an object are what is missing (else labelled objects).
+    pub empty: bool,
+}
+
+impl TooFew {
+    /// "camera days with labelled objects", for a sentence that starts "too few".
+    pub fn text(self) -> String {
+        let what = match (self.empty, self.unit) {
+            (false, _) => "with labelled objects",
+            (true, "images") => "without an object",
+            (true, _) => "with empty frames",
+        };
+        format!("{} {what}", self.unit)
+    }
+
+    /// What it means, for a Compare row and for the question before a threshold is saved.
+    fn note(self) -> String {
+        let unit = self.unit;
+        let other = unit.strip_prefix("camera ").unwrap_or(unit);
+        let hold = match (self.empty, unit) {
+            (false, _) => "hold a labelled object",
+            (true, "images") => "are without an object",
+            (true, _) => "have a frame without an object",
+        };
+        format!(
+            "Fewer than {MIN_INTERVAL_DAYS} {unit} {hold} of the counted classes, so there is no \
+             interval: the figures may not hold on other {other}, and no model can be called \
+             clearly better or worse."
+        )
+    }
+}
 
 /// What [`assess`] reads.
 #[derive(Debug, Clone, Copy)]
@@ -66,8 +107,8 @@ pub struct Input<'a> {
     pub frame_classes: &'a [Vec<String>],
     /// Per image: its cross-validation group.
     pub groups: &'a [String],
-    /// Per image: its camera day ([`crate::benchmark::report::ImageInfo::camera_day`]), counted
-    /// by the [`MIN_INTERVAL_DAYS`] rule alone.
+    /// Per image: its camera day ([`crate::benchmark::report::ImageInfo::camera_day`]), for the
+    /// [`MIN_INTERVAL_DAYS`] rule and its words.
     pub days: &'a [Option<String>],
     /// The counted classes.
     pub classes: &'a [String],
@@ -106,9 +147,9 @@ pub struct Assessment {
     /// The camera days, and images without one, that hold a labelled object of the counted
     /// classes.
     pub object_days: usize,
-    /// They are fewer than [`MIN_INTERVAL_DAYS`], so there is no interval: what they are, "camera
-    /// days" or (no frame names one) "images".
-    pub too_few: Option<&'static str>,
+    /// They, or the days with the empty frames the goal metric needs, are fewer than
+    /// [`MIN_INTERVAL_DAYS`], so there is no interval: which of the two.
+    pub too_few: Option<TooFew>,
     /// The goal metric and its 95% interval (none with [`Self::too_few`]).
     pub metric: Option<Estimate>,
     /// The goal metric of every bootstrap resample (aligned across combos on the same frames;
@@ -200,24 +241,37 @@ pub fn assess(input: Input<'_>) -> Assessment {
         cv.image_index.clone()
     };
     if !in_sample && cv.borrowed > 0 {
-        low_confidence = Some(borrowed_note(cv.borrowed, cv.k));
+        low_confidence = Some(borrowed_note(&cv));
     }
     let day = |i: usize| input.days.get(i).and_then(Option::as_deref);
-    let object_days = (0..tallies.len())
-        .filter(|&i| tallies.get(i).is_some_and(|t| t.objects > 0))
-        .map(|i| day(i).ok_or(i))
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    let too_few = (object_days < MIN_INTERVAL_DAYS).then(|| {
-        if input.days.iter().any(Option::is_some) {
+    // The camera days, and images without one, whose tallies `holds` counts.
+    let days_with = |holds: fn(&ImageTally) -> bool| {
+        tallies
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| holds(t))
+            .map(|(i, _)| day(i).ok_or(i))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    let object_days = days_with(|t| t.objects > 0);
+    let needs_empty = matches!(
+        goal.optimize_for,
+        Optimize::RocAuc | Optimize::Threshold(Objective::Youden)
+    );
+    let few_objects = object_days < MIN_INTERVAL_DAYS;
+    let few_empty = needs_empty && days_with(|t| t.negative) < MIN_INTERVAL_DAYS;
+    let too_few = (few_objects || few_empty).then(|| TooFew {
+        unit: if input.days.iter().any(Option::is_some) {
             "camera days"
         } else {
             "images"
-        }
+        },
+        empty: !few_objects,
     });
-    if let Some(unit) = too_few {
+    if let Some(t) = too_few {
         let why = low_confidence.unwrap_or_else(|| "low confidence:".to_string());
-        low_confidence = Some(format!("{why} {}", no_interval_note(unit)));
+        low_confidence = Some(format!("{why} {}", t.note()));
     }
     let mut reported = vec![At::default(); groups.len()];
     let mut small = vec![(0usize, 0usize); groups.len()];
@@ -261,6 +315,10 @@ pub fn assess(input: Input<'_>) -> Assessment {
             )
         })
     };
+    // The grade as a goal metric: None without an accuracy score.
+    let points_of = |ap50: Option<f64>, small: Option<f64>| {
+        ap50.and(grade_of(ap50, small)).map(|g| g.overall_points)
+    };
     let ap50 = ap.ap50(None);
     let ap50_95 = ap.ap50_95(None);
     let roc_auc = auc.auc(None);
@@ -298,9 +356,9 @@ pub fn assess(input: Input<'_>) -> Assessment {
                 .collect(),
         ),
         Optimize::Grade => (
-            grade.map(|g| g.overall_points),
+            points_of(ap50, small_recall),
             resamples(groups.len(), RANK_RESAMPLES)
-                .map(|w| grade_of(ap.ap50(Some(&w)), small_of(Some(&w))).map(|g| g.overall_points))
+                .map(|w| points_of(ap.ap50(Some(&w)), small_of(Some(&w))))
                 .collect(),
         ),
     };
@@ -336,24 +394,15 @@ pub fn assess(input: Input<'_>) -> Assessment {
     }
 }
 
-/// What fewer than [`MIN_INTERVAL_DAYS`] of `unit` ([`Assessment::too_few`]) mean, for a Compare row
-/// and for the question before a threshold is saved.
-fn no_interval_note(unit: &str) -> String {
-    let other = unit.strip_prefix("camera ").unwrap_or(unit);
+/// Why figures where some folds were counted at the pick on every frame ([`Cv::borrowed`]) are low
+/// confidence, with what their other folds lacked ([`Cv::missing`]).
+fn borrowed_note(cv: &Cv) -> String {
     format!(
-        "Fewer than {MIN_INTERVAL_DAYS} {unit} hold a labelled object of the counted classes, so \
-         there is no interval: the figures may not hold on other {other}, and no model can be \
-         called clearly better or worse."
-    )
-}
-
-/// Why figures where `borrowed` of `k` folds were counted at the pick on every frame (their
-/// other folds held no counted object to pick on) are low confidence.
-pub fn borrowed_note(borrowed: usize, k: usize) -> String {
-    format!(
-        "low confidence: in {borrowed} of the {k} folds the other folds had no labelled object of \
-         the counted classes to pick a confidence on, so those folds are counted at the pick on \
-         every frame: the figures are partly in-sample."
+        "low confidence: in {} of the {} folds the other folds had no {} to pick a confidence on, \
+         so those folds are counted at the pick on every frame: the figures are partly in-sample.",
+        cv.borrowed,
+        cv.k,
+        cv.missing.join(" or no ")
     )
 }
 
@@ -362,7 +411,7 @@ pub fn low_confidence(groups: usize, objects: usize) -> Option<String> {
     let mut why = Vec::new();
     if groups < MIN_GROUPS {
         why.push(format!(
-            "{groups} group(s) of frames (camera days on Your cameras, single images elsewhere); \
+            "{groups} group(s) of frames (camera days, single images where none is known); \
              {MIN_GROUPS} are needed to cross-validate"
         ));
     }

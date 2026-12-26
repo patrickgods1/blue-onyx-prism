@@ -344,7 +344,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   camera day (a single image on the built-in sets) every difference looked certain. Now such results show
   without a ±, the models share a rank, and the headline says that there are too few camera days to tell
   them apart. Their order stays. This also holds for the held-out frames of a model you trained, and a
-  threshold picked on a single day asks before it is saved. From two days on nothing changes. History calls
+  threshold picked on a single day asks before it is saved. History calls
   no such difference better or worse, also for older runs that were saved with a ± of 0.
 - **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
   while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
@@ -355,6 +355,35 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   first* on Home and Stats, without a new run. History compares the refused requests too. Its older entries
   did not record them, so their burst times show without a verdict. The CSV has the burst test in three new
   columns at its end.
+- **Benchmarks on held-out and exported frames count by camera day, as on Your cameras.** Each frame counted
+  on its own, so a threshold was judged on near copies of the frames it was picked on, and the ± came out too
+  small. Saved results change at once, without a new run: the ± is usually wider. With fewer than 4 camera
+  days the figures are marked low confidence; they can also be higher than before, because they are then counted
+  on the frames the threshold was picked on. Tune and *Use as default* ask before they save such a threshold,
+  *Save all* leaves it out, and `--apply-threshold` saves it with a note. Frames without a known camera or date
+  still count one by one. History does not judge the goal metric against older runs on frames that are neither
+  Your cameras nor a built-in set.
+- **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
+  refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
+  names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
+  refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
+  change.
+- **The benchmark report and the command line name the threshold that Tune saves.** Both printed the best
+  one of another calculation, which Tune does not save. The report now lists the value per model and device, or why
+  there is none, and says how to save it; `--apply-threshold` benchmarks again and saves what that run picks.
+  The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
+  also not that of results you already have.
+- **With several models, the report says "Best" only when all of them were scored on the same images** and
+  trained on none of them.
+- **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
+  served* and a night threshold, a weak detection on a night frame ranked above every other frame.
+- **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the
+  grade is no goal figure without a labelled object: it was the speed's alone.
+- **Compare no longer ranks a model that trained on frames of an export shown together with Your cameras.**
+- **Compare and Tune say which classes they count.** Compare takes the ones all models have, Tune the model's
+  own, so one model can show two figures.
+- **An As served result missing on Compare no longer says that its model is not in the config.** It says how to
+  run it.
 - **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
   nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
   device, or with the Download button for a model that had failed without it, was installed but not used: the

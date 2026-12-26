@@ -223,8 +223,10 @@ impl ThresholdAdvice {
             .map(|p| ThresholdPoint { threshold: t, ..*p })
     }
 
-    /// "best confidence threshold 0.35 (F1): P 82.1% R 74.0% F1 78.0%; configured 0.50: P ..",
-    /// compared with the threshold configured now ([`ThresholdAdvice::now`]) when filled.
+    /// The curve's best in a sentence, as versions before 0.3.1 wrote it at the end of a
+    /// recommendation (`ModelResult::recommendation_text` leaves it out): "P/R at the best confidence
+    /// threshold 0.35 (F1): P 82.1% R 74.0% F1 78.0% vs P .. at the configured 0.50", compared with
+    /// the threshold configured now ([`ThresholdAdvice::now`]) when filled.
     pub fn summary(&self) -> Option<String> {
         let b = self.best.as_ref()?;
         let mut s = format!(

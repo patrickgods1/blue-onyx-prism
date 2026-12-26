@@ -2,6 +2,21 @@
 //! burst test and the threshold sections.
 
 use super::*;
+use crate::benchmark::eval::Goal;
+use crate::benchmark::eval::tune::suggestions;
+use crate::benchmark::search::StoredPreds;
+use crate::config::{Config, ModelConfig};
+
+/// The reports of `r` where nothing can be saved: no stored predictions, an empty config.
+fn md_of(r: &BenchmarkResults) -> String {
+    let (goal, config) = (Goal::default(), Config::default());
+    markdown(r, &Saves::of(r, None, &goal, Default::default(), &config))
+}
+
+fn html_of(r: &BenchmarkResults) -> String {
+    let (goal, config) = (Goal::default(), Config::default());
+    html(r, &Saves::of(r, None, &goal, Default::default(), &config))
+}
 
 /// The report names the classes AP and the macro ROC AUC average.
 #[test]
@@ -93,7 +108,7 @@ fn the_report_shows_the_burst_test() {
     silent.run.as_mut().unwrap().burst.as_mut().unwrap().error = None;
     let m = model(vec![d, failed, silent], None);
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
-    let md = markdown(&r);
+    let md = md_of(&r);
     assert!(md.contains("Burst test (ms)"), "{md}");
     // Requests sent and none answered: measured, with no time to show.
     assert!(
@@ -113,10 +128,10 @@ fn the_report_shows_the_burst_test() {
         md.contains("not measured: its worker did not load on ort:coreml"),
         "{md}"
     );
-    assert!(html(&r).contains("Burst test (ms)"));
+    assert!(html_of(&r).contains("Burst test (ms)"));
     let plain = model(vec![dev("openvino:cpu", 20.0, scene())], None);
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![plain]);
-    assert!(!markdown(&r).contains("Burst test"));
+    assert!(!md_of(&r).contains("Burst test"));
 }
 
 #[test]
@@ -125,7 +140,7 @@ fn reports_render_and_escape() {
     m.datasets = vec!["sample".into()];
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m])
         .with_sets(&[super::super::images::ImageSet::sample()]);
-    let md = markdown(&r);
+    let md = md_of(&r);
     assert!(md.starts_with("# Blue Onyx Prism benchmark report"));
     assert!(md.contains("## &lt;b&gt;m&lt;/b&gt;"), "{md}");
     assert!(!md.contains("<b>"), "{md}");
@@ -147,14 +162,16 @@ fn reports_render_and_escape() {
     assert_eq!(md_cell("| x"), "\\| x");
     assert!(md.contains("| sample (Embedded sample"), "{md}");
     assert!(md.contains("How grades are computed"));
-    let h = html(&r);
+    let h = html_of(&r);
     assert!(h.contains("&lt;b&gt;m&lt;/b&gt;") && !h.contains("<b>m</b>"));
     assert!(h.contains("prefers-color-scheme"));
     let dir = std::env::temp_dir().join(format!("bop-rep-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    write(&r, &dir.join("r.md")).unwrap();
-    write(&r, &dir.join("r.HTML")).unwrap();
-    assert!(write(&r, &dir.join("r.txt")).is_err());
+    let (goal, config) = (Goal::default(), Config::default());
+    let saves = Saves::of(&r, None, &goal, Default::default(), &config);
+    write(&r, &saves, &dir.join("r.md")).unwrap();
+    write(&r, &saves, &dir.join("r.HTML")).unwrap();
+    assert!(write(&r, &saves, &dir.join("r.txt")).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -169,7 +186,7 @@ fn the_html_report_sorts_its_tables() {
     let mut b = model(vec![graded("openvino:cpu", 40.0, Some(0.3))], None);
     b.model = "second".into();
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![b, a]);
-    let h = html(&r);
+    let h = html_of(&r);
     assert!(h.contains("<script>\n"), "the sorter is inline");
     assert!(h.contains("root.PrismSort = {"));
     assert!(h.contains("\n</script></body></html>\n"));
@@ -205,9 +222,279 @@ fn the_html_report_sorts_its_tables() {
         "{ranking}"
     );
     assert!(ranking.find("first").unwrap() < ranking.find("second").unwrap());
-    let md = markdown(&r);
+    let md = md_of(&r);
     assert!(!md.contains("data-v") && !md.contains("<script"), "{md}");
     assert!(md.contains("| 1 | first |"), "{md}");
+}
+
+/// F3: "Best" only when every ranked model ran on the same images and trained on none of them.
+#[test]
+fn best_is_said_only_of_models_on_the_same_images() {
+    use super::super::report::best_text;
+    use super::super::report::test_support::{graded, model};
+    let named = |name: &str, p50: f64| {
+        let mut m = model(vec![graded("openvino:cpu", p50, Some(0.9))], None);
+        m.model = name.into();
+        m
+    };
+    let text = |change: &dyn Fn(&mut ModelResult)| {
+        let mut b = named("b", 40.0);
+        change(&mut b);
+        let r = BenchmarkResults::new(
+            Default::default(),
+            Default::default(),
+            vec![named("a", 10.0), b],
+        );
+        let t = best_text(&r.models, &r.ranking());
+        assert!(md_of(&r).contains(&t), "the report says it: {t}");
+        t
+    };
+    let fair = "Best: a on openvino:cpu.";
+    assert_eq!(text(&|_| {}), fair);
+    assert_eq!(text(&|m| m.trained_on_share = Some(0.0)), fair);
+    let changes: [&dyn Fn(&mut ModelResult); 4] = [
+        &|m| m.datasets = vec!["coco-cctv".into()],
+        &|m| m.images += 1,
+        &|m| m.trained_on_share = Some(0.2),
+        &|m| {
+            m.left_out = Some(super::super::report::LeftOut {
+                set: "cameras".into(),
+                frames: 1,
+                trained: 1,
+                validated: 0,
+                unknown: None,
+            });
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let t = text(change);
+        assert!(!t.contains("Best:"), "{i}: {t}");
+        assert!(t.contains("on the same frames"), "{i}: {t}");
+    }
+    // A model whose training lists do not read may have trained on them too, also when both ran on
+    // the same frames.
+    let both = |unknown: Option<&str>| {
+        let models = [("a", 10.0), ("b", 40.0)].map(|(name, p50)| {
+            let mut m = named(name, p50);
+            m.left_out = Some(super::super::report::LeftOut {
+                set: "cameras".into(),
+                frames: 0,
+                trained: 0,
+                validated: 0,
+                unknown: unknown.map(str::to_string),
+            });
+            m
+        });
+        let r = BenchmarkResults::new(Default::default(), Default::default(), Vec::from(models));
+        best_text(&r.models, &r.ranking())
+    };
+    assert_eq!(both(None), fair);
+    assert!(!both(Some("train.txt does not read")).contains("Best:"));
+    // One model alone has nothing to be compared with.
+    let mut m = named("a", 10.0);
+    m.trained_on_share = Some(0.2);
+    let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
+    assert_eq!(best_text(&r.models, &r.ranking()), fair);
+}
+
+/// N60: the device table says which device refused the burst, beside "fastest".
+#[test]
+fn the_device_table_marks_a_device_that_refuses_a_burst() {
+    use super::super::report::test_support::{graded, model};
+    let mut gpu = graded("ort:directml:0", 10.0, Some(0.9));
+    gpu.run.as_mut().unwrap().burst = Some(super::super::burst::BurstResult {
+        requests: 144,
+        answered: 18,
+        ..Default::default()
+    });
+    let m = model(vec![gpu, graded("openvino:cpu", 20.0, Some(0.9))], None);
+    let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
+    let md = md_of(&r);
+    assert!(
+        md.contains("| ort:directml:0 (fastest, refused 126 of 144 burst requests) |"),
+        "{md}"
+    );
+    assert!(md.contains("| openvino:cpu (recommended) |"), "{md}");
+}
+
+/// B4: the sentence on saving says that Tune saves the values and that the command benchmarks
+/// again; for another goal than the config's it names that goal's options.
+#[test]
+fn how_to_save_names_what_saves_the_values() {
+    let goal = |optimize: &str, tune: &str, classes: &[&str]| Goal {
+        optimize_for: optimize.parse().unwrap(),
+        tune_for: tune.parse().unwrap(),
+        classes: classes.iter().map(ToString::to_string).collect(),
+        ..Goal::default()
+    };
+    let how = saves::how_to_save;
+    let f1 = goal("f1", "f1", &[]);
+    assert_eq!(
+        how(&f1, &f1),
+        "Tune on the Benchmark page saves these values; its Save all leaves the low-confidence ones \
+         out. `benchmark --apply-threshold` does not write them: it benchmarks again, on the \
+         config's datasets unless --dataset names others (--max-images counts too), and saves what \
+         that run picks."
+    );
+    // A goal that needs no threshold picks for its `tune_for`, as the same objective does.
+    assert_eq!(how(&goal("roc_auc", "f1", &[]), &f1), how(&f1, &f1));
+    for (g, saved, options) in [
+        (goal("f2", "f1", &[]), f1.clone(), "--goal f2`"),
+        (
+            goal("roc_auc", "f2", &[]),
+            f1.clone(),
+            "--goal roc_auc --tune-for f2`",
+        ),
+        (
+            f1.clone(),
+            goal("f1", "f1", &["person"]),
+            "--goal f1 --goal-classes \"all\"`",
+        ),
+    ] {
+        let s = how(&g, &saved);
+        assert!(
+            s.contains(&format!("`benchmark --apply-threshold {options}")),
+            "{s}"
+        );
+        let there = format!(
+            "with this goal chosen there (the config's is {})",
+            saved.describe()
+        );
+        assert!(s.contains(&there), "{s}");
+    }
+}
+
+/// B4: the value is the one that a save writes ([`suggestions`]), not the best of the curve; where
+/// nothing can be saved the report says why.
+#[test]
+fn the_report_names_the_threshold_a_save_writes() {
+    use super::super::report::test_support::{dev, model, scene, with_sweep};
+    let report = |r: &BenchmarkResults, p: Option<&StoredPreds>, goal: &Goal, names: &[&str]| {
+        let model = |n: &&str| ModelConfig {
+            name: Some((*n).to_string()),
+            path: format!("{n}.onnx").into(),
+            ..Default::default()
+        };
+        let config = Config {
+            models: names.iter().map(model).collect(),
+            ..Default::default()
+        };
+        markdown(r, &Saves::of(r, p, goal, Default::default(), &config))
+    };
+    let (mut r, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    // The curve's best is 0.28.
+    let sweep = [
+        (0.9, true),
+        (0.6, true),
+        (0.55, false),
+        (0.35, true),
+        (0.2, false),
+    ];
+    let curve = model(
+        vec![with_sweep(dev("ort:coreml", 10.0, scene()), 3, &sweep)],
+        None,
+    );
+    let advice = curve.threshold.unwrap();
+    assert_eq!(advice.best.as_ref().unwrap().threshold, 0.28);
+    // As a version before 0.3.1 wrote it.
+    r.models[0].recommendation = format!("speed A; {}", advice.summary().unwrap());
+    r.models[0].threshold = Some(advice);
+    let mut served = r.models[0].clone();
+    served.model = "ipcam-general+served".into();
+    let mut variant = served.clone();
+    variant.model = "ipcam-general+filters".into();
+    r.models.extend([served, variant]);
+    let goal = Goal::default();
+    let all = suggestions(&r, &preds, &goal, Default::default(), None);
+    let of = |model: &str, device: &str| {
+        let s = all.iter().find(|s| s.model == model && s.device == device);
+        s.unwrap().threshold.unwrap()
+    };
+    let t = of("ipcam-general", "ort:coreml");
+    assert!((t - 0.28).abs() > 0.05, "{t}: the two rules differ here");
+    let md = report(&r, Some(&preds), &goal, &["ipcam-general"]);
+    let section = |md: &str| {
+        let s = md.split("## Confidence threshold to save").nth(1).unwrap();
+        s.split("\n## ").next().unwrap().to_string()
+    };
+    let s = section(&md);
+    assert!(s.contains(&saves::how_to_save(&goal, &goal)), "{s}");
+    assert!(!s.contains("0.28"), "{s}");
+    for device in ["ort:coreml", "openvino:cpu"] {
+        let row = format!(
+            "| ipcam-general | {device} | {:.2} | own | 100 | 100.0 | 100.0 |  |",
+            of("ipcam-general", device)
+        );
+        assert!(s.contains(&row), "{row}\n{s}");
+    }
+    assert!(
+        s.contains(
+            "an As served result: the threshold is saved from the run of ipcam-general itself"
+        ),
+        "{s}"
+    );
+    assert!(
+        s.contains("a variant: the threshold is saved from the run of ipcam-general itself"),
+        "{s}"
+    );
+    assert!(
+        s.contains("| dfine-s |") && s.contains("not in the config"),
+        "{s}"
+    );
+    // The curve is still there, by its own name, and the recommendation is without its best.
+    assert!(md.contains("## Threshold curve on all frames"), "{md}");
+    assert!(md.contains("(speed A)"), "{md}");
+    assert!(!md.contains("P/R at the best confidence threshold"), "{md}");
+    // Another goal than the config's: the command names it.
+    let f2 = Goal {
+        optimize_for: "f2".parse().unwrap(),
+        classes: vec!["person".into()],
+        ..Goal::default()
+    };
+    let s = section(&report(&r, Some(&preds), &f2, &["ipcam-general"]));
+    assert!(
+        s.contains("`benchmark --apply-threshold --goal f2 --goal-classes \"person\"`")
+            && s.contains("(the config's is F1)"),
+        "{s}"
+    );
+    // A target that is not met is no value to type in.
+    let precise = Goal {
+        optimize_for: "precision:0.95".parse().unwrap(),
+        ..Goal::default()
+    };
+    let s = section(&report(&r, Some(&preds), &precise, &["dfine-s"]));
+    assert!(s.contains("| dfine-s | ort:coreml | \\- | \\- |"), "{s}");
+    assert!(s.contains("not savable: the target is not met"), "{s}");
+    // Without stored predictions there is nothing to pick from.
+    let s = section(&report(&r, None, &goal, &["ipcam-general"]));
+    assert!(s.contains("no stored predictions to pick from"), "{s}");
+    // ... and predictions that could not be read are not "none stored"; what was read still counts.
+    let config = Config {
+        models: vec![ModelConfig {
+            name: Some("ipcam-general".into()),
+            path: "ipcam-general.onnx".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (p, picked) in [(None, false), (Some(&preds), true)] {
+        let saves = Saves::of(&r, p, &goal, Default::default(), &config)
+            .unreadable(Some("not a JSON file".into()));
+        let s = section(&markdown(&r, &saves));
+        assert!(!s.contains("no stored predictions"), "{s}");
+        assert_eq!(
+            s.contains("the stored predictions could not be read: not a JSON file"),
+            !picked,
+            "{s}"
+        );
+    }
+    // Too few camera days: the value, and that it rests on little.
+    let (few, preds) = crate::benchmark::eval::tests::fixture(3, 10);
+    let s = section(&report(&few, Some(&preds), &goal, &["ipcam-general"]));
+    assert!(
+        s.contains("| own | 30 | 100.0 | 100.0 | low confidence: "),
+        "{s}"
+    );
 }
 
 #[test]
@@ -280,8 +567,8 @@ fn threshold_sections() {
         now: None,
     });
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
-    let md = markdown(&r);
-    assert!(md.contains("## Best confidence threshold"), "{md}");
+    let md = md_of(&r);
+    assert!(md.contains("## Threshold curve on all frames"), "{md}");
     assert!(md.contains("| yolo26n | ort:coreml | f1 | 0.50 |"), "{md}");
     // f2, precision:0.9 and youden picks, AUC, frame TPR / FPR at configured (0.50: 4 of 8,
     // 2 of 4) and best (0.37: 5 of 8, 2 of 4), night.
@@ -301,9 +588,12 @@ fn threshold_sections() {
         md.contains("ROC AUC metric: macro frame-level ROC AUC"),
         "{md}"
     );
-    assert!(md.contains("**Confidence threshold on ort:coreml (%, IoU 0.5)**"));
-    // 0.20..0.80 by 0.05 plus the off-grid best 0.37; marks on best and configured.
-    assert!(md.contains("| 0.37 |") && md.contains("| best |"), "{md}");
+    assert!(md.contains("**Threshold curve on ort:coreml (%, IoU 0.5)**"));
+    // 0.20..0.80 by 0.05 plus the off-grid best 0.37; marks (the last column) on best and configured.
+    assert!(
+        md.contains("| 0.37 |") && md.contains("| curve's best |\n"),
+        "{md}"
+    );
     assert!(md.contains("| configured |"));
     assert!(!md.contains("| 0.15 |") && md.contains("| 0.80 |"));
     assert!(
@@ -311,6 +601,6 @@ fn threshold_sections() {
         "{md}"
     );
     assert!(md.contains("min_confidence"));
-    let h = html(&r);
-    assert!(h.contains("<h2>Best confidence threshold</h2>"));
+    let h = html_of(&r);
+    assert!(h.contains("<h2>Threshold curve on all frames</h2>"));
 }
