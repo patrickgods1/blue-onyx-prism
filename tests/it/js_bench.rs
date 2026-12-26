@@ -1707,6 +1707,13 @@ async function open(o) {
     const N = await open({tune: {saved: null}});
     assert.ok(/nothing saved for this device/.test(N.$('t-side').textContent));
   }
+  { // A target met on the frames of the pick itself is not said to be met on others.
+    const target = {met: true, text: 'met (95% bound 0.91)'};
+    for (const [folds, end] of [[0, 'on the frames it was picked on.'], [5, 'on frames the pick never saw.']]) {
+      const side = (await open({tune: {target, folds}})).$('t-side').textContent;
+      assert.ok(side.includes('Target met (95% bound 0.91) ' + end), side);
+    }
+  }
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##,
@@ -2314,7 +2321,8 @@ fn texts_of_labels_rescore_best_and_validation() {
             {folds: 5, groups: 20, groupUnit: "images", frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
             {folds: 5, groups: 6, groupUnit: "camera days and single images", frames: 9, set: "heldout-n", suggested: {}},
             {folds: 5, groups: 25, groupUnit: "camera days", frames: 25, set: "heldout-m", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
-          facts: [BC.cvFact(0, null), BC.cvFact(5, true), BC.cvFact(5, false)]
+          facts: [BC.cvFact(0, null), BC.cvFact(5, true), BC.cvFact(5, false)],
+          met: [{folds: 0}, {folds: 5, partlyInSample: true}, {folds: 5}].map(BC.targetMetOn)
         })"#,
     );
     assert_eq!(
@@ -2328,6 +2336,14 @@ fn texts_of_labels_rescore_best_and_validation() {
             null,
             null,
             "Labels of 1 frame of Your cameras differ from this run's: 1 newly reviewed (a run scores those)."
+        ])
+    );
+    assert_eq!(
+        v["met"],
+        json!([
+            " on the frames it was picked on.",
+            ", partly on frames the pick saw.",
+            " on frames the pick never saw."
         ])
     );
     assert_eq!(

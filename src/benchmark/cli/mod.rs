@@ -323,7 +323,12 @@ pub fn run(args: BenchArgs) -> Result<bool> {
             let results =
                 BenchmarkResults::new(HardwareSummary::current(), versions, swept.clone())
                     .with_sets(&sets);
-            ctx.save_results(results, &sets, cameras.as_ref(), &mut report)?;
+            let end = ctx.save_results(results, &sets, cameras.as_ref(), &mut report);
+            // No document is printed after a Ctrl-C, so what it would say goes to stderr.
+            for w in report.warnings.iter().filter(|_| args.json) {
+                eprintln!("warning: {w}");
+            }
+            end?;
             (!args.no_save).then(|| results_path(&config_path))
         } else {
             None

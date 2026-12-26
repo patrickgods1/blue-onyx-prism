@@ -25,6 +25,8 @@ fn document(dir: &TempDir, args: &BenchArgs) -> (bool, serde_json::Value) {
         device: &named_device,
         elsewhere: None,
         unread: None,
+        kept: Kept::Stored,
+        fresh: true,
     };
     let mut report = Report::new(Default::default(), Vec::new(), &[], Vec::new());
     follow_up(&found, &mut report);

@@ -1077,7 +1077,7 @@ fn a_smaller_later_run_keeps_the_frames_of_earlier_runs() {
     let mut merged = BenchmarkResults::merge(prev, new);
     snapshot::stamp(&mut merged, &id);
     merged.save(&results_path).unwrap();
-    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[&m2]);
+    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[&m2]).warnings;
     assert!(warnings.is_empty(), "{warnings:?}");
     let back = BenchmarkResults::load(&results_path).unwrap().unwrap();
     let set = back.image_set(ID).unwrap();

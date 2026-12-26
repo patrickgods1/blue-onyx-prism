@@ -7,6 +7,7 @@ use super::print::{class_aucs, cv_pick_line, pct1, print_search_detail, print_se
 use super::{BLUE_IRIS_NOTE, BenchArgs, goal_of};
 use crate::benchmark::eval::stats::Estimate;
 use crate::benchmark::eval::tune::TuneView;
+use crate::benchmark::export::saves::Kept;
 use crate::benchmark::images::DIR_PREFIX;
 use crate::benchmark::report::{HardwareSummary, ImageSetInfo};
 use crate::benchmark::search::{SearchOutput, SearchRequest, StoredPreds, preds_path};
@@ -157,6 +158,8 @@ pub(super) fn stored_threshold_search(
         device: &named_device,
         elsewhere,
         unread: None,
+        kept: Kept::Stored,
+        fresh: false,
     }
     .apply_and_report();
     search.out.errors.append(&mut done.errors);

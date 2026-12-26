@@ -9,6 +9,7 @@ use super::print::print_saves;
 use super::{BLUE_IRIS_NOTE, BenchArgs};
 use crate::backend::spec::DeviceSpec;
 use crate::benchmark::eval::tune::{Suggested, suggestions};
+use crate::benchmark::export::saves::Kept;
 use crate::benchmark::search::{StoredPreds, preds_path};
 use crate::benchmark::{BenchmarkResults, ModelResult, current, export, find_model};
 use crate::config::{Config, ModelConfig};
@@ -38,6 +39,10 @@ pub(super) struct Found<'a> {
     pub(super) elsewhere: Option<String>,
     /// Why the stored predictions of earlier runs could not be read, if they could not.
     pub(super) unread: Option<String>,
+    /// Whether the results are stored for a later save.
+    pub(super) kept: Kept,
+    /// The results are of a run this command just made, not the stored ones.
+    pub(super) fresh: bool,
 }
 
 /// What [`Found::apply_and_report`] did, as `--json` prints it.
@@ -294,9 +299,10 @@ pub(super) fn apply_thresholds(
 }
 
 /// The filters of `--threshold-search` that were given and do not reach what `--apply-threshold` saves.
-fn narrowed(args: &BenchArgs) -> Option<String> {
+/// `--dataset` does when the run was just made (`fresh`): it chose the run's images.
+fn narrowed(args: &BenchArgs, fresh: bool) -> Option<String> {
     let given: Vec<&str> = [
-        ("--dataset", !args.dataset.is_empty()),
+        ("--dataset", !fresh && !args.dataset.is_empty()),
         ("--tag", !args.tag.is_empty()),
         ("--class", !args.class.is_empty()),
         ("--search-device", args.search_device.is_some()),
@@ -416,7 +422,7 @@ impl Found<'_> {
     /// Without `--apply-threshold`: name the values that a save writes, beside the curves' own best ones.
     pub(super) fn show_saves(&self) {
         let (_, suggested) = self.suggested();
-        print_saves(&suggested, self.goal, self.config, !self.args.no_save);
+        print_saves(&suggested, self.goal, self.config, self.kept);
     }
 
     /// `--apply-threshold`.
@@ -436,7 +442,7 @@ impl Found<'_> {
             done.warnings
                 .extend(applied.left("--apply-threshold", CONFIDENCES, path, args));
         }
-        if let Some(n) = narrowed(args) {
+        if let Some(n) = narrowed(args, self.fresh) {
             lines.push(format!("note: {n}."));
             if args.json {
                 done.warnings.push(n);
@@ -475,7 +481,8 @@ impl Found<'_> {
         let mut view = self.results.clone();
         current::rebase(&mut view, Some(self.preds), &now);
         let saves = export::Saves::of(&view, Some(self.preds), self.goal, self.weights, &config)
-            .unreadable(self.unread.clone());
+            .unreadable(self.unread.clone())
+            .kept(self.kept);
         export::write(&view, &saves, out)?;
         Ok(warning)
     }

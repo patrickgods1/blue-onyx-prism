@@ -243,7 +243,7 @@
     if (t.classesNote) kids.push(el("p", {class: "small muted", text: t.classesNote}));
     if (t.lowConfidence) kids.push(el("p", {class: "warn small", text: cap(t.lowConfidence)}));
     if (t.flatNote) kids.push(el("p", {class: "warn small", text: t.flatNote}));
-    if (t.target) kids.push(el("p", {class: (t.target.met ? "notice" : "warn") + " small", text: "Target " + t.target.text + (t.target.met ? " on frames the pick never saw." : ". Saving is off.")}));
+    if (t.target) kids.push(el("p", {class: (t.target.met ? "notice" : "warn") + " small", text: "Target " + t.target.text + (t.target.met ? BC.targetMetOn(t) : ". Saving is off.")}));
     if (t.relative) kids.push(el("p", {class: "warn small", text: "These images have no labels: the curve is against another model's detections, so it cannot be saved."}));
     kids.push(el("p", {class: "small", text: "At " + fmt.n2(st.t) + (sug && Math.abs(st.t - sug.threshold) < 0.004 ? " (suggested)" : "") + ":"}));
     var sv0 = function (f) { return sv ? f(sv) : null; };

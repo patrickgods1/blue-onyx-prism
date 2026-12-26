@@ -10,6 +10,7 @@ use super::print::{
 use super::search::threshold_search;
 use super::{BenchArgs, compare_view};
 use crate::backend::{Runtimes, spec};
+use crate::benchmark::export::saves::Kept;
 use crate::benchmark::grade::AccuracyMetric;
 use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::report::{HardwareSummary, RuntimeVersions};
@@ -296,8 +297,8 @@ impl RunCtx<'_> {
             print_thresholds(swept, self.objective);
             print_frame_roc(swept);
         }
-        let merged = match self.save_results(results, sets, cameras, report) {
-            Ok(merged) => merged,
+        let (merged, kept) = match self.save_results(results, sets, cameras, report) {
+            Ok(saved) => saved,
             Err(e) => return report.error(false, not_saved(args, &e)),
         };
         let (earlier, unread) = match earlier_preds(self.config_path, args.no_save) {
@@ -344,22 +345,24 @@ impl RunCtx<'_> {
             device: &device,
             elsewhere: None,
             unread,
+            kept,
+            fresh: true,
         };
         follow_up(&found, report);
     }
 
     /// Merge `results` into `benchmark.json` (and the stored predictions) beside the config
     /// and record the models in the run history unless `--no-save`; returns what was saved
-    /// (`results` itself with `--no-save`).
+    /// (`results` itself with `--no-save`), and whether a later save has it.
     pub(super) fn save_results(
         &self,
         results: BenchmarkResults,
         sets: &[ImageSet],
         cameras: Option<&images::CamerasLoaded>,
         report: &mut Report,
-    ) -> Result<BenchmarkResults> {
+    ) -> Result<(BenchmarkResults, Kept)> {
         if self.args.no_save {
-            return Ok(results);
+            return Ok((results, Kept::NotSaved));
         }
         let path = results_path(self.config_path);
         let saved = save::save(
@@ -384,7 +387,12 @@ impl RunCtx<'_> {
             println!("\nresults saved to {}", path.display());
         }
         report.results_file = Some(path.display().to_string());
-        Ok(saved.merged)
+        let kept = if saved.preds_saved {
+            Kept::Stored
+        } else {
+            Kept::PredictionsNotSaved
+        };
+        Ok((saved.merged, kept))
     }
 }
 

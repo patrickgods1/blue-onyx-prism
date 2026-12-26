@@ -358,8 +358,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   on its own, so a threshold was judged on near copies of the frames it was picked on, and the ± came out too
   small. Saved results change at once, without a new run: the ± is usually wider. With fewer than 4 camera
   days the figures are marked low confidence; they can also be higher than before, because they are then counted
-  on the frames the threshold was picked on. Tune and *Use as default* ask before they save such a threshold,
-  *Save all* leaves it out, and `--apply-threshold` saves it with a note. Frames without a known camera or date
+  on the frames the threshold was picked on. Tune, its *Save all* and *Use as default* ask before they save such a
+  threshold, and `--apply-threshold` saves it with a note. Frames without a known camera or date
   still count one by one. History does not judge the goal metric against older runs on frames that are neither
   Your cameras nor a built-in set.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
@@ -367,10 +367,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
   refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
   change.
-- **The benchmark report and the command line name the threshold that Tune saves.** Both printed the best
-  one of another calculation, which Tune does not save. The report now lists the value per model and device, or why
-  there is none, and says how to save it; `--apply-threshold` benchmarks again and saves what that run picks,
-  unless you add `--threshold-search`.
+- **The benchmark report, and the command line after a run, name the threshold that Tune saves.** Both
+  printed the best one of another calculation, which Tune does not save. They now list the value per model
+  and device with the images it was picked on, or why there is none, and say how to save it;
+  `--apply-threshold` benchmarks again and saves what that run picks, unless you add `--threshold-search`.
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and

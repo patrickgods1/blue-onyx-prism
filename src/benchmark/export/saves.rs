@@ -1,6 +1,6 @@
 //! The report's "Confidence threshold to save": per model and device the value that Tune on the
 //! Benchmark page saves ([`crate::benchmark::eval::tune::suggestions`]), or why there is none, and
-//! how to save it ([`how_to_save`]: `--apply-threshold` picks by the same rule, from the stored results
+//! how to save it ([`Kept::how`]; [`how_to_save`]: `--apply-threshold` picks by the same rule, from the stored results
 //! with `--threshold-search`, else from a new run).
 
 use super::{Numbers, Section, Table, pct};
@@ -13,8 +13,39 @@ use crate::benchmark::variant::{is_served, owner};
 use crate::config::Config;
 use crate::registry::normalize_name;
 
+/// Whether the results of a run, and the predictions a save picks from, are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kept {
+    #[default]
+    Stored,
+    /// `--no-save`.
+    NotSaved,
+    /// The results are saved, this run's predictions are not (the write failed): what the file holds
+    /// is of an earlier run.
+    PredictionsNotSaved,
+}
+
+impl Kept {
+    /// How the values are saved, or why neither the page nor another command can save them: what is
+    /// stored then is another run, whose values are not these.
+    pub(crate) fn how(self, goal: &Goal, saved: &Goal) -> String {
+        match self {
+            Self::Stored => how_to_save(goal, saved),
+            Self::NotSaved => "These results were not saved (--no-save), so neither the Benchmark \
+                               page nor another command has them."
+                .into(),
+            Self::PredictionsNotSaved => {
+                "The predictions of this run could not be stored, so neither the Benchmark page nor \
+                 another command can save these values: benchmark again."
+                    .into()
+            }
+        }
+    }
+}
+
 /// How the suggestions for `goal` are saved, as sentences; `saved` is the config's goal. Tune saves
-/// the values themselves, and so does the command from the stored results; without `--threshold-search`
+/// the values themselves on the images they were picked on (each model's own default set; it opens on the
+/// one most models share), and so does the command from the stored results; without `--threshold-search`
 /// it benchmarks again and saves what that run picks. For another
 /// goal than the config's it names the options that pick for it (the speed budget does not change a
 /// pick).
@@ -35,18 +66,18 @@ pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
             command.push_str(&format!(" --goal-classes \"{classes}\""));
         }
     }
-    let tune = if same {
-        "Tune on the Benchmark page saves these values".to_string()
+    let chosen = if same {
+        "the images they were picked on are chosen there".to_string()
     } else {
         format!(
-            "Tune on the Benchmark page saves these values with this goal chosen there (the \
-             config's is {})",
+            "this goal (the config's is {}) and the images they were picked on are chosen there",
             saved.describe()
         )
     };
     format!(
-        "{tune}; its Save all leaves the low-confidence ones out. `{command}` saves all of them from the \
-         stored results. Without --threshold-search it benchmarks again, on the config's datasets \
+        "Tune on the Benchmark page saves these values when {chosen}; it asks before it saves a \
+         low-confidence one. `{command}` saves them from the stored results, those of every stored model \
+         unless --search-model names some. Without --threshold-search it benchmarks again, on the config's datasets \
          unless --dataset names others (--max-images counts too), and saves what that run picks."
     )
 }
@@ -57,6 +88,8 @@ pub struct Saves<'a> {
     suggested: Vec<Suggested>,
     /// Why some of the stored predictions are missing ([`Self::unreadable`]).
     unreadable: Option<String>,
+    /// Whether the values can still be saved ([`Self::kept`]).
+    kept: Kept,
     /// The goal the values are picked for.
     goal: &'a Goal,
     config: &'a Config,
@@ -76,6 +109,7 @@ impl<'a> Saves<'a> {
                 .map(|p| suggestions(r, p, goal, weights, None))
                 .unwrap_or_default(),
             unreadable: None,
+            kept: Kept::Stored,
             goal,
             config,
         }
@@ -85,6 +119,12 @@ impl<'a> Saves<'a> {
     /// without a value says so, not that it has none stored.
     pub fn unreadable(mut self, why: Option<String>) -> Self {
         self.unreadable = why;
+        self
+    }
+
+    /// Whether the results are stored (without this call: they are).
+    pub fn kept(mut self, kept: Kept) -> Self {
+        self.kept = kept;
         self
     }
 
@@ -153,6 +193,12 @@ impl<'a> Saves<'a> {
             .filter(|m| m.error.is_none())
             .flat_map(|m| self.rows(m))
             .collect();
+        // Without a value there is nothing to say on saving it.
+        let how = if rows.iter().any(|r| r.get(2).is_some_and(|v| v != "-")) {
+            format!(" {}", self.kept.how(self.goal, &self.config.benchmark.goal))
+        } else {
+            String::new()
+        };
         (!rows.is_empty()).then(|| Section {
             heading: "Confidence threshold to save".into(),
             level: 2,
@@ -160,9 +206,8 @@ impl<'a> Saves<'a> {
                 format!(
                     "For the goal {}: the suggested confidence threshold of each model and device, \
                      picked on every frame of the set named, with its precision and recall (%) on \
-                     those frames. {}",
+                     those frames.{how}",
                     self.goal.describe(),
-                    how_to_save(self.goal, &self.config.benchmark.goal)
                 ),
                 "The server threshold is what a model reports; Blue Iris may send its own \
                  min_confidence per request (it then replaces the server threshold for that \

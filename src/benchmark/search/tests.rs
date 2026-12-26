@@ -650,7 +650,7 @@ fn unloadable_preds_are_moved_aside_and_bad_runs_dropped() {
 
     // Truncated: moved aside before the new file is written.
     std::fs::write(&path, &text[..text.len() / 2]).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]).warnings;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains(".bad-"), "{}", warnings[0]);
     let aside = std::fs::read_dir(&dir)
@@ -694,7 +694,9 @@ fn unreadable_preds_are_left_alone_and_not_saved_over() {
     let dir = crate::test_dirs::TempDir::new("preds-unreadable");
     let path = dir.join(PREDS_FILE);
     std::fs::create_dir(&path).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let end = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    assert!(!end.saved, "the run's predictions are not in the file");
+    let warnings = end.warnings;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("not saved"), "{}", warnings[0]);
     assert!(warnings[0].contains("cannot be read"), "{}", warnings[0]);
@@ -738,7 +740,9 @@ fn a_dropped_preds_run_is_kept_aside_before_the_save() {
         .push(serde_json::json!({"model": "m", "device": "ort:cpu", "configured": "x"}));
     let original = v.to_string();
     std::fs::write(&path, &original).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let end = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    assert!(end.saved, "a warning is no failure");
+    let warnings = end.warnings;
     assert!(
         warnings.iter().any(|w| w.contains("kept a copy")),
         "{warnings:?}"
@@ -748,7 +752,7 @@ fn a_dropped_preds_run_is_kept_aside_before_the_save() {
     assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), original);
     // Saved without the run; the next merge drops nothing and copies nothing.
     assert_eq!(StoredPreds::load(&path).unwrap().unwrap().runs, preds.runs);
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]).warnings;
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(preds_asides(&dir), aside);
 }

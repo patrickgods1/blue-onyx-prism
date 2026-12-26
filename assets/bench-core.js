@@ -592,6 +592,10 @@
     var fig = sug.metric ? ": " + t.objectiveName + " " + (fmt.n2(sug.metric.value) + " " + fmt.ci(sug.metric)).trim() : "";
     return (k === "partly" ? "Checked partly on frames the pick saw" : "Checked on frames the pick never saw") + over + fig + ".";
   }
+  // The end of "Target met (...)": the frames it was judged on, which are the pick's own with too little data.
+  function targetMetOn(t) {
+    return {"in-sample": " on the frames it was picked on.", partly: ", partly on frames the pick saw.", validated: " on frames the pick never saw."}[cvKind(t.folds, t.partlyInSample)];
+  }
   // Tune's counts at one grid point, each in one unit (the server counts them from the same
   // per-frame tallies): at {tp, fn, fp, missFrames, fpFrames, emptyAlerts}, emptyFrames of the set.
   // "Misses: 23 objects in 19 frames · False alerts: 77 boxes in 57 frames (19 of the 629 empty frames)".
@@ -708,7 +712,7 @@
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
     sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, burstTested: burstTested, speedOf: speedOf, p95Text: p95Text, p95Words: p95Words, imagesText: imagesText, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, missingWhy: missingWhy, cvKind: cvKind, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, trendTicks: trendTicks, runLabel: runLabel, store: store
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, targetMetOn: targetMetOn, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, missingWhy: missingWhy, cvKind: cvKind, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, trendTicks: trendTicks, runLabel: runLabel, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};

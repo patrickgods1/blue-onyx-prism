@@ -72,6 +72,8 @@ pub(crate) struct Saved {
     pub merge_warning: Option<String>,
     /// What else the person who runs the benchmark should know; all logged.
     pub warnings: Vec<String>,
+    /// This run's predictions are stored too; if not, the file holds those of earlier runs at most.
+    pub preds_saved: bool,
     pub took: Took,
 }
 
@@ -157,12 +159,14 @@ fn save_with(
 
     // This save's models in `merged` still have their evaluation predictions.
     let new: Vec<&ModelResult> = names.iter().filter_map(|n| merged.find(n)).collect();
-    warnings.extend(super::search::save_beside(path, &merged, &new));
+    let preds = super::search::save_beside(path, &merged, &new);
+    warnings.extend(preds.warnings);
     took.preds = lap();
     Ok(Saved {
         merged,
         merge_warning,
         warnings,
+        preds_saved: preds.saved,
         took,
     })
 }

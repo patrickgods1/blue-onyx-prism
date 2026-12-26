@@ -301,7 +301,8 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective fpr:0.05   # 
 blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:5   # most found, <= 5 false alerts per 100 empty frames
 ```
 
-`--apply-threshold` writes the Tune view's suggestion, picked on the run it has just made:
+`--apply-threshold` writes the Tune view's suggestion, picked on the run it has just made or, with
+`--threshold-search`, on the stored predictions:
 [One rule for saving](#one-rule-for-saving).
 
 `--threshold-search` reads the stored predictions of the last runs, and runs the benchmark only when there are
@@ -767,17 +768,21 @@ knows, so it does not depend on which other models you compare it with; Compare'
 picked on the classes all of them have and can differ.
 
 The page saves what it shows: the image set you chose there and, while you try a goal without saving it, that
-goal; the page then says so. The API's `all=1` and the command line take the saved goal and each model's own
-default set. `apply-threshold` is for scripts: the pages use `apply-profiles`.
+goal; the page then says so. The API's `all=1` and the command line take each model's own default set (your
+own labelled images first) and the saved goal; on the command line `--goal`, `--tune-for`,
+`--threshold-objective` and `--goal-classes` choose another. `apply-threshold` is for scripts: the pages use
+`apply-profiles`.
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left
   alone and named.
-- A low-confidence one is asked about on the page, left out by *Save all*, needs `confirm=1` in the API and
-  is written and marked by the CLI.
+- A low-confidence one is asked about on the page (*Save all* asks once for all of them), needs `confirm=1` in
+  the API and is written and marked by the CLI.
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
   With `--threshold-search` it writes the values of the stored results, without a run.
-- The report and the command line name the value that Tune saves ("Confidence threshold to save"). The run's own
+- The report, and the command line after a run, name the value that Tune saves ("Confidence threshold to
+  save") and the image set it was picked on: choose that set in Tune to save the same value. For results that are
+  not stored (`--no-save`) they say so instead. The run's own
   `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
   readers; it is marked as that and never saved.
 

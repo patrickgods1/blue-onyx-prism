@@ -3226,10 +3226,12 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
 - The Tune view's suggestion is the one rule every save uses. `tune::suggestions` gives it to `all=1` and
-  `--apply-threshold`, for the saved goal, and to the report (`export/saves.rs`) and the command line, which
-  print it as the value Tune saves; `--apply-threshold` runs first and saves what that run picks, or with
-  `--threshold-search` takes the stored results (`saves::how_to_save` is the one sentence on this). The sweep's own best (`ThresholdAdvice`) is shown as the
-  curve's only.
+  `--apply-threshold`, for the saved goal (the command line's `--goal` options choose another) and each
+  model's own default set, and to the report (`export/saves.rs`) and the command line after a run, which print it
+  with that set as the value Tune saves there; `--apply-threshold` runs first and saves what that run picks, or
+  with `--threshold-search` takes the stored results. `saves::Kept::how` is the one text on this: of results or
+  predictions that were not stored it names no way to save, because the stored ones are another run's. The
+  sweep's own best (`ThresholdAdvice`) is shown as the curve's only.
 - The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
   those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
   compared model has, so another model in the table would change it.

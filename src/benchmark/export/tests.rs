@@ -18,6 +18,19 @@ fn html_of(r: &BenchmarkResults) -> String {
     html(r, &Saves::of(r, None, &goal, Default::default(), &config))
 }
 
+/// A config with the models `names`.
+fn config_of(names: &[&str]) -> Config {
+    let model = |n: &&str| ModelConfig {
+        name: Some((*n).to_string()),
+        path: format!("{n}.onnx").into(),
+        ..Default::default()
+    };
+    Config {
+        models: names.iter().map(model).collect(),
+        ..Default::default()
+    }
+}
+
 /// The report names the classes AP and the macro ROC AUC average.
 #[test]
 fn accuracy_paragraphs_name_the_averaged_classes() {
@@ -331,9 +344,10 @@ fn how_to_save_names_what_saves_the_values() {
     let f1 = goal("f1", "f1", &[]);
     assert_eq!(
         how(&f1, &f1),
-        "Tune on the Benchmark page saves these values; its Save all leaves the low-confidence ones \
-         out. `benchmark --threshold-search --apply-threshold` saves all of them from the stored \
-         results. Without --threshold-search it benchmarks again, on the config's datasets unless \
+        "Tune on the Benchmark page saves these values when the images they were picked on are chosen \
+         there; it asks before it saves a low-confidence one. `benchmark --threshold-search \
+         --apply-threshold` saves them from the stored results, those of every stored model unless \
+         --search-model names some. Without --threshold-search it benchmarks again, on the config's datasets unless \
          --dataset names others (--max-images counts too), and saves what that run picks."
     );
     // A goal that needs no threshold picks for its `tune_for`, as the same objective does.
@@ -359,7 +373,7 @@ fn how_to_save_names_what_saves_the_values() {
             "{s}"
         );
         let there = format!(
-            "with this goal chosen there (the config's is {})",
+            "when this goal (the config's is {}) and the images they were picked on are chosen there",
             saved.describe()
         );
         assert!(s.contains(&there), "{s}");
@@ -372,15 +386,7 @@ fn how_to_save_names_what_saves_the_values() {
 fn the_report_names_the_threshold_a_save_writes() {
     use super::super::report::test_support::{dev, model, scene, with_sweep};
     let report = |r: &BenchmarkResults, p: Option<&StoredPreds>, goal: &Goal, names: &[&str]| {
-        let model = |n: &&str| ModelConfig {
-            name: Some((*n).to_string()),
-            path: format!("{n}.onnx").into(),
-            ..Default::default()
-        };
-        let config = Config {
-            models: names.iter().map(model).collect(),
-            ..Default::default()
-        };
+        let config = config_of(names);
         markdown(r, &Saves::of(r, p, goal, Default::default(), &config))
     };
     let (mut r, preds) = crate::benchmark::eval::tests::fixture(10, 10);
@@ -455,10 +461,21 @@ fn the_report_names_the_threshold_a_save_writes() {
     };
     let s = section(&report(&r, Some(&preds), &f2, &["ipcam-general"]));
     assert!(
-        s.contains("`benchmark --apply-threshold --goal f2 --goal-classes \"person\"`")
-            && s.contains("(the config's is F1)"),
+        s.contains(
+            "`benchmark --threshold-search --apply-threshold --goal f2 --goal-classes \"person\"`"
+        ) && s.contains("(the config's is F1)"),
         "{s}"
     );
+    // Results that no later save has: neither the page nor the command is named, only why.
+    let config = config_of(&["ipcam-general"]);
+    for (kept, why) in [
+        (saves::Kept::NotSaved, "were not saved (--no-save)"),
+        (saves::Kept::PredictionsNotSaved, "could not be stored"),
+    ] {
+        let of = Saves::of(&r, Some(&preds), &goal, Default::default(), &config);
+        let s = section(&markdown(&r, &of.kept(kept)));
+        assert!(s.contains(why) && !s.contains("--apply-threshold"), "{s}");
+    }
     // A target that is not met is no value to type in.
     let precise = Goal {
         optimize_for: "precision:0.95".parse().unwrap(),
@@ -467,6 +484,7 @@ fn the_report_names_the_threshold_a_save_writes() {
     let s = section(&report(&r, Some(&preds), &precise, &["dfine-s"]));
     assert!(s.contains("| dfine-s | ort:coreml | \\- | \\- |"), "{s}");
     assert!(s.contains("not savable: the target is not met"), "{s}");
+    assert!(!s.contains("--apply-threshold"), "no value to save: {s}");
     // Without stored predictions there is nothing to pick from.
     let s = section(&report(&r, None, &goal, &["ipcam-general"]));
     assert!(s.contains("no stored predictions to pick from"), "{s}");

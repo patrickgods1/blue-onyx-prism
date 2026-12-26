@@ -271,6 +271,23 @@ fn a_run_copies_the_results_aside_once() {
     assert_eq!(next(ran("a", NOW)), (2, true));
 }
 
+/// The results are saved and the predictions are not: the caller learns it, so that nobody is told to save
+/// from the stored ones.
+#[test]
+fn predictions_that_are_not_stored_are_said() {
+    let (_dir, path) = folder("save-preds");
+    assert!(
+        save_run(&path, with("2026.0", vec![ran("a", NOW)]))
+            .unwrap()
+            .preds_saved
+    );
+    let preds = crate::benchmark::search::preds_path(&path);
+    std::fs::remove_file(&preds).ok();
+    std::fs::create_dir(&preds).unwrap();
+    let saved = save_run(&path, with("2026.0", vec![ran("a", NOW)])).unwrap();
+    assert!(!saved.preds_saved && !saved.warnings.is_empty());
+}
+
 /// Neither the history nor a copy can take them: nothing is replaced, not the labels snapshot
 /// either.
 #[test]

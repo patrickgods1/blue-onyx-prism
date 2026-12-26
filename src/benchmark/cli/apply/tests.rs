@@ -208,6 +208,8 @@ fn a_report_without_the_config_file_of_now_says_so() {
         device: &named_device,
         elsewhere: None,
         unread: None,
+        kept: Kept::Stored,
+        fresh: true,
     };
     let out = dir.join("r.md");
     assert_eq!(found.write_report(&out).unwrap(), None);
@@ -275,6 +277,8 @@ fn a_report_says_that_stored_predictions_could_not_be_read() {
             device: &named_device,
             elsewhere: None,
             unread: unread.map(Into::into),
+            kept: Kept::Stored,
+            fresh: true,
         };
         found.write_report(&out).unwrap();
         std::fs::read_to_string(&out).unwrap()
@@ -284,4 +288,57 @@ fn a_report_says_that_stored_predictions_could_not_be_read() {
     let text = report(None);
     assert!(!text.contains("could not be read"));
     assert!(text.contains("no stored predictions"), "{text}");
+}
+
+/// The report of a run that `--no-save` kept out of the stored results names no command that would save
+/// from those: they are another run's.
+#[test]
+fn a_report_of_results_that_are_not_stored_names_no_save() {
+    let dir = TempDir::new("apply-kept");
+    let (path, results, preds) = stored_run(&dir);
+    let config = Config::load(&path).unwrap();
+    let args = parse(&["x", "--no-save"]).unwrap();
+    let goal = crate::benchmark::eval::Goal::default();
+    let out = dir.join("r.md");
+    let report = |kept: Kept| {
+        let found = Found {
+            args: &args,
+            config: &config,
+            config_path: &path,
+            results: &results,
+            preds: &preds,
+            plain: Vec::new(),
+            goal: &goal,
+            weights: Default::default(),
+            device: &named_device,
+            elsewhere: None,
+            unread: None,
+            kept,
+            fresh: true,
+        };
+        found.write_report(&out).unwrap();
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let command = "--threshold-search --apply-threshold";
+    assert!(report(Kept::Stored).contains(command));
+    let text = report(Kept::NotSaved);
+    assert!(!text.contains(command) && text.contains("were not saved"));
+}
+
+/// `--dataset` chooses the images of a run, so it reaches what is saved; of stored results it narrows only
+/// what is shown.
+#[test]
+fn the_dataset_of_a_run_reaches_what_is_saved() {
+    let argv = ["x", "--threshold-search", "--dataset", "sample"];
+    let args = parse(&argv).unwrap();
+    assert!(
+        narrowed(&args, false)
+            .unwrap()
+            .starts_with("--dataset narrow")
+    );
+    assert_eq!(narrowed(&args, true), None);
+    let mut both = argv.to_vec();
+    both.extend(["--tag", "night"]);
+    let note = narrowed(&parse(&both).unwrap(), true).unwrap();
+    assert!(note.starts_with("--tag narrow"), "{note}");
 }

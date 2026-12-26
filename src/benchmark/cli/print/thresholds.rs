@@ -5,7 +5,7 @@ use super::compare::{Checked, checked, estimate_text};
 use super::pct1;
 use crate::benchmark::eval::Goal;
 use crate::benchmark::eval::tune::Suggested;
-use crate::benchmark::export::saves::how_to_save;
+use crate::benchmark::export::saves::Kept;
 use crate::benchmark::threshold::{Objective, ThresholdAdvice};
 use crate::benchmark::{ModelResult, find_model};
 use crate::config::Config;
@@ -266,14 +266,14 @@ pub(in crate::benchmark::cli) fn print_frame_roc(swept: &[ModelResult]) {
 }
 
 /// What a save writes for each combo ([`crate::benchmark::eval::tune::suggestions`]): the one value to
-/// type into a config, unlike the curves' own best ones. `stored`: the results were saved.
+/// type into a config, unlike the curves' own best ones. `kept`: whether a save still has them.
 pub(in crate::benchmark::cli) fn print_saves(
     suggested: &[Suggested],
     goal: &Goal,
     config: &Config,
-    stored: bool,
+    kept: Kept,
 ) {
-    for l in saves_lines(suggested, goal, config, stored) {
+    for l in saves_lines(suggested, goal, config, kept) {
         println!("{l}");
     }
 }
@@ -283,7 +283,7 @@ pub(super) fn saves_lines(
     suggested: &[Suggested],
     goal: &Goal,
     config: &Config,
-    stored: bool,
+    kept: Kept,
 ) -> Vec<String> {
     if suggested.is_empty() {
         return Vec::new();
@@ -295,6 +295,7 @@ pub(super) fn saves_lines(
             goal.describe()
         ),
     ];
+    let mut any = false;
     for s in suggested {
         let known = find_model(config, &s.model).is_some();
         let note = if known {
@@ -303,26 +304,23 @@ pub(super) fn saves_lines(
             Some("not in the config: nothing to save it to")
         };
         let value = match (s.threshold, &s.refusal) {
-            (Some(t), None) if known => format!("{t:.2}"),
-            _ => "-".into(),
+            (Some(t), None) if known => {
+                any = true;
+                let on = s.figures.as_ref().map(|f| format!("  on {}", f.set));
+                format!("{:>5}{}", format!("{t:.2}"), on.unwrap_or_default())
+            }
+            _ => format!("{:>5}", "-"),
         };
         out.push(format!(
-            "  {:<20} {:<14} {value:>5}{}",
+            "  {:<20} {:<14} {value}{}",
             s.model,
             s.device,
             note.map_or(String::new(), |n| format!("  ({n})"))
         ));
     }
-    out.push(format!(
-        "  {}",
-        if stored {
-            how_to_save(goal, &config.benchmark.goal)
-        } else {
-            "These results were not saved (--no-save), so neither the Benchmark page nor another \
-             command has them."
-                .to_string()
-        }
-    ));
+    if any {
+        out.push(format!("  {}", kept.how(goal, &config.benchmark.goal)));
+    }
     out
 }
 

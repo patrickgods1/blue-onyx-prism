@@ -197,7 +197,8 @@ fn compare_lines(v: &CompareView) -> Vec<String> {
     }
     out.push(
         "  # = rank group (- = not ranked: too slow, target not met or not judged fairly); conf = the \
-         suggested confidence (picked on every frame)."
+         suggested confidence for the images and classes of this table (picked on every frame); what a \
+         save writes can differ."
             .into(),
     );
     let notes = [
