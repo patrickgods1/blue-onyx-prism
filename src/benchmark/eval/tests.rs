@@ -988,7 +988,14 @@ fn a_fold_that_borrows_the_all_frames_pick_is_low_confidence() {
         .low_confidence
         .as_deref()
         .expect("low confidence");
-    assert!(lc.contains("in-sample"), "{lc}");
+    assert!(
+        lc.starts_with(
+            "low confidence: in 1 of the 5 folds the other folds had no labelled object of the \
+             counted classes to pick a confidence on, so those folds are counted at the pick on \
+             every frame: the figures are partly in-sample."
+        ),
+        "{lc}"
+    );
     let t = tune::build(
         &w.results,
         &w.preds,
@@ -1351,6 +1358,27 @@ fn a_held_out_set_counts_camera_days() {
     }
 }
 
+/// A held-out set with a frame of an unknown day: its groups are camera days and single images.
+#[test]
+fn a_set_with_days_and_loose_frames_names_both() {
+    let mut w = World::new(5, 20).held_out();
+    w.results.image_sets[0].images[0].tags.clear();
+    let v = w.compare(&Goal::default(), None);
+    let set = v.set.as_ref().unwrap();
+    assert_eq!(
+        (set.groups, set.group_unit.as_str()),
+        (6, "camera days and single images")
+    );
+    assert!(
+        v.notes
+            .iter()
+            .any(|n| n
+                .starts_with("Figures are cross-validated over camera days and single images: ")),
+        "{:?}",
+        v.notes
+    );
+}
+
 /// Two sets that hold frames of one camera day are one group of it; an image without a known day
 /// stays apart from the same file name in another set.
 #[test]
@@ -1394,9 +1422,22 @@ fn empty_frames_on_one_camera_day_give_no_roc_interval() {
             let m = r.metric.unwrap();
             assert_eq!((m.low, m.high), (None, None), "{goal}");
             let low = r.flags.low_confidence.as_deref().unwrap();
-            assert!(
-                low.contains("Fewer than 2 camera days have a frame without an object"),
-                "{goal}: {low}"
+            // Youden's J needs such frames for its pick too: the fold with that day borrows one.
+            let borrowed = if goal == "youden" {
+                " in 1 of the 5 folds the other folds had no frame without an object of the \
+                 counted classes to pick a confidence on, so those folds are counted at the pick \
+                 on every frame: the figures are partly in-sample."
+            } else {
+                ""
+            };
+            assert_eq!(
+                low,
+                format!(
+                    "low confidence:{borrowed} Fewer than 2 camera days have a frame without an \
+                     object of the counted classes, so there is no interval: the figures may not \
+                     hold on other days, and no model can be called clearly better or worse."
+                ),
+                "{goal}"
             );
         }
         assert!(

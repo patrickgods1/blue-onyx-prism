@@ -271,6 +271,25 @@ fn best_is_said_only_of_models_on_the_same_images() {
         assert!(!t.contains("Best:"), "{i}: {t}");
         assert!(t.contains("on the same frames"), "{i}: {t}");
     }
+    // A model whose training lists do not read may have trained on them too, also when both ran on
+    // the same frames.
+    let both = |unknown: Option<&str>| {
+        let models = [("a", 10.0), ("b", 40.0)].map(|(name, p50)| {
+            let mut m = named(name, p50);
+            m.left_out = Some(super::super::report::LeftOut {
+                set: "cameras".into(),
+                frames: 0,
+                trained: 0,
+                validated: 0,
+                unknown: unknown.map(str::to_string),
+            });
+            m
+        });
+        let r = BenchmarkResults::new(Default::default(), Default::default(), Vec::from(models));
+        best_text(&r.models, &r.ranking())
+    };
+    assert_eq!(both(None), fair);
+    assert!(!both(Some("train.txt does not read")).contains("Best:"));
     // One model alone has nothing to be compared with.
     let mut m = named("a", 10.0);
     m.trained_on_share = Some(0.2);
@@ -298,8 +317,55 @@ fn the_device_table_marks_a_device_that_refuses_a_burst() {
     assert!(md.contains("| openvino:cpu (recommended) |"), "{md}");
 }
 
-/// B4: the value beside the command is the one the command writes
-/// ([`suggestions`]), not the best of the curve; where nothing can be saved the report says why.
+/// B4: the sentence on saving says that Tune saves the values and that the command benchmarks
+/// again; for another goal than the config's it names that goal's options.
+#[test]
+fn how_to_save_names_what_saves_the_values() {
+    let goal = |optimize: &str, tune: &str, classes: &[&str]| Goal {
+        optimize_for: optimize.parse().unwrap(),
+        tune_for: tune.parse().unwrap(),
+        classes: classes.iter().map(ToString::to_string).collect(),
+        ..Goal::default()
+    };
+    let how = saves::how_to_save;
+    let f1 = goal("f1", "f1", &[]);
+    assert_eq!(
+        how(&f1, &f1),
+        "Tune on the Benchmark page saves these values; its Save all leaves the low-confidence ones \
+         out. `benchmark --apply-threshold` does not write them: it benchmarks again, on the \
+         config's datasets unless --dataset names others (--max-images counts too), and saves what \
+         that run picks."
+    );
+    // A goal that needs no threshold picks for its `tune_for`, as the same objective does.
+    assert_eq!(how(&goal("roc_auc", "f1", &[]), &f1), how(&f1, &f1));
+    for (g, saved, options) in [
+        (goal("f2", "f1", &[]), f1.clone(), "--goal f2`"),
+        (
+            goal("roc_auc", "f2", &[]),
+            f1.clone(),
+            "--goal roc_auc --tune-for f2`",
+        ),
+        (
+            f1.clone(),
+            goal("f1", "f1", &["person"]),
+            "--goal f1 --goal-classes \"all\"`",
+        ),
+    ] {
+        let s = how(&g, &saved);
+        assert!(
+            s.contains(&format!("`benchmark --apply-threshold {options}")),
+            "{s}"
+        );
+        let there = format!(
+            "with this goal chosen there (the config's is {})",
+            saved.describe()
+        );
+        assert!(s.contains(&there), "{s}");
+    }
+}
+
+/// B4: the value is the one that a save writes ([`suggestions`]), not the best of the curve; where
+/// nothing can be saved the report says why.
 #[test]
 fn the_report_names_the_threshold_a_save_writes() {
     use super::super::report::test_support::{dev, model, scene, with_sweep};
@@ -335,7 +401,9 @@ fn the_report_names_the_threshold_a_save_writes() {
     r.models[0].threshold = Some(advice);
     let mut served = r.models[0].clone();
     served.model = "ipcam-general+served".into();
-    r.models.push(served);
+    let mut variant = served.clone();
+    variant.model = "ipcam-general+filters".into();
+    r.models.extend([served, variant]);
     let goal = Goal::default();
     let all = suggestions(&r, &preds, &goal, Default::default(), None);
     let of = |model: &str, device: &str| {
@@ -350,7 +418,7 @@ fn the_report_names_the_threshold_a_save_writes() {
         s.split("\n## ").next().unwrap().to_string()
     };
     let s = section(&md);
-    assert!(s.contains("`benchmark --apply-threshold` or Tune"), "{s}");
+    assert!(s.contains(&saves::how_to_save(&goal, &goal)), "{s}");
     assert!(!s.contains("0.28"), "{s}");
     for device in ["ort:coreml", "openvino:cpu"] {
         let row = format!(
@@ -363,6 +431,10 @@ fn the_report_names_the_threshold_a_save_writes() {
         s.contains(
             "an As served result: the threshold is saved from the run of ipcam-general itself"
         ),
+        "{s}"
+    );
+    assert!(
+        s.contains("a variant: the threshold is saved from the run of ipcam-general itself"),
         "{s}"
     );
     assert!(
@@ -381,7 +453,8 @@ fn the_report_names_the_threshold_a_save_writes() {
     };
     let s = section(&report(&r, Some(&preds), &f2, &["ipcam-general"]));
     assert!(
-        s.contains("`benchmark --apply-threshold --goal f2 --goal-classes \"person\"`"),
+        s.contains("`benchmark --apply-threshold --goal f2 --goal-classes \"person\"`")
+            && s.contains("(the config's is F1)"),
         "{s}"
     );
     // A target that is not met is no value to type in.
@@ -395,6 +468,26 @@ fn the_report_names_the_threshold_a_save_writes() {
     // Without stored predictions there is nothing to pick from.
     let s = section(&report(&r, None, &goal, &["ipcam-general"]));
     assert!(s.contains("no stored predictions to pick from"), "{s}");
+    // ... and predictions that could not be read are not "none stored"; what was read still counts.
+    let config = Config {
+        models: vec![ModelConfig {
+            name: Some("ipcam-general".into()),
+            path: "ipcam-general.onnx".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (p, picked) in [(None, false), (Some(&preds), true)] {
+        let saves = Saves::of(&r, p, &goal, Default::default(), &config)
+            .unreadable(Some("not a JSON file".into()));
+        let s = section(&markdown(&r, &saves));
+        assert!(!s.contains("no stored predictions"), "{s}");
+        assert_eq!(
+            s.contains("the stored predictions could not be read: not a JSON file"),
+            !picked,
+            "{s}"
+        );
+    }
     // Too few camera days: the value, and that it rests on little.
     let (few, preds) = crate::benchmark::eval::tests::fixture(3, 10);
     let s = section(&report(&few, Some(&preds), &goal, &["ipcam-general"]));

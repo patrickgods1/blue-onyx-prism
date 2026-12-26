@@ -3,7 +3,7 @@
 //! its one script is the inlined table sorter `assets/sort.js`, so every table sorts by a click
 //! on a header opened from disk too, numeric cells carry their value as `data-v`). Both show the machine, the datasets, the cross-model ranking, and per model
 //! the device table with grades plus the recommended device's breakdown by dataset, tag and
-//! resolution, the confidence threshold a save writes per model and device ([`Saves`]), the
+//! resolution, the confidence threshold to save per model and device ([`Saves`]), the
 //! confidence-threshold curve on all frames (its best value per model, a compact P/R/F1/F2 table
 //! per model; never what is saved), and the frame-level ROC (AUC per class with the positive and
 //! negative frame counts, frame TPR / FPR at the configured threshold and the curve's best).
@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use std::fmt::Write as _;
 use std::path::Path;
 
-mod saves;
+pub(crate) mod saves;
 pub use saves::Saves;
 
 /// A table: title, header, rows of cells.
@@ -222,7 +222,7 @@ fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
         heading: "Threshold curve on all frames".into(),
         level: 2,
         paragraphs: vec![
-            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the curve's best one for the objective. The curve pools every frame of the run, so its best is not the threshold a save writes: that one is in \"Confidence threshold to save\". The curve's best is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A curve on pseudo ground truth (another model's detections) is marked relative."
+            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the curve's best one for the objective. The curve pools every frame of the run, so its best is not the threshold that Tune saves: that one is in \"Confidence threshold to save\". The curve's best is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A curve on pseudo ground truth (another model's detections) is marked relative."
                 .into(),
             "Frame level: a frame alerts for a class when its most confident prediction of the class reaches the threshold. ROC AUC is the macro mean over classes of the chance that a frame with the class scores higher than a frame without it (ties count half); TPR is the alert rate on frames with an object, FPR the false-alert rate on frames without one (classes pooled). Computed from the 0.05+ predictions: frames below 0.05 score 0, which can only understate the AUC slightly."
                 .into(),

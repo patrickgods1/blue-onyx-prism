@@ -68,13 +68,28 @@ impl DeviceResult {
             .and_then(|r| r.grades.as_ref())
     }
 
-    /// "refused 126 of 144 burst requests" when its burst test refused too many
+    /// The refused and the sent requests of its burst test when it refused too many
     /// ([`refused_too_many`]; also when none was answered). None without a burst test and with one
     /// that sent nothing: that says nothing about the device.
-    pub fn burst_refusal(&self) -> Option<String> {
+    fn burst_refused(&self) -> Option<(usize, usize)> {
         let b = self.run.as_ref()?.burst.as_ref()?;
         let refused = b.unanswered();
-        refused_too_many(refused, b.requests).then(|| refused_text(refused, b.requests))
+        refused_too_many(refused, b.requests).then_some((refused, b.requests))
+    }
+
+    /// "refused 126 of 144 burst requests" when its burst test refused too many; else None.
+    pub fn burst_refusal(&self) -> Option<String> {
+        self.burst_refused()
+            .map(|(refused, sent)| refused_text(refused, sent))
+    }
+
+    /// The device that did better in the burst test first: one that did not refuse too many, then
+    /// the lower refused share. Two that did not are equal.
+    pub(super) fn burst_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self.burst_refused(), other.burst_refused()) {
+            (Some((a, n)), Some((b, m))) => (a as u128 * m as u128).cmp(&(b as u128 * n as u128)),
+            (a, b) => a.is_some().cmp(&b.is_some()),
+        }
     }
 
     /// Ran, and may be recommended among `devices` (its model's sweep, this one included): its

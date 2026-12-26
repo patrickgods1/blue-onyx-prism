@@ -1,6 +1,7 @@
-//! The report's "Confidence threshold to save": per model and device the value a save writes
-//! ([`crate::benchmark::eval::tune::suggestions`], the rule of the Benchmark page and of
-//! `--apply-threshold`), or why there is none, beside the command that writes it.
+//! The report's "Confidence threshold to save": per model and device the value that Tune on the
+//! Benchmark page saves ([`crate::benchmark::eval::tune::suggestions`]), or why there is none, and
+//! how to save it ([`how_to_save`]: `--apply-threshold` picks by the same rule, but from a new
+//! run).
 
 use super::{Numbers, Section, Table, pct};
 use crate::benchmark::eval::Goal;
@@ -12,10 +13,49 @@ use crate::benchmark::variant::{is_served, owner};
 use crate::config::Config;
 use crate::registry::normalize_name;
 
+/// How the suggestions for `goal` are saved, as sentences; `saved` is the config's goal. Tune saves
+/// the values themselves; the command benchmarks again and saves what that run picks. For another
+/// goal than the config's it names the options that pick for it (the speed budget does not change a
+/// pick).
+pub(crate) fn how_to_save(goal: &Goal, saved: &Goal) -> String {
+    let mut command = "benchmark --apply-threshold".to_string();
+    let same = goal.tuning() == saved.tuning() && goal.classes == saved.classes;
+    if !same {
+        command.push_str(&format!(" --goal {}", goal.optimize_for));
+        if goal.optimize_for.rank_only() {
+            command.push_str(&format!(" --tune-for {}", goal.tune_for));
+        }
+        if goal.classes != saved.classes {
+            let classes = if goal.classes.is_empty() {
+                "all".to_string()
+            } else {
+                goal.classes.join(",")
+            };
+            command.push_str(&format!(" --goal-classes \"{classes}\""));
+        }
+    }
+    let tune = if same {
+        "Tune on the Benchmark page saves these values".to_string()
+    } else {
+        format!(
+            "Tune on the Benchmark page saves these values with this goal chosen there (the \
+             config's is {})",
+            saved.describe()
+        )
+    };
+    format!(
+        "{tune}; its Save all leaves the low-confidence ones out. `{command}` does not write them: it \
+         benchmarks again, on the config's datasets unless --dataset names others (--max-images \
+         counts too), and saves what that run picks."
+    )
+}
+
 /// What a save writes for the results of a report.
 #[derive(Debug, Clone)]
 pub struct Saves<'a> {
     suggested: Vec<Suggested>,
+    /// Why some of the stored predictions are missing ([`Self::unreadable`]).
+    unreadable: Option<String>,
     /// The goal the values are picked for.
     goal: &'a Goal,
     config: &'a Config,
@@ -34,37 +74,17 @@ impl<'a> Saves<'a> {
             suggested: preds
                 .map(|p| suggestions(r, p, goal, weights, None))
                 .unwrap_or_default(),
+            unreadable: None,
             goal,
             config,
         }
     }
 
-    /// How to write these values. The command and the page pick for the config's goal, so a report
-    /// made for another one names the options that give the same picks (the speed budget does not
-    /// change a pick).
-    fn how(&self) -> String {
-        let (g, saved) = (self.goal, &self.config.benchmark.goal);
-        let mut command = "benchmark --apply-threshold".to_string();
-        if g.tuning() == saved.tuning() && g.classes == saved.classes {
-            return format!("`{command}` or Tune on the Benchmark page writes them");
-        }
-        command.push_str(&format!(" --goal {}", g.optimize_for));
-        if g.optimize_for.rank_only() {
-            command.push_str(&format!(" --tune-for {}", g.tune_for));
-        }
-        if g.classes != saved.classes {
-            let classes = if g.classes.is_empty() {
-                "all".to_string()
-            } else {
-                g.classes.join(",")
-            };
-            command.push_str(&format!(" --goal-classes \"{classes}\""));
-        }
-        format!(
-            "`{command}` writes them (without these options, and on the Benchmark page, the \
-             config's goal, {}, is used and the values may differ)",
-            saved.describe()
-        )
+    /// The stored predictions, or those of earlier runs, could not be read (`why`): a result
+    /// without a value says so, not that it has none stored.
+    pub fn unreadable(mut self, why: Option<String>) -> Self {
+        self.unreadable = why;
+        self
     }
 
     /// The rows of one result: a device each, or one that says why there is no value.
@@ -96,9 +116,10 @@ impl<'a> Saves<'a> {
             .filter(|s| s.model == m.model)
             .collect();
         if mine.is_empty() {
-            return none(
-                "no stored predictions to pick from: benchmark the model again".to_string(),
-            );
+            return none(match &self.unreadable {
+                Some(why) => format!("the stored predictions could not be read: {why}"),
+                None => "no stored predictions to pick from: benchmark the model again".into(),
+            });
         }
         mine.iter()
             .map(|s| {
@@ -136,11 +157,11 @@ impl<'a> Saves<'a> {
             level: 2,
             paragraphs: vec![
                 format!(
-                    "For the goal {}: the confidence threshold a save writes for each model and \
-                     device, picked on every frame of the set named, with its precision and recall \
-                     (%) on those frames. {}.",
+                    "For the goal {}: the suggested confidence threshold of each model and device, \
+                     picked on every frame of the set named, with its precision and recall (%) on \
+                     those frames. {}",
                     self.goal.describe(),
-                    self.how()
+                    how_to_save(self.goal, &self.config.benchmark.goal)
                 ),
                 "The server threshold is what a model reports; Blue Iris may send its own \
                  min_confidence per request (it then replaces the server threshold for that \

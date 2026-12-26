@@ -492,12 +492,7 @@ fn model_choices(
                 };
                 BenchHint {
                     text,
-                    title: r.recommendation_now(
-                        m,
-                        c.confidence_threshold,
-                        run.threshold,
-                        configured.clone(),
-                    ),
+                    title: r.recommendation.clone(),
                     href: format!(
                         "/benchmark/tune?model={}",
                         form::encode_uri_component(&r.model)

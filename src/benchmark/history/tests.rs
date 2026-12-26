@@ -1811,7 +1811,13 @@ fn an_old_entry_on_a_held_out_set_is_not_judged() {
         assert_eq!(goal.verdict, want, "{set} {old:?} {new:?}: {}", goal.why);
         assert_eq!((goal.before, goal.after), (Some(0.7), Some(0.9)));
         if want == Verdict::NotComparable {
-            assert!(goal.why.contains("not judged"), "{}", goal.why);
+            assert!(
+                goal.why
+                    .contains("Where the frames name their camera and day")
+                    && goal.why.contains("not judged"),
+                "{}",
+                goal.why
+            );
             assert!(
                 c.summary.contains("the goal metric is not judged"),
                 "{}",

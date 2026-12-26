@@ -352,18 +352,24 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   columns at its end.
 - **Benchmarks on held-out and exported frames count by camera day, as on Your cameras.** Each frame counted
   on its own, so a threshold was judged on near copies of the frames it was picked on, and the ± came out too
-  small. Saved results change at once, without a new run: the ± is usually wider, and with fewer than 4 camera
-  days the figures are marked low confidence and a save asks first. Frames without a known camera or date
-  still count one by one. History does not judge the goal metric against older runs on such frames.
+  small. Saved results change at once, without a new run: the ± is usually wider. With fewer than 4 camera
+  days the figures are marked low confidence; they can also be higher than before, because they are then counted
+  on the frames the threshold was picked on. Tune and *Use as default* ask before they save such a threshold,
+  *Save all* leaves it out, and `--apply-threshold` saves it with a note. Frames without a known camera or date
+  still count one by one. History does not judge the goal metric against older runs on frames that are neither
+  Your cameras nor a built-in set.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
-  says what the faster one refused. This needs a new benchmark with the burst test. What `auto` picks does not
+  names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
+  refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
   change.
-- **The benchmark report and the command line name the threshold that a save writes.** Both printed the best
-  one of another calculation beside "Apply with --apply-threshold", which saves a different value. The report
-  now lists the value to save per model and device, or why there is none; the old figures stay, marked as the
-  curve on all frames.
-- **The report says "Best" only of models that were scored on the same images** and trained on none of them.
+- **The benchmark report and the command line name the threshold that Tune saves.** Both printed the best
+  one of another calculation, which Tune does not save. The report now lists the value per model and device, or why
+  there is none, and says how to save it; `--apply-threshold` benchmarks again and saves what that run picks.
+  The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
+  also not that of results you already have.
+- **With several models, the report says "Best" only when all of them were scored on the same images** and
+  trained on none of them.
 - **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
   served* and a night threshold, a weak detection on a night frame ranked above every other frame.
 - **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the

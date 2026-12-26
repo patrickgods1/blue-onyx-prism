@@ -41,13 +41,14 @@ pub(super) const CHANGES_SHOWN: usize = 20;
 pub(super) struct BenchFacts {
     pub model: String,
     pub recommended: Option<String>,
+    /// [`crate::benchmark::ModelResult::recommendation_text`].
     pub recommendation: String,
     /// Best confidence threshold that can be applied, and its objective.
     pub best_threshold: Option<f32>,
     pub objective: String,
     /// Measured `auto` order on this machine (`BenchmarkResults::auto_order`).
     pub auto_order: Option<Vec<crate::backend::spec::Device>>,
-    /// The threshold advice (the recommendation text is rewritten against the config now).
+    /// The threshold advice, for the best threshold per device ([`Self::best_on`]).
     pub advice: Option<crate::benchmark::threshold::ThresholdAdvice>,
     /// Every device the benchmark measured: its speed and its best confidence threshold.
     pub devices: Vec<DeviceFact>,
@@ -92,45 +93,6 @@ impl BenchFacts {
         (same(&a.device) && !a.by_device.iter().any(|p| same(&p.device)))
             .then_some(self.best_threshold)
             .flatten()
-    }
-
-    /// The recommendation with its threshold part against the config now (model `m`, global
-    /// threshold `global`, resolved device `device`) and the threshold the loaded model runs
-    /// with (`running`); see [`crate::benchmark::current`]. Exact counts only where the results
-    /// store them.
-    pub fn recommendation_now(
-        &self,
-        m: &crate::config::ModelConfig,
-        global: f32,
-        running: Option<f64>,
-        device: Option<String>,
-    ) -> String {
-        let Some(advice) = &self.advice else {
-            return self.recommendation.clone();
-        };
-        let mut a = advice.clone();
-        let running = running.map(|r| {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "a confidence threshold (0..1); f32 is the precision the models use"
-            )]
-            let r = r as f32;
-            r
-        });
-        let n = crate::benchmark::current::ModelNow::new(
-            m.confidence_threshold.unwrap_or(global),
-            running,
-            device,
-        )
-        .with_profiles(m.device_thresholds.clone());
-        crate::benchmark::current::rebase_advice(
-            &mut a,
-            &self.model,
-            &self.recommendation,
-            &[],
-            None,
-            &n,
-        )
     }
 }
 
@@ -232,7 +194,7 @@ fn bench_summary_at(
                         BenchFacts {
                             model: m.model.clone(),
                             recommended: m.recommended.clone(),
-                            recommendation: m.recommendation.clone(),
+                            recommendation: m.recommendation_text().to_string(),
                             best_threshold: m.threshold.as_ref().and_then(|t| t.apply_value()),
                             objective: m
                                 .threshold
@@ -242,8 +204,7 @@ fn bench_summary_at(
                             auto_order: r.auto_order(&m.model, hw),
                             devices: device_facts(m),
                             advice: m.threshold.clone().map(|mut a| {
-                                // Only what the recommendation text and the per-device picks
-                                // need.
+                                // Only what the per-device picks need.
                                 a.exact.clear();
                                 a.roc = None;
                                 a
@@ -620,12 +581,7 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
                         .flatten();
                     json!({
                         "recommended": f.recommended,
-                        "recommendation": f.recommendation_now(
-                            m,
-                            cfg.confidence_threshold,
-                            running.threshold,
-                            resolved.clone(),
-                        ),
+                        "recommendation": f.recommendation,
                         "inUse": f.recommended.is_some() && f.recommended == resolved,
                         "bestThreshold": f.best_threshold.map(thr),
                         "bestHere": best_here.map(thr),

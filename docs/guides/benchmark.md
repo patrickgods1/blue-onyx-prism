@@ -98,8 +98,8 @@ them, see *What is timed*).
 **Save report** on **2 Compare** writes the same standalone HTML report as `--report` into a folder you
 choose (Browse...) as `benchmark-report-<YYYYMMDD-HHMMSS>.html` (wall time in `timezone`); a folder
 added as a dataset must also be browsable or picked. Its *Confidence threshold to save* lists, per model
-and device, the value a save writes or why there is none ([One rule for saving](#one-rule-for-saving)); the
-*Threshold curve on all frames* below it is for reading.
+and device, the value that Tune saves or why there is none, and how to save it
+([One rule for saving](#one-rule-for-saving)); the *Threshold curve on all frames* below it is for reading.
 
 The Benchmark is three steps at their own addresses, with the goal chip and the run's progress on
 each:
@@ -287,7 +287,7 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective fpr:0.05   # 
 blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:5   # most found, <= 5 false alerts per 100 empty frames
 ```
 
-`--apply-threshold`, like Tune's *Save all*, writes the Tune view's suggestion:
+`--apply-threshold` writes the Tune view's suggestion, picked on the run it has just made:
 [One rule for saving](#one-rule-for-saving).
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
@@ -546,9 +546,11 @@ Without a CPU device in the run (the default: each model on the device it runs o
   default run still recommends the configured device), never over or beside another device; the
   measured `auto` order follows the same rule.
 - A device that refused more than 5% of its burst test's requests is passed over while another one that is
-  as accurate did not; the recommendation says so. Without a burst test nothing changes. The measured
-  `auto` order goes by speed and accuracy alone.
-- Within 5% of the best p50 the configured device is kept, unless it refuses the burst and the best does not.
+  as accurate did not. When all of those did, the one that refused the smallest share is recommended, and
+  speed decides between equal shares. The recommendation names each device passed over and what it refused.
+  Without a burst test nothing changes. The measured `auto` order goes by speed and accuracy alone.
+- Within 5% of the best p50 the configured device is kept, unless it did worse in the burst test: it refused
+  more than 5% and the best one did not, or refused a smaller share.
 - The page and the report also rank the models ("best model for this machine").
 
 ### Confidence threshold
@@ -677,12 +679,14 @@ goal it says why.
 
 - Under 4 groups (camera days, or images where none is known) or 50 labelled objects of the counted classes the figures are in-sample (at the
   pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed
-  (from 2 camera days with labelled objects on) and Save asks to confirm.
+  (from 2 camera days with labelled objects on) and Save asks to confirm. In-sample figures flatter:
+  the same set cross-validated often shows a lower one.
 - Labelled objects on fewer than 2 camera days ([Intervals](#intervals)) are low confidence too, however
   many frames there are. A held-out set of fewer than 4 camera days therefore asks before its threshold is
   saved, also when a trained model becomes the default.
-- A fold whose other folds hold no counted object is counted at the pick on every frame: the figures
-  are partly in-sample and flagged the same way.
+- A fold whose other folds hold nothing to pick on (no counted object or, for `youden` and the `fpr` and
+  `recall_at_fa` targets, no frame without one) is counted at the pick on every frame: the figures are
+  partly in-sample and flagged the same way. The reason names what was missing.
 - A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
   the night model, or a fixed night threshold) gives `pickInformative: false` and the pick is not
   savable.
@@ -704,9 +708,10 @@ History records per run and device the goal metric with its interval (`goal`), t
 overlap, and none when a run has no interval. Runs saved before 0.3.1 hold one also from a single camera
 day. Where that interval has no width (both ends equal, with low confidence) it is read as none; one
 with a width cannot be told from a real one. Newer runs record on how many days their labelled objects
-are (`goal.object_days`), so an interval without width counts there. On held-out and exported sets runs saved
-before 0.3.1 counted each frame on its own, so their intervals may be too narrow: the goal metric shows, but
-is not judged against them.
+are (`goal.object_days`), so an interval without width counts there. Runs saved before 0.3.1 counted
+each frame of a held-out or exported set on its own, so their intervals may be too narrow. History cannot tell
+those sets from another folder of yours, so on every set except Your cameras and the built-in ones the goal
+metric shows, but is not judged against such a run.
 
 Burst tests compare only when both runs have a burst result, under the same load. A run that refused
 more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
@@ -724,9 +729,11 @@ frame for the saved goal, its target judged on the 95% bound).
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left
   alone and named.
-- A low-confidence one is asked about on the page, needs `confirm=1` in the API and is written and
-  marked by the CLI.
-- The report and the command line name the same value ("Confidence threshold to save"). The run's own
+- A low-confidence one is asked about on the page, left out by *Save all*, needs `confirm=1` in the API and
+  is written and marked by the CLI.
+- `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
+  (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
+- The report and the command line name the value that Tune saves ("Confidence threshold to save"). The run's own
   `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
   readers; it is marked as that and never saved.
 

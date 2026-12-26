@@ -75,13 +75,21 @@ pub fn score(objective: Objective, a: &At) -> Option<f64> {
     value(objective, a)
 }
 
-/// Enough to pick at all: objects for the box objectives, positive and negative frames for the
-/// frame ones, empty frames for `recall_at_fa`.
-pub fn pickable(objective: Objective, a: &At) -> bool {
-    match objective {
-        Objective::Youden | Objective::Fpr(_) => a.pos > 0 && a.neg > 0,
-        Objective::RecallAtFa(_) => a.objects() > 0 && a.empty > 0,
-        _ => a.objects() > 0,
+/// What `a` lacks to be picked on, for a sentence ("no ..."): objects for the box objectives,
+/// positive and negative frames for the frame ones, objects and empty frames for `recall_at_fa`.
+/// None: enough to pick at all.
+pub fn lacks(objective: Objective, a: &At) -> Option<&'static str> {
+    let (objects, empty) = match objective {
+        Objective::Youden | Objective::Fpr(_) => (a.pos > 0, a.neg > 0),
+        Objective::RecallAtFa(_) => (a.objects() > 0, a.empty > 0),
+        _ => (a.objects() > 0, true),
+    };
+    if !objects {
+        Some("labelled object of the counted classes")
+    } else if !empty {
+        Some("frame without an object of the counted classes")
+    } else {
+        None
     }
 }
 
@@ -102,9 +110,9 @@ pub struct GridPick {
 }
 
 /// The pick for `objective` over `points` (one per grid value, ascending; see the module docs).
-/// None when the points cannot be picked on ([`pickable`]).
+/// None when the points cannot be picked on ([`lacks`]).
 pub fn pick(objective: Objective, points: &[At]) -> Option<GridPick> {
-    if !points.first().is_some_and(|a| pickable(objective, a)) {
+    if points.first().is_none_or(|a| lacks(objective, a).is_some()) {
         return None;
     }
     let scores: Vec<Option<f64>> = points.iter().map(|a| score(objective, a)).collect();

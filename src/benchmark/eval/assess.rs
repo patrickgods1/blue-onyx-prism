@@ -7,8 +7,9 @@
 //!   classes) there is no cross-validated claim: the figures are the in-sample ones at the pick
 //!   on every frame, flagged [`Assessment::low_confidence`] with the reason (the interval is
 //!   still computed from [`MIN_INTERVAL_DAYS`] camera days with objects on). A fold that had to
-//!   borrow the pick on every frame ([`Cv::borrowed`]: no counted object on its other folds)
-//!   makes the figures partly in-sample: low confidence too, with that note ([`borrowed_note`]).
+//!   borrow the pick on every frame ([`Cv::borrowed`]: its other folds lack what a pick needs)
+//!   makes the figures partly in-sample: low confidence too, and the note says what was missing
+//!   ([`borrowed_note`]).
 //! - **Goal metric**: a threshold objective's value ([`super::pick::value`]) of the reported
 //!   counts; a rank-only goal's AP50 / AP50-95 / frame ROC AUC over every frame (no threshold),
 //!   or the overall grade points (accuracy score from AP50 and the small-object recall at the
@@ -240,7 +241,7 @@ pub fn assess(input: Input<'_>) -> Assessment {
         cv.image_index.clone()
     };
     if !in_sample && cv.borrowed > 0 {
-        low_confidence = Some(borrowed_note(cv.borrowed, cv.k));
+        low_confidence = Some(borrowed_note(&cv));
     }
     let day = |i: usize| input.days.get(i).and_then(Option::as_deref);
     // The camera days, and images without one, whose tallies `holds` counts.
@@ -393,13 +394,15 @@ pub fn assess(input: Input<'_>) -> Assessment {
     }
 }
 
-/// Why figures where `borrowed` of `k` folds were counted at the pick on every frame (their
-/// other folds held no counted object to pick on) are low confidence.
-pub fn borrowed_note(borrowed: usize, k: usize) -> String {
+/// Why figures where some folds were counted at the pick on every frame ([`Cv::borrowed`]) are low
+/// confidence, with what their other folds lacked ([`Cv::missing`]).
+fn borrowed_note(cv: &Cv) -> String {
     format!(
-        "low confidence: in {borrowed} of the {k} folds the other folds had no labelled object of \
-         the counted classes to pick a confidence on, so those folds are counted at the pick on \
-         every frame: the figures are partly in-sample."
+        "low confidence: in {} of the {} folds the other folds had no {} to pick a confidence on, \
+         so those folds are counted at the pick on every frame: the figures are partly in-sample.",
+        cv.borrowed,
+        cv.k,
+        cv.missing.join(" or no ")
     )
 }
 

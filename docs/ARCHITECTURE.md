@@ -3196,16 +3196,18 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - No interval, and so no "clearly" anything, with labelled objects on fewer than 2 camera days
   (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it), nor, for ROC AUC and Youden's J, with the frames
   without an object on fewer than 2. A grade without a labelled object is no goal figure.
-- History does not judge the goal metric of an entry before 0.3.1 on a held-out or exported set
-  (`history/compare.rs`, `folded_by_image`): it took each frame as a group, so its interval is too narrow.
+- History does not judge the goal metric of an entry before 0.3.1 on a set other than Your cameras and the
+  built-in ones (`history/compare.rs`, `folded_by_image`): it took each frame as a group, so on a held-out or
+  exported set its interval is too narrow, and an entry holds only the ids of its sets.
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
 - `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`. The report
-  (`export/saves.rs`) and the command line print its value beside the command; the sweep's own best
+  (`export/saves.rs`) and the command line print its value as the one Tune saves; `--apply-threshold` runs
+  first and saves what that run picks (`saves::how_to_save` is the one sentence on this). The sweep's own best
   (`ThresholdAdvice`) is shown as the curve's only.
 - The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
-  an as accurate one did not. The measured `auto` order (`speed_order`) does not look at the burst.
+  an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order (`speed_order`) does not look at the burst.
 
 ### Threshold picks
 

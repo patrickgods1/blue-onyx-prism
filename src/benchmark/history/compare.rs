@@ -734,9 +734,10 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
 
 /// Whether the goal metric of `d` in `e` may rest on camera days taken apart: an entry of a
 /// version before 0.3.1 (no [`crate::benchmark::eval::tune::GoalSnap::object_days`]) on images
-/// other than "Your cameras" and the built-in sets. That version took each frame of a held-out or
-/// exported set as a group of its own, so near copies counted as independent and the 95% interval
-/// came out too narrow.
+/// other than "Your cameras" and the built-in sets. That version took each frame of such a set as a
+/// group of its own, so on a held-out or exported one near copies counted as independent and the
+/// 95% interval came out too narrow. An entry holds only the ids of its sets: a folder whose frames
+/// name no camera and day, where that was right, looks the same, so the text says when it matters.
 fn folded_by_image(e: &HistoryEntry, d: &DeviceSnap) -> bool {
     use crate::benchmark::{cameras, images};
     let known = |id: &String| {
@@ -750,9 +751,9 @@ fn folded_by_image(e: &HistoryEntry, d: &DeviceSnap) -> bool {
 fn not_judged(c: &mut MetricChange) {
     c.verdict = Verdict::NotComparable;
     c.why =
-        "a run of a version before 0.3.1 counted each frame of these images on its own, not by \
-             camera day, so its 95% interval may be too narrow: not judged. Benchmark the model \
-             again to compare"
+        "a run of a version before 0.3.1 counted each frame of these images on its own. Where the \
+             frames name their camera and day, as held-out and exported ones do, its 95% interval \
+             may be too narrow: not judged. Benchmark the model again to compare"
             .to_string();
 }
 

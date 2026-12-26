@@ -263,7 +263,7 @@ pub fn benchmark_summary(config_path: &Path) -> Result<Option<serde_json::Value>
                 "images": m.images,
                 "configured": m.configured,
                 "recommended": m.recommended,
-                "recommendation": m.recommendation,
+                "recommendation": m.recommendation_text(),
                 "error": m.error,
                 "threshold": m.threshold.as_ref().and_then(|t| t.apply_value()),
                 "devices": devices,

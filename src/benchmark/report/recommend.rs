@@ -124,10 +124,11 @@ pub fn speed_order(devices: &[DeviceResult]) -> Vec<&str> {
 /// the fastest full-request p50 among those as accurate as the best (within the grading
 /// metric's tie, [`AccuracyMetric::tie`]: [`ACCURACY_TIE`] for AP50, 0.01 for ROC AUC). One that
 /// refused too many requests of its burst test ([`DeviceResult::burst_refusal`]) is passed over
-/// while another as accurate one did not, and the text says so either way. When the `configured`
-/// device is eligible, as accurate ([`AccuracyMetric::keep_tie`]), no worse in the burst test and
-/// within `margin` (fraction, e.g. `NOISE_MARGIN`) of the best p50, it is kept: the difference is
-/// noise.
+/// while another as accurate one did not; when all of them did, the lowest refused share wins and
+/// speed decides between equal ones. The text names each one passed over with its count. When the
+/// `configured` device is eligible, as accurate ([`AccuracyMetric::keep_tie`]), no worse in the
+/// burst test and within `margin` (fraction, e.g. `NOISE_MARGIN`) of the best p50, it is kept: the
+/// difference is noise.
 pub fn recommend(
     devices: &[DeviceResult],
     configured: Option<&str>,
@@ -136,8 +137,9 @@ pub fn recommend(
     let ranked = Ranked::of(devices);
     let (eligible, metric) = (&ranked.eligible, ranked.metric);
     let accurate: Vec<(&DeviceResult, Grades)> = ranked.fastest_accurate().collect();
-    let keeps_up = accurate.iter().find(|(d, _)| d.burst_refusal().is_none());
-    let Some(&(best, bg)) = keeps_up.or(accurate.first()) else {
+    // The first of equal ones is the fastest.
+    let best = accurate.iter().min_by(|(a, _), (b, _)| a.burst_cmp(b));
+    let Some(&(best, bg)) = best else {
         let unchecked = devices.iter().filter(|d| d.ok()).all(|d| {
             d.agreement()
                 .is_none_or(|a| a.verdict == Verdict::NotChecked)
@@ -174,17 +176,55 @@ pub fn recommend(
             excluded.join(", ")
         )
     };
-    // Said of the device named: it refuses, as every other one that is as accurate.
-    let overloaded = |d: &DeviceResult| match d.burst_refusal() {
-        Some(refused) if accurate.iter().any(|(o, _)| o.device != d.device) => format!(
-            "; {} {refused}, and every other device as accurate refused over 5% of them too",
-            d.device
+    // The configured device when only noise parts it from the best one.
+    let near = configured
+        .filter(|cur| *cur != best.device)
+        .and_then(|cur| eligible.iter().find(|(d, _)| d.device == cur))
+        .filter(|(_, g)| {
+            g.p50_ms <= bg.p50_ms * (1.0 + margin)
+                && match (g.accuracy_score, bg.accuracy_score) {
+                    (Some(a), Some(b)) => a >= b - metric.keep_tie(),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+    let kept = near.filter(|(d, _)| d.burst_cmp(best).is_le());
+    let named = kept.map_or(best, |(d, _)| *d);
+    // The devices that lost for their burst test alone: the faster ones as accurate and the
+    // configured one that would have been kept; where every one as accurate refused too many, all
+    // of them.
+    let all_refused = best.burst_refusal().is_some();
+    let mut passed: Vec<(&DeviceResult, Grades)> = accurate
+        .iter()
+        .filter(|(d, g)| d.burst_refusal().is_some() && (all_refused || g.p50_ms <= bg.p50_ms))
+        .copied()
+        .collect();
+    if let Some(n) = near.filter(|(d, _)| {
+        d.burst_refusal().is_some() && !passed.iter().any(|(p, _)| p.device == d.device)
+    }) {
+        passed.push(*n);
+    }
+    passed.retain(|(d, _)| d.device != named.device);
+    let refusals: Vec<String> = passed
+        .iter()
+        .filter_map(|(d, g)| {
+            let refused = d.burst_refusal()?;
+            Some(format!("{} ({:.1} ms) {refused}", d.device, g.p50_ms))
+        })
+        .collect();
+    let refusals = refusals.join(", ");
+    let burst = match named.burst_refusal() {
+        None if passed.is_empty() => String::new(),
+        None => format!("; passed over: {refusals}"),
+        Some(refused) if !passed.is_empty() => format!(
+            "; {} {refused}, and no other device as accurate refused a smaller share: {refusals}",
+            named.device
         ),
-        Some(refused) => format!(
+        Some(refused) if eligible.len() > 1 => format!(
             "; {} {refused}, and no other device is as accurate",
-            d.device
+            named.device
         ),
-        None => String::new(),
+        Some(refused) => format!("; {} {refused}", named.device),
     };
     let grade_text = |g: &Grades| match g.accuracy {
         Some(a) => format!(
@@ -195,34 +235,25 @@ pub fn recommend(
         ),
         None => format!("speed {}", g.speed),
     };
-    if let Some(cur) = configured
-        && cur != best.device
-        && let Some((d, g)) = eligible.iter().find(|(d, _)| d.device == cur)
-        && g.p50_ms <= bg.p50_ms * (1.0 + margin)
-        && (d.burst_refusal().is_none() || keeps_up.is_none())
-        && match (g.accuracy_score, bg.accuracy_score) {
-            (Some(a), Some(b)) => a >= b - metric.keep_tie(),
-            (None, None) => true,
-            _ => false,
-        }
-    {
+    if let Some((d, g)) = kept {
         return Recommendation {
             device: Some(d.device.clone()),
             reason: format!(
-                "the configured device {} ({:.1} ms) is within {:.0}% of the best, {} ({:.1} ms){}{excluded}",
+                "the configured device {} ({:.1} ms) is within {:.0}% of the best, {} ({:.1} ms){burst}{excluded}",
                 d.device,
                 g.p50_ms,
                 margin * 100.0,
                 best.device,
-                bg.p50_ms,
-                overloaded(d)
+                bg.p50_ms
             ),
         };
     }
-    // Compared with the fastest other eligible device.
+    // Compared with the fastest other eligible device that is not named for its burst test.
     let runner_up = eligible
         .iter()
-        .filter(|(d, _)| d.device != best.device)
+        .filter(|(d, _)| {
+            d.device != best.device && !passed.iter().any(|(p, _)| p.device == d.device)
+        })
         .min_by(|a, b| a.1.p50_ms.total_cmp(&b.1.p50_ms));
     let vs = match runner_up {
         Some((d, g)) if g.p50_ms >= bg.p50_ms => format!(
@@ -232,23 +263,19 @@ pub fn recommend(
             g.p50_ms
         ),
         Some((d, g)) => format!(
-            "; {} is {:.2}x faster ({:.1} ms) but {}",
+            "; {} is {:.2}x faster ({:.1} ms) but less accurate",
             d.device,
             bg.p50_ms / g.p50_ms.max(1e-9),
-            g.p50_ms,
-            d.burst_refusal()
-                .filter(|_| ranked.as_accurate(g))
-                .unwrap_or_else(|| "less accurate".to_string())
+            g.p50_ms
         ),
         None => String::new(),
     };
     Recommendation {
         device: Some(best.device.clone()),
         reason: format!(
-            "{}; full request p50 {:.1} ms{vs}{}{excluded}",
+            "{}; full request p50 {:.1} ms{vs}{burst}{excluded}",
             grade_text(&bg),
-            bg.p50_ms,
-            overloaded(best)
+            bg.p50_ms
         ),
     }
 }
