@@ -13,8 +13,8 @@
 //! thresholds, the keeper rank and the tie break in step (`tests/it/js_rules.rs` runs both on generated
 //! frames). Three differences: a box of no listed class that is not rejected counts as unwanted
 //! here, while the page keeps it (it shows such a box: a save refuses it until it is relabelled); an
-//! alias of a hidden class is unwanted here, while the page, which knows no aliases, keeps it; and
-//! this file computes in f32 and the page in f64, so an IoU or share that sits on a threshold to
+//! alias of a hidden class is unwanted here, while the page, whose `isUnwanted` knows no aliases, keeps
+//! it; and this file computes in f32 and the page in f64, so an IoU or share that sits on a threshold to
 //! within rounding (104.3 over 149 px, exactly 0.7 in the file's decimals) can fall on either side.
 
 use super::bulk::Wanted;
@@ -46,13 +46,13 @@ fn live(b: &LabelBox, wanted: Option<&Wanted<'_>>) -> bool {
 }
 
 /// The keeper order of a stack (the page's `rank`), highest first: drawn, reviewer-edited
-/// (accepted and moved or relabelled), other accepted, pending, then a pending hint saving would
-/// reject ([`super::resolve_pending`]: were it the keeper, saving would leave the object with no
-/// box at all); within a tier by score.
+/// (accepted and moved or relabelled to another class, [`LabelBox::relabelled_from`]), other accepted,
+/// pending, then a pending hint saving would reject ([`super::resolve_pending`]: were it the keeper,
+/// saving would leave the object with no box at all); within a tier by score.
 fn rank(b: &LabelBox) -> (u8, f32) {
     let tier = match b.state {
         BoxState::Added => 4,
-        BoxState::Accepted if b.orig_bbox.is_some() || b.model_label.is_some() => 3,
+        BoxState::Accepted if b.orig_bbox.is_some() || b.relabelled_from().is_some() => 3,
         BoxState::Accepted => 2,
         _ if super::resolve_pending(b) == BoxState::Rejected => 0,
         _ => 1,

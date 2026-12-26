@@ -392,9 +392,10 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   never by this id. `run`: the id of the check that wrote it, at most 64 bytes. A suggestion whose box
   moved, went or was relabelled away from `target_label`, or that no longer holds, is stale and ignored: an
   `add` that a box of its object now covers; a `tighten` on a box a reviewer drew or moved; a `relabel` on a
-  box a reviewer drew or relabelled, or to a class that names the same object; a `verify` on a box a reviewer
-  drew or moved; a `tighten`, `relabel` or `verify` whose box is an ignore region (marked unsure,
-  `difficult`, or rejected as `too_small`: the check never judges one). (A `relabel` on a box a reviewer
+  box a reviewer drew or gave another class (a `model_label` that is only another spelling of the box's class
+  is none), or to a class that names the same object; a `verify` on a box a reviewer drew or moved; a
+  `tighten`, `relabel` or `verify` whose box is an ignore region (marked unsure, `difficult`, or rejected as
+  `too_small`: the check never judges one). (A `relabel` on a box a reviewer
   only moved, and a `tighten` on a box a reviewer only relabelled, stay live; taking an unsure mark back
   makes an unanswered suggestion about that box live again.) Staleness is computed when the file is read, never stored, and never an error. So
   is any suggestion on a skipped frame. `answer`: `kept` (a `verify` the reviewer confirmed: the label stays)

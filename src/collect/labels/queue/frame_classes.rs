@@ -16,10 +16,11 @@ pub(super) fn file_labels(l: &LabelFile) -> BTreeSet<String> {
 }
 
 /// The label a model or auto-labeler proposed with `b`, when a reviewer judged it: an accepted
-/// or rejected model or auto box, its `model_label` when the reviewer relabelled it to another class
-/// (a truck proposal kept as a car was no truck). None for a box drawn by hand, one still pending,
-/// a reject nobody judged ([`super::super::unjudged_reject`]: a dismissal, a bulk reject by score, a model
-/// hint the page's save default rejected), an accept nobody judged (a labelers run's parked-spot
+/// or rejected model or auto box, the model's class when the reviewer relabelled it to another one
+/// ([`super::super::LabelBox::relabelled_from`]: a truck proposal kept as a car was no truck). None for
+/// a box drawn by hand, one still pending, a reject nobody judged
+/// ([`super::super::unjudged_reject`]: a dismissal, a bulk reject by score, a model hint the page's
+/// save default rejected), an accept nobody judged (a labelers run's parked-spot
 /// accept, [`super::super::spots::PARKED_REASON`]), a duplicate (a second box on an object says nothing
 /// about the class) and an ignore region ([`super::super::LabelBox::is_ignore`]).
 fn proposed_label(b: &super::super::LabelBox) -> Option<&str> {
@@ -38,10 +39,7 @@ fn proposed_label(b: &super::super::LabelBox) -> Option<&str> {
     {
         return None;
     }
-    Some(match b.model_label.as_deref() {
-        Some(m) if !crate::model::coco::same_class(m, &b.label) => m,
-        _ => b.label.as_str(),
-    })
+    Some(b.relabelled_from().unwrap_or(&b.label))
 }
 
 /// The labels models and auto-labelers proposed on `l` and a reviewer judged

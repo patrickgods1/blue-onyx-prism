@@ -10,7 +10,8 @@
 //! 2. One-to-one matching of same-object pairs ([`same_object`]) at IoU >= [`LOOSE_IOU_MIN`], best
 //!    IoU first. Without it a loose label (IoU 0.1-0.3 to its detection) would yield an `add` on top
 //!    of the object plus a `verify` on the label.
-//! 3. A matched pair at IoU >= [`GOOD_IOU`], or on a box a reviewer drew, moved or relabelled: fine.
+//! 3. A matched pair at IoU >= [`GOOD_IOU`], or on a box a reviewer drew, moved or relabelled
+//!    ([`LabelBox::relabelled_from`]: another spelling of its class is no relabel): fine.
 //!    Below: `loose`, counted for the report. A loose pair whose detection scores
 //!    [`TIGHTEN_FOLD_SCORE`] or more, on a label of a wanted class RF-DETR L can see
 //!    ([`coco_class`]) that is not too small (the floor of rule 4), is a candidate for a closer
@@ -38,8 +39,8 @@
 //!    (at [`MATCH_MIN_SCORE`] or more, as every candidate) at IoU >= [`VERIFY_IOU`], of a class
 //!    with [`MIN_CLASS_BOXES`] boxes or more in what the fold model trained on, at least
 //!    [`FLOOR_PX`] on its short side at model input.
-//! 6. `relabel`: a training box no reviewer drew or relabelled, on which a detection of another
-//!    object (not [`same_object`]) at [`RELABEL_SCORE`] or more lies at IoU >= [`RELABEL_IOU`], and
+//! 6. `relabel`: a training box no reviewer drew or relabelled (as in rule 3), on which a detection
+//!    of another object (not [`same_object`]) at [`RELABEL_SCORE`] or more lies at IoU >= [`RELABEL_IOU`], and
 //!    no same-object detection at [`RELABEL_BLOCK_SCORE`] or more at IoU >= [`VERIFY_IOU`]. Such a
 //!    box gets no `verify` (the relabel says more), and the detection no `add` of its own (it is the
 //!    evidence of the relabel, not a second object). A detection matched in step 2 is never relabel
@@ -385,9 +386,9 @@ fn matching(dets: &[D], train: &[T<'_>], min_iou: f32, min_score: f32) -> (ByBox
     (by_box, by_det)
 }
 
-/// A box a reviewer drew, moved or relabelled: never loose, never refitted.
+/// A box a reviewer drew, moved or gave another class: never loose, never refitted.
 fn reviewers(b: &LabelBox) -> bool {
-    b.source == Source::Human || b.orig_bbox.is_some() || b.model_label.is_some()
+    b.source == Source::Human || b.orig_bbox.is_some() || b.relabelled_from().is_some()
 }
 
 fn suggestion(kind: Kind, run: &str, why: String) -> Suggestion {
@@ -501,7 +502,7 @@ pub fn judge(frame: &FrameInput<'_>, ctx: &Context<'_>) -> Judged {
     for (ti, t) in train.iter().enumerate() {
         let Some(class) = &t.class else { continue };
         // A model without the label's class cannot say it is another one.
-        if t.b.source == Source::Human || t.b.model_label.is_some() || !ctx.knows(class) {
+        if t.b.source == Source::Human || t.b.relabelled_from().is_some() || !ctx.knows(class) {
             continue;
         }
         let sees_it = dets.iter().any(|d| {

@@ -33,6 +33,14 @@ fn acc(label: &str, bbox: [f32; 4]) -> LabelBox {
     b(label, bbox, BoxState::Accepted)
 }
 
+/// An accepted `person` box a model called `pedestrian`: the class list's spelling, no relabel.
+fn respelled(bbox: [f32; 4]) -> LabelBox {
+    LabelBox {
+        model_label: Some("pedestrian".into()),
+        ..acc("person", bbox)
+    }
+}
+
 fn det(label: &str, bbox: [f32; 4], score: f32) -> Det {
     Det {
         label: label.into(),
@@ -277,6 +285,12 @@ fn a_loose_label_is_loose_and_neither_an_add_nor_a_verify() {
         let j = run(&f, &[det("car", CAR, 0.95)]);
         assert_eq!((j.loose, j.suggestions.len()), (0, 0), "{f:?}");
     }
+    // Another spelling of its class is nobody's edit.
+    let j = run(
+        &reviewed(vec![respelled(LOOSE)]),
+        &[det("person", CAR, 0.95)],
+    );
+    assert_eq!(j.loose, 1);
 }
 
 #[test]
@@ -606,6 +620,9 @@ fn a_reviewers_boxes_get_nothing() {
             }
         }
     }
+    // Only spelled another way: no reviewer's box, so another class is a question.
+    let f = reviewed(vec![respelled(CAR)]);
+    assert_eq!(kinds(&run(&f, &[other])), [Kind::Relabel]);
 }
 
 #[test]
@@ -1127,6 +1144,12 @@ fn a_loose_pair_with_a_confident_detection_is_a_candidate() {
         let j = run(&f, &[det("car", CAR, 0.95)]);
         assert!(j.candidates.is_empty(), "{f:?}");
     }
+    // Another spelling of its class makes none: a candidate, and the closer look may refit it.
+    let f = reviewed(vec![respelled(LOOSE)]);
+    let j = run(&f, &[det("person", CAR, 0.95)]);
+    assert_eq!(j.candidates.len(), 1);
+    let s = refit(&f, &j.candidates[0], &[zd("person", NEAR, 0.9)], None);
+    assert_eq!(s.map(|s| s.kind), Some(Kind::Tighten));
     // An unreviewed frame has none.
     let mut f = reviewed(vec![acc("car", LOOSE)]);
     f.status = Status::Unreviewed;

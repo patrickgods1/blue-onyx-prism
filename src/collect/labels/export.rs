@@ -214,7 +214,8 @@ impl ExportFrame {
     }
 
     /// The parked spots of a frame whose training boxes all come from one, sorted; empty for any
-    /// other frame. A box a reviewer moved or renamed since is the reviewer's box.
+    /// other frame. A box a reviewer moved or gave another class since
+    /// ([`LabelBox::relabelled_from`]) is the reviewer's box.
     pub fn parked_spots(&self) -> Vec<String> {
         let keys: Option<BTreeSet<String>> = self
             .boxes()
@@ -223,7 +224,7 @@ impl ExportFrame {
                 let mark = b.auto.parked.as_ref().filter(|_| {
                     b.reason.as_deref() == Some(spots::PARKED_REASON)
                         && b.orig_bbox.is_none()
-                        && b.model_label.is_none()
+                        && b.relabelled_from().is_none()
                 })?;
                 let [x0, y0, x1, y1] = mark.bbox;
                 Some(format!(

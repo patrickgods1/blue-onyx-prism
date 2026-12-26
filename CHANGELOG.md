@@ -243,6 +243,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The clean-up no longer keeps a frame for ever because a class name was only spelled another way.** A model's
   `motorbike` that became your list's `motorcycle` counted as your decision. The clean-up may now delete frames it
   kept before for this reason only, and *Too small* on the Refine tab now hides such boxes too.
+- **A box whose class name was only spelled another way is no longer taken for one you changed.** Among boxes
+  stacked on one object, such a box was kept instead of one with a better score. The dataset check suggested no
+  other class and no tighter box for it; the next check can, and may count more loose labels. After the next
+  review export, frames showing nothing but such boxes at a parked spot count toward the 20 kept per spot, so
+  training may leave some out.
 - **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
   said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
   the message after it now give that number.
