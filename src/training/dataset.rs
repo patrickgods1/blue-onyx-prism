@@ -217,7 +217,7 @@ pub struct Source {
     pub public: Option<Public>,
     pub classes: Vec<String>,
     pub frames: Vec<Frame>,
-    /// Problems that did not stop the read.
+    /// Problems that did not stop the read ([`source_warnings`]).
     pub warnings: Vec<String>,
     /// The folder says which frames were accepted in bulk ([`FRAMES_FILE`]); exports of older
     /// versions do not.
@@ -230,6 +230,18 @@ pub struct Source {
     /// [`IgnoreFile::size_floor`]: crate::collect::labels::export::IgnoreFile::size_floor
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_floor: Option<SizeFloor>,
+}
+
+/// The warnings of the read of `sources`, for the preview and the written dataset alike: a folder
+/// ticked twice says its own once.
+pub(crate) fn source_warnings(sources: &[Source]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in sources.iter().flat_map(|s| &s.warnings) {
+        if !out.contains(w) {
+            out.push(w.clone());
+        }
+    }
+    out
 }
 
 /// Unknown camera / day.

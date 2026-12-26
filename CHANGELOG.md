@@ -166,8 +166,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `heldout.txt` or `test.txt` saved as UTF-16 (what `>` in Windows PowerShell 5.1 writes), or one that another
   program held at that moment, was ignored without a word: the images you had set aside for testing were trained
   on. Now the run stops and names the file; save it as UTF-8. Names in the list that match no image are counted in
-  a warning. A folder of images, an image or an `export.json` that is there but cannot be read stops the run too;
-  such images were left out, and a frame could train as empty. A `manifest.json` that cannot be used is named
+  a warning. A folder of images or labels, an image or an `export.json` that is there but cannot be read stops the
+  run too; such images were left out, and a frame could train as empty. A `manifest.json` that is no manifest is
+  named in a warning. The page shows these warnings before you queue the run, and so does `train prepare --dry-run`
   ([Input](docs/training/export.md#input-review-exports)).
 - **A class list saved with a byte order mark no longer makes a second class.** Old Notepad and `Out-File -Encoding
   utf8` put an invisible mark at the start of `classes.txt`. The first class then stood twice in the class picker,

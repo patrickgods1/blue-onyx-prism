@@ -237,7 +237,7 @@ pub struct Report {
     pub scene_filtered: usize,
     /// Plain sentences beside the counts.
     pub notes: Vec<String>,
-    /// The plan's warnings.
+    /// The warnings of the read of the exports ([`dataset::Source::warnings`]), then the plan's.
     pub warnings: Vec<String>,
     /// Why the run would not start ([`refusals`]).
     pub refusals: Vec<String>,
@@ -303,6 +303,8 @@ pub fn report(plan: &Plan, sources: &[Source], opts: &Options, unreviewed: Optio
     }
     let bulk_accepted = sources.iter().all(|s| s.notes_known).then_some(bulk);
     let s = &plan.stats;
+    let mut warnings = dataset::source_warnings(sources);
+    warnings.extend(plan.warnings.iter().cloned());
     let mut notes = Vec::new();
     match bulk_accepted {
         Some(n) if n > 0 => notes.push(format!(
@@ -369,7 +371,7 @@ pub fn report(plan: &Plan, sources: &[Source], opts: &Options, unreviewed: Optio
         disputed_days: s.disputed_days.len(),
         scene_filtered: s.scene_filtered,
         notes,
-        warnings: plan.warnings.clone(),
+        warnings,
         refusals: refusals(plan, sources, opts),
         memory: None,
     }
@@ -390,7 +392,8 @@ pub fn memory(
     crate::training::commit::preview(&need, reading)
 }
 
-/// [`Report`] as text (`train prepare --dry-run`): warnings come with the plan's text.
+/// [`Report`] as text (`train prepare --dry-run`): warnings come with the plan's text
+/// ([`super::cli::dry_run_text`]).
 pub fn text(r: &Report) -> String {
     let mut out = format!(
         "pre-flight: {} training frames ({} images per epoch, {} without objects, {} of them \

@@ -15,9 +15,11 @@ use crate::collect::labels::export::{
     IgnoreBox, IgnoreFile,
 };
 use crate::collect::layout;
+use crate::json_aside::read_retrying;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SPLIT_DIRS: [(&str, SplitHint); 5] = [
@@ -33,28 +35,38 @@ pub const MAX_FRAMES: usize = 500_000;
 /// The error text of a file or folder that is there and did not read.
 fn cannot_read(path: &Path) -> String {
     format!(
-        "{} cannot be read; check that its drive is connected and that this account may read it, \
-         then try again",
+        "{} cannot be read; check that its drive is connected, that it is not a link whose target is \
+         gone, and that this account may read it, then try again",
         path.display()
     )
 }
 
 /// `r`, what the source folder `dir` answered for `path` in it; None = nothing is there. "Not
 /// found" says so only when it is certain ([`layout::file_gone`]: Windows answers it for every file
-/// of a share or drive that is itself gone). Any other error names `path`.
+/// of a share or drive that is itself gone); a file in the place of a folder on the way holds
+/// nothing. Any other error names `path`. A link without a target on the way answers like nothing:
+/// whoever looks into a folder of `dir` looks at the folder itself first.
 fn if_there<T>(r: std::io::Result<T>, path: &Path, dir: &Path) -> Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && layout::file_gone(path, dir) => {
+        Err(e) if e.kind() == ErrorKind::NotFound && layout::file_gone(path, dir) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotADirectory && path.symlink_metadata().is_err() => {
             Ok(None)
         }
         Err(e) => Err(e).with_context(|| cannot_read(path)),
     }
 }
 
-/// The bytes of `path` in the source folder `dir`; None = no such file ([`if_there`]).
+/// The bytes of `path` in the source folder `dir`; None = no such file ([`if_there`]). One that
+/// fails is tried again ([`read_retrying`]): another program may hold it for a moment.
 fn read_if_there(path: &Path, dir: &Path) -> Result<Option<Vec<u8>>> {
-    if_there(std::fs::read(path), path, dir)
+    let r = match std::fs::read(path) {
+        Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            read_retrying(path).and_then(|b| b.ok_or_else(|| ErrorKind::NotFound.into()))
+        }
+        r => r,
+    };
+    if_there(r, path, dir)
 }
 
 /// [`read_if_there`] as text, without a byte-order mark at its start (some Windows editors write
@@ -262,17 +274,19 @@ pub(super) fn meta_from_name(stem: &str) -> Meta {
 }
 
 /// Tags of every image in a `manifest.json` of the folder (or its `benchmark/`), by file name. One
-/// that is no manifest is only a warning: it may belong to another tool.
+/// that is no manifest, or no text, is only a warning: it may belong to another tool.
 fn manifest_meta(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<String, Meta>> {
     let mut out = BTreeMap::new();
-    for p in [
-        dir.join("manifest.json"),
-        dir.join("benchmark").join("manifest.json"),
-    ] {
-        let Some(text) = text_if_there(&p, dir)? else {
+    let benchmark = dir.join("benchmark");
+    stat_if_there(&benchmark, dir)?;
+    for p in [dir.join("manifest.json"), benchmark.join("manifest.json")] {
+        let Some(bytes) = read_if_there(&p, dir)? else {
             continue;
         };
-        let Ok(m) = Manifest::parse(&text) else {
+        let parsed = String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| Manifest::parse(&text).ok());
+        let Some(m) = parsed else {
             warnings.push(format!(
                 "{} is not a benchmark manifest this build understands, so its scenes, cameras and \
                  days are not used. Where the file names do not say them either, frames of one day \
@@ -292,11 +306,18 @@ fn manifest_meta(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<Stri
 }
 
 /// The file that lists the held-out images of a flat folder, the first of these that is there, and
-/// the image file names in it.
-fn heldout_list(dir: &Path) -> Result<Option<(PathBuf, BTreeSet<String>)>> {
+/// the image file names in it. Not the label file of one of its `images` (`test.txt` beside
+/// `test.jpg`, with none in `labels/`): that one is read as such.
+fn heldout_list(dir: &Path, images: &[PathBuf]) -> Result<Option<(PathBuf, BTreeSet<String>)>> {
     for n in ["heldout.txt", "test.txt"] {
         let p = dir.join(n);
-        if let Some(text) = text_if_there(&p, dir)? {
+        if images.iter().any(|i| i.with_extension("txt") == p)
+            && stat_if_there(&dir.join("labels").join(n), dir)?.is_none()
+        {
+            continue;
+        }
+        let text = text_if_there(&p, dir).context("the list of held-out images cannot be used")?;
+        if let Some(text) = text {
             let names = text
                 .lines()
                 .map(str::trim)
@@ -452,10 +473,10 @@ fn read_rejected(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<String> {
 /// without objects): its `export.json` lists the YOLO format, or is damaged and says nothing against
 /// it. Other YOLO folders have no such file and may leave out the label files of background images.
 fn wrote_every_label(dir: &Path) -> Result<bool> {
-    let Some(text) = text_if_there(&dir.join("export.json"), dir)? else {
+    let Some(bytes) = read_if_there(&dir.join("export.json"), dir)? else {
         return Ok(false);
     };
-    Ok(serde_json::from_str::<serde_json::Value>(&text)
+    Ok(serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .and_then(|v| v.get("formats")?.as_array().cloned())
         .is_none_or(|formats| formats.iter().any(|f| f == "yolo")))
@@ -465,7 +486,7 @@ fn wrote_every_label(dir: &Path) -> Result<bool> {
 pub fn read_export(dir: &Path) -> Result<Source> {
     match std::fs::metadata(dir) {
         Ok(m) if m.is_dir() => {}
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
             return Err(e).with_context(|| format!("dataset folder {}", cannot_read(dir)));
         }
         _ => bail!("dataset folder {} does not exist", dir.display()),
@@ -495,13 +516,16 @@ pub fn read_export(dir: &Path) -> Result<Source> {
             splits.push((d, hint));
         }
     }
-    if !splits.is_empty() {
+    let labels_dir = dir.join("labels");
+    // A link without a target would make every label file "not there" ([`if_there`]).
+    stat_if_there(&labels_dir, dir)?;
+    let flat = splits.is_empty();
+    if !flat {
         for (d, hint) in splits {
+            let labels = labels_dir.join(d);
+            stat_if_there(&labels, dir)?;
             for img in images_in(&images_dir.join(d), dir)? {
-                let label = dir
-                    .join("labels")
-                    .join(d)
-                    .join(format!("{}.txt", stem(&img)));
+                let label = labels.join(format!("{}.txt", stem(&img)));
                 entries.push((img, label, hint));
             }
         }
@@ -511,14 +535,11 @@ pub fn read_export(dir: &Path) -> Result<Source> {
         } else {
             dir.to_path_buf()
         };
-        let heldout = heldout_list(dir)?;
+        let images = images_in(&img_dir, dir)?;
+        let heldout = heldout_list(dir, &images)?;
         let mut found = BTreeSet::new();
-        for img in images_in(&img_dir, dir)? {
-            let mut label = dir.join("labels").join(format!("{}.txt", stem(&img)));
-            let beside = img.with_extension("txt");
-            if stat_if_there(&label, dir)?.is_none() && stat_if_there(&beside, dir)?.is_some() {
-                label = beside;
-            }
+        for img in images {
+            let label = labels_dir.join(format!("{}.txt", stem(&img)));
             let name = file_name(&img);
             let hint = match &heldout {
                 Some((_, h)) if h.contains(&name) => {
@@ -560,14 +581,22 @@ pub fn read_export(dir: &Path) -> Result<Source> {
     let mut missing = 0usize;
     let mut frames = Vec::with_capacity(entries.len());
     let size_floor = ignore.size_floor;
-    for (img, label, split) in entries {
+    for (img, mut label, split) in entries {
         // Unknown is not empty: its objects would train as background.
-        let text = text_if_there(&label, dir).with_context(|| {
+        let unknown = || {
             format!(
                 "the objects of {} are unknown without its label file",
                 file_name(&img)
             )
-        })?;
+        };
+        let mut text = text_if_there(&label, dir).with_context(unknown)?;
+        if text.is_none() && flat {
+            let beside = img.with_extension("txt");
+            text = text_if_there(&beside, dir).with_context(unknown)?;
+            if text.is_some() {
+                label = beside;
+            }
+        }
         let boxes = match text {
             Some(t) => {
                 parse_labels(&t, &classes).with_context(|| format!("in {}", label.display()))?
@@ -624,20 +653,16 @@ pub fn read_export(dir: &Path) -> Result<Source> {
 
 /// Read a public subset installed in `dir` from its benchmark-format `manifest` (pixel boxes,
 /// tags). Images that are missing, unannotated or carry `ignore` regions (an unlabelled object
-/// would be trained as background) are left out. An image that is there and cannot be looked at is an
-/// error.
+/// would be trained as background) are left out. While `dir` is there, an image is missing only when
+/// that is certain ([`if_there`]); without it nothing was downloaded yet.
 pub fn read_public_set(dir: &Path, manifest: &Manifest) -> Result<Source> {
     let mut classes: Vec<String> = Vec::new();
     let mut frames = Vec::new();
     let mut skipped = 0usize;
+    let installed = dir.is_dir();
     for i in &manifest.images {
         let img = dir.join(&i.file);
-        // The folder itself may be missing: nothing was downloaded yet.
-        let downloaded = match std::fs::metadata(&img) {
-            Ok(m) => m.is_file(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e).with_context(|| cannot_read(&img)),
-        };
+        let downloaded = installed && stat_if_there(&img, dir)?.is_some_and(|m| m.is_file());
         let Some(objects) = i.objects.as_ref().filter(|_| downloaded) else {
             skipped += 1;
             continue;

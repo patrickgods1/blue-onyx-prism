@@ -512,9 +512,12 @@ only rank and mark frames, it is a warning. Two layouts are read:
    images, and a `manifest.json` in the benchmark format whose tags (`day` | `night` | `ir` | `grayscale`,
    `camera:<c>`, `date:<YYYY-MM-DD>`, `hard-negative`) give scene, camera and day.
    - `heldout.txt` holds one image file name per line, with its ending. `test.txt` is read only when there is no
-     `heldout.txt`. Names that match no image hold nothing out, and the run warns how many there are.
-   - Save the text files as UTF-8, with or without a byte-order mark. The run stops at any other encoding: `>` in
-     Windows PowerShell 5.1 writes UTF-16, so use `Out-File -Encoding utf8` there.
+     `heldout.txt`. Names that match no image hold nothing out, and the preview above **Queue training** warns
+     how many there are. With the labels beside the images, `test.txt` beside `test.jpg` is that image's label
+     file, not a list.
+   - Save the list, the class list and the label files as UTF-8, with or without a byte-order mark. The run
+     stops at any other encoding: `>` in Windows PowerShell 5.1 writes UTF-16, so use
+     `Out-File -Encoding utf8` there.
 
 **Camera days held out for good.** A run reads the same `heldout-days.json` the export does ([Camera days held
 out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else the dataset folder
@@ -798,7 +801,9 @@ Above **Queue training** the page shows what the ticked data would give, for eac
   exports, camera days the exports disagree about, the scene filter);
 - the share accepted in bulk;
 - frames of the folder under review not reviewed yet;
-- disk needed against free per volume.
+- disk needed against free per volume;
+- warnings: first what was wrong with the files of the exports ([Input](#input-review-exports)), then what the
+  plan found.
 
 | Check | Limit (`preflight.rs`, disk: `preflight/room.rs`) | Result |
 |---|---|---|

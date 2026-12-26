@@ -81,10 +81,9 @@ pub(crate) fn sync_tree(build: &Path, stop: StopFn<'_>) -> Result<()> {
     let unsynced = unsynced.into_inner();
     if unsynced > 0 {
         tracing::warn!(
-            "{unsynced} of {} file(s) in {} could not be flushed to the disk; if the power fails in \
-             the next minute, make this folder again",
-            files.len(),
-            build.display()
+            "{unsynced} of the {} file(s) of a dataset could not be flushed to the disk; if the power \
+             fails in the next minute, export or prepare it again",
+            files.len()
         );
     }
     for dir in dirs.iter().rev() {

@@ -6,7 +6,7 @@ use super::image_files::link_or_copy;
 use super::{
     BalanceReport, Frame, FrameRef, Frames, IMAGE_SOURCES_FILE, Options, Plan, Prepared, Source,
     SourceSummary, Stats, YoloBox, at_run_input, file_name, heldout_tags, mapped, mapped_boxes,
-    names, prepare_image, reuse,
+    names, prepare_image, reuse, source_warnings,
 };
 use crate::benchmark::images::{self, Manifest, ManifestObject};
 use crate::collect::labels::export::sync_tree;
@@ -500,7 +500,7 @@ pub fn write_reusing(
             used_heldout: plan.heldout.iter().filter(|(x, _)| *x == si).count(),
         });
     }
-    let mut warnings: Vec<String> = sources.iter().flat_map(|s| s.warnings.clone()).collect();
+    let mut warnings = source_warnings(sources);
     warnings.extend(plan.warnings.iter().cloned());
     if unreadable > 0 {
         warnings.push(format!(

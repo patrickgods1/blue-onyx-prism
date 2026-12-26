@@ -246,29 +246,26 @@ pub(crate) fn balance_preview_json(
                     let p = &parts.plan;
                     for r in &recipes {
                         for _ in 0..seeds {
-                            if let Ok(n) = preflight::run_needs(
-                                p,
-                                &parts.sources,
-                                r,
-                                &run_dir,
-                                &models_dir,
-                            ) {
+                            if let Ok(n) =
+                                preflight::run_needs(p, &parts.sources, r, &run_dir, &models_dir)
+                            {
                                 needs.extend(n);
                             }
                         }
                     }
+                    let pre = preflight::report(p, &parts.sources, &parts.options, unreviewed);
                     serde_json::json!({
                         "scene": scene.as_str(),
                         "title": title,
                         "report": p.balance,
-                        "warnings": p.warnings.iter().chain(&gpu).collect::<Vec<_>>(),
+                        "warnings": pre.warnings.iter().chain(&gpu).collect::<Vec<_>>(),
                         "classes": p.classes,
                         "train_frames": p.train.len(),
                         "train_images": p.train.iter().map(|(_, n)| *n as usize).sum::<usize>(),
                         "valid_frames": p.valid.len(),
                         "heldout_frames": p.heldout.len(),
                         "dropped": p.stats.balance_dropped,
-                        "preflight": preflight::report(p, &parts.sources, &parts.options, unreviewed),
+                        "preflight": pre,
                         "error": null,
                     })
                 }

@@ -271,7 +271,7 @@ fn a_disputed_camera_day_is_counted_and_named() {
         "{:?}",
         r.warnings
     );
-    let dry = crate::training::cli::dry_run_text(&p, &opts().balance);
+    let dry = crate::training::cli::dry_run_text(&p, &s, &opts().balance);
     assert!(
         dry.contains("disagree about them: held/2026-11-01"),
         "{dry}"
@@ -280,6 +280,26 @@ fn a_disputed_camera_day_is_counted_and_named() {
     let s = [s[0].clone()];
     let p = planned(&s, &opts()).unwrap();
     assert!(!text(&report(&p, &s, &opts(), None)).contains("disagree"));
+}
+
+/// What the read of an export warned about was shown only once the run had written its dataset.
+#[test]
+fn the_reads_warnings_are_in_the_preview_once() {
+    let mut a = export(60, 20, "day");
+    a.warnings = vec!["heldout.txt names an image that is not there".into()];
+    // The same folder ticked twice.
+    let s = [a.clone(), a];
+    let p = planned(&s, &opts()).unwrap();
+    let said = |w: &str| w.contains("names an image that is not there");
+    assert!(
+        !p.warnings.iter().any(|w| said(w)),
+        "the plan stays as it is"
+    );
+    let r = report(&p, &s, &opts(), None);
+    assert_eq!(r.warnings.iter().filter(|w| said(w)).count(), 1);
+    assert!(p.warnings.iter().all(|w| r.warnings.contains(w)));
+    let dry = crate::training::cli::dry_run_text(&p, &s, &opts().balance) + &text(&r);
+    assert_eq!(dry.lines().filter(|l| said(l)).count(), 1, "{dry}");
 }
 
 /// The pre-flight says when the memory commit check would refuse a run started now (the dev box:

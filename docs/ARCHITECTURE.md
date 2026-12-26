@@ -2657,10 +2657,14 @@ flowchart TD
 - A file or folder of an export that is not there and one that cannot be read are two answers
   (`dataset::read::if_there`; "not there" is proved by `layout::file_gone`). The second stops the assembly and
   names the file: `heldout.txt` / `test.txt`, `manifest.json`, `export.json`, `ignore.json`, the class list, a
-  label file, an image or an image folder. Else a run would train on held-out images, or on objects as
-  background. The same goes for text that is not UTF-8. `frames.json` and `hard_negatives.json` only rank
-  and mark frames, so for them it is a warning. A `manifest.json` that reads but is no manifest is a warning,
-  because it may be another tool's.
+  label file or its folder, an image or an image folder. Else a run would train on held-out images, or on
+  objects as background. The same goes for a list of held-out images, a class list or a label file that is not
+  UTF-8. `frames.json` and `hard_negatives.json` only rank and mark frames, so for them it is a warning. A
+  `manifest.json` that reads but is no manifest is a warning, because it may be another tool's. An
+  `export.json` that reads but is damaged counts as the export's own: every image must have its label file.
+- These warnings (`Source::warnings`) come before the plan's in the pre-flight report, in `train prepare
+  --dry-run` and in the written dataset (`dataset::source_warnings`). They are not in `Plan::warnings`, which
+  the plan's fingerprint covers.
 - The held-out set is chosen from all review frames before the scene filter, so runs with other scene
   filters are benchmarked on the same frames (`heldout_fingerprint`; random picks never in it: the
   random-pick flag neither chooses held-out frames nor changes the fingerprint; a held-out random pick is

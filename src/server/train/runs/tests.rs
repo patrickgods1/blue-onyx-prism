@@ -3530,6 +3530,7 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     let root = crate::test_dirs::TempDir::new("train-bal");
     let export = root.join("exports/review-1");
     skewed_export(&export);
+    std::fs::write(export.join("manifest.json"), "another tool's").unwrap();
     let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
@@ -3572,7 +3573,12 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     assert_eq!(r["train_images"], rep["after"]["images"]);
     assert!(r["train_frames"].as_u64().unwrap() > 0);
     assert!(r["heldout_frames"].as_u64().unwrap() > 0, "{r}");
-    assert!(r["warnings"].is_array());
+    // What the read warned about comes before the run too, once in each list.
+    for list in [&r["warnings"], &r["preflight"]["warnings"]] {
+        let said = list.as_array().unwrap().iter();
+        let said = said.filter(|w| w.as_str().unwrap().contains("not a benchmark manifest"));
+        assert_eq!(said.count(), 1, "{list}");
+    }
     // The pre-flight report and the disk come with every answer.
     let pre = &r["preflight"];
     assert_eq!(pre["train_frames"], r["train_frames"]);
