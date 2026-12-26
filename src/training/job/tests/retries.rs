@@ -388,7 +388,7 @@ fn an_ended_run_made_to_look_failed_is_refused() {
         let refused = |svc: &TrainingService| {
             assert_eq!(svc.record(&j.id).unwrap().state, RunState::Failed);
             let e = svc.enqueue_retry(ask(&j)).unwrap_err();
-            assert!(e.contains("it did not fail"), "{e}");
+            assert!(e.contains("was cancelled or was removed"), "{e}");
         };
         let (svc, fake) = start(&t.0, TrainFake::new());
         refused(&svc);

@@ -83,9 +83,12 @@ fn a_run_that_begins_checks_its_folders_interrupted_runs_only() {
         })
     };
     let open = |folder: &str, run: &str| {
-        let weights = root.join(folder).join(run).join("work/run/weights");
+        let dir = root.join(folder).join(run);
+        let weights = dir.join("work/run/weights");
         std::fs::create_dir_all(&weights).unwrap();
         std::fs::write(weights.join("best.pt"), b"trained").unwrap();
+        std::fs::create_dir(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/dataset.json"), b"{}").unwrap();
         let ledger = Ledger::in_root(&root);
         assert!(ledger.open(run, &root.join(folder), family).unwrap());
     };
@@ -2164,6 +2167,7 @@ pub(in crate::server) fn record(
         run_dir: PathBuf::from("/runs").join(id),
         retrying: false,
         resources: None,
+        drive_went: false,
     }
 }
 

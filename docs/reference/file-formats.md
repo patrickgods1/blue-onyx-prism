@@ -509,8 +509,8 @@ can be retried afterwards.
   `<folder>/<run>`; after the folder is moved or renamed, its runs are unknown.
 - **`family`**: `yolo26`, `yolo11`, `yolov8`, `rfdetr`, `rtdetrv2` or `dfine`.
 - **`state`**: `open` while it trains (and after a crash or a stop, until the next start; when the training
-  folder's drive is missing then, until the queue opens the folder with it), then once `failed` or `closed` (finished or
-  cancelled).
+  folder's drive is missing then, or went away while the run trained, until the service finds the drive again),
+  then once `failed` or `closed` (finished, cancelled, or removed with its files before the check).
 - **`checkpoint`** (`failed` only): the file or folder the export loads and every file it reads, by path
   relative to the run's `work` folder, each with its size in bytes and SHA-256. `null`: the run left none.
 - **Writes** hold `.training-runs.lock` beside it (zero bytes, never deleted) and go through a temporary file and

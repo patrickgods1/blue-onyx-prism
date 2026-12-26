@@ -9,14 +9,15 @@
 //! - **open** from the start of the training ([`Ledger::open`], before the trainer runs);
 //! - then changed exactly once, before `runs.json` is written: to **failed**, with the hash of
 //!   every file the trainer's export reads or with "no checkpoint" ([`Ledger::fail`]), or to
-//!   **closed** for a run that finished or was cancelled ([`Ledger::close`]). An entry that is not
-//!   open never changes again, so a finished run cannot be turned into a failed one.
+//!   **closed** for a run that finished, was cancelled or was removed with its files
+//!   ([`Ledger::close`]). An entry that is not open never changes again, so a finished run cannot be
+//!   turned into a failed one.
 //!
 //! An entry still open when a queue that owns the folder starts (a crash, an ordinary stop) becomes
 //! failed then, hashed on a thread of its own ([`super::service`], "The training ledger"); when the
-//! folder's drive is not there, once it is back. A retry
-//! never writes here, however it ends. A run without an entry (trained by an earlier version, or in
-//! a folder from elsewhere) is refused: [`kept`].
+//! folder's drive is not there, once it is back. So does that of a run whose drive went while it
+//! trained. A retry never writes here, however it ends. A run without an entry (trained by an
+//! earlier version, or in a folder from elsewhere) is refused: [`kept`].
 //!
 //! What is hashed ([`Checkpoint::read`]) is what the script's `--export-only` loads: the
 //! Ultralytics file; RF-DETR's file and `training_config.json`; every file of the `hf-best` folder
@@ -88,7 +89,7 @@ pub enum State {
         #[serde(default)]
         checkpoint: Option<Checkpoint>,
     },
-    /// It finished, or was cancelled.
+    /// It finished, was cancelled, or was removed with its files before it was checked.
     Closed,
 }
 
@@ -248,15 +249,29 @@ impl Checkpoint {
     }
 }
 
+/// The device a checkpoint is on does not answer: a drive that was pulled out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreachable;
+
+/// Whether `e` is the answer of a device that is gone. Unix only (EIO, ENXIO, ENODEV): there the folder
+/// can seem to be there still; on Windows it is missing at once.
+fn device_gone(e: &anyhow::Error) -> bool {
+    cfg!(unix)
+        && e.chain()
+            .filter_map(|c| c.downcast_ref::<std::io::Error>())
+            .any(|io| matches!(io.raw_os_error(), Some(5 | 6 | 19)))
+}
+
 /// [`Checkpoint::read`] for a run that failed: tried [`READ_TRIES`] times; files that still cannot
 /// be read are no checkpoint (logged), because an entry left open would trust what is there at some
-/// later start. `None` once `stop` is set: the entry then stays open for the next start.
+/// later start; [`Unreachable`] when their device does not answer. `None` once `stop` is set: the entry
+/// then stays open for the next start.
 pub fn read_failed(
     run: &str,
     trainer: Trainer,
     work: &Path,
     stop: &AtomicBool,
-) -> Option<Option<Checkpoint>> {
+) -> Option<Result<Option<Checkpoint>, Unreachable>> {
     let mut tries = 1;
     loop {
         let r = Checkpoint::read(trainer, work, stop);
@@ -264,7 +279,7 @@ pub fn read_failed(
             return None;
         }
         match r {
-            Ok(c) => return Some(c),
+            Ok(c) => return Some(Ok(c)),
             Err(_) if tries < READ_TRIES => {
                 tries += 1;
                 std::thread::sleep(READ_PAUSE);
@@ -272,11 +287,15 @@ pub fn read_failed(
             Err(e) => {
                 tracing::error!(
                     run = %run,
-                    "the kept checkpoint in {} cannot be read ({e:#}), so this run has no Retry \
-                     export; train it again",
+                    "the kept checkpoint in {} cannot be read ({e:#}); unless its drive went away, \
+                     this run has no Retry export: train it again",
                     work.display()
                 );
-                return Some(None);
+                return Some(if device_gone(&e) {
+                    Err(Unreachable)
+                } else {
+                    Ok(None)
+                });
             }
         }
     }
@@ -300,8 +319,8 @@ pub fn kept<'a>(
     };
     match &e.state {
         State::Closed => Err(format!(
-            "run {run} finished or was cancelled, it did not fail: it has no checkpoint to export \
-             again; train it again"
+            "run {run} finished, was cancelled or was removed: it has no checkpoint to export again; \
+             train it again"
         )),
         State::Open => Err(format!(
             "the checkpoint of run {run} has not been checked yet; that happens when the service \
@@ -396,7 +415,8 @@ impl Ledger {
         self.settle(run, folder, State::Failed { checkpoint })
     }
 
-    /// Run `run` finished or was cancelled. False when its entry was not open (nothing changes).
+    /// Run `run` finished, was cancelled or was removed with its files. False when its entry was not
+    /// open (nothing changes).
     pub fn close(&self, run: &str, folder: &Path) -> Result<bool> {
         self.settle(run, folder, State::Closed)
     }

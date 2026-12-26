@@ -80,6 +80,7 @@ fn run(id: &str, gt: usize, missed: usize) -> serde_json::Value {
         run_dir: PathBuf::from(format!("/training/{id}")),
         retrying: false,
         resources: None,
+        drive_went: false,
     };
     serde_json::to_value(r).unwrap()
 }

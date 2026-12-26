@@ -2747,7 +2747,8 @@ rights, and a training folder can be prepared or edited by someone else, so noth
 - An entry holds the run ID, the training folder and the family. It is **open** from the start of the training
   (`service::record_start`) and changes exactly once, before `runs.json` is written (`service::record_end`): to
   **failed** with the SHA-256 of every file the trainer's export reads, or with "no checkpoint"; or to
-  **closed** (done, cancelled). Files that cannot be read count as no checkpoint.
+  **closed** (done, cancelled, or removed with its files while still open). Files that cannot be read count as
+  no checkpoint.
 - Retries never write to it, whether they work, fail, are cancelled or are interrupted.
 - An entry still open when a queue that owns the folder starts (after a crash or a stop) becomes failed then,
   on a thread of its own (`service::settle_open`), so neither the start nor the request behind it waits. Until
@@ -2757,18 +2758,29 @@ rights, and a training folder can be prepared or edited by someone else, so noth
   refused. When the ledger has open entries of the configured folder, the service starts it at once instead
   (`train::runs::begin`, from `src/runner.rs`, on a thread of its own), so the files are trusted no longer than
   until the next start with the folder's drive.
-- Only a start does that. A switch of the training folder while the service runs (before the queue's first use
-  too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
-  are, and so does a start while the run's `.busy` marker is Live.
+- Only a start does that, or the return of a drive (below). A switch of the training folder while the service
+  runs (before the queue's first use too: `TrainingService::start_unsettled`), a guest, and a guest that becomes
+  the owner leave entries as they are, and so does a start while the run's `.busy` marker is Live.
 - A start without the training folder's drive must not take a checkpoint that is on it for none, because that
   is for good. All entries stay open while the folder is away. In a chosen folder that is there (a mount point,
-  perhaps with records written meanwhile), so does the entry of each run that has no folder there and is not in
+  perhaps with records written meanwhile), so does the entry of each run that is not there and is not in
   `runs.json` (`service::may_be_on_drive`). In the default folder such a run was deleted: no checkpoint.
-  - The queue remembers exactly those entries (`Stores::owed`). `refresh` has them checked when it opens the
-    folder with them as its owner: not as a guest, not after a switch of the folder, and no entry opened since.
+  - "There" means the run's `data/dataset.json` (`service::run_is_there`). A trainer that outlives its drive
+    makes the run's folder again in the mount point, but never that file.
+  - The queue remembers exactly those entries (`Stores::owed`). `refresh` has them checked when it finds them as
+    the folder's owner: not as a guest, not after a switch of the folder, and no entry opened since.
   - Runs that may be on a drive do not alone make the service start the queue (`service::start_settles`), or
     `train` commands would be refused for good after a chosen folder was emptied. The first use checks them.
-  - A run folder that goes while its checkpoint is hashed leaves the entry open for the next start.
+- A run that got as far as training and is not there when it ends, in a chosen training folder, counts as one
+  whose drive went (`service::look_at`). Its entry stays open and is owed too (`Inner::drive_went`), as is one
+  that goes while its checkpoint is hashed. An owner's `refresh` has it checked once the run is there again
+  (`TrainingService::check_returned`), else the next start does.
+  - When reading the checkpoint fails as on a device that is gone (`ledger::Unreachable`), only the next start
+    checks it: the folder still seems to be there, and every `refresh` would try again.
+  - The run's record says so (`RunRecord::drive_went`), because the queue may save `runs.json` into the mount
+    point meanwhile. Without that, a later start would find the run listed but not there and take it for deleted.
+    A record that is still running in the file (a crash) says nothing about a deletion either.
+  - A run's files deleted by hand from a chosen folder while it trains look the same: its entry stays open.
 - Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
 - `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
   `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
@@ -2780,8 +2792,8 @@ rights, and a training folder can be prepared or edited by someone else, so noth
   write. A file that cannot be read, or a newer version's, is never written over; a damaged one goes through
   `json_aside`, and its runs are then unknown.
 - Known limit: a file changed between a crash or stop and the next start is trusted; when that start is
-  without the drive, one changed until the queue opens the folder with it too. Accepted by the owner
-  (2026-12-25), so that an interrupted run keeps its Retry export.
+  without the drive, or the drive goes while the run trains, one changed until the queue finds the drive again
+  too. Accepted by the owner (2026-12-25), so that such a run keeps its Retry export.
 
 ### Training worker count
 
