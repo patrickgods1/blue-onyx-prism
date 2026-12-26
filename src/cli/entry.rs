@@ -25,7 +25,6 @@ pub fn start(
     let server = cli.command.is_none();
     let config = config_arg(&cli);
     let ready = prepare(own_name, &cli, config.as_deref());
-    let began = ready.is_ok();
     let mut printed = String::new();
     let mut code = match ready.and_then(|()| body(cli)) {
         Ok(code) => code,
@@ -37,9 +36,8 @@ pub fn start(
                 tracing::error!("{printed}");
             }
             eprintln!("error: {printed}");
-            // A refusal names the account to use instead: "as you ran this one" is wrong there.
-            if began && !server && !printed.contains("refused: `") {
-                shown::explain(&printed, config.as_deref());
+            if !server {
+                shown::explain_error(&printed, config.as_deref());
             }
             ExitCode::FAILURE
         }

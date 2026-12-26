@@ -2,7 +2,7 @@
 //! ([`shown`], [`shown_for`]) and how to run it there, worded once per system ([`ShownCommand::note`]).
 //! For an error of a command run without the service's rights, which knows no config file and no
 //! subcommand, [`if_refused`] says what to run it with. Under the short names in a command's own output,
-//! [`explain`] says once what they stand for.
+//! [`explain`] (under an error [`explain_error`]) says once what they stand for.
 //!
 //! The people who read these install a service for their cameras and are no programmers: a note names
 //! the window to open and what is asked there. Every note here has to hold for what the command line
@@ -260,7 +260,7 @@ fn account_here() -> Option<String> {
     None
 }
 
-/// Where a command that names others in its output runs ([`explain`]).
+/// Where a command that names others in its output or error runs ([`explain`]).
 #[derive(Debug, Clone, Copy)]
 struct ThisRun<'a> {
     os: &'a str,
@@ -272,40 +272,68 @@ struct ThisRun<'a> {
     config: Option<&'a str>,
 }
 
-/// One line on stderr under `text`, printed by a command to the person who ran it, when it names commands
-/// in passing (`` `blue-onyx-prism setup-code` ``): what the name stands for here, since no installer puts
-/// the program on the PATH. `config` is the config file that was named on the command line.
+/// On stderr under `text`, printed by a command to the person who ran it, when it names commands in
+/// passing (`` `blue-onyx-prism setup-code` ``): what the name stands for here, since no installer puts
+/// the program on the PATH, and how to run them. `config` is the config file that was named on the command
+/// line.
 pub fn explain(text: &str, config: Option<&Path>) {
+    with_this_run(config, &|run| {
+        if let Some(line) = explained(text, run) {
+            eprintln!("{line}\n{}", how(run));
+        }
+    });
+}
+
+/// [`explain`] for the text of an error: only what the name stands for. How to run it is the error's to
+/// say, which may ask for administrator rights or another account.
+pub fn explain_error(text: &str, config: Option<&Path>) {
+    with_this_run(config, &|run| {
+        if let Some(line) = explained(text, run) {
+            eprintln!("{line}");
+        }
+    });
+}
+
+/// Call `say` with where this process runs.
+fn with_this_run(config: Option<&Path>, say: &dyn Fn(&ThisRun<'_>)) {
     let typed = std::env::args_os().next();
     let config = config.map(|c| std::path::absolute(c).unwrap_or_else(|_| c.to_path_buf()));
     let exe_dir = crate::exe_dir();
     let exe_dir = exe_dir.to_string_lossy();
-    let run = ThisRun {
+    say(&ThisRun {
         os: std::env::consts::OS,
         exe_dir: &exe_dir,
         container: crate::system_info::in_container(),
         typed: typed.as_deref().and_then(|t| t.to_str()),
         config: config.as_deref().and_then(Path::to_str),
-    };
-    if let Some(line) = explained(text, &run) {
-        eprintln!("{line}");
-    }
+    });
 }
 
-/// The line of [`explain`]; None when `text` names no command, or the short name works as it is.
+/// The line on what the short name stands for; None when `text` names no command, or the short name works
+/// as it is.
 fn explained(text: &str, run: &ThisRun<'_>) -> Option<String> {
     if !text.contains(&format!("`{CLI_NAME} ")) {
         return None;
     }
     let start = stands_for(run)?;
-    let how = if run.container {
+    // The line starts with PowerShell's `&`.
+    let shell = if run.os == "windows" && !run.container {
+        " (in PowerShell)"
+    } else {
+        ""
+    };
+    Some(format!(
+        "In the commands above, {CLI_NAME} stands for{shell}: {start}"
+    ))
+}
+
+/// How to run the commands that normal output names.
+fn how(run: &ThisRun<'_>) -> &'static str {
+    if run.container {
         "Run them on the machine that runs Docker."
     } else {
         "Run them as you ran this one: in the same window, as the same account."
-    };
-    Some(format!(
-        "In the commands above, {CLI_NAME} stands for: {start}\n{how}"
-    ))
+    }
 }
 
 /// The start of a command line for `run`, before the subcommand; None when it is the bare name.
@@ -657,16 +685,24 @@ mod tests {
                 Some(r"& 'C:\Program Files\Prism\blue-onyx-prism.exe' --config 'C:\Data\c.json'"),
             ),
         ] {
-            let got = explained(text, &run);
-            match want {
-                None => assert_eq!(got, None, "{run:?}"),
-                Some(w) => assert!(
-                    got.as_deref()
-                        .is_some_and(|g| g.contains(&format!("stands for: {w}\n"))),
-                    "{got:?}, want {w}"
-                ),
-            }
+            let shell = if run.os == "windows" {
+                " (in PowerShell)"
+            } else {
+                ""
+            };
+            let want = want
+                .map(|w| format!("In the commands above, blue-onyx-prism stands for{shell}: {w}"));
+            assert_eq!(explained(text, &run), want, "{run:?}");
         }
+        // An error that asks for other rights: its line does not say to run it as before.
+        let error = crate::service_ctl::admin_rights_error(crate::service_ctl::Action::Start);
+        let line = explained(&format!("{error:#}"), &windows).unwrap();
+        assert!(
+            line.contains("(in PowerShell): & 'C:\\Program Files"),
+            "{line}"
+        );
+        assert!(!line.contains("as you ran this one"), "{line}");
+        assert!(how(&sh).contains("as you ran this one") && how(&docker).contains("Docker"));
         assert_eq!(explained("nothing to run", &sh), None);
         // A text with the whole line needs nothing more.
         let whole = "run `sudo -u blueonyx '/opt/blue-onyx-prism/blue-onyx-prism' setup-code`";

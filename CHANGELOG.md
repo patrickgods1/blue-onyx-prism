@@ -555,15 +555,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   answer, it still makes one from the files, and says why and where the log is. Log files that it may not read
   are named; it called them missing.
 - **`benchmark --threshold-search` with `--apply`, `--apply-threshold` or `--report` does what these say.**
-  With stored predictions it only searched and left the other options out without a word.
+  With stored predictions it only searched and left the other options out without a word. Devices recommended
+  on other hardware are not saved, and options that do nothing without a run are named.
 - **`benchmark --apply` and `--apply-threshold` name each model they did not change, with the reason.** They
   said that the config already had the recommended devices or confidences also when there was nothing they
   could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
   by itself.
 - **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
-  them, and a download wrote its progress into it.
+  them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
+  after the run, the document is still printed, with the error in it.
+- **`benchmark --iou` refuses 0 and 1 at once**, not after the run.
 - **A folder typed for `benchmark --images`, `--gt` or `--dataset dir:` is looked for in the current folder**,
-  as every other path on the command line. A relative one was looked for in the data folder.
+  as every other path on the command line. A relative one was looked for in the data folder. A folder in the
+  data folder keeps its short name (`dir:pics`) when you type a relative path to it, so its results stay with
+  those of the config's set.
 - **The benchmark in the terminal agrees with the Compare page.** The ± is the larger side of the interval, a
   row that is not ranked shows `-` instead of a rank, and figures counted on the frames their threshold was
   picked on are no longer called cross-validated, on the page neither.

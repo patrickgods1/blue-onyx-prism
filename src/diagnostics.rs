@@ -525,18 +525,56 @@ async fn ask_service(config: &Config) -> std::result::Result<Vec<u8>, String> {
         .get(format!("{base}/v1/diagnostics"))
         .send()
         .await
-        .map_err(|e| {
-            format!(
-                "no service answered on {base} ({e}); start it for what only it has, or use the \
-                 Diagnostics link of its web page"
-            )
-        })?;
+        .map_err(|e| no_answer(base, e))?;
     let status = resp.status();
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("the service on {base} began to answer and stopped ({e})"))?;
+    let body = resp.bytes().await.map_err(|e| {
+        let why = with_causes(e);
+        format!("the service on {base} began to answer and did not finish ({why})")
+    })?;
     zip_of_answer(base, status, body.into())
+}
+
+/// Why asking `base` gave no answer. Only where nothing listens is "start it" the way out.
+fn no_answer(base: &str, e: reqwest::Error) -> String {
+    let link = "use the Diagnostics link of its web page";
+    let (timeout, connect) = (e.is_timeout(), e.is_connect());
+    let bad_handshake = tls_error(&e).map(|t| matches!(t, rustls::Error::InvalidCertificate(_)));
+    let why = with_causes(e);
+    match bad_handshake {
+        _ if timeout => {
+            format!("nothing answered on {base} in time ({why}); try again, or {link}")
+        }
+        Some(true) => format!(
+            "what answered on {base} does not have the certificate of this config, so it was not asked \
+             ({why}); name the service's config file (--config), or {link}"
+        ),
+        None if connect => format!(
+            "no service answered on {base} ({why}); start it for what only it has, or {link}"
+        ),
+        _ => format!("the service on {base} could not be asked ({why}); {link}"),
+    }
+}
+
+/// The TLS error under `e`, if that is what failed.
+fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
+    let first: &(dyn std::error::Error + 'static) = e;
+    std::iter::successors(Some(first), |c| c.source()).find_map(|c| {
+        // An `io::Error` names the source of what it wraps, not the wrapped error itself, which can be
+        // another one.
+        let mut inner = c;
+        while let Some(wrapped) = inner
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            inner = wrapped;
+        }
+        inner.downcast_ref::<rustls::Error>()
+    })
+}
+
+/// `e` with its causes, without the address (the sentence around it names it).
+fn with_causes(e: reqwest::Error) -> String {
+    format!("{:#}", anyhow::Error::new(e.without_url()))
 }
 
 /// The zip in the service's answer; `Err` for an answer that is none.

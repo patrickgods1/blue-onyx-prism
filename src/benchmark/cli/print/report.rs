@@ -151,6 +151,11 @@ impl Report {
         }
     }
 
+    /// Whether everything the run was asked for was done.
+    pub(in crate::benchmark::cli) fn ok(&self) -> bool {
+        self.errors.is_empty() && self.search.as_ref().is_none_or(SearchFound::ok)
+    }
+
     /// Record a warning, printed on stderr unless `quiet`.
     pub(in crate::benchmark::cli) fn warn(&mut self, quiet: bool, w: String) {
         if !quiet {

@@ -33,6 +33,8 @@ pub(super) struct Found<'a> {
     pub(super) weights: crate::benchmark::grade::Weights,
     /// The device a model runs on by a config; None: the one its result recorded.
     pub(super) device: &'a dyn Fn(&Config, &ModelConfig) -> Option<String>,
+    /// How the machine the results were measured on differs from this one, if it does.
+    pub(super) elsewhere: Option<String>,
 }
 
 /// What [`Found::apply_and_report`] did, as `--json` prints it.
@@ -49,6 +51,9 @@ pub(super) struct Done {
     pub(super) suggested: Vec<SuggestedRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) warnings: Vec<String>,
+    /// The options that failed, and why (on stderr already). They go into the document's own errors.
+    #[serde(skip)]
+    pub(super) errors: Vec<String>,
 }
 
 /// One suggested confidence of `--apply-threshold`.
@@ -186,16 +191,18 @@ pub(super) fn earlier_preds(
     }
 }
 
-/// `--apply`: write the recommended devices of `plain` into the config file.
+/// `--apply`: write the recommended devices of `plain` into the config file. None is written when the
+/// results are of other hardware (`elsewhere`): a device named there can be another one here, or none.
 fn apply_devices(
     plain: &[&ModelResult],
+    elsewhere: Option<&str>,
     config_path: &Path,
 ) -> Result<(Applied<DeviceChange>, Config)> {
     // Under the config lock (QA-016): a page save of a running service is never undone.
     let edited = edit_file(config_path, Missing::Error, |cfg| {
         let picks: Vec<(String, Option<String>)> = plain
             .iter()
-            .filter(|m| find_model(cfg, &m.model).is_some())
+            .filter(|m| elsewhere.is_none() && find_model(cfg, &m.model).is_some())
             .filter_map(|m| Some((m.model.clone(), Some(m.recommended.clone()?))))
             .collect();
         apply_model_devices(cfg, &picks)
@@ -207,6 +214,10 @@ fn apply_devices(
             let name = &m.model;
             let key = normalize_name(name);
             let change = changes.iter().find(|c| normalize_name(&c.model) == key);
+            if let (Some(_), Some(d)) = (find_model(&config, name), elsewhere) {
+                let why = format!("measured on other hardware: {d}; benchmark it on this machine");
+                return (End::Left, format!("{name}: unchanged ({why})"));
+            }
             match (find_model(&config, name), &m.recommended, change) {
                 (None, _, _) => (End::Left, format!("{name}: unchanged ({NOT_CONFIGURED})")),
                 (_, None, _) => (
@@ -313,88 +324,137 @@ fn narrowed(args: &BenchArgs) -> Option<String> {
     })
 }
 
+impl Done {
+    /// Record the end of `option` if it failed.
+    fn failed(&mut self, option: &str, end: Result<()>) {
+        if let Err(e) = end {
+            let e = format!("{option}: {e:#}");
+            eprintln!("error: {e}");
+            self.errors.push(e);
+        }
+    }
+
+    /// Record a warning, printed on stderr unless `quiet`.
+    fn warn(&mut self, quiet: bool, w: String) {
+        if !quiet {
+            eprintln!("warning: {w}");
+        }
+        self.warnings.push(w);
+    }
+}
+
+/// Print the lines of an option unless `quiet`.
+fn say(quiet: bool, lines: &[String]) {
+    if !quiet {
+        println!();
+        for l in lines {
+            println!("{l}");
+        }
+    }
+}
+
 impl Found<'_> {
     /// Do what `--apply`, `--apply-threshold` and `--report` ask, in this order (the report compares
-    /// with the config as it is then), and say so on stdout unless `--json`.
-    pub(super) fn apply_and_report(&self) -> Result<Done> {
-        let (args, path) = (self.args, self.config_path);
+    /// with the config as it is then), and say so on stdout unless `--json`. One that fails is said on
+    /// stderr and in [`Done::errors`]; the others are done, and what was written stays in the answer.
+    pub(super) fn apply_and_report(&self) -> Done {
+        let args = self.args;
         let mut done = Done::default();
-        let say = |lines: &[String]| {
-            if !args.json {
-                println!();
-                for l in lines {
-                    println!("{l}");
-                }
-            }
-        };
         if args.apply {
-            let (applied, config) = apply_devices(&self.plain, path)?;
-            let mut lines = applied.lines("--apply", DEVICES, path, args);
-            if !applied.changes.is_empty() {
-                lines.push(
-                    "A running server loads them on their new devices within seconds; its Config \
-                     page says so when one waits for a restart."
-                        .into(),
-                );
-            }
-            if args.json {
-                done.warnings
-                    .extend(applied.left("--apply", DEVICES, path, args));
-            }
-            if config.force_cpu {
-                let note = "force_cpu is on in the config and overrides every per-model device";
-                lines.push(format!("note: {note}"));
-                if args.json {
-                    done.warnings.push(note.into());
-                }
-            }
-            say(&lines);
-            done.applied = applied.changes;
+            let end = self.save_devices(&mut done);
+            done.failed("--apply", end);
         }
         if args.apply_threshold {
-            let names: Vec<String> = self.plain.iter().map(|m| m.model.clone()).collect();
-            let suggested = suggestions(
-                self.results,
-                self.preds,
-                self.goal,
-                self.weights,
-                Some(&names),
-            );
-            let (applied, rows) = apply_thresholds(&names, &suggested, path)?;
-            let mut lines = applied.lines("--apply-threshold", CONFIDENCES, path, args);
-            if !applied.changes.is_empty() {
-                lines.push(
-                    "A running server applies them from the file within seconds (no restart \
-                     needed); a device without a profile keeps the model's threshold."
-                        .into(),
-                );
-            }
-            if args.json {
-                done.warnings
-                    .extend(applied.left("--apply-threshold", CONFIDENCES, path, args));
-            }
-            if let Some(n) = narrowed(args) {
-                lines.push(format!("note: {n}."));
-                if args.json {
-                    done.warnings.push(n);
-                }
-            }
-            lines.push(BLUE_IRIS_NOTE.into());
-            say(&lines);
-            done.applied_thresholds = applied.changes;
-            done.suggested = rows;
+            let end = self.save_thresholds(&mut done);
+            done.failed("--apply-threshold", end);
         }
         if let Some(out) = &args.report {
-            let warning = self.write_report(out)?;
-            if !args.json {
-                println!("report written to {}", out.display());
-                if let Some(w) = &warning {
-                    eprintln!("warning: {w}");
+            let end = self.write_report(out).map(|warning| {
+                if !args.json {
+                    println!("report written to {}", out.display());
                 }
-            }
-            done.warnings.extend(warning);
+                if let Some(w) = warning {
+                    done.warn(args.json, w);
+                }
+            });
+            done.failed("--report", end);
         }
-        Ok(done)
+        done
+    }
+
+    /// `--apply`.
+    fn save_devices(&self, done: &mut Done) -> Result<()> {
+        let (args, path) = (self.args, self.config_path);
+        let (applied, config) = apply_devices(&self.plain, self.elsewhere.as_deref(), path)?;
+        let mut lines = applied.lines("--apply", DEVICES, path, args);
+        if !applied.changes.is_empty() {
+            lines.push(
+                "A running server loads them on their new devices within seconds; its Config page \
+                 says so when one waits for a restart."
+                    .into(),
+            );
+        }
+        if args.json {
+            done.warnings
+                .extend(applied.left("--apply", DEVICES, path, args));
+        }
+        if config.force_cpu {
+            let note = "force_cpu is on in the config and overrides every per-model device";
+            lines.push(format!("note: {note}"));
+            if args.json {
+                done.warnings.push(note.into());
+            }
+        }
+        say(args.json, &lines);
+        done.applied = applied.changes;
+        Ok(())
+    }
+
+    /// `--apply-threshold`.
+    fn save_thresholds(&self, done: &mut Done) -> Result<()> {
+        let (args, path) = (self.args, self.config_path);
+        let names: Vec<String> = self.plain.iter().map(|m| m.model.clone()).collect();
+        let suggested = suggestions(
+            self.results,
+            self.preds,
+            self.goal,
+            self.weights,
+            Some(&names),
+        );
+        let (applied, rows) = apply_thresholds(&names, &suggested, path)?;
+        let mut lines = applied.lines("--apply-threshold", CONFIDENCES, path, args);
+        if !applied.changes.is_empty() {
+            lines.push(
+                "A running server applies them from the file within seconds (no restart needed); a \
+                 device without a profile keeps the model's threshold."
+                    .into(),
+            );
+        }
+        if args.json {
+            done.warnings
+                .extend(applied.left("--apply-threshold", CONFIDENCES, path, args));
+        }
+        if let Some(n) = narrowed(args) {
+            lines.push(format!("note: {n}."));
+            if args.json {
+                done.warnings.push(n);
+            }
+        }
+        lines.push(BLUE_IRIS_NOTE.into());
+        say(args.json, &lines);
+        done.applied_thresholds = applied.changes;
+        done.suggested = rows;
+        if let Some(d) = &self.elsewhere {
+            done.warn(
+                args.json,
+                format!(
+                    "--apply-threshold: the stored results were measured on other hardware ({d}), so \
+                     the confidences were picked for the devices of that machine; benchmark on this \
+                     machine to pick them for its own"
+                ),
+            );
+        }
+        Ok(())
     }
 
     /// `--report`: write the standalone report of the results, compared with the config file as it is

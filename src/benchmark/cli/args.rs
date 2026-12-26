@@ -108,8 +108,8 @@ pub struct BenchArgs {
     /// recommended device).
     #[arg(long, requires = "threshold_search", value_parser = parse_device_arg)]
     pub search_device: Option<String>,
-    /// --threshold-search: matching IoU (default 0.5).
-    #[arg(long, requires = "threshold_search", value_parser = parse_unit_f32)]
+    /// --threshold-search: matching IoU, more than 0 and less than 1 (default 0.5).
+    #[arg(long, requires = "threshold_search", value_parser = parse_iou_arg)]
     pub iou: Option<f32>,
     /// Implies --all-devices: also write a standalone report of the saved results (`.html` or
     /// `.md`). With --threshold-search and stored predictions: of the stored results, without a run.
@@ -297,6 +297,16 @@ fn parse_unit_f64(s: &str) -> Result<f64, String> {
         Err(format!(
             "'{s}' is out of range: expected a number from 0 to 1"
         ))
+    }
+}
+
+/// `--iou`: what [`crate::benchmark::search::SearchRequest::validate`] takes, refused before anything runs.
+fn parse_iou_arg(s: &str) -> Result<f32, String> {
+    match parse_unit_f32(s)? {
+        v if v > 0.0 && v < 1.0 => Ok(v),
+        _ => Err(format!(
+            "'{s}' is out of range: expected a number between 0 and 1, e.g. 0.5"
+        )),
     }
 }
 

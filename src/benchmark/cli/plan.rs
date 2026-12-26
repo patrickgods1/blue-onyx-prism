@@ -181,27 +181,60 @@ fn with_variants(
 /// not known).
 pub(super) fn typed_path(cwd: Option<&Path>, path: &Path) -> PathBuf {
     match cwd {
-        // Through its components: `./pics` is the folder `pics`.
-        Some(cwd) if path.is_relative() => cwd.join(path).components().collect(),
+        Some(cwd) if path.is_relative() => {
+            // Through its components: `./pics` is the folder `pics`.
+            let there: PathBuf = cwd.join(path).components().collect();
+            // Windows: `C:pics` is under the current folder of that drive, which the system knows.
+            std::path::absolute(&there).unwrap_or(there)
+        }
         _ => path.to_path_buf(),
     }
 }
 
+/// The folder typed as `path`, as its set is named (`dir:<this>`). A relative one that leads into the data
+/// folder gets the short name the config and the runs of the service give it, so that all of them share
+/// one set: as `benchmark.datasets` spells it, else its path under the data folder. Any other is
+/// [`typed_path`].
+pub(super) fn typed_dir(config: &Config, cwd: Option<&Path>, path: &Path) -> PathBuf {
+    let there = typed_path(cwd, path);
+    if cwd.is_none() || path.is_absolute() {
+        return there;
+    }
+    // `sub/../pics` is compared as the folder it leads to.
+    let up = |c| c == std::path::Component::ParentDir;
+    let real = if there.components().any(up) {
+        std::fs::canonicalize(&there).unwrap_or_else(|_| there.clone())
+    } else {
+        there.clone()
+    };
+    let spelled = config.benchmark.datasets.iter().filter_map(DatasetRef::dir);
+    let mut folders = spelled.filter(|(_, gt, name)| gt.is_none() && name.is_none());
+    if let Some((dir, ..)) = folders.find(|(dir, ..)| config.data_path(dir) == real) {
+        return dir;
+    }
+    let short = config.relative_to_data_root(&real);
+    if short.is_relative() && short.components().next().is_some() {
+        short
+    } else {
+        there
+    }
+}
+
 /// The datasets of a run: `--dataset`/`--images`, else the config's (`--image` is handled before). A
-/// folder typed here is under the current folder `cwd`, one of the config under the data root.
+/// folder typed here is under the current folder `cwd` ([`typed_dir`]), one of the config under the data root.
 fn dataset_refs(args: &BenchArgs, config: &Config, cwd: Option<&Path>) -> Vec<DatasetRef> {
     let typed = |id: &String| match DatasetRef::Id(id.clone()).dir() {
         Some((dir, ..)) => DatasetRef::Id(format!(
             "{}{}",
             images::DIR_PREFIX,
-            typed_path(cwd, &dir).display()
+            typed_dir(config, cwd, &dir).display()
         )),
         None => DatasetRef::Id(id.clone()),
     };
     let mut refs: Vec<DatasetRef> = args.dataset.iter().map(typed).collect();
     if let Some(dir) = &args.images {
         refs.push(DatasetRef::Dir {
-            dir: typed_path(cwd, dir),
+            dir: typed_dir(config, cwd, dir),
             gt: args.gt.as_deref().map(|p| typed_path(cwd, p)),
             name: None,
         });

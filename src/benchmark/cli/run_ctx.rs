@@ -274,7 +274,8 @@ impl RunCtx<'_> {
     }
 
     /// After an `--all-devices` sweep: rank, print the summaries, save the results, compare, then what
-    /// `--apply`, `--apply-threshold`, `--report` and `--threshold-search` ask.
+    /// `--apply`, `--apply-threshold`, `--report` and `--threshold-search` ask. The devices are measured by
+    /// now, so nothing here ends the run: what fails goes into the errors of `report`.
     pub(super) fn finish_sweep(
         &self,
         sets: &[ImageSet],
@@ -282,7 +283,7 @@ impl RunCtx<'_> {
         versions: RuntimeVersions,
         swept: &[ModelResult],
         report: &mut Report,
-    ) -> Result<()> {
+    ) {
         let args = self.args;
         let results = BenchmarkResults::new(HardwareSummary::current(), versions, swept.to_vec())
             .with_sets(sets);
@@ -294,7 +295,10 @@ impl RunCtx<'_> {
             print_thresholds(swept, self.objective);
             print_frame_roc(swept);
         }
-        let merged = self.save_results(results, swept, sets, cameras, report)?;
+        let merged = match self.save_results(results, swept, sets, cameras, report) {
+            Ok(merged) => merged,
+            Err(e) => return report.error(false, not_saved(args, &e)),
+        };
         let (earlier, warning) = earlier_preds(self.config_path, args.no_save);
         if let Some(w) = warning {
             report.warn(args.json, w);
@@ -318,12 +322,7 @@ impl RunCtx<'_> {
         let plain = swept
             .iter()
             .filter(|m| !self.variant_names.contains(&m.model));
-        let Done {
-            applied,
-            applied_thresholds,
-            suggested,
-            warnings,
-        } = Found {
+        let found = Found {
             args,
             config: self.config,
             config_path: self.config_path,
@@ -333,16 +332,9 @@ impl RunCtx<'_> {
             goal: self.goal,
             weights: self.weights,
             device: &device,
-        }
-        .apply_and_report()?;
-        report.applied = applied;
-        report.applied_thresholds = applied_thresholds;
-        report.suggested = suggested;
-        report.warnings.extend(warnings);
-        if args.threshold_search {
-            report.search = Some(threshold_search(args, self.config, &merged, &preds)?);
-        }
-        Ok(())
+            elsewhere: None,
+        };
+        follow_up(&found, report);
     }
 
     /// Merge `results` into `benchmark.json` (and the stored predictions) beside the config
@@ -409,3 +401,47 @@ impl RunCtx<'_> {
         Ok(merged)
     }
 }
+
+/// Do what the options ask of the results of a run, and put what came of it into `report`.
+fn follow_up(found: &Found<'_>, report: &mut Report) {
+    let Done {
+        applied,
+        applied_thresholds,
+        suggested,
+        warnings,
+        errors,
+    } = found.apply_and_report();
+    report.applied = applied;
+    report.applied_thresholds = applied_thresholds;
+    report.suggested = suggested;
+    report.warnings.extend(warnings);
+    report.errors.extend(errors);
+    if found.args.threshold_search {
+        match threshold_search(found.args, found.config, found.results, found.preds) {
+            Ok(search) => report.search = Some(search),
+            Err(e) => report.error(false, format!("--threshold-search: {e:#}")),
+        }
+    }
+}
+
+/// The error of a run whose results could not be saved, with the options that were then left out.
+fn not_saved(args: &BenchArgs, e: &anyhow::Error) -> String {
+    let left: Vec<&str> = [
+        ("--apply", args.apply),
+        ("--apply-threshold", args.apply_threshold),
+        ("--report", args.report.is_some()),
+        ("--threshold-search", args.threshold_search),
+    ]
+    .iter()
+    .filter_map(|&(flag, given)| given.then_some(flag))
+    .collect();
+    let left = if left.is_empty() {
+        String::new()
+    } else {
+        format!("; not done for that reason: {}", left.join(", "))
+    };
+    format!("the results could not be saved: {e:#}{left}")
+}
+
+#[cfg(test)]
+mod tests;

@@ -95,7 +95,7 @@ fn nothing_looked_at_is_not_already_so() {
     let args = parse(&["x"]).unwrap();
     let before = std::fs::read(&path).unwrap();
 
-    let (none, _) = apply_devices(&[], &path).unwrap();
+    let (none, _) = apply_devices(&[], None, &path).unwrap();
     let said = text(&none, &args);
     assert!(said.contains("nothing to apply"), "{said}");
     assert!(said.contains("--served"), "{said}");
@@ -134,7 +134,7 @@ fn apply_devices_writes_the_recommended_ones() {
     results.models.push(gone);
     let plain: Vec<&ModelResult> = results.models.iter().collect();
     let args = parse(&["x"]).unwrap();
-    let (applied, _) = apply_devices(&plain, &path).unwrap();
+    let (applied, _) = apply_devices(&plain, None, &path).unwrap();
     let said = text(&applied, &args);
     assert_eq!(applied.changes.len(), 1, "{said}");
     for part in [
@@ -146,8 +146,33 @@ fn apply_devices_writes_the_recommended_ones() {
     let saved = Config::load(&path).unwrap();
     assert_eq!(saved.models[0].device.as_deref(), Some("openvino:cpu"));
     assert_eq!(saved.models[1].device, None);
-    let (again, _) = apply_devices(&plain[..1], &path).unwrap();
+    let (again, _) = apply_devices(&plain[..1], None, &path).unwrap();
     assert!(text(&again, &args).contains("already has"));
+}
+
+/// Results of another machine: no device is written, and each model says why.
+#[test]
+fn devices_of_other_hardware_are_not_applied() {
+    let dir = TempDir::new("apply-elsewhere");
+    let (path, mut results, _) = stored_run(&dir);
+    for m in &mut results.models {
+        m.recommended = Some("openvino:gpu.1".into());
+    }
+    results.models[1].model = "removed".into();
+    let plain: Vec<&ModelResult> = results.models.iter().collect();
+    let before = std::fs::read(&path).unwrap();
+    let why = Some("the CPU changed (a -> b)");
+    let (applied, _) = apply_devices(&plain, why, &path).unwrap();
+    let said = text(&applied, &parse(&["x"]).unwrap());
+    for part in [
+        "nothing changed in",
+        "ipcam-general: unchanged (measured on other hardware: the CPU changed (a -> b)",
+        "removed: unchanged (it is not in the config)",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(applied.changes.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 /// C6: predictions that cannot be read are not "none": the run says so. A file that is not there, or
@@ -183,6 +208,7 @@ fn a_report_without_the_config_file_of_now_says_so() {
         goal: &goal,
         weights: Default::default(),
         device: &named_device,
+        elsewhere: None,
     };
     let out = dir.join("r.md");
     assert_eq!(found.write_report(&out).unwrap(), None);

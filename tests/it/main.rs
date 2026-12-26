@@ -16,6 +16,7 @@ mod bounded_script;
 mod config_disk_http;
 mod data_folder_script;
 mod dedup_eval;
+mod diagnostics_http;
 mod enabled_models_http;
 mod families_http;
 mod formats_020;

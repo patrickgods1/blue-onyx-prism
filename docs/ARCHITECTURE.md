@@ -886,7 +886,9 @@ User view:
   login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder,
   config file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing stay
   short (`` `blue-onyx-prism setup-code` ``). Under a command's error or list that names some, one line on
-  stderr says what the short name stands for here (`shown::explain`). The log lines on signing in and on the
+  stderr says what the short name stands for here. Under a list a second one says how to run them
+  (`shown::explain`); under an error it does not (`shown::explain_error`), because the error may ask for
+  administrator rights or another account. The log lines on signing in and on the
   API token show the whole line; most others stay short. An installed service (`installed`): PowerShell as
   administrator, or `sudo -u <account>`; started by hand: the plain command. In a container
   (`system_info::in_container`, the one reader of `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a
@@ -3205,7 +3207,15 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   (`benchmark/cli/apply.rs`), for the results of a sweep and for the stored ones `--threshold-search` reads
   without a run. Each model that was not changed is named with its reason; "already" needs every model to have
   the value.
-- With `--json` a run prints one document on stdout, at its end; everything else goes to stderr.
+- With `--json` a finished run, or a search of stored predictions, prints one document on stdout, at its end;
+  everything else goes to stderr. A step that fails after the measuring (saving, `--apply`, `--report`, the
+  search) does not take it away: the error is in its `errors` and on stderr, and the exit code is 1. A run
+  that is refused before it measures, or cancelled, prints none.
+- `--apply` leaves the devices of stored results of other hardware (`HardwareSummary::difference`) as they
+  are: a device named there can be another one here.
+- A folder in the data folder that is typed on the command line as a relative path keeps its short set id,
+  `dir:pics` (`plan::typed_dir`), so the config's set, a run of the service and earlier results are one set.
+  An absolute path stays the id of its set.
 - The note on how the figures were counted (cross-validated or not) is `compare::counted_note`, for the page
   and the terminal.
 

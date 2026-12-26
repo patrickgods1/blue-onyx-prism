@@ -63,7 +63,7 @@ use plan::{
 pub(crate) use print::{BLUE_IRIS_NOTE, agreement_text};
 use print::{Report, print_header};
 use run_ctx::RunCtx;
-use search::{SearchFound, stored_threshold_search};
+use search::stored_threshold_search;
 
 /// Parse-independent entry point of both programs, run inside [`crate::cli::start`] (which prints the
 /// error): set up logging, run, map the outcome to an exit code. `config_fallback` is the main binary's
@@ -157,7 +157,8 @@ pub fn run(args: BenchArgs) -> Result<bool> {
     }
     check_args(&args, &config_path)?;
     if args.threshold_search
-        && let Some(found) = stored_threshold_search(&args, &config, &config_path)?
+        && let Some(found) =
+            stored_threshold_search(&args, &config, &config_path, &HardwareSummary::current)?
     {
         if args.json {
             println!("{}", serde_json::to_string_pretty(&found)?);
@@ -331,13 +332,13 @@ pub fn run(args: BenchArgs) -> Result<bool> {
     }
 
     if all_devices && !swept.is_empty() {
-        ctx.finish_sweep(&sets, cameras.as_ref(), versions, &swept, &mut report)?;
+        ctx.finish_sweep(&sets, cameras.as_ref(), versions, &swept, &mut report);
     }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     }
-    Ok(report.errors.is_empty() && report.search.as_ref().is_none_or(SearchFound::ok))
+    Ok(report.ok())
 }
 
 /// What every inference of a run has in common.

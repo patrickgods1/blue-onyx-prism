@@ -421,6 +421,57 @@ async fn the_command_says_why_it_has_not_the_zip_of_the_service() {
     assert!(note.contains("answered on https://224.0.0.1:1 "), "{note}");
 }
 
+/// "Start it" is said only where nothing listens: not of a service that does not answer in time, nor of
+/// one with another certificate. The cause is in the text.
+#[tokio::test]
+async fn an_unanswered_question_names_its_cause() {
+    let (own, other) = (TempDir::new("diag-own"), TempDir::new("diag-other"));
+    let of = |d: &TempDir| Config {
+        download_dir: Some(d.to_path_buf()),
+        ..Default::default()
+    };
+    let (own, other) = (of(&own), of(&other));
+    for c in [&own, &other] {
+        crate::tls::fingerprint_report(c).unwrap();
+    }
+    let ask = async |addr: std::net::SocketAddr, limit: std::time::Duration| {
+        let client = crate::tls::pinned_client(&crate::tls::cert_path(&own)).unwrap();
+        let client = client.timeout(limit).build().unwrap();
+        let base = format!("https://{addr}");
+        let e = client.get(format!("{base}/")).send().await.unwrap_err();
+        no_answer(&base, e)
+    };
+    let long = std::time::Duration::from_secs(60);
+    let here = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+
+    // Nothing is accepted from this one: the connection stands and the handshake never comes.
+    let silent = std::net::TcpListener::bind(here).unwrap();
+    let addr = silent.local_addr().unwrap();
+    let note = ask(addr, std::time::Duration::from_millis(300)).await;
+    assert!(
+        note.contains("in time (") && !note.contains("start it"),
+        "{note}"
+    );
+    drop(silent);
+    let note = ask(addr, long).await;
+    assert!(note.contains("start it"), "{note}");
+
+    // A service with the certificate of another data folder.
+    let resolver = crate::tls::Resolver::new(crate::tls::Source::of(&other), addr.ip()).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(crate::tls::server_config(&resolver).unwrap());
+    let listener = tokio::net::TcpListener::bind(here).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        acceptor.accept(stream).await.is_err()
+    });
+    let note = ask(addr, long).await;
+    assert!(note.contains("does not have the certificate"), "{note}");
+    assert!(note.contains("invalid peer certificate"), "{note}");
+    assert!(!note.contains("start it"), "{note}");
+    assert!(server.await.unwrap(), "the handshake was refused");
+}
+
 /// The text of the entry `name`.
 fn part(bytes: &[u8], name: &str) -> String {
     let all = entries(bytes);

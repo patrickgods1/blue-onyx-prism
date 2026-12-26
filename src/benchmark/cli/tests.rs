@@ -428,6 +428,11 @@ fn threshold_search_uses_stored_predictions() {
     .unwrap();
     assert_eq!((a.tag.len(), a.class.len(), a.iou), (1, 1, Some(0.6)));
     assert_eq!(a.threshold_objective, Some(Objective::Recall(0.9)));
+    // What the search would refuse after a run is refused before it.
+    for bad in ["0", "1", "0.0", "-0.1", "nan"] {
+        let iou = format!("--iou={bad}");
+        assert!(parse(&["x", "--threshold-search", &iou]).is_err(), "{bad}");
+    }
 
     let dir = TempDir::new("bsearch");
     let cfg = dir.join("cfg.json");

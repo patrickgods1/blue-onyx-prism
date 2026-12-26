@@ -207,7 +207,9 @@ while you keep reviewing.
 | a folder | `dir:<path>` or `{"dir": "...", "gt": "...", "name": "..."}`, or on the CLI the option below |
 
 - A folder from the CLI: `--images <dir> [--gt <file|dir>]`. A relative path typed on the command line is
-  under the current folder; one in the config is under the data folder.
+  under the current folder; one in the config is under the data folder. A folder in the data folder keeps its
+  short name (`dir:pics`) when you type a relative path to it, so its results stay with those of the config's
+  set.
 - The three built-in sets are pinned and SHA-256-checked, downloaded on demand to
   `<data root>/bench/<id>/` (resource `bench:<id>`, also on the Config page's Resources card).
   Their sources, licences and manifests: [Benchmark image sets](../reference/bench-images.md).
@@ -293,8 +295,14 @@ none. `--apply`, `--apply-threshold` and `--report` then use the stored results 
 - `--dataset`, `--tag`, `--class`, `--search-device` and `--iou` narrow only the search that is shown. The
   suggested confidences stay those of the Tune view.
 - Each model that was not changed is listed with the reason.
+- `--apply` saves the device that the stored run recommended. `--goal`, `--accuracy-metric` and
+  `--accuracy-weight` do not change it. When the results were measured on other hardware, no device is saved,
+  and `--apply-threshold` warns. A newer OpenVINO or ONNX Runtime is not noticed: benchmark again after an
+  update.
+- Options that say how to run (`--model`, `--repeat`, `--burst`, ...) do nothing, and a warning names them.
 - `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
-  `cross_validated` (the search's pick per model and device). After a run the search is under `search`.
+  `cross_validated` (the search's pick per model and device). After a run the search is under `search`. What
+  failed is in `errors`, beside the results.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
 request (when it does, it replaces the server threshold for that request), and each camera's
