@@ -278,8 +278,15 @@ fn listed_days(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<Group> {
 }
 
 /// The export's split of `frames`, read-only: the default split plus the listed held-out days
-/// ([`crate::collect::labels::heldout::decide`] without growing the list).
-fn apply_split(dir: &Path, frames: &mut [ExportFrame], warnings: &mut Vec<String>) {
+/// ([`crate::collect::labels::heldout::decide`] without growing the list; `label_days` of the
+/// selection). What the training runs saw is not asked here: where every day was trained on and none is
+/// held out, an export holds none out, and the lowest-hash day is still tagged as held out.
+fn apply_split(
+    dir: &Path,
+    frames: &mut [ExportFrame],
+    label_days: &BTreeSet<Group>,
+    warnings: &mut Vec<String>,
+) {
     use crate::collect::labels::heldout;
     let groups: BTreeSet<Group> = frames
         .iter()
@@ -288,6 +295,7 @@ fn apply_split(dir: &Path, frames: &mut [ExportFrame], warnings: &mut Vec<String
     let listed = listed_days(dir, warnings);
     let splits = heldout::decide(
         &groups,
+        label_days,
         &SplitConfig::default(),
         &listed,
         heldout::Growth::Nothing("the list is only read here"),
@@ -314,7 +322,7 @@ pub(crate) fn select(src: &Source) -> Result<(Vec<ExportFrame>, export::Selectio
         &ClassFilter::default(),
     );
     let mut frames = std::mem::take(&mut sel.frames);
-    apply_split(&src.dir, &mut frames, &mut sel.warnings);
+    apply_split(&src.dir, &mut frames, &sel.label_days, &mut sel.warnings);
     for f in &mut frames {
         f.floor = src.size_floor;
     }

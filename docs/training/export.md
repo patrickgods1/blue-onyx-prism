@@ -134,7 +134,9 @@ named in `holdout_cameras`.
   other frame to `train`.
 - Otherwise a camera-day is held out when the first 8 bytes of SHA-256(`<camera>/<date>`), as a fraction of
   2^64, fall below `holdout_fraction`. This is deterministic, and stable when days are added.
-- Once there are two or more camera-days, at least one goes to each side.
+- Once there are two or more camera-days, at least one goes to each side. The [days held out for
+  good](#camera-days-held-out-for-good) can change that: none is held out when every day was trained on
+  already, or when a listed day waits for its frames to be put right or reviewed.
 
 ### Camera days held out for good
 
@@ -153,14 +155,24 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
   camera or day named) adds days:
   - the days its hash holds out (`hash`);
   - for a camera of the export with fewer than two held-out days (`MIN_HELDOUT_DAYS_PER_CAMERA`), more of its
-    days, lowest hash first (`camera-minimum`). A top-up is never a day a training run trained or validated on
-    (any `<training dir>/<run>/data/train.txt` or `valid.txt`; when one of those lists does not read, nothing
-    is topped up and the export warns), and never the camera's last training day of the export.
+    days, lowest hash first (`camera-minimum`), but never the camera's last training day of the export;
+  - when nothing is held out by then, the day with the lowest hash that no run has trained on (`hash`).
+
+  A day a training run trained or validated on (any `<training dir>/<run>/data/train.txt` or `valid.txt`) is
+  never added, nor any day in the exports of a queued run: when their split leaves nothing to train on, the
+  run trains on held-out days too. When one of those lists or exports does not read, only days below the
+  fraction are added and the export warns.
 
   When a folder of the dataset could not be listed, no day is added at all and the export warns: a camera's
   held-out days may be in it.
 
   An export of other settings uses its own split plus the listed days and writes nothing.
+- **A listed day can count without a frame in the export.** When a label file of it does not read, has a class
+  that is no longer in the class list, still has a pending box, or waits for review (it was sent back, say), no
+  other day is added in its place. If the camera then has fewer than two held-out days in the export, the report
+  names those days: put the frames right or review them, then export again. A listed day whose frames were
+  skipped or deleted does not count, and the camera gets another one. Neither does a day the class filter left a
+  frame out of.
 - **The list only grows.** A file of a later `version` refuses the export as newer, one that does not parse as
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it
   from a backup or fix it by hand. Until it reads, the same list also stops every run (`train run`, the Train
@@ -173,11 +185,12 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
 - **Not read by fold exports.** The dataset check's fold exports and every other selection of reviewed frames
   never read or write it; the check's fold runs ignore it too (their split is the fold).
 - **The report.** The report's `heldout` says what happened: `listed` (days in the file now), `added`
-  (`camera`, `date`, `added`, `reason`), `short` (`camera`, `held`, `wanted`, `why`: a camera still under two,
-  such as *every reviewed nook day was trained on; review a newer day*) and `custom_split` (true for other
-  settings). The Dataset tab shows them under the result, e.g.
+  (`camera`, `date`, `added`, `reason`), `short` (`camera`, `held`, `wanted`, `why`: a camera with fewer than
+  two held-out days in this export, such as *every reviewed nook day was trained on, or may be by a queued run;
+  review a newer day*) and `custom_split` (true for other settings). The Dataset tab shows them under the result, e.g.
   *17 camera days held out for good; added this export: alley 2026-11-21 (camera minimum)* and
-  *nook: 0 of 2 held-out days; every reviewed nook day was trained on; review a newer day*.
+  *nook: 0 of 2 held-out days; every reviewed nook day was trained on, or may be by a queued run; review a
+  newer day*.
 - **Training runs read it too.** A training run holds out a listed day even in an older export that has it in
   `train` ([Input: review exports](#input-review-exports)).
 - **The Review queue reads it.** The Recommended order reads the list too (read only), with the hash split's

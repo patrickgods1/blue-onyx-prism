@@ -795,6 +795,142 @@ fn seen_days_are_every_runs_train_and_valid_days() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// N153: a run that waits in the queue has no lists yet. Every day of its export counts as seen, since the
+/// run may split the held-out ones again, so an export meanwhile does not hold them out for good; not
+/// while the queue is gone.
+#[test]
+fn the_days_a_queued_run_will_train_on_are_seen() {
+    let root = crate::test_dirs::TempDir::new("seen-queued");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    let run_dir = dir.join("20261106-1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |export: &Path, split: &str, day: &str| {
+        let name = format!("day.porch.{day}.20261103T010203004Z_ab");
+        for (kind, ext) in [("images", "jpg"), ("labels", "txt")] {
+            let to = export.join(kind).join(split);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(to.join(format!("{name}.{ext}")), b"").unwrap();
+        }
+        std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    };
+    let (both, ours) = (root.join("both"), root.join("ours"));
+    put(&both, "train", "2026-11-03");
+    put(&both, "val", "2026-11-04");
+    // An export of this program names its days itself: its frames are not asked for.
+    std::fs::create_dir_all(&ours).unwrap();
+    let report = |text: &str| std::fs::write(ours.join("export.json"), text).unwrap();
+    report(
+        r#"{"frames": 2, "splits": [
+            {"camera": "porch", "date": "2026-11-05", "split": "val", "frames": 1},
+            {"camera": "porch", "date": "2026-11-06", "split": "train", "frames": 1}]}"#,
+    );
+    let runs = dir.join(service::RUNS_FILE);
+    let save = |state: service::RunState, export: &Path| {
+        let recipe = TrainRecipe::new(TrainFamily::Yolo26, "n").unwrap();
+        let mut r = record("2026-11-06T10:00:00Z", &recipe, "x", &[]);
+        (r.state, r.run_dir) = (state, run_dir.clone());
+        r.request.datasets = vec![export.to_path_buf()];
+        std::fs::write(&runs, serde_json::to_vec(&[r]).unwrap()).unwrap();
+    };
+    let porch = |d: &str| ("porch".to_string(), d.to_string());
+    let seen = |days: &[&str]| -> Option<std::collections::BTreeSet<(String, String)>> {
+        Some(days.iter().map(|d| porch(d)).collect())
+    };
+    let queue = || {
+        let lock = task::queue_lock_file(&runs);
+        task::QueueLock::try_take(&lock, std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap()
+    };
+    let owner = queue();
+    save(service::RunState::Queued, &both);
+    assert_eq!(seen_days(&c), seen(&["2026-11-03", "2026-11-04"]));
+    save(service::RunState::Queued, &ours);
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // A label file that does not read says nothing of the days either.
+    let labels = ours.join("labels/train");
+    std::fs::create_dir_all(&labels).unwrap();
+    std::fs::write(labels.join("a.txt"), "x").unwrap();
+    assert_eq!(seen_days(&c), seen(&["2026-11-05", "2026-11-06"]));
+    // Neither a list of days nor frames: not known.
+    report("{}");
+    assert_eq!(seen_days(&c), None);
+    // Its dataset is being written, then finished: from then on its lists say what it trains on.
+    save(service::RunState::Running, &both);
+    let data = run_dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("train.txt"),
+        "./images/s0-day.porch.2026-11-02.x.jpg\n",
+    )
+    .unwrap();
+    assert_eq!(
+        seen_days(&c),
+        seen(&["2026-11-02", "2026-11-03", "2026-11-04"])
+    );
+    std::fs::write(data.join("dataset.json"), "{}").unwrap();
+    assert_eq!(seen_days(&c), seen(&["2026-11-02"]));
+    std::fs::remove_dir_all(&run_dir).unwrap();
+    // An export that does not read, and records that do not: nothing can be called unseen.
+    save(service::RunState::Queued, &root.join("not-there"));
+    assert_eq!(seen_days(&c), None);
+    save(service::RunState::Queued, &both);
+    drop(owner);
+    assert_eq!(seen_days(&c), seen(&[]), "no queue will start it");
+    std::fs::remove_file(&runs).unwrap();
+    assert_eq!(seen_days(&c), seen(&[]));
+    std::fs::create_dir(&runs).unwrap();
+    assert_eq!(seen_days(&c), None);
+}
+
+/// Run records that are not found but not gone either (a dangling link here, a share that dropped for a
+/// moment) are not an empty queue.
+#[cfg(unix)]
+#[test]
+fn records_not_known_to_be_gone_leave_no_day_unseen() {
+    let root = crate::test_dirs::TempDir::new("seen-unread");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
+    std::os::unix::fs::symlink("gone", dir.join(service::RUNS_FILE)).unwrap();
+    assert_eq!(seen_days(&c), None);
+}
+
+/// A damaged list, or a record this version cannot read, may be a queued run. What the queue set aside is
+/// one it does not have any more.
+#[test]
+fn records_that_do_not_read_leave_no_day_unseen() {
+    let root = crate::test_dirs::TempDir::new("seen-damaged");
+    let c = Config {
+        download_dir: Some(root.to_path_buf()),
+        ..Config::default()
+    };
+    let dir = training_dir(&c);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(service::RUNS_FILE);
+    for bad in [r#"[{"run_id":"#, r#"[{"format":999,"run_id":"later"}]"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert_eq!(seen_days(&c), None, "{bad}");
+    }
+    std::fs::write(&file, "[]").unwrap();
+    let aside = format!("{}.corrupt-20261226T010203Z", service::RUNS_FILE);
+    std::fs::write(dir.join(aside), "[{").unwrap();
+    assert!(
+        task::read_known::<service::RunRecord>(&file)
+            .unknown
+            .is_some()
+    );
+    assert_eq!(seen_days(&c), Some(std::collections::BTreeSet::new()));
+}
+
 /// The training folder's drive is away: the runs on it may have trained on any day, so none is
 /// called unseen and held out for good.
 #[test]

@@ -40,12 +40,15 @@ pub(crate) fn line_frame(line: &[u8]) -> Option<String> {
 /// The frame stems the index of `day` names ([`line_frame`]), none when it has no index. Err: it
 /// could not be read, so nothing is known of its frames.
 pub(crate) fn index_stems(day: &Path) -> std::io::Result<HashSet<String>> {
-    match std::fs::read(day.join(INDEX_FILE)) {
+    let path = day.join(INDEX_FILE);
+    match std::fs::read(&path) {
         Ok(bytes) => Ok(bytes
             .split(|b| *b == b'\n')
             .filter_map(line_frame)
             .collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && file_gone(&path, day) => {
+            Ok(HashSet::new())
+        }
         Err(e) => Err(e),
     }
 }

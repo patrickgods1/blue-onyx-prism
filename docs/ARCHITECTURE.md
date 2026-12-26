@@ -1870,9 +1870,14 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   in it again or the service restarts; its sizes go to 0 at the daily pass.
 - Sizes that may be too low say so (`Survey::incomplete`, `PruneReport::incomplete`): a scene or camera folder
   could not be listed, a day not be read, or no day is there where some were (unless a clean-up deleted the
-  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day; a day that
-  never can be read so costs a whole walk every hour. A pass over an incomplete folder deletes no more than
-  one over the whole: what it did not see counts toward no cap.
+  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day. Meanwhile
+  the days that were read stay in the day cache for a day instead of an hour, so a day that never can be read
+  costs a walk of that day every hour, not of the whole folder. Over the size cap it stays an hour, because
+  frames are then deleted on what the cache says. A pass over an incomplete folder deletes no
+  more than one over the whole: what it did not see counts toward no cap.
+- In that walk, "not found" of a day's index, of an image or of a sidecar counts as unread too, unless
+  `layout::file_gone` proves that the file is gone. Without its index or sidecar a collected frame looks like
+  an image someone put there by hand, which counts outside the size cap.
 - A reading that did not get to its end is not kept. When the folder went, what was known before is dropped
   with it, and the next frame asks for the folder at once. At a stop nothing half is shown, and when the
   thread ends, by a stop or a panic, the status describes no folder any more (`collect::Ended`). The pages
@@ -2054,6 +2059,22 @@ flowchart LR
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
 - An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
+- A listed day without a frame in the export counts as held out while one may come back
+  (`Selection::label_days`): a label file does not read, has a class that is no longer in the class list or a
+  pending box, or waits for review. So no other day is added in its place, and the report names the day while its
+  camera has fewer than two held-out days in the export. Skipped or deleted frames do not come back: such a day
+  does not count, or its camera would lose its testing for good. Nor does a day the class filter left a frame
+  out of.
+- `heldout::decide` never adds a day that a run trained or validated on, or that a queued run may
+  (`training::seen_days`): the days in the lists of every run, and for a run whose dataset is not written yet
+  every day of its exports, held out there or not (a run may split them again). They come from the `splits` of
+  `export.json`, so one damaged label file does not make them unknown. A damaged `runs.json`, or a record of a
+  newer version in it, may be a queued run (`task::read_present`). When one of these does not read, only the days
+  are added that hash under the default fraction: every default export holds them out anyway.
+- When no day of an export hashes under the fraction, `assign_splits` holds out the one with the lowest hash.
+  `heldout::decide` does that last, and only when no listed day and no day added for a camera is held out: so a
+  new camera's only day is not taken for good. It takes the lowest one no run has seen. If a run has seen every
+  day, all of them train and a run holds out a share itself.
 - A newer or damaged file refuses the export and is never moved aside.
 
 ### X-AnyLabeling imports

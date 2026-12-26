@@ -7,13 +7,17 @@
 //!
 //! - [`decide`] (pure): the export's split is today's hash split plus every listed day; a camera
 //!   with fewer than [`MIN_HELDOUT_DAYS_PER_CAMERA`] held-out days gets more of its days, those no
-//!   training run has seen (`seen`, the days of every run's `train.txt` / `valid.txt`) first by
-//!   lowest hash, never its last training day of the export. What it cannot reach is reported
-//!   ([`Short`]).
+//!   training run has seen or may see (`seen`, `training::seen_days`) first by lowest hash, never its
+//!   last training day of the export. What it cannot reach is reported ([`Short`]).
 //! - Only an export of the default split (default `holdout_fraction`, no named camera or day) adds
-//!   days: its hash picks and the camera-minimum top-ups. Other exports use their own split plus the
-//!   listed days and write nothing. A refine fold export or any other selection without a
-//!   [`HeldoutPolicy`] never reads or writes the list.
+//!   days: its hash picks and the camera-minimum top-ups, never a day in `seen`. Other exports use
+//!   their own split plus the listed days and write nothing. A refine fold export or any other
+//!   selection without a [`HeldoutPolicy`] never reads or writes the list.
+//! - A listed day that gave the export no frame, though a label file of it could not be used (it does
+//!   not read, its class is not in the class list, it holds a pending box) or waits for review, counts
+//!   as held out: none is added in its place. While its camera has fewer than two held-out days in the
+//!   export, the report names the day. Skipped frames and deleted images are not coming back: a day
+//!   left with only those counts for nothing.
 //! - The file only grows. A file of a later version refuses the export as "newer"; a file that does
 //!   not parse refuses it as "damaged" and is never moved aside or replaced: a shorter list would
 //!   let held-out days flip to training.
@@ -25,7 +29,7 @@
 //!   after the wait refuses.
 
 use super::export::{
-    DEFAULT_HOLDOUT_FRACTION, Group, Split, SplitConfig, assign_splits, group_hash,
+    DEFAULT_HOLDOUT_FRACTION, Group, Split, SplitConfig, assign_splits, group_hash, hash_heldout,
 };
 use crate::fsx::{FileLock, Pauses, take_lock};
 use crate::sync::LockExt as _;
@@ -52,7 +56,8 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
-    /// The default split's hash held it out ([`assign_splits`]).
+    /// The default split held it out: by its hash, or as the one day of an export that would hold none
+    /// out ([`decide`]).
     Hash,
     /// Added so that its camera reaches [`MIN_HELDOUT_DAYS_PER_CAMERA`].
     CameraMinimum,
@@ -109,18 +114,20 @@ impl HeldoutFile {
 /// How an export uses the list (`ExportRequest::heldout`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeldoutPolicy {
-    /// The camera days every training run trained or validated on (`training::seen_days`); None =
-    /// a run's lists did not read, so no camera-minimum day is added (one may have been trained on).
+    /// The camera days a training run trained or validated on, or a queued one may
+    /// (`training::seen_days`); None = that is not known for every run, so no day is added but those the
+    /// hash holds out (another may have been trained on).
     pub seen: Option<BTreeSet<Group>>,
 }
 
 /// Which days [`decide`] may add to the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Growth<'a> {
-    /// The default split's picks, and for a camera under the minimum days that are not in here
+    /// The default split's picks, and more days for a camera under the minimum; none that is in here
     /// ([`HeldoutPolicy::seen`]).
     Unseen(&'a BTreeSet<Group>),
-    /// The default split's picks only: the lists of past training runs did not all read.
+    /// Only the days that hash under the default fraction, which every default export holds out anyway:
+    /// what past and queued training runs train on is not known.
     RunsUnread,
     /// None, and why, for [`Short::why`]: the caller only reads the list, or it could not list every
     /// folder of the dataset. A camera with its held-out days in one looks like a camera without, and
@@ -145,7 +152,7 @@ pub struct Decision {
     /// The split of every group of the export.
     pub splits: BTreeMap<Group, Split>,
     /// Days to list, sorted: held out by this export's default split and not listed yet, or added
-    /// for the camera minimum. Empty for an export of other split settings.
+    /// for the camera minimum; never a day a run has seen. Empty for an export of other split settings.
     pub added: Vec<(Group, Reason)>,
     /// Cameras under the minimum (default split only).
     pub short: Vec<Short>,
@@ -160,17 +167,32 @@ pub fn is_default_split(cfg: &SplitConfig) -> bool {
 }
 
 /// The split of `groups` (see the module doc): [`assign_splits`] with `cfg`, every `listed` day
-/// held out, and for the default split the days `growth` allows ([`Growth`]).
+/// held out, and for the default split the days `growth` allows ([`Growth`]). `label_days` are the
+/// camera days with a label file that may give a frame again
+/// ([`super::export::Selection::label_days`]): a listed one that is not in `groups` counts as held out.
+///
+/// When no day hashes under the default fraction, [`assign_splits`] holds out the lowest-hash one, so
+/// that there is a held-out side. Here that comes last, and only when no listed day and no top-up is
+/// that side: then it is the lowest-hash day no run has seen, and none when all were (a run then holds
+/// out a share itself).
 ///
 /// The "one group each side" guard of the hash split never moves a listed day to train: when the
 /// listed days leave nothing in train, the highest-hash day that is not listed trains. Pure.
 pub fn decide(
     groups: &BTreeSet<Group>,
+    label_days: &BTreeSet<Group>,
     cfg: &SplitConfig,
     listed: &BTreeSet<Group>,
     growth: Growth<'_>,
 ) -> Decision {
     let mut splits = assign_splits(groups, cfg);
+    let default = is_default_split(cfg);
+    let fraction = f64::from(cfg.holdout_fraction);
+    // The day held out in place of a hash day trains until the others are decided.
+    let no_hash_day = default && !groups.iter().any(|g| hash_heldout(&g.0, &g.1, fraction));
+    if no_hash_day {
+        splits.values_mut().for_each(|s| *s = Split::Train);
+    }
     for g in groups.intersection(listed) {
         splits.insert(g.clone(), Split::Val);
     }
@@ -186,7 +208,6 @@ pub fn decide(
     {
         splits.insert(g.clone(), Split::Train);
     }
-    let default = is_default_split(cfg);
     if !default {
         return Decision {
             splits,
@@ -194,72 +215,85 @@ pub fn decide(
             short: Vec::new(),
         };
     }
+    // Listed days that may give a frame again but gave this export none.
+    let away: BTreeSet<&Group> = label_days
+        .iter()
+        .filter(|g| listed.contains(*g) && !groups.contains(*g))
+        .collect();
+    let away_of = |camera: &str| -> Vec<String> {
+        let here = away.iter().filter(|g| g.0 == camera);
+        here.map(|g| g.1.clone()).collect()
+    };
+    let cameras: BTreeSet<&str> = groups
+        .iter()
+        .chain(away.iter().copied())
+        .map(|g| g.0.as_str())
+        .collect();
     let mut topped: BTreeSet<Group> = BTreeSet::new();
-    let mut short = Vec::new();
-    let cameras: BTreeSet<&String> = groups.iter().map(|g| &g.0).collect();
-    for camera in cameras {
-        let days: Vec<&Group> = groups.iter().filter(|g| &g.0 == camera).collect();
-        let is = |g: &Group, s: Split| splits.get(g) == Some(&s);
-        let mut held = days.iter().filter(|g| is(g, Split::Val)).count();
-        let mut train: Vec<&Group> = days
-            .iter()
-            .copied()
-            .filter(|g| is(g, Split::Train))
-            .collect();
-        train.sort_by_key(|g| (group_hash(g), (*g).clone()));
-        if let Growth::Unseen(seen) = growth {
-            for g in &train {
-                if held >= MIN_HELDOUT_DAYS_PER_CAMERA {
-                    break;
-                }
-                // Never the camera's last training day of the export.
-                if days.len() - held <= 1 {
-                    break;
-                }
-                if seen.contains(*g) {
-                    continue;
-                }
-                topped.insert((*g).clone());
-                splits.insert((*g).clone(), Split::Val);
-                held += 1;
+    if let Growth::Unseen(seen) = growth {
+        for camera in &cameras {
+            let held = away_of(camera).len() + days_of(&splits, camera, Split::Val).len();
+            let train = days_of(&splits, camera, Split::Train);
+            // Never the camera's last training day of the export.
+            let most = train.len().saturating_sub(1);
+            let wanted = MIN_HELDOUT_DAYS_PER_CAMERA.saturating_sub(held).min(most);
+            let unseen = train.into_iter().filter(|g| !seen.contains(g));
+            for g in unseen.take(wanted) {
+                splits.insert(g.clone(), Split::Val);
+                topped.insert(g);
             }
         }
+    }
+    // The day held out only for the export to have a held-out side.
+    let mut only_side: Option<Group> = None;
+    let held_out = !away.is_empty() || splits.values().any(|s| *s == Split::Val);
+    if no_hash_day && groups.len() >= 2 && !held_out {
+        let none = BTreeSet::new();
+        let seen = match growth {
+            Growth::Unseen(seen) => seen,
+            Growth::RunsUnread | Growth::Nothing(_) => &none,
+        };
+        only_side = groups
+            .difference(seen)
+            .min_by_key(|g| (group_hash(g), (*g).clone()))
+            .cloned();
+        splits.extend(only_side.clone().map(|g| (g, Split::Val)));
+    }
+    let mut short = Vec::new();
+    for camera in cameras {
+        let held = days_of(&splits, camera, Split::Val).len();
         if held >= MIN_HELDOUT_DAYS_PER_CAMERA {
             continue;
         }
-        let left: Vec<&&Group> = train.iter().filter(|g| !topped.contains(**g)).collect();
-        let why = match growth {
-            Growth::Nothing(why) => why.to_string(),
-            Growth::RunsUnread => {
-                "the frame lists of past training runs could not all be read, so no day was \
-                     added (one may have been trained on); check the training folder and export \
-                     again"
-                    .to_string()
-            }
-            Growth::Unseen(_) if left.is_empty() => format!(
-                "only {} reviewed {camera} day(s), all held out; review more days of {camera}",
-                days.len()
-            ),
-            Growth::Unseen(seen) if left.iter().all(|g| seen.contains(**g)) => {
-                let other = if held > 0 { "other " } else { "" };
-                format!("every {other}reviewed {camera} day was trained on; review a newer day")
-            }
-            Growth::Unseen(_) => format!(
-                "its one training day of this export stays in training; review another day of \
-                 {camera}"
-            ),
-        };
+        let away_here = away_of(camera);
+        let mut why = Vec::new();
+        if !away_here.is_empty() {
+            why.push(format!(
+                "no frame of the {camera} day(s) {}, held out for good, is in this export: the frames \
+                 could not be used (the warnings name them) or wait for review; put that right or \
+                 review them, then export again",
+                super::bulk::first_names(&away_here)
+            ));
+        }
+        if held + away_here.len() < MIN_HELDOUT_DAYS_PER_CAMERA {
+            let left = days_of(&splits, camera, Split::Train);
+            why.push(no_more(camera, held, !away_here.is_empty(), &left, growth));
+        }
         short.push(Short {
-            camera: camera.clone(),
+            camera: camera.to_string(),
             held,
             wanted: MIN_HELDOUT_DAYS_PER_CAMERA,
-            why,
+            why: why.join("; "),
         });
     }
+    let may_list = |g: &Group| match growth {
+        Growth::Unseen(seen) => !seen.contains(g),
+        Growth::RunsUnread => only_side.as_ref() != Some(g),
+        Growth::Nothing(_) => false,
+    };
     let added = splits
         .iter()
-        .filter(|_| !matches!(growth, Growth::Nothing(_)))
-        .filter(|(g, s)| **s == Split::Val && !listed.contains(*g))
+        .filter(|(g, s)| **s == Split::Val && !listed.contains(*g) && may_list(g))
         .map(|(g, _)| {
             let reason = if topped.contains(g) {
                 Reason::CameraMinimum
@@ -273,6 +307,45 @@ pub fn decide(
         splits,
         added,
         short,
+    }
+}
+
+/// The days of `camera` on `side`, lowest hash first.
+fn days_of(splits: &BTreeMap<Group, Split>, camera: &str, side: Split) -> Vec<Group> {
+    let mut days: Vec<Group> = splits
+        .iter()
+        .filter(|(g, s)| g.0 == camera && **s == side)
+        .map(|(g, _)| g.clone())
+        .collect();
+    days.sort_by_key(|g| (group_hash(g), g.clone()));
+    days
+}
+
+/// Why no more days of `camera` could be held out, with the next action ([`Short::why`]): `held` are, `left`
+/// train, and `away` says whether listed days of it gave the export no frame.
+fn no_more(camera: &str, held: usize, away: bool, left: &[Group], growth: Growth<'_>) -> String {
+    match growth {
+        Growth::Nothing(why) => why.to_string(),
+        Growth::RunsUnread => "the frame lists of past training runs, or the exports a queued run \
+             will train on, could not all be read, so no day was added (one may have been trained \
+             on); check the training folder and export again"
+            .to_string(),
+        Growth::Unseen(_) if left.is_empty() && held == 0 => {
+            format!("no other day of {camera} is in this export; review more days of {camera}")
+        }
+        Growth::Unseen(_) if left.is_empty() => format!(
+            "only {held} reviewed {camera} day(s), all held out; review more days of {camera}"
+        ),
+        Growth::Unseen(seen) if left.iter().all(|g| seen.contains(g)) => {
+            let other = if held > 0 || away { "other " } else { "" };
+            format!(
+                "every {other}reviewed {camera} day was trained on, or may be by a queued run; \
+                 review a newer day"
+            )
+        }
+        Growth::Unseen(_) => format!(
+            "its one training day of this export stays in training; review another day of {camera}"
+        ),
     }
 }
 
@@ -406,16 +479,18 @@ pub struct HeldoutReport {
 pub fn apply(
     dir: &Path,
     groups: &BTreeSet<Group>,
+    label_days: &BTreeSet<Group>,
     cfg: &SplitConfig,
     growth: Growth<'_>,
     now: SystemTime,
 ) -> Result<(BTreeMap<Group, Split>, HeldoutReport)> {
-    apply_with(dir, groups, cfg, growth, now, LOCK_WAIT)
+    apply_with(dir, groups, label_days, cfg, growth, now, LOCK_WAIT)
 }
 
 fn apply_with(
     dir: &Path,
     groups: &BTreeSet<Group>,
+    label_days: &BTreeSet<Group>,
     cfg: &SplitConfig,
     growth: Growth<'_>,
     now: SystemTime,
@@ -423,7 +498,7 @@ fn apply_with(
 ) -> Result<(BTreeMap<Group, Split>, HeldoutReport)> {
     let stamp = crate::collect::utc_rfc3339(now);
     let (file, (decision, added)) = update_with(dir, wait, |file| {
-        let d = decide(groups, cfg, &file.groups(), growth);
+        let d = decide(groups, label_days, cfg, &file.groups(), growth);
         let added: Vec<HeldoutDay> = d
             .added
             .iter()

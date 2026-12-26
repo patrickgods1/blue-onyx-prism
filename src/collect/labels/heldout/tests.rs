@@ -54,6 +54,16 @@ fn by_hash(mut v: Vec<Group>) -> Vec<Group> {
     v
 }
 
+/// [`super::decide`] with a frame of every day that has label files.
+fn decide(
+    groups: &BTreeSet<Group>,
+    cfg: &SplitConfig,
+    listed: &BTreeSet<Group>,
+    growth: Growth<'_>,
+) -> Decision {
+    super::decide(groups, groups, cfg, listed, growth)
+}
+
 #[test]
 fn the_hash_days_are_kept_and_listed() {
     let mut all = val_days("back", 2);
@@ -199,7 +209,7 @@ fn top_ups_take_unseen_days_lowest_hash_first_and_never_the_last_training_day() 
     assert_eq!(short["side"].held, 1);
     assert_eq!(
         short["side"].why,
-        "every other reviewed side day was trained on; review a newer day"
+        "every other reviewed side day was trained on, or may be by a queued run; review a newer day"
     );
     assert_eq!((short["alley"].held, short["alley"].wanted), (1, 2));
     assert_eq!(
@@ -209,7 +219,7 @@ fn top_ups_take_unseen_days_lowest_hash_first_and_never_the_last_training_day() 
     assert_eq!(short["porch"].held, 0);
     assert_eq!(
         short["porch"].why,
-        "every reviewed porch day was trained on; review a newer day"
+        "every reviewed porch day was trained on, or may be by a queued run; review a newer day"
     );
     assert_eq!(short["back"].held, 1);
     assert_eq!(
@@ -237,7 +247,7 @@ fn without_the_runs_lists_no_day_is_added_for_a_camera() {
     assert!(
         d.short.iter().all(|s| s
             .why
-            .starts_with("the frame lists of past training runs could not")),
+            .starts_with("the frame lists of past training runs, or the exports a queued run")),
         "{:?}",
         d.short
     );
@@ -273,6 +283,168 @@ fn the_guard_never_moves_a_listed_day_to_train() {
     );
     assert_eq!(d.splits[&mixed[0]], Split::Val);
     assert_eq!(d.splits[&mixed[1]], Split::Train);
+}
+
+/// The days `d` holds out.
+fn held(d: &Decision) -> Vec<Group> {
+    let val = d.splits.iter().filter(|(_, s)| **s == Split::Val);
+    val.map(|(x, _)| x.clone()).collect()
+}
+
+/// No day hashes under the fraction and no camera can be topped up, so one is held out only for the
+/// export to have a held-out side: never a day a run has seen, and none is picked where a listed day is
+/// that side already.
+#[test]
+fn the_only_held_out_day_is_none_a_run_has_seen() {
+    let cfg = SplitConfig::default();
+    let none = BTreeSet::new();
+    // Each camera's one day.
+    let two = by_hash([train_days("a", 1), train_days("b", 1)].concat());
+    let groups = set(&two);
+    let d = decide(&groups, &cfg, &none, Growth::Unseen(&none));
+    assert_eq!(d.added, [(two[0].clone(), Reason::Hash)]);
+    assert_eq!(held(&d), two[..1]);
+    let short: Vec<usize> = d.short.iter().map(|s| s.held).collect();
+    assert_eq!(short.iter().sum::<usize>(), 1, "{:?}", d.short);
+    // The lowest-hash day was trained on: the other one is held out and listed.
+    let seen = set(&two[..1]);
+    let d = decide(&groups, &cfg, &none, Growth::Unseen(&seen));
+    assert_eq!(d.added, [(two[1].clone(), Reason::Hash)]);
+    assert_eq!(held(&d), two[1..]);
+    // Both were: neither.
+    let d = decide(&groups, &cfg, &none, Growth::Unseen(&groups));
+    assert!(d.added.is_empty() && held(&d).is_empty(), "{d:?}");
+    // Not known: held out in this export, not for good.
+    for growth in [Growth::RunsUnread, Growth::Nothing("read only")] {
+        let d = decide(&groups, &cfg, &none, growth);
+        assert!(d.added.is_empty(), "{d:?}");
+        assert_eq!(held(&d), two[..1]);
+    }
+    // The export's only day trains.
+    let one = set(&two[..1]);
+    assert!(held(&decide(&one, &cfg, &none, Growth::Unseen(&none))).is_empty());
+    // Two listed days are the held-out side: the lowest-hash day trains on.
+    let four = by_hash(train_days("a", 4));
+    let listed = set(&four[1..3]);
+    let d = decide(&set(&four), &cfg, &listed, Growth::Unseen(&none));
+    assert!(d.added.is_empty(), "{:?}", d.added);
+    assert_eq!(set(&held(&d)), listed);
+    // So is a listed day whose label files gave the export no frame.
+    let away = set(&train_days("c", 1));
+    let d = super::decide(&groups, &away, &cfg, &away, Growth::RunsUnread);
+    assert!(held(&d).is_empty(), "{d:?}");
+}
+
+/// A new camera's only day has the lowest hash of an export without a hash day. Another camera's top-ups
+/// are the held-out side, so the new camera's day trains and is not taken for good.
+#[test]
+fn a_new_cameras_only_day_is_not_held_out_beside_top_ups() {
+    let new = by_hash(train_days("new", 12))[..1].to_vec();
+    let old = by_hash(train_days("old", 12))[9..].to_vec();
+    assert!(
+        group_hash(&new[0]) < group_hash(&old[0]),
+        "picks of this test"
+    );
+    let groups = set(&[new.clone(), old.clone()].concat());
+    let d = decide(
+        &groups,
+        &SplitConfig::default(),
+        &BTreeSet::new(),
+        Growth::Unseen(&BTreeSet::new()),
+    );
+    assert_eq!(set(&held(&d)), set(&old[..2]));
+    assert!(d.added.iter().all(|a| a.1 == Reason::CameraMinimum));
+    assert_eq!(d.added.len(), 2);
+}
+
+/// A run with other split settings trained on a day that hashes under the fraction: this export holds
+/// it out as every default one does, and does not list it.
+#[test]
+fn a_hash_day_a_run_has_seen_is_held_out_but_not_listed() {
+    let hash = val_days("back", 1);
+    let train = by_hash(train_days("back", 3));
+    let groups = set(&[hash.clone(), train.clone()].concat());
+    let d = decide(
+        &groups,
+        &SplitConfig::default(),
+        &BTreeSet::new(),
+        Growth::Unseen(&set(&hash)),
+    );
+    assert_eq!(d.splits[&hash[0]], Split::Val);
+    assert_eq!(d.added, [(train[0].clone(), Reason::CameraMinimum)]);
+}
+
+/// A listed day whose label files may give a frame again is one of its camera's held-out days: none is
+/// added for it. The export has fewer all the same, and says so.
+#[test]
+fn a_listed_day_without_a_frame_in_the_export_counts_as_held() {
+    let cfg = SplitConfig::default();
+    let none = BTreeSet::new();
+    let days = by_hash(train_days("back", 5));
+    let all = set(&days);
+    let run = |groups: &[Group], listed: &[Group]| {
+        super::decide(
+            &set(groups),
+            &all,
+            &cfg,
+            &set(listed),
+            Growth::Unseen(&none),
+        )
+    };
+    let d = run(&days[2..], &days[..2]);
+    assert!(d.added.is_empty(), "{d:?}");
+    assert!(d.splits.values().all(|s| *s == Split::Train));
+    assert_eq!(d.splits.len(), 3, "only the export's own days");
+    assert_eq!((d.short.len(), d.short[0].held), (1, 0), "{:?}", d.short);
+    let mut dates = [days[0].1.as_str(), days[1].1.as_str()];
+    dates.sort_unstable();
+    assert_eq!(
+        d.short[0].why,
+        format!(
+            "no frame of the back day(s) {}, held out for good, is in this export: the frames could \
+             not be used (the warnings name them) or wait for review; put that right or review them, \
+             then export again",
+            dates.join(", ")
+        )
+    );
+    // One of them: one more is wanted, and there are two days, so one still trains.
+    let d = run(&days[3..], &days[..1]);
+    assert_eq!(d.added, [(days[3].clone(), Reason::CameraMinimum)]);
+    assert_eq!((d.short.len(), d.short[0].held), (1, 1), "{:?}", d.short);
+    assert!(d.short[0].why.ends_with("then export again"), "no other");
+    // The camera's last training day stays one.
+    let d = run(&days[4..], &days[..1]);
+    assert!(d.added.is_empty());
+    assert_eq!((d.short[0].held, d.short[0].wanted), (0, 2));
+    let why = &d.short[0].why;
+    assert!(why.contains(&days[0].1), "{why}");
+    let stays = "then export again; its one training day of this export stays in training; review \
+                 another day of back";
+    assert!(why.ends_with(stays), "{why}");
+    // Days that are in no list count for nothing.
+    let d = run(&days[2..], &[]);
+    assert_eq!(d.added.len(), 2);
+    assert!(d.short.is_empty(), "{:?}", d.short);
+}
+
+/// Listed days without a frame are their own camera's: another one is topped up as ever. A camera with
+/// no frame at all in the export is reported too.
+#[test]
+fn listed_days_without_a_frame_count_for_their_camera_only() {
+    let away = set(&train_days("back", 2));
+    let yard = by_hash(train_days("yard", 4));
+    let label_days = &set(&yard) | &away;
+    let d = super::decide(
+        &set(&yard),
+        &label_days,
+        &SplitConfig::default(),
+        &away,
+        Growth::Unseen(&BTreeSet::new()),
+    );
+    assert_eq!(set(&held(&d)), set(&yard[..2]));
+    assert_eq!(d.added.len(), 2);
+    assert_eq!(d.short.len(), 1, "{:?}", d.short);
+    assert_eq!((d.short[0].camera.as_str(), d.short[0].held), ("back", 0));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -435,6 +607,146 @@ fn the_first_export_lists_its_picks_and_a_second_only_grows_the_list() {
     .unwrap();
     assert!(r.heldout.unwrap().added.is_empty());
     assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+}
+
+/// The label file of the frame [`put_days`] writes on `day`.
+fn label_file(dir: &Path, day: &Group) -> PathBuf {
+    let day = dir.join("day").join(&day.0).join(&day.1);
+    day.join(format!("f{}", super::super::LABELS_SUFFIX))
+}
+
+/// A label file with one box.
+fn one_box(status: Status, b: LabelBox) -> LabelFile {
+    LabelFile {
+        status,
+        boxes: vec![b],
+        ..LabelFile::default()
+    }
+}
+
+/// N101: the listed days are there, but none of their frames is in the export: the label files do not
+/// read, a class is off the class list, a box is pending, or the frames were sent back to review. No
+/// other day is added for good, and the report names the two.
+#[test]
+fn listed_days_that_gave_no_frame_bring_no_new_ones() {
+    let t = Tmp::new("no-frame");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 4));
+    put_days(&dir, &days);
+    let export = |out: &str| {
+        let req = request(t.0.join(out), SplitConfig::default(), unseen());
+        export::run(&dir, &classes(), &req).unwrap()
+    };
+    export("one");
+    let bytes = std::fs::read(dir.join(FILE)).unwrap();
+    let listed = load(&dir).unwrap().groups();
+    assert_eq!(listed.len(), 2);
+    let with = |status: Status, b: LabelBox| serde_json::to_vec(&one_box(status, b)).unwrap();
+    let cat = LabelBox {
+        label: "cat".into(),
+        ..person()
+    };
+    let pending = LabelBox {
+        state: BoxState::Pending,
+        ..person()
+    };
+    for (n, text) in [
+        b"x".to_vec(),
+        with(Status::Reviewed, cat),
+        with(Status::Reviewed, pending),
+        with(Status::Unreviewed, person()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        for day in &listed {
+            std::fs::write(label_file(&dir, day), text).unwrap();
+        }
+        let r = export(&format!("again-{n}"));
+        assert_eq!((r.frames, r.val), (3, 0), "{n}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes, "{n}");
+        let h = r.heldout.unwrap();
+        assert!(h.added.is_empty(), "{n}: {h:?}");
+        assert_eq!((h.short.len(), h.short[0].held), (1, 0), "{n}: {h:?}");
+        for (_, date) in &listed {
+            assert!(h.short[0].why.contains(date), "{n}: {h:?}");
+        }
+    }
+}
+
+/// The frames of the listed days were skipped, or their images deleted: they are not coming back, so
+/// the camera gets other days. The list keeps the old ones.
+#[test]
+fn listed_days_left_with_skipped_or_deleted_frames_are_replaced() {
+    for deleted in [false, true] {
+        let t = Tmp::new("not-back");
+        let dir = t.0.join("dataset");
+        let mut days = val_days("back", 1);
+        days.extend(train_days("back", 4));
+        put_days(&dir, &days);
+        let export = |out: &str| {
+            let req = request(t.0.join(out), SplitConfig::default(), unseen());
+            export::run(&dir, &classes(), &req).unwrap()
+        };
+        export("one");
+        let listed = load(&dir).unwrap().groups();
+        for day in &listed {
+            let file = label_file(&dir, day);
+            if deleted {
+                std::fs::remove_file(file.with_file_name("f.jpg")).unwrap();
+            } else {
+                super::super::write(&file, &one_box(Status::Skipped, person())).unwrap();
+            }
+        }
+        let r = export("two");
+        assert_eq!((r.frames, r.val), (3, 2), "deleted: {deleted}");
+        let h = r.heldout.unwrap();
+        assert_eq!((h.added.len(), h.listed), (2, 4), "deleted: {deleted}");
+        assert!(h.short.is_empty(), "{h:?}");
+        assert!(load(&dir).unwrap().groups().is_superset(&listed));
+    }
+}
+
+/// A class filter that leaves out every frame of the listed days: the export holds out days of the
+/// frames it has, and lists them.
+#[test]
+fn days_left_out_by_the_class_filter_do_not_count_as_held() {
+    let t = Tmp::new("filtered");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 4));
+    put_days(&dir, &days);
+    let names = ["person".to_string(), "cat".to_string()];
+    let req = |out: &str| request(t.0.join(out), SplitConfig::default(), unseen());
+    export::run(&dir, &names, &req("one")).unwrap();
+    let listed = load(&dir).unwrap().groups();
+    let cat = LabelBox {
+        label: "cat".into(),
+        ..person()
+    };
+    let cat = one_box(Status::Reviewed, cat);
+    for day in days.iter().filter(|d| !listed.contains(*d)) {
+        super::super::write(&label_file(&dir, day), &cat).unwrap();
+    }
+    // A frame that waits for review on a day the filter left out does not count it back in.
+    for day in &listed {
+        let first = label_file(&dir, day);
+        for ext in ["jpg", "json"] {
+            let (from, to) = (format!("f.{ext}"), format!("g.{ext}"));
+            std::fs::copy(first.with_file_name(from), first.with_file_name(to)).unwrap();
+        }
+        let second = first.with_file_name(format!("g{}", super::super::LABELS_SUFFIX));
+        super::super::write(&second, &one_box(Status::Unreviewed, person())).unwrap();
+    }
+    let filter = export::ClassFilter {
+        labels: vec!["cat".into()],
+        include_empty: false,
+    };
+    let r = export::run_filtered(&dir, &names, &req("two"), &filter).unwrap();
+    assert_eq!((r.frames, r.filtered_out), (3, 2));
+    assert_eq!(r.heldout.unwrap().added.len(), 2);
+    assert!(load(&dir).unwrap().groups().is_superset(&listed));
 }
 
 /// A camera whose held-out days cannot be read looks like one that has none. The list only grows, so
@@ -647,6 +959,7 @@ fn a_lock_held_past_the_wait_refuses_and_writes_nothing() {
     let e = apply_with(
         &dir,
         &groups,
+        &groups,
         &SplitConfig::default(),
         Growth::RunsUnread,
         SystemTime::now(),
@@ -670,6 +983,7 @@ fn a_lock_that_cannot_work_refuses_only_days_to_add() {
     let e = apply(
         &dir,
         &set(&back),
+        &set(&back),
         &SplitConfig::default(),
         growth,
         SystemTime::now(),
@@ -682,7 +996,8 @@ fn a_lock_that_cannot_work_refuses_only_days_to_add() {
         holdout_fraction: 0.5,
         ..SplitConfig::default()
     };
-    let (splits, report) = apply(&dir, &set(&back), &custom, growth, SystemTime::now()).unwrap();
+    let back = set(&back);
+    let (splits, report) = apply(&dir, &back, &back, &custom, growth, SystemTime::now()).unwrap();
     assert_eq!(splits.len(), 1);
     assert!(report.added.is_empty());
 }
@@ -724,6 +1039,7 @@ fn a_lock_file_it_may_only_read_still_locks() {
     let update = |wait: Duration| {
         apply_with(
             &dir,
+            &days,
             &days,
             &SplitConfig::default(),
             Growth::RunsUnread,
