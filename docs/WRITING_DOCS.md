@@ -166,7 +166,7 @@ Some tests read the docs, so these formats are fixed:
   it, one table whose second column names each path in backticks, query and `[...]` parts allowed
   after it (`` `/v1/review/next?bucket=` ``). Every routed path needs a row, and every row's path
   must be routed.
-- **Commands** (`docs/reference/cli.md`; test `cli_reference_matches_the_docs` in `src/cli.rs`):
+- **Commands** (`docs/reference/cli.md`; test `cli_reference_matches_the_docs` in `src/cli/tests.rs`):
   the part between `<!-- cli:begin -->` and `<!-- cli:end -->` is generated from the program's
   own help; never edit it by hand. After a change to a command, an option or its `///` comment,
   run `BOP_UPDATE_DOCS=1 cargo test --lib cli_reference`.
