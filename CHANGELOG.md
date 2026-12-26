@@ -465,7 +465,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   same rule, so it can move to another day.
 - **The dataset's sizes are right again soon after a network share dropped for a moment.** Frames of a day whose
   files were not found then could count as images you put there by hand, outside the size limit, for up to a day.
-  And one day folder that can never be read no longer makes the service read the whole dataset every hour.
+  And while the dataset is within its size limit, one day folder that can never be read no longer makes the service
+  read all of it every hour.
 - **Collect no longer says that collecting is stopped after you changed its settings.** After a stop for a full disk
   the reason stayed until the next frame was saved. Now it goes when you change the collection settings; if the disk
   is still full, it comes back with the next frame to save.

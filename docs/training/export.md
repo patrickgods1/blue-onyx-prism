@@ -140,7 +140,7 @@ named in `holdout_cameras`.
 
 ### Camera days held out for good
 
-Each camera day the split holds out is listed in `<review folder>/heldout-days.json`
+Each camera day an export holds out for good is listed in `<review folder>/heldout-days.json`
 (`src/collect/labels/heldout.rs`), so a later export never trains on it again:
 
 ```json
@@ -160,8 +160,8 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
 
   A day a training run trained or validated on (any `<training dir>/<run>/data/train.txt` or `valid.txt`) is
   never added, nor any day in the exports of a queued run: when their split leaves nothing to train on, the
-  run trains on held-out days too. When one of those lists or exports does not read, only days below the
-  fraction are added and the export warns.
+  run trains on held-out days too. When the list of runs (`runs.json`) or one of those lists or exports
+  does not read, only days below the fraction are added and the export warns.
 
   When a folder of the dataset could not be listed, no day is added at all and the export warns: a camera's
   held-out days may be in it.

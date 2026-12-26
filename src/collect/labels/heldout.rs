@@ -326,9 +326,9 @@ fn days_of(splits: &BTreeMap<Group, Split>, camera: &str, side: Split) -> Vec<Gr
 fn no_more(camera: &str, held: usize, away: bool, left: &[Group], growth: Growth<'_>) -> String {
     match growth {
         Growth::Nothing(why) => why.to_string(),
-        Growth::RunsUnread => "the frame lists of past training runs, or the exports a queued run \
-             will train on, could not all be read, so no day was added (one may have been trained \
-             on); check the training folder and export again"
+        Growth::RunsUnread => "the list of training runs, their frame lists or the exports a \
+             queued run will train on could not all be read, so no other day was added (one may have \
+             been trained on); the log names what could not be read"
             .to_string(),
         Growth::Unseen(_) if left.is_empty() && held == 0 => {
             format!("no other day of {camera} is in this export; review more days of {camera}")

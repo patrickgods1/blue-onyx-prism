@@ -522,11 +522,11 @@ fn frozen_split(
     }
     if policy.seen.is_none() && heldout::is_default_split(split) {
         selected.warnings.push(
-            "the frame lists of past training runs (<training dir>/<run>/data/train.txt, \
-             valid.txt), or the exports a queued run will train on, could not all be read, so no \
-             camera day was added for a camera with too few held-out days: one of them may have \
-             been trained on. Check the training folder and the exports of the queued runs, then \
-             export again (the log names what could not be read)"
+            "the list of training runs (<training dir>/runs.json), their frame lists \
+             (<run>/data/train.txt, valid.txt) or the exports a queued run will train on could not \
+             all be read, so no camera day was added for a camera with too few held-out days: one of \
+             them may have been trained on. The log names what could not be read; put that right, \
+             then export again"
                 .into(),
         );
     }
