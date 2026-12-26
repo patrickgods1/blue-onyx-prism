@@ -326,7 +326,11 @@ impl Capability {
                     continue;
                 };
                 let used = p.peak_mb + f64::from(beside_peak);
-                if let Some(b) = estimate::batch_from_peak(base, p.batch, used, budget) {
+                // A batch that trained here is not lowered while it fits the whole memory: the slack
+                // is for the batches nobody tried.
+                let trained = (used <= mem as f64).then_some(p.batch);
+                let fits = estimate::batch_from_peak(base, p.batch, used, budget);
+                if let Some(b) = fits.max(trained) {
                     s.suggested_batch = Some(b);
                     s.fits = true;
                     s.why = None;

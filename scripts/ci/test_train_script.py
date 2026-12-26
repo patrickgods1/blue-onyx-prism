@@ -53,13 +53,23 @@ def the_chosen_card_is_the_one_entry_left(m) -> None:
             raise AssertionError(f"{device} of {VISIBLE}={visible!r} is not there, got {got!r}")
 
 
+class Environ(dict):
+    """The environment as Windows keeps it: an empty value written to it unsets the variable."""
+
+    def __setitem__(self, key: str, value: str) -> None:
+        if value:
+            super().__setitem__(key, value)
+        else:
+            self.pop(key, None)
+
+
 def train(m, trainer: str, device: str, visible: str | None, *more: str) -> dict:
     """The real `main()` of a run with `--device device`: what each part of it saw."""
-    seen = {"events": {}}
+    seen = {"events": {}, "log": []}
 
     def is_available() -> bool:
         seen.setdefault("first look", (os.environ.get(VISIBLE), os.environ.get(ORDER)))
-        return True
+        return os.environ.get(VISIBLE) != ""
 
     def fake(name: str):
         def run(a, device, names, em):
@@ -71,11 +81,11 @@ def train(m, trainer: str, device: str, visible: str | None, *more: str) -> dict
     m.watch_parent, m.record_family = (lambda: None), (lambda a, out: None)
     m.load_export_module, m.device_info = (lambda path: None), (lambda: {})
     m.event = lambda kind, **fields: seen["events"].update({kind: fields.get("device")})
-    # MPS and the CPU are asked for by name below, so only CUDA is looked at.
+    m.log = seen["log"].append
     torch = types.ModuleType("torch")
     torch.cuda = types.SimpleNamespace(is_available=is_available)
-    torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: True))
-    argv, env = sys.argv, dict(os.environ)
+    torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: device == "mps"))
+    argv, env = sys.argv, os.environ
     try:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -83,19 +93,15 @@ def train(m, trainer: str, device: str, visible: str | None, *more: str) -> dict
             for split in ("train", "valid"):
                 (d / f"{split}.txt").write_text("images/a.jpg\n", encoding="utf-8")
             sys.modules["torch"] = torch
-            os.environ.pop(VISIBLE, None)
-            if visible is not None:
-                os.environ[VISIBLE] = visible
-            os.environ[ORDER] = "PCI_BUS_ID"
+            start = {k: v for k, v in env.items() if k != VISIBLE} | {ORDER: "PCI_BUS_ID"}
+            os.environ = Environ(start if visible is None else start | {VISIBLE: visible})
             sys.argv = ["train_model.py", "--trainer", trainer, "--family", "dfine", "--size", "s", "--name", "m",
                         "--weights", str(d), "--data", str(d), "--out-dir", str(d / "out"), "--work", str(d / "work"),
                         "--export-script", "x.py", "--device", device, *more]
             assert m.main() == 0
             seen["after"] = os.environ.get(VISIBLE)
     finally:
-        sys.argv = argv
-        os.environ.clear()
-        os.environ.update(env)
+        sys.argv, os.environ = argv, env
         del sys.modules["torch"]
     return seen
 
@@ -106,6 +112,9 @@ def only_transformers_gets_the_chosen_card_alone(m) -> None:
                 "events": {"start": shown, "done": shown}}
         got = {k: seen.get(k) for k in want}
         assert got == want, f"{what}: {got}, expected {want}"
+        # PyTorch's own messages then name another number than the one chosen: the log says so.
+        renamed = [line for line in seen["log"] if shown in line and "GPU 0" in line]
+        assert len(renamed) == (device != shown), f"{what}: {seen['log']}"
 
     # The variable is set before PyTorch looks (it reads it once), the card is then the only one, and the
     # events still name the one that was chosen.
@@ -118,6 +127,9 @@ def only_transformers_gets_the_chosen_card_alone(m) -> None:
             seen = train(m, trainer, "cuda:1", visible)
             assert seen["trainer"] == trainer, seen
             expect(trainer, seen, visible, "cuda:1", "cuda:1")
+    # Every card hidden stays so.
+    seen = train(m, "transformers", "auto", "", "--allow-cpu")
+    assert (seen["first look"][0], seen["device"], seen["after"]) == ("", "cpu", ""), seen
     # Neither the CPU nor MPS is a card.
     for device, more in (("cpu", ("--allow-cpu",)), ("mps", ())):
         seen = train(m, "transformers", device, None, *more)

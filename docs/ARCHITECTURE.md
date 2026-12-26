@@ -2745,7 +2745,8 @@ flowchart TD
 - An OOM never restarts a run whose checkpoint is kept (3 finished epochs or training ended).
 - A restart empties `work` but for the stop request, which Finish now may write at any moment.
 - Retry export runs on the CPU: when the run's GPU is gone, the automatic pick decides the environment
-  (`retry::plan_retry`). A machine without a GPU it can train on still refuses.
+  (`retry::stand_in`), and one that is not installed is downloaded only with `allow_large_downloads`. A
+  machine without a GPU it can train on still refuses.
 - An early GPU OOM (before `OOM_RETRY_EPOCHS` finished epochs) retries at half the batch.
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
 - The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`, the attempts in

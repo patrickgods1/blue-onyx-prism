@@ -23,10 +23,10 @@
 
 use super::job::{ExportRetry, TrainJob};
 use super::service::{RunRecord, RunState};
-use super::{Capability, options_with, training_dir};
+use super::{Accelerator, Capability, options_with, training_dir};
 use crate::config::Config;
-use crate::resources::catalog::{Platform, Trainer};
-use crate::resources::export::train::TrainPaths;
+use crate::resources::catalog::{Platform, Trainer, format_size};
+use crate::resources::export::train::{TrainLane, TrainPaths, train_env_ready};
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 
@@ -128,9 +128,34 @@ pub fn admit_checkpoint(run_dir: &Path) -> Result<()> {
     .map_err(|e| anyhow!(e))
 }
 
+/// The GPU that stands in for a run's own one that cannot be used any more (`why`): the automatic
+/// pick, in whose environment the export then runs. One that is not installed (`ready`) is a download
+/// of up to several GB the person did not ask for: refused unless `allow_large`, the config's
+/// `allow_large_downloads`, since Retry export has no confirmation of its own.
+fn stand_in(
+    cap: &Capability,
+    why: &anyhow::Error,
+    allow_large: bool,
+    ready: &dyn Fn(TrainLane) -> bool,
+) -> Result<Accelerator> {
+    let Some(pick) = cap.accelerator.clone() else {
+        bail!("{}", cap.summary());
+    };
+    if !allow_large && !ready(pick.lane()) {
+        bail!(
+            "{why}. The export itself needs no GPU, but the training environment for {} has to be \
+             downloaded for it (about {}); to allow that, turn on allow_large_downloads (Config \
+             page: Allow large downloads), then retry the export",
+            pick.choice_label(),
+            format_size(pick.lane().estimate().0)
+        );
+    }
+    Ok(pick)
+}
+
 /// The job that exports the failed run `r` again: its own name, folder, request and classes.
 /// `cap` supplies the environment's PyTorch build. The export itself runs on the CPU, so the GPU the
-/// run trained on need not be there any more: the automatic pick then stands in for it.
+/// run trained on need not be there any more ([`stand_in`]).
 pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<TrainJob> {
     // The record is a file of the training folder: its install folder is checked like a typed one.
     if let Some(d) = &r.request.install_dir {
@@ -139,11 +164,22 @@ pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<Tr
     }
     admit_checkpoint(&r.run_dir)?;
     let checkpoint = retry_checkpoint(r).map_err(|e| anyhow!(e))?;
-    let cap = &cap
-        .for_gpu(r.request.gpu.as_deref())
-        .unwrap_or_else(|_| cap.clone());
-    let Some(accel) = cap.accelerator.clone() else {
-        bail!("{}", cap.summary());
+    let paths = TrainPaths::for_config(config);
+    let platform = Platform::current();
+    let accel = match cap.resolve_gpu(r.request.gpu.as_deref()) {
+        Ok(Some(a)) => a,
+        Ok(None) => bail!("{}", cap.summary()),
+        Err(why) => {
+            let a = stand_in(cap, &why, config.allow_large_downloads, &|lane| {
+                train_env_ready(&paths, platform, lane)
+            })?;
+            tracing::info!(
+                "retry export of run {}: {why}; it uses the environment of {}",
+                r.id,
+                a.choice_label()
+            );
+            a
+        }
     };
     if config
         .models
@@ -165,9 +201,9 @@ pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<Tr
         id: r.id.clone(),
         request: r.request.clone(),
         name: r.name.clone(),
-        paths: TrainPaths::for_config(config),
+        paths,
         run_dir: r.run_dir.clone(),
-        platform: Platform::current(),
+        platform,
         accelerator: accel,
         // An export of the kept checkpoint plans no dataset (the run's own data stays), so a list
         // of days held out for good that does not read is no reason to refuse it.

@@ -464,7 +464,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   with "yt-dlp reported no downloaded file", at every try. A video length that is not a number did the same.
 - ***Finish now* is no longer lost when you click it just as a training restarts after running out of memory.**
 - **Retry export works after the GPU of the run was taken out or got another number**, as long as the machine still
-  has one it can train on. The export itself runs on the CPU.
+  has one it can train on. The export itself runs on the CPU. When the other GPU needs a training environment that
+  is not installed, it asks for `allow_large_downloads` instead of downloading several GB.
 - **The batch suggested from an earlier run on an NVIDIA GPU counts all the memory it needs.** On some cards it was
   twice what fits, and the training then ran out of memory and started again with half of it.
 

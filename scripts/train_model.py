@@ -3269,10 +3269,12 @@ def main() -> int:
     # (`DataParallel`). So it sees only the chosen one, which is then `cuda:0`. Set before PyTorch's
     # first look at the GPUs: CUDA reads the variable once.
     card = own_card(a.device, os.environ.get("CUDA_VISIBLE_DEVICES")) if a.trainer == "transformers" else None
-    if card is not None:
+    if card:  # an empty list hides every card and stays: writing it would unset it on Windows
         os.environ["CUDA_VISIBLE_DEVICES"] = card
     chosen = pick_device(a.device, a.allow_cpu)
-    device = "cuda:0" if card is not None and chosen.startswith("cuda") else chosen
+    device = "cuda:0" if card and chosen.startswith("cuda") else chosen
+    if device != chosen:
+        log(f"training on {chosen} alone: PyTorch sees no other GPU and calls it GPU 0 in its messages")
     if device == "mps":
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     event("start", trainer=a.trainer, family=a.family, size=a.size, device=chosen, classes=names,

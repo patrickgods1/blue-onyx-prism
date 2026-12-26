@@ -304,8 +304,9 @@ fn a_retry_needs_no_dataset_drive() {
 }
 
 /// The export runs on the CPU: a run whose GPU was taken out or is numbered another way now is
-/// exported all the same, with the environment of the automatic pick. Without any GPU it is still
-/// refused, and the record keeps the GPU it trained on.
+/// exported all the same, with the environment of the automatic pick, and the record keeps the GPU it
+/// trained on. An environment that is not there is downloaded only with `allow_large_downloads`, as
+/// for a training. Without any GPU the export is refused.
 #[test]
 fn a_retry_does_not_need_the_gpu_the_run_trained_on() {
     use crate::backend::detect::{
@@ -319,30 +320,65 @@ fn a_retry_does_not_need_the_gpu_the_run_trained_on() {
         download_dir: Some(root.to_path_buf()),
         ..Default::default()
     };
+    let allowed = Config {
+        allow_large_downloads: true,
+        ..config.clone()
+    };
     let mut r = record(&run, RunState::Failed);
     r.request.gpu = Some("cuda:1".into());
-    let plan = |gpus: Vec<GpuAdapter>| {
-        let hw = HardwareInfo::new("linux", "x86_64", gpus).with_cuda_driver(12, 6);
-        let cap = crate::training::capability::capability(&hw, None);
-        plan_retry(&config, &r, &cap).map_err(|e| format!("{e:#}"))
-    };
-    let left = GpuAdapter {
+    let card = |name: &str, cc: (u32, u32)| GpuAdapter {
         vendor: GpuVendor::Nvidia,
-        name: "RTX 3060".into(),
+        name: name.into(),
         vram_mb: 12288,
         index: 0,
         discrete: true,
         cuda: Some(CudaInfo {
             ordinal: 0,
-            compute_capability: ComputeCapability::new(8, 6),
+            compute_capability: ComputeCapability::new(cc.0, cc.1),
         }),
     };
-    let job = plan(vec![left]).unwrap();
+    let machine = |gpus: Vec<GpuAdapter>| {
+        let hw = HardwareInfo::new("linux", "x86_64", gpus).with_cuda_driver(13, 0);
+        crate::training::capability::capability(&hw, None)
+    };
+    let plan = |config: &Config, gpus: Vec<GpuAdapter>| {
+        plan_retry(config, &r, &machine(gpus)).map_err(|e| format!("{e:#}"))
+    };
+    let left = || vec![card("RTX 3060", (8, 6))];
+    // No environment is installed under this root.
+    let e = plan(&config, left()).err().unwrap();
+    let size = format_size(TrainLane::Cu126.estimate().0);
+    for part in [
+        "cuda:1: no such CUDA device",
+        "environment for RTX 3060 (cuda:0",
+        size.as_str(),
+        "allow_large_downloads",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let job = plan(&allowed, left()).unwrap();
     assert_eq!(job.accelerator.device_arg(), "cuda:0");
     assert_eq!(job.request.gpu.as_deref(), Some("cuda:1"));
     assert_eq!(job.export_only.unwrap().device, r.device);
-    let e = plan(Vec::new()).err().unwrap();
-    assert!(e.contains("training is not available"), "{e}");
+    for config in [&config, &allowed] {
+        let e = plan(config, Vec::new()).err().unwrap();
+        assert!(e.contains("training is not available"), "{e}");
+    }
+    // An installed environment needs no download, but it has to be the one of the card that is left.
+    let why = anyhow!("gone");
+    for (gpu, lane, other) in [
+        (card("RTX 3060", (8, 6)), TrainLane::Cu126, TrainLane::Cu130),
+        (
+            card("RTX 5070", (12, 0)),
+            TrainLane::Cu130,
+            TrainLane::Cu126,
+        ),
+    ] {
+        let cap = machine(vec![gpu]);
+        let picked = stand_in(&cap, &why, false, &|l| l == lane).unwrap();
+        assert_eq!(picked.lane(), lane);
+        assert!(stand_in(&cap, &why, false, &|l| l == other).is_err());
+    }
 }
 
 #[test]
