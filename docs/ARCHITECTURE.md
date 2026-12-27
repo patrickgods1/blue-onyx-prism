@@ -2993,7 +2993,8 @@ Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `
   frames were written.
 - Frames that cannot be queued for review stay in the dataset, and the import is still listed in
   `imports.jsonl` (`record_written`). The import fails and says that the frames are there; after a Cancel its
-  summary says so. A rerun skips them as imported before.
+  summary says so. A rerun skips them as imported before, except those of a URL import that was stopped or could
+  not be listed: that one names the frames to delete first (`url_again`).
 
 ### Never the same footage twice
 

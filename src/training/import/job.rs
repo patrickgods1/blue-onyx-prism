@@ -27,7 +27,8 @@
 //! folder it came from went too, which stops the import. A Cancel during the write keeps the frames
 //! written and ends with a summary that says how many (`ImportReport::cancelled`). Frames that were
 //! written but could not be queued for review stay too, are listed in `imports.jsonl` and named in the
-//! error (a later import of the same source skips them, so it would never queue them).
+//! error (a later import of the same source skips them, so it would never queue them; after a stopped
+//! import of a URL it would write them again, which is said too, `ImportJob::url_again`).
 //!
 //! A video that is in the dataset already, or twice in the import, is left out before anything is
 //! extracted ([`repeats`], `ImportJob::without_repeats`), and the log, the warnings and the summary say so.
@@ -359,13 +360,15 @@ impl ImportJob {
         let queued = append_review(&self.dataset_dir, rels)
             .context("queueing the imported frames for review");
         // Nothing makes a folder that went.
-        let listed = if queued.is_ok() || self.dataset_dir.is_dir() {
+        let there = queued.is_ok() || self.dataset_dir.is_dir();
+        let appended = if there {
             write::append_import(&self.dataset_dir, &line)
         } else {
             Ok(())
         };
+        let listed = there && appended.is_ok();
         crate::collect::global().rescan_if_running(&self.dataset_dir);
-        let (queued, problem) = match (queued, listed) {
+        let (queued, problem) = match (queued, appended) {
             (Err(e), _) => {
                 let what = "queueing them for review failed: find them with the frame filters on \
                             the Review tab";
@@ -381,6 +384,7 @@ impl ImportJob {
             scenes,
             cameras,
             queued,
+            listed,
             problem,
         }
     }
@@ -1245,8 +1249,13 @@ impl ImportJob {
             scenes,
             cameras,
             queued,
+            listed,
             problem,
         } = self.record_written(&frames, &written_at, &rels, &license, attribution, finished);
+        // A video that is not listed as finished comes in again.
+        let again = self
+            .url_again()
+            .filter(|_| stopped || (!listed && !rels.is_empty()));
         let problem = match problem {
             Some((what, e)) => {
                 let text = format!(
@@ -1257,6 +1266,9 @@ impl ImportJob {
                 // A cancelled task's record takes no error: its summary says it.
                 if !cancel.load(Ordering::SeqCst) || guard.tripped().is_some() {
                     guard.note(text);
+                    if let Some(again) = again {
+                        guard.note(again);
+                    }
                     return Err(e);
                 }
                 let text = format!("{text} ({e:#})");
@@ -1324,10 +1336,7 @@ impl ImportJob {
             repeats::note(&skipped_videos)
                 .map(|n| format!("; {n}"))
                 .unwrap_or_default(),
-            self.url_again()
-                .filter(|_| stopped)
-                .map(|t| format!("; {t}"))
-                .unwrap_or_default()
+            again.map(|t| format!("; {t}")).unwrap_or_default()
         );
         Ok(TaskOutcome {
             summary,
@@ -1335,9 +1344,9 @@ impl ImportJob {
         })
     }
 
-    /// What a stopped import of a URL says about the frames it wrote. Those of a file are known again by
-    /// their camera and recording time, but a URL has no recording time (its frames count from the import),
-    /// so a second import writes them all again.
+    /// What an import of a URL that stopped, or could not be listed, says about the frames it wrote. Those of
+    /// a file are known again by their camera and recording time, but a URL has no recording time (its frames
+    /// count from the import), so a second import writes them all again.
     fn url_again(&self) -> Option<String> {
         matches!(self.request.source, ImportSource::Url(_)).then(|| {
             format!(
@@ -1398,6 +1407,8 @@ struct Recorded {
     /// None when queueing them failed. A frame deleted since it was written is not queued, and is told
     /// ([`Queued::gone_text`]), not an error.
     queued: Option<Queued>,
+    /// The import has its line in `imports.jsonl`.
+    listed: bool,
     /// The first of the two that failed: what to say of the frames, and the cause.
     problem: Option<(&'static str, anyhow::Error)>,
 }

@@ -320,6 +320,28 @@ fn a_stopped_url_import_names_the_frames_to_delete_before_the_next() {
             "the names are right"
         );
     }
+    // One that wrote them all but could not be listed is not known either.
+    let list = dir.join(write::IMPORTS_FILE);
+    let lines = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    let unlisted = job();
+    let guard = Guard::new(&unlisted.work, &unlisted.dataset_dir);
+    let fake = ImportFake::new(12, 0);
+    let ctx = TaskContext {
+        runner: &fake,
+        fetcher: &fake,
+    };
+    unlisted.stages(ctx, &mut |_| {}, &guard).unwrap_err();
+    let said = guard.notes().join("; ");
+    let tag = write::tag_of(&unlisted.id);
+    assert!(
+        said.contains("the list of imports could not be written; before you import this URL again")
+            && said.contains(&format!("_imp-{tag}- in their names")),
+        "{said}"
+    );
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, lines).unwrap();
     // One that is not stopped says nothing of it.
     let out = run(&job(), &ImportFake::new(12, 0)).0.unwrap();
     assert_eq!(out.result["frames"], 12);
