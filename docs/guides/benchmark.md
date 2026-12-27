@@ -581,7 +581,8 @@ Without a CPU device in the run (the default: each model on the device it runs o
 - A device that refused more than 5% of its burst test's requests is passed over while another one that is
   as accurate did not. When all of those did, the one that refused the smallest share is recommended, and
   speed decides between equal shares. The recommendation names each device passed over and what it refused.
-  Without a burst test nothing changes. The measured `auto` order goes by speed and accuracy alone.
+  Without a burst test nothing changes. The measured [`auto` order](devices.md#benchmark-order) puts such a
+  device after the ones that kept up; when all of them refused too many, it goes by speed.
 - Within 5% of the best p50 the configured device is kept, unless it did worse in the burst test: it refused
   more than 5% and the best one did not, or refused a smaller share.
 - The page and the report also rank the models ("best model for this machine").

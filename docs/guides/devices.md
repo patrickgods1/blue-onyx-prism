@@ -79,9 +79,11 @@ When `benchmark.json` (written by `benchmark` next to the config; see [Benchmark
 for a model, `auto` orders that model's devices by measured speed instead:
 
 1. the devices `benchmark` would recommend (ran, agree with the CPU reference, as accurate as the best),
-   fastest first;
+   fastest first. One that refused more than 5% of the requests of its
+   [burst test](benchmark.md#burst-test) comes after the ones that kept up;
 2. then the remaining options in the ranking above;
-3. CPU last.
+3. CPU last, also when it was the fastest or the only one that kept up. To run a model on the CPU, choose
+   it as the model's device.
 
 Results for a device that is gone or cannot run now are ignored. The file is read when the models are
 (re)loaded. `list-devices` marks such a model's order "(benchmark order)".

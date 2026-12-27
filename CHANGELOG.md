@@ -383,8 +383,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
-  refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
-  change.
+  refused the smallest share. This needs a new benchmark with the burst test.
+- **`auto` prefers a GPU that keeps up with a burst too.** Among devices that are as accurate, one that refused more
+  than 5% of the requests of its burst test now comes after those that kept up; it is still used when they cannot
+  run. The CPU stays last, as before. The order is worked out from the saved results at each start, so after this
+  update a model on `auto` can move to another device without a new benchmark, also to another one than those
+  results still recommend. To keep a device, choose it for the model on the Config page.
 - **The benchmark report, and the command line after a run, name the threshold that Tune saves.** Both
   printed the best one of another calculation, which Tune does not save. They now list the value per model
   and device with the images it was picked on, or why there is none, and say how to save it;

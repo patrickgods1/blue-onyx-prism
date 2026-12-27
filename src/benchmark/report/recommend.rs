@@ -39,7 +39,8 @@ pub struct Recommendation {
 
 /// The eligible devices of a sweep with their grades, and which of them are as accurate as the
 /// best: shared by [`recommend`] (the first of [`Ranked::fastest_accurate`] that keeps up with a
-/// burst) and [`speed_order`] (all of them, the measured `auto` order).
+/// burst) and [`speed_order`] (all of them, the ones that keep up first: the measured `auto`
+/// order).
 struct Ranked<'a> {
     /// Eligible devices ([`DeviceResult::eligible`]) that have grades or a p50, in sweep order.
     eligible: Vec<(&'a DeviceResult, Grades)>,
@@ -110,14 +111,19 @@ impl<'a> Ranked<'a> {
 
 /// The measured `auto` order of one sweep: the devices [`recommend`] chooses among (ran on the
 /// device itself, detections agree with the CPU reference or no reference ran, as accurate as
-/// the best), fastest full-request p50 first. Burst refusals do not count here, so the first is
-/// not always the recommended device (nor is it when the configured device is kept as noise).
-/// Specs as recorded ("ort:directml:0").
+/// the best), fastest full-request p50 first. The ones that refused too many requests of their
+/// burst test ([`DeviceResult::burst_refusal`]) come after the others, by speed too: never left
+/// out, they stay a fallback. The first is the recommended device, except where the configured one
+/// is kept as noise, or where every device refused too many and a slower one refused the smallest
+/// share. Specs as recorded ("ort:directml:0").
 pub fn speed_order(devices: &[DeviceResult]) -> Vec<&str> {
-    Ranked::of(devices)
+    let mut order: Vec<&DeviceResult> = Ranked::of(devices)
         .fastest_accurate()
-        .map(|(d, _)| d.device.as_str())
-        .collect()
+        .map(|(d, _)| d)
+        .collect();
+    // Stable: by speed among those that kept up, and among those that did not.
+    order.sort_by_key(|d| d.burst_refusal().is_some());
+    order.into_iter().map(|d| d.device.as_str()).collect()
 }
 
 /// The best device among those that ran and whose detections agree with the CPU reference:

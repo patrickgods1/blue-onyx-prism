@@ -1260,8 +1260,9 @@ The device spec is the `device` value in the config or a model entry, and `--dev
 - The `auto` ranking: discrete GPUs by VRAM, then integrated, CoreML, CPU last; CUDA is skipped for a GPU the
   build has no kernels for. The full order: [Hardware and device
   selection](guides/devices.md#hardware-and-device-selection).
-- A model with results in `benchmark.json` orders its `auto` devices by measured speed
-  (`Selection::apply_measured_order`).
+- A model with results in `benchmark.json` orders its `auto` devices by measured speed, those that refused
+  too many burst requests after the others and the CPU still last (`benchmark::speed_order`,
+  `Selection::apply_measured_order`). The order is computed at each start, not saved.
 - NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
 - `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): when `CUDA_VISIBLE_DEVICES` hides some
@@ -3264,7 +3265,9 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   `src/server/benchmark/eval.rs`).
 - The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
   an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order
-  (`speed_order`) does not look at the burst.
+  (`speed_order`) follows the same rule (`burst::refused_too_many`): among as accurate devices those that
+  kept up come first, then those that refused, each group by speed. None is dropped (it stays a fallback), and
+  when all refused the order is by speed.
 - `--apply`, `--apply-threshold` and `--report` go through `Found::apply_and_report`
   (`benchmark/cli/apply.rs`), for the results of a sweep and for the stored ones `--threshold-search` reads
   without a run. Each model that was not changed is named with its reason; "already" needs every model to have
@@ -4062,9 +4065,9 @@ one ONNX Runtime library; another flavor needs a restart. No `api-NN` feature, s
 ### `auto` ranks devices by hardware, measured speed reorders them, and NPU is never ranked
 
 **Decision.** `auto` ranks discrete GPUs by VRAM, then integrated GPUs, CoreML, the CPU last; `benchmark.json`
-results reorder a model's devices by measured speed, the CPU still last. NPU is selectable and never ranked
-by hardware: only a model's benchmark results can put it in its order. TensorRT follows CUDA only when its
-libraries load.
+results reorder a model's devices by measured speed (one that refused too many burst requests after the
+others), the CPU still last. NPU is selectable and never ranked by hardware: only a model's benchmark results
+can put it in its order. TensorRT follows CUDA only when its libraries load.
 
 **Why.** NPU support for these models varies; TensorRT's first engine build takes minutes, so it is a fallback
 for a CUDA failure.
