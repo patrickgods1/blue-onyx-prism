@@ -42,13 +42,52 @@ fn a_print_is_of_the_size_and_both_ends() {
     assert_eq!(print_of(&t.join("a.mp4"), &|| true), None);
 }
 
+/// The same rows as in the script's self-test (`self_test_redactor`).
 #[test]
-fn only_a_site_yt_dlp_knows_gives_an_id() {
+fn an_extractor_that_reads_any_page_is_no_site() {
+    for name in [
+        "",
+        "generic",
+        "Generic",
+        "generic:quoted-html",
+        "html5",
+        "HTML5",
+        "wordpress:playlist",
+        "wordpress:mb.miniAudioPlayer",
+        "CamtasiaEmbed",
+        "DetikEmbed",
+        "ElementorEmbed",
+        "PlyrEmbed",
+        "SibnetEmbed",
+    ] {
+        assert!(!is_site(name), "{name}");
+    }
+    for name in [
+        "youtube",
+        "RumbleEmbed",
+        "tvp:embed",
+        "RedBullEmbed",
+        "telegram:embed",
+        "Viously",
+        "archive.org",
+    ] {
+        assert!(is_site(name), "{name}");
+    }
+}
+
+#[test]
+fn only_a_site_with_an_id_for_each_video_gives_one() {
     let key = |v: serde_json::Value| site_key(&v);
-    assert_eq!(
-        key(serde_json::json!({"extractor": "Youtube", "id": "dQw4"})).as_deref(),
-        Some("youtube:dQw4")
-    );
+    for (extractor, want) in [
+        ("Youtube", "youtube:dQw4"),
+        ("RumbleEmbed", "rumbleembed:dQw4"),
+        ("twitch:vod", "twitch:vod:dQw4"),
+    ] {
+        assert_eq!(
+            key(serde_json::json!({"extractor": extractor, "id": "dQw4"})).as_deref(),
+            Some(want)
+        );
+    }
     for v in [
         serde_json::json!({"extractor": "generic", "id": "v"}),
         serde_json::json!({"extractor": "youtube", "id": ""}),
@@ -60,10 +99,17 @@ fn only_a_site_yt_dlp_knows_gives_an_id() {
         serde_json::json!({"extractor": "generic:quoted-html", "id": "view"}),
         serde_json::json!({"extractor": "wordpress:playlist", "id": "clip"}),
         serde_json::json!({"extractor": "CamtasiaEmbed", "id": "clip"}),
+        // The number of a message within its channel; one name for several sites; a post or an event.
+        serde_json::json!({"extractor": "telegram:embed", "id": "613"}),
+        serde_json::json!({"extractor": "Txxx", "id": "613"}),
+        serde_json::json!({"extractor": "facebook", "id": "613"}),
+        // Other parts of a site on the list, and a site nobody has checked.
+        serde_json::json!({"extractor": "youtube:clip", "id": "v"}),
+        serde_json::json!({"extractor": "archive.org", "id": "v"}),
         // A piece of a query.
-        serde_json::json!({"extractor": "known", "id": "watch?token=SECRET"}),
-        serde_json::json!({"extractor": "known", "id": "a&b"}),
-        serde_json::json!({"extractor": "known", "id": "t=1"}),
+        serde_json::json!({"extractor": "youtube", "id": "watch?token=SECRET"}),
+        serde_json::json!({"extractor": "youtube", "id": "a&b"}),
+        serde_json::json!({"extractor": "youtube", "id": "t=1"}),
     ] {
         assert_eq!(key(v.clone()), None, "{v}");
     }

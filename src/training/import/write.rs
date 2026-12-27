@@ -117,6 +117,18 @@ pub fn stamp(zone: Zone, time: SystemTime) -> String {
     zone.frame_stamp(time)
 }
 
+/// The part of the import `import_id` that the names of its frames have after `_imp-`.
+pub fn tag_of(import_id: &str) -> String {
+    import_id
+        .rsplit('-')
+        .next()
+        .unwrap_or("0000")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect()
+}
+
 fn stem_of(zone: Zone, time: SystemTime, id4: &str, n: usize) -> String {
     format!("{}_imp-{id4}-{n:05}", stamp(zone, time))
 }
@@ -317,14 +329,7 @@ fn write_into(
     out: &mut Vec<String>,
     skipped: &mut usize,
 ) -> Result<()> {
-    let id4: String = import_id
-        .rsplit('-')
-        .next()
-        .unwrap_or("0000")
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(8)
-        .collect();
+    let id4 = tag_of(import_id);
     let mut imported = Imported::default();
     for (n, f) in frames.iter().enumerate() {
         hook(Step::Before(n))?;

@@ -3005,12 +3005,20 @@ trained on and tested on.
   a person's own folder with clips in it. The walk leaves them out and says so; a source that is one of them or
   lies in one is refused. Links are resolved on both sides.
 - A video that is in already is skipped before its extraction (`import::repeats`, owner's decision). It is known by
-  its print (size, SHA-256 of the first and last MiB) or by the id of a site yt-dlp knows, among the videos of
-  earlier imports into the same dataset folder and those of the import itself. The id alone is enough: a site
-  sends the same video in other bytes.
-- Extractors that read any page (`generic...`, `html5`, `wordpress:...`, `...Embed`) make the id from the URL, so it can
-  be shared and can hold a token. `repeats::is_site`, with its twin `no_site` in `scripts/import_footage.py`, decides
-  for the record and for the provenance. An id with a character of a query is no id either.
+  its print (size, SHA-256 of the first and last MiB) or by the id of a site in `repeats::ID_SITES`, among the
+  videos of earlier imports into the same dataset folder and those of the import itself. The id alone is enough
+  there: such a site sends the same video in other bytes.
+- `ID_SITES` is a short allow list: yt-dlp extractors whose ids name one video across the whole site, each checked in
+  yt-dlp's source. Skipping another video is worse than missing a copy, and a rule by exclusion would depend on the
+  yt-dlp version (`telegram:embed` ids are message numbers within a channel, `Txxx` stands for
+  several sites). For every other site only the print decides. An id with a character of a query is no id either.
+- What the provenance keeps of a site is a separate, wider rule. Extractors that read a player on any page
+  (`generic...`, `wordpress:...` and the exact names in `NO_SITE`, such as `html5`) mostly make the id from the URL,
+  so it can hold a token and is dropped or cut. `repeats::is_site` and its twin `no_site` in
+  `scripts/import_footage.py` decide.
+- A URL has no recording time: its frames count from the time of the import (`job/url.rs`), so a second import does
+  not find them. The message of a stopped URL import says which frames to delete before the next
+  (`ImportJob::url_again`).
 - Of copies in one import the first whose name gives the recording time is read, else the first (`repeats::split`,
   for the job and the preview).
 - `imports.jsonl` records the videos an import finished (`finished_videos`): those of which every kept frame is in the

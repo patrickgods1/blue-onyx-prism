@@ -1214,6 +1214,9 @@ impl ImportJob {
                             })
                             .unwrap_or_default()
                     ));
+                    if let Some(again) = self.url_again() {
+                        guard.note(again);
+                    }
                 }
                 return Err(p.error);
             }
@@ -1291,7 +1294,7 @@ impl ImportJob {
             cancelled: stopped,
         };
         let summary = format!(
-            "{}{} frames from {} ({} candidates, {} unique; {}) in {}{}{}{}{problem}{}",
+            "{}{} frames from {} ({} candidates, {} unique; {}) in {}{}{}{}{problem}{}{}",
             // (The service's stop comes the same way: the text names no cause.)
             if stopped {
                 format!(
@@ -1320,11 +1323,28 @@ impl ImportJob {
             unread_note.map(|n| format!("; {n}")).unwrap_or_default(),
             repeats::note(&skipped_videos)
                 .map(|n| format!("; {n}"))
+                .unwrap_or_default(),
+            self.url_again()
+                .filter(|_| stopped)
+                .map(|t| format!("; {t}"))
                 .unwrap_or_default()
         );
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&rep)?,
+        })
+    }
+
+    /// What a stopped import of a URL says about the frames it wrote. Those of a file are known again by
+    /// their camera and recording time, but a URL has no recording time (its frames count from the import),
+    /// so a second import writes them all again.
+    fn url_again(&self) -> Option<String> {
+        matches!(self.request.source, ImportSource::Url(_)).then(|| {
+            format!(
+                "before you import this URL again, delete the frames this import wrote (the files with \
+                 _imp-{}- in their names), or they come in twice",
+                write::tag_of(&self.id)
+            )
         })
     }
 }

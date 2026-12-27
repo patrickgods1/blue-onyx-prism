@@ -179,9 +179,9 @@ empty, `model: "import"`, `threshold: 0`) plus:
   lists. `videos` (since 0.3.1; absent without any) has one entry for each video of which every kept frame is
   in the dataset, by which a later import [skips the same video](../training/import.md#sources): `name` (file name, or
   the URL without its query), `camera`, `print` (`<size>-<SHA-256 of the first and last MiB>`, of the whole file
-  when it is smaller), `site` (`<extractor>:<id>`, for a site yt-dlp knows), `seconds` (its length) and `frames`
-  (`<scene>/<camera>/<date>/<stem>.jpg`; also those an earlier import had written, which the line's own `frames`
-  does not count). Imported frames have no bucket, so the scene x bucket table does
+  when it is smaller), `site` (`<extractor>:<id>`, for the sites whose ID is enough), `seconds` (its length)
+  and `frames` (`<scene>/<camera>/<date>/<stem>.jpg`; also those an earlier import had written, which the line's
+  own `frames` does not count). Imported frames have no bucket, so the scene x bucket table does
   not count them; the frame total and the camera table do.
 
 ### `index.jsonl`

@@ -62,7 +62,7 @@ A video URL is downloaded under these rules:
   not shown or stored: titles, logs, `imports.jsonl` and the provenance have the URL without it. The video ID
   of YouTube, Facebook and Dailymotion links stays. For a site yt-dlp knows, the provenance also keeps
   the site's name, the video's ID and the page URL as the site reports it, because the licence belongs to
-  that page. From a page that belongs to no such site it keeps only what the URL without its query shows. A token
+  that page. For a player on any other page it keeps only what the URL without its query shows. A token
   in the path of a URL is not recognised, nor is a very short value of the query once a site repeats it in a
   message, and a URL typed after `--url` is in your shell's history.
 - No playlists and no live streams.
@@ -91,11 +91,17 @@ came in with. An import that finds nothing else is done, with 0 frames, and name
 How a video is recognised:
 
 - by its size and the SHA-256 of its first and last MiB, before anything is extracted. A video URL is downloaded
-  first; a video of a site yt-dlp knows (YouTube, for example) is also recognised by the site's own ID, even when
-  the site now sends another file of it. A video tag on an ordinary page has no such ID;
+  first. One from YouTube, Vimeo, Dailymotion, Rumble, Instagram, TikTok, X (Twitter), Reddit or a Twitch
+  recording is also recognised by the site's own ID, even when the site now sends another file of it. For every
+  other site only the file counts;
 - only when all frames the earlier import kept of it came in, and at least one is still in the folder. A video
-  whose import failed, was cancelled or lost a frame at full resolution can be imported again; the frames that
-  are there already are not written twice.
+  whose import failed, was cancelled or lost a frame at full resolution can be imported again. For a video file,
+  the frames that are there already are not written twice, as long as its camera and recording time are the same.
+
+**Before you repeat a stopped import of a URL, delete the frames it left.** A URL has no recording time, so its
+frames get the time of the import. A second import would write all of them again, maybe on another day. The message
+of the stopped import names the files (`_imp-<id>-` in their names). The same holds for a URL import that lost a
+frame at full resolution.
 
 Not recognised: videos imported before 0.3.1, a re-encoded or cut copy, and pictures (those have
 [a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as

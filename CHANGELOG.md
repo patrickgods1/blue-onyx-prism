@@ -297,7 +297,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   be used both for training and for testing, which makes a model look better than it is. An import now skips such a
   video, and all but one of several copies in one folder, and names it with the date it came in. The preview
   leaves it out too. To import a video again, delete the frames it left; the message names the files. Videos
-  imported before this version are not recognised
+  imported before this version are not recognised. A video from the web is known by its file, and from the large
+  sites (YouTube, for example) also by the site's ID
   ([Import](docs/training/import.md#sources)).
 - **A video from an ordinary web page no longer leaves a piece of its URL's query in the frames' records.** For a
   page with a plain video tag, that piece could be a token.
@@ -305,7 +306,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds
   after a Cancel. When the frames cannot be put in the review queue, it says that they are there and where to
-  find them.
+  find them. For a video URL it also names the frames to delete before you import it again: they would come in
+  twice.
 - **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
   under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
   folder. The exception is a Linux mount point used as the folder itself, which stays behind empty. The

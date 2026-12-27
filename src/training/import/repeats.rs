@@ -1,9 +1,9 @@
 //! A video that is in the dataset already is not imported again (owner's decision N154): under another
 //! day or camera its frames could be trained on and tested on.
 //!
-//! A video is known by its print ([`print_of`]: size and SHA-256 of its first and last MiB) and, when a
-//! site yt-dlp knows sent it, by the site's own id ([`site_key`]: two downloads of one video need not be
-//! the same bytes, so there the id alone is enough). Each import records the videos it finished and the
+//! A video is known by its print ([`print_of`]: size and SHA-256 of its first and last MiB) and, when it is
+//! from one of [`ID_SITES`], by the site's own id ([`site_key`]: two downloads of one video need not be the
+//! same bytes, so there the id alone is enough). Each import records the videos it finished and the
 //! frames of each that are in the dataset ([`ImportedVideo`], in `imports.jsonl`). A recorded video counts
 //! only while one of those frames is still there ([`layout::frame_gone`]), so nobody is locked out: delete
 //! them, by hand or by age, and the video can be imported again.
@@ -64,35 +64,64 @@ fn hash_next(hash: &mut Sha256, file: &mut File, n: u64, stop: &dyn Fn() -> bool
     Some(())
 }
 
-/// Whether yt-dlp's `extractor` belongs to a site, which gives its videos ids of their own. The others read
-/// any page (`generic`, `generic:quoted-html`, `html5`, `wordpress:...`, `...Embed`: all that yt-dlp 2026.08
-/// has without a URL of their own but `Viously`, a site whose player other pages show) and mostly make the
-/// id from the URL or a file name: several videos can share it, and it can hold a token of the query.
-/// `no_site` in `scripts/import_footage.py` is the same rule.
+/// yt-dlp's extractors (lower case) that belong to no site, beside `generic...` and `wordpress:...`: they
+/// read a player on any page. Exact names, because most others that end with `embed` are sites (`RumbleEmbed`,
+/// `tvp:embed`). `NO_SITE` in `scripts/import_footage.py` is the same list.
+const NO_SITE: [&str; 6] = [
+    "html5",
+    "camtasiaembed",
+    "detikembed",
+    "elementorembed",
+    "plyrembed",
+    "sibnetembed",
+];
+
+/// yt-dlp's extractors (lower case) whose id alone says which video it is: the site gives each video one id
+/// and never gives it to another video, as read in yt-dlp's source. Only these, because skipping another
+/// video is worse than missing a copy, and a copy with the same bytes is known by its print anyway. Many
+/// others do not qualify: `telegram:embed` gives the number of a message within its channel, `Txxx` stands
+/// for several sites, and the id from `facebook` can be that of a post or an event.
+const ID_SITES: [&str; 9] = [
+    "youtube",
+    "vimeo",
+    "dailymotion",
+    "rumbleembed",
+    "instagram",
+    "tiktok",
+    "twitter",
+    "twitch:vod",
+    "reddit",
+];
+
+/// Whether yt-dlp's `extractor` belongs to a site, so that the provenance keeps the id and the page it
+/// reports. The others ([`NO_SITE`]) mostly make the id from the URL or a file name, so it can hold a token
+/// of the query. `no_site` in `scripts/import_footage.py` is the same rule. Whether the id is enough to know
+/// the video again is another question ([`site_key`]).
 pub fn is_site(extractor: &str) -> bool {
     let e = extractor.trim().to_ascii_lowercase();
     !(e.is_empty()
-        || e == "html5"
         || e.starts_with("generic")
         || e.starts_with("wordpress:")
-        || e.ends_with("embed"))
+        || NO_SITE.contains(&e.as_str()))
 }
 
-/// The id a site gives a video (`youtube:<id>`), from the provenance's site metadata `site`. None when no
-/// site gave it ([`is_site`]) and for an id with any character but those of an id (a `?`, `=` or `&` is a
-/// piece of a query).
+/// The id by which a video of one of [`ID_SITES`] is known again (`youtube:<id>`), from the provenance's
+/// site metadata `site`. None for every other site, and for an id with any character but those of an id
+/// (a `?`, `=` or `&` is a piece of a query).
 pub fn site_key(site: &serde_json::Value) -> Option<String> {
     let text = |k: &str| {
         site.get(k)
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
     };
-    let extractor = text("extractor").filter(|e| is_site(e))?;
+    let extractor = text("extractor")
+        .map(str::to_ascii_lowercase)
+        .filter(|e| ID_SITES.contains(&e.as_str()))?;
     let id = text("id").filter(|id| {
         id.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
     })?;
-    Some(format!("{}:{id}", extractor.to_ascii_lowercase()))
+    Some(format!("{extractor}:{id}"))
 }
 
 /// A video of the import at hand.

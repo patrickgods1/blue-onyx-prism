@@ -225,7 +225,7 @@ fn of_two_copies_in_one_import_one_comes_in() {
 }
 
 /// The same URL twice, and one video the site sent with other bytes: known by the file, or by the id of
-/// a site yt-dlp knows.
+/// a site on the list.
 #[test]
 fn a_url_imported_before_is_skipped_after_its_download() {
     let t = TempDir::new("import-url-again");
@@ -257,6 +257,73 @@ fn a_url_imported_before_is_skipped_after_its_download() {
     }
     // Other bytes from a page yt-dlp has no id for: another video, as far as anyone can tell.
     assert_eq!(run_url(None, Some("another video")).1, 1);
+}
+
+/// A URL has no recording time, so the frames of a stopped import are not known again: its message says
+/// which ones to delete first, after a Cancel and after a failure.
+#[test]
+fn a_stopped_url_import_names_the_frames_to_delete_before_the_next() {
+    let t = TempDir::new("import-url-stopped");
+    let dir = t.join("dataset");
+    let job = || {
+        let url = ImportSource::Url("https://www.example.org/v/1".into());
+        planned(&t, url, None)
+    };
+    for full in [false, true] {
+        let job = job();
+        let guard = Guard::new(&job.work, &job.dataset_dir);
+        let fake = ImportFake::new(12, 0);
+        let out = job.stages(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |p| {
+                if let TaskReport::Stage { detail, .. } = p
+                    && detail == "10 of 12 frames written"
+                {
+                    if full {
+                        guard.trip(Trip::Low);
+                    }
+                    guard.stop.store(true, Ordering::SeqCst);
+                }
+            },
+            &guard,
+        );
+        // The second time the frames of the first are there, and all ten come in again.
+        assert_eq!(records(&dir).len(), if full { 20 } else { 10 });
+        let said = if full {
+            out.unwrap_err();
+            guard.notes().join("; ")
+        } else {
+            out.unwrap().summary
+        };
+        let tag = write::tag_of(&job.id);
+        assert!(
+            said.ends_with(&format!(
+                "; before you import this URL again, delete the frames this import wrote (the files with \
+                 _imp-{tag}- in their names), or they come in twice"
+            )),
+            "{said}"
+        );
+        let named = |r: &&String| r.contains(&format!("_imp-{tag}-"));
+        let lines = write::read_imports(&dir);
+        assert!(
+            lines.iter().all(|l| l.videos.is_empty()),
+            "none is finished"
+        );
+        let queue = std::fs::read_to_string(dir.join("review-queue.jsonl")).unwrap();
+        let queued: Vec<String> = queue.lines().map(str::to_string).collect();
+        assert_eq!(
+            queued.iter().filter(named).count(),
+            10,
+            "the names are right"
+        );
+    }
+    // One that is not stopped says nothing of it.
+    let out = run(&job(), &ImportFake::new(12, 0)).0.unwrap();
+    assert_eq!(out.result["frames"], 12);
+    assert!(!out.summary.contains("again"), "{}", out.summary);
 }
 
 /// An import that failed, or stopped before a video was finished, locks nobody out of that video.
