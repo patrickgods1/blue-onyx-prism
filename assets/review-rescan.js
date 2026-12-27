@@ -64,7 +64,8 @@
         var line = document.createElement('div');
         var e = st.sample && st.sample[0] ? ', e.g. ' + st.sample[0] : '';
         line.appendChild(document.createTextNode(st.count + (st.count === 1 ? ' image here is' : ' images here are') +
-          ' not in the dataset layout (no sidecar, or not in a day folder)' + e + '. Add them with '));
+          ' not in the dataset layout (no sidecar, or not in a day folder)' + e + '. Copy ' +
+          (st.count === 1 ? 'it' : 'them') + ' to a folder outside this one, then use '));
         var a = document.createElement('a');
         a.href = '/train/import';
         a.textContent = 'Import';

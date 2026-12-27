@@ -156,7 +156,7 @@ impl Loaded {
         device: Option<&str>,
         set: Option<&str>,
     ) -> anyhow::Result<tune::TuneView> {
-        let mut view = tune::build(
+        let mut view = tune::build_for(
             &self.results,
             &self.preds,
             tune::Request {
@@ -167,6 +167,7 @@ impl Loaded {
                 weights: self.cfg.benchmark.weights,
                 saved: None,
             },
+            &self.parts,
         )?;
         view.saved = saved_of(&self.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
             threshold: t,

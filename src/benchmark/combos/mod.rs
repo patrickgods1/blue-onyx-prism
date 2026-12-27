@@ -152,26 +152,70 @@ fn reach<'a>(
 /// `<model>+<variant>` results are their model's), the key of [`Inputs::trained`],
 /// [`Inputs::seen`] and [`Inputs::now`]; a result no configured model owns keys by its own name.
 pub(crate) fn owner_key(inputs: &Inputs<'_>, model: &str) -> String {
-    let configured = |n: &str| {
+    owner_in(inputs.configured, model)
+}
+
+/// [`owner_key`] among the models `configured`.
+fn owner_in(configured: &[Configured], model: &str) -> String {
+    let is_one = |n: &str| {
         let k = normalize_name(n);
-        inputs
-            .configured
-            .iter()
-            .any(|c| normalize_name(&c.name) == k)
+        configured.iter().any(|c| normalize_name(&c.name) == k)
     };
     normalize_name(
         super::variant::owner_candidates(model)
-            .find(|n| configured(n))
+            .find(|n| is_one(n))
             .unwrap_or(model),
     )
 }
 
-fn share_on(set: &CompareSet<'_>, m: &ModelResult, inputs: &Inputs<'_>) -> Option<f64> {
-    match inputs.trained.get(&owner_key(inputs, &m.model)) {
-        Some(frames) => trained_on::share(set.images.iter().map(|i| i.info.file.as_str()), frames),
-        None => m.trained_on_share,
+/// What is known of a model's training on the images a score or a pick of it rests on.
+#[derive(Debug, Clone, Copy)]
+struct Training<'a> {
+    /// Share of the images it trained on; None = unknown.
+    share: Option<f64>,
+    /// It trained on some of them.
+    trained: bool,
+    /// On "Your cameras": why what it saw cannot be told.
+    unknown: Option<&'a str>,
+}
+
+impl<'a> Training<'a> {
+    /// Of the result `m` on `files`, images of `datasets`: from the `frames` its model trained on
+    /// (None: the share stored with its run) and what the model has `seen` of "Your cameras".
+    fn of<'f>(
+        m: &ModelResult,
+        datasets: &[&ImageSetInfo],
+        files: impl IntoIterator<Item = &'f str>,
+        frames: Option<&BTreeSet<String>>,
+        seen: Option<&'a Seen>,
+    ) -> Self {
+        let share = match frames {
+            Some(frames) => trained_on::share(files, frames),
+            None => m.trained_on_share,
+        };
+        let cameras = datasets.iter().any(|d| d.id == super::cameras::ID);
+        // The share stored with a run is of all its frames: it says nothing about the ones of
+        // "Your cameras", of which the run left out those its model saw.
+        let of_these = frames.is_some() || datasets.iter().any(|d| d.id != super::cameras::ID);
+        let unknown = match seen {
+            Some(Seen::Unknown(why)) if cameras => Some(why.as_str()),
+            _ => None,
+        };
+        Self {
+            share,
+            trained: of_these && share.is_some_and(|s| s > 0.0),
+            unknown,
+        }
     }
 }
+
+/// Why a threshold may not fit new images: its model trained on the ones it was picked on.
+pub const PICK_TRAINED: &str = "the model was trained on images this threshold was picked on, so \
+     it may not fit new ones";
+/// The same where nobody can tell: the record does not read ([`Seen::Unknown`]), or did not when the
+/// model ran and is gone now.
+pub const PICK_UNKNOWN: &str = "the record of the model's training cannot be read, so it is not \
+     known whether it was trained on the images this threshold was picked on";
 
 fn labels_of(set: &CompareSet<'_>) -> (bool, Option<String>) {
     let reference = set.datasets.iter().find_map(|s| match &s.ground_truth {
@@ -360,25 +404,22 @@ pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Optio
     let frames_left_out = full.images.len() - fair.images.len();
     let mut combos = Vec::new();
     for e in &entrants {
-        let share = share_on(&fair, e.m, inputs);
-        let unknown_seen = match seen_by(&e.m.model) {
-            Some(Seen::Unknown(why)) => Some(why.as_str()),
-            _ => None,
-        };
-        // The share stored with a run is of all its frames: it says nothing about the ones of
-        // "Your cameras" left here, which no listed model saw.
-        let of_these = inputs.trained.contains_key(&owner_key(inputs, &e.m.model))
-            || full.datasets.iter().any(|d| d.id != super::cameras::ID);
-        let excluded = unknown_seen.is_some() || (of_these && share.is_some_and(|s| s > 0.0));
+        let known = Training::of(
+            e.m,
+            &fair.datasets,
+            fair.images.iter().map(|i| i.info.file.as_str()),
+            inputs.trained.get(&owner_key(inputs, &e.m.model)),
+            seen_by(&e.m.model),
+        );
         for &(device, run, stored) in &e.runs {
             combos.push(Combo {
                 m: e.m,
                 device,
                 run,
                 stored,
-                share,
-                unknown_seen,
-                excluded,
+                share: known.share,
+                unknown_seen: known.unknown,
+                excluded: known.trained || known.unknown.is_some(),
             });
         }
     }
@@ -502,6 +543,38 @@ impl Parts {
             trained,
             seen,
             configured,
+        }
+    }
+
+    /// Why a threshold picked from the result `m` on `files`, images of `datasets`, may not fit new
+    /// images ([`PICK_TRAINED`], [`PICK_UNKNOWN`]). An As served or variant result goes by the records
+    /// of its model. None when the run left out the frames the model saw, and for a model that has no
+    /// training record and had none when it ran. A record that reads now decides by itself, whatever
+    /// the run could read.
+    pub fn pick_caution<'f>(
+        &self,
+        m: &ModelResult,
+        datasets: &[&ImageSetInfo],
+        files: impl IntoIterator<Item = &'f str>,
+    ) -> Option<&'static str> {
+        let key = owner_in(&self.configured, &m.model);
+        let (frames, seen) = (self.trained.get(&key), self.seen.get(&key));
+        let known = Training::of(m, datasets, files, frames, seen);
+        let unknown = match &m.left_out {
+            // The run could still read the record, and left out what the model saw.
+            Some(l) if l.unknown.is_none() => false,
+            // The run could not, and there is no record any more: still nobody can tell.
+            Some(_) if frames.is_none() && seen.is_none() => {
+                datasets.iter().any(|d| d.id == super::cameras::ID)
+            }
+            _ => known.unknown.is_some(),
+        };
+        if known.trained {
+            Some(PICK_TRAINED)
+        } else if unknown {
+            Some(PICK_UNKNOWN)
+        } else {
+            None
         }
     }
 }

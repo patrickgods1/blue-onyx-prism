@@ -21,6 +21,7 @@
 //! - [`select`]: the pure selection steps.
 //! - [`write`]: the dataset layout of the imported frames.
 //! - [`preview`]: what an import of a path would read, before it is queued.
+//! - [`repeats`]: the videos that are in the dataset already, which an import skips.
 //! - [`parallel`]: the worker pools of the extraction (one helper process per video) and the
 //!   analysis (decode, dHash, scene).
 //! - [`job`]: the stage machine ([`ImportJob`], a [`super::task::Task`]).
@@ -43,6 +44,7 @@ pub mod disk;
 pub mod job;
 pub mod parallel;
 pub mod preview;
+pub mod repeats;
 pub mod select;
 pub mod source;
 pub mod write;
@@ -57,7 +59,7 @@ use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default number of frames an import keeps.
 pub const DEFAULT_FRAMES: usize = 200;
@@ -313,6 +315,7 @@ pub(crate) fn plan_import_with(
     if let Some(p) = dataset_folder_problem(&dataset_dir, dataset_absent) {
         bail!("{p}");
     }
+    let own = own_folders(config, &dataset_dir);
     let mut needs_python = request.selection == Selection::Siglip;
     let mut plan_sources = PlanSources::default();
     match &mut request.source {
@@ -323,7 +326,13 @@ pub(crate) fn plan_import_with(
         }
         ImportSource::Path(p) => {
             *p = config.data_path(p);
-            let d = source::discover(p)?;
+            let d = source::discover_with(
+                p,
+                &source::Budget {
+                    own: &own,
+                    ..Default::default()
+                },
+            )?;
             needs_python |= !d.videos.is_empty();
             plan_sources.cameras = d
                 .videos
@@ -408,6 +417,7 @@ pub(crate) fn plan_import_with(
         confirmed_at: crate::collect::utc_rfc3339(std::time::SystemTime::now()),
         dataset_dir,
         dataset_absent,
+        own,
         paths,
         platform,
         accelerator,
@@ -417,6 +427,24 @@ pub(crate) fn plan_import_with(
         finish: None,
         headroom: super::commit::now,
     })
+}
+
+/// The folders an import that writes into `dataset_dir` never reads: their pictures are in use already
+/// ([`source::Own`]). Of the folder under review and the one it writes to only the frames: they may be a
+/// folder of the person's own, with clips in it.
+pub fn own_folders(config: &Config, dataset_dir: &Path) -> Vec<source::Own> {
+    use source::OwnKind;
+    let own = |kind, dir| source::Own { kind, dir };
+    let review = config.collect.resolved_review_dir(&config.data_root());
+    vec![
+        own(
+            OwnKind::Dataset,
+            crate::collect::CollectSettings::for_config(config).dir,
+        ),
+        own(OwnKind::Review, review),
+        own(OwnKind::SavedTo, dataset_dir.to_path_buf()),
+        own(OwnKind::Training, super::training_dir(config)),
+    ]
 }
 
 /// The host memory commit (Windows) of an import with `selection`, for the check before its first

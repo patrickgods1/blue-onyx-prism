@@ -30,8 +30,8 @@ fn pct(v: f64) -> String {
 
 /// The threshold to save for `model` running on `device`, from `picks`: the Tune view's
 /// cross-validated suggestions of that model on each device it ran on
-/// ([`crate::benchmark::eval::tune::suggestions`], the one rule every save of a suggested
-/// confidence follows). The device's own suggestion becomes its confidence profile; without one
+/// ([`crate::benchmark::eval::tune::suggestions`]; the Benchmark's saves of several take
+/// [`crate::benchmark::eval::tune::to_save`], which leaves out a pick on trained images). The device's own suggestion becomes its confidence profile; without one
 /// (the benchmark did not run there) the recommended device's (else the first) becomes the
 /// model's own threshold, and a note says so. `r` (the model's saved result) must cover its
 /// held-out frames. Err says why there is none: no held-out frames, no pick, or a pick that must

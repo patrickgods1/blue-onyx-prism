@@ -287,11 +287,26 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   decide. A box that was rejected as a duplicate, by a rule, by score or class in bulk, or by saving the frame
   can still bring the frame back. So can a model's hint (such as a box below the threshold) that you rejected by
   itself without a reason: it is stored like one that saving rejected.
+- **An import no longer takes in the dataset's own pictures.** A folder that holds the dataset or the training
+  folder, a whole drive for example, brought them in a second time, so that they could be used for training and for
+  testing. Those folders are now left out, and an import of one of them is refused. Of the folder under review and
+  the one the frames are saved to, only the frames are left out; clips beside them are still read. To add an image you
+  put into the dataset folder yourself, copy it to another folder first
+  ([Import](docs/training/import.md#sources)).
+- **A video you imported before is not imported a second time.** Under another name, date or camera, its frames could
+  be used both for training and for testing, which makes a model look better than it is. An import now skips such a
+  video, and all but one of several copies in one folder, and names it with the date it came in. The preview
+  leaves it out too. To import a video again, delete the frames it left; the message names the files. Videos
+  imported before this version are not recognised. A video from the web is known by its file, and from some large
+  sites (YouTube, for example) also by the site's ID
+  ([Import](docs/training/import.md#sources)).
+- **A video from an ordinary web page no longer leaves a piece of its URL's query in the frames' records.** For a
+  page with a plain video tag, that piece could be a token.
 - **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds
-  after a Cancel. When the frames cannot be put in the review queue, it says that they are there and where to
-  find them.
+  after a Cancel. For a video URL it also names the frames to delete before you import it again: they would come in
+  twice. When the frames cannot be put in the review queue, it says that they are there and where to find them.
 - **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
   under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
   folder. The exception is a Linux mount point used as the folder itself, which stays behind empty. The
@@ -383,14 +398,27 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
-  refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
-  change.
+  refused the smallest share. This needs a new benchmark with the burst test.
+- **`auto` prefers a GPU that keeps up with a burst too.** Among devices that are as accurate, one that refused more
+  than 5% of the requests of its burst test now comes after those that kept up; it is still used when they cannot
+  run. The CPU stays last, as before. The order is worked out from the saved results at each start, so after this
+  update a model on `auto` can move to another device without a new benchmark, also to another one than those
+  results still recommend. To keep a device, choose it for the model on the Config page.
 - **The benchmark report, and the command line after a run, name the threshold that Tune saves.** Both
   printed the best one of another calculation, which Tune does not save. They now list the value per model
   and device with the images it was picked on, or why there is none, and say how to save it;
   `--apply-threshold` benchmarks again and saves what that run picks, unless you add `--threshold-search`.
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
+- **Tune, `--apply-threshold` and the API's `all=1` no longer save a threshold picked on images the model was
+  trained on without a word.** It can be too high or too low for new images. *Save all* on Tune left it out
+  already; now `--apply-threshold` and `all=1` do too, also with `confirm=1`, and name the model with the reason.
+  *Save* on Tune asks first, and `--threshold-search` shows the reason. When the record of a model's training
+  cannot be read, they say that instead, on Your cameras. Frames that the benchmark left out because the model
+  had seen them do not count. Not changed: a value you choose yourself, the threshold that is saved when a
+  trained model becomes the default, and the value the Config page fills in when you choose another device.
+- **An Undo on Tune that failed can be pressed again.** It took its own button away. *Save all* and *Save thresholds
+  only* also wait for each other now: the second took the Undo of the first away.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
   trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
   cameras' frames.

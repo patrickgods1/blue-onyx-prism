@@ -284,6 +284,81 @@ fn folders_that_cannot_be_read_are_counted_and_the_path_itself_is_an_error() {
     );
 }
 
+/// Our own folders are left out of a folder that holds them, also behind a link; a path that is one of
+/// them or lies in one is refused with what to do.
+#[test]
+fn our_own_folders_are_never_read() {
+    let t = crate::test_dirs::TempDir::new("import-own");
+    for f in ["a.jpg", "clips/b.jpg", "ours/day/c.jpg", "ours2/d.jpg"] {
+        let f = t.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    let own = |dir: &str| {
+        vec![
+            Own {
+                kind: OwnKind::Dataset,
+                dir: t.join(dir),
+            },
+            Own {
+                kind: OwnKind::Training,
+                dir: t.join("not/there/yet"),
+            },
+        ]
+    };
+    let read = |path: &Path, own: &[Own]| {
+        discover_with(
+            path,
+            &Budget {
+                own,
+                ..Budget::default()
+            },
+        )
+    };
+    let d = read(&t, &own("ours")).unwrap();
+    // `ours2` only starts like it.
+    assert_eq!(
+        d.images,
+        [
+            t.join("a.jpg"),
+            t.join("clips/b.jpg"),
+            t.join("ours2/d.jpg")
+        ]
+    );
+    assert_eq!(
+        d.warnings(),
+        ["left out, so that no picture comes in twice: the dataset folder"]
+    );
+    let refused = |path: &Path, own: &[Own], says: &str| {
+        let e = read(path, own).unwrap_err().to_string();
+        assert!(e.contains(says) && e.contains("outside it"), "{e}");
+    };
+    refused(&t.join("ours"), &own("ours"), "is the dataset folder");
+    refused(
+        &t.join("ours/day"),
+        &own("ours"),
+        "is in the dataset folder (",
+    );
+    refused(
+        &t.join("ours/day/c.jpg"),
+        &own("ours"),
+        "is in the dataset folder (",
+    );
+    #[cfg(unix)]
+    {
+        let link = t.join("link");
+        std::os::unix::fs::symlink(t.join("ours"), &link).unwrap();
+        // The setting names the link, the import the folder, and the other way round.
+        assert_eq!(read(&t, &own("link")).unwrap().images.len(), 3);
+        refused(
+            &t.join("ours/day"),
+            &own("link"),
+            "is in the dataset folder (",
+        );
+        refused(&link, &own("ours"), "is the dataset folder");
+    }
+}
+
 /// A drive that goes while its folders are listed leaves no short list, but an error.
 #[test]
 fn a_folder_that_goes_while_it_is_listed_is_an_error() {
@@ -332,4 +407,74 @@ fn segments_of_one_recording_follow_each_other() {
         assert!((a - b).abs() < 1e-9, "{i}: {a} != {b}");
     }
     assert!(segment_offsets(&[]).is_empty());
+}
+
+/// The folder under review and the one the frames are saved to can be a person's own folder with clips in
+/// it: only the frames in it are ours. Each refusal says which folder it is and what to do.
+#[test]
+fn clips_beside_the_frames_are_read() {
+    let t = crate::test_dirs::TempDir::new("import-beside");
+    for f in [
+        "front/a.mp4",
+        "b.mp4",
+        "day/yard/2024-03-15/c.jpg",
+        "night/yard/d.jpg",
+    ] {
+        let f = t.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    let dir = t.display();
+    for (kind, left_out, why) in [
+        (
+            OwnKind::Review,
+            "the frames in the folder under review",
+            format!(
+                "is where the frames of the folder under review ({dir}) are, which are in use already: \
+                 choose a video or folder outside {}, so that no picture comes in twice",
+                t.join("day").display()
+            ),
+        ),
+        (
+            OwnKind::SavedTo,
+            "the frames in the folder they are saved to",
+            format!(
+                "is where the frames of imports into {dir} are saved: choose a video or folder outside \
+                 {}, or save the frames to another folder, so that no picture comes in twice",
+                t.join("day").display()
+            ),
+        ),
+    ] {
+        let own = [Own {
+            kind,
+            dir: t.to_path_buf(),
+        }];
+        let read = |path: &Path| {
+            discover_with(
+                path,
+                &Budget {
+                    own: &own,
+                    ..Budget::default()
+                },
+            )
+        };
+        let d = read(&t).unwrap();
+        assert_eq!(d.videos, [t.join("b.mp4"), t.join("front/a.mp4")]);
+        assert!(d.images.is_empty(), "{:?}", d.images);
+        assert_eq!(
+            d.warnings(),
+            [format!(
+                "left out, so that no picture comes in twice: {left_out}"
+            )]
+        );
+        assert_eq!(read(&t.join("front")).unwrap().videos.len(), 1);
+        assert_eq!(read(&t.join("b.mp4")).unwrap().videos.len(), 1);
+        for ours in ["day", "day/yard"] {
+            let ours = t.join(ours);
+            assert_eq!(
+                read(&ours).unwrap_err().to_string(),
+                format!("{} {why}", ours.display())
+            );
+        }
+    }
 }

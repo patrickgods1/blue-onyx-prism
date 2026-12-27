@@ -62,9 +62,9 @@ A video URL is downloaded under these rules:
   not shown or stored: titles, logs, `imports.jsonl` and the provenance have the URL without it. The video ID
   of YouTube, Facebook and Dailymotion links stays. For a site yt-dlp knows, the provenance also keeps
   the site's name, the video's ID and the page URL as the site reports it, because the licence belongs to
-  that page. A token in the path of a URL is not recognised, nor is
-  a very short value of the query once a site repeats it in a message, and a URL typed after `--url` is in your
-  shell's history.
+  that page. For a player on any other page it keeps only what the URL without its query shows. A token
+  in the path of a URL is not recognised, nor is a very short value of the query once a site repeats it in a
+  message, and a URL typed after `--url` is in your shell's history.
 - No playlists and no live streams.
 - A video-only format up to 1080 p, so no streams have to be merged; at most 2 GB.
 - yt-dlp downloads it alone: plugins are not loaded and no other program is started, also when ffmpeg or a
@@ -72,6 +72,52 @@ A video URL is downloaded under these rules:
   the next best; when there is no other, the import fails.
 - What the site reports (title, uploader, page URL, licence) goes into the provenance next to your
   confirmation. A site licence that differs from yours is a warning.
+
+**Our own pictures are never read.** They are in use already: a second copy could be used for training
+and for testing. When the folder you import holds one of these (a whole drive, for example), it is left out, and an
+import of one of them, or of something in it, is refused:
+
+- the dataset folder and the training folder;
+- the `day`, `night` and `ir` folders of the folder under review and of the folder in *Save frames to*. Clips
+  beside them are read, so you can save the frames into the folder that holds the clips.
+
+To add an image you put into the dataset folder yourself, copy it to a folder outside it and import that.
+
+**A video comes in once.** An import skips a video that an earlier import into the same folder brought in, also
+under another name, date or camera. Its frames could otherwise be used for training and for testing, and the test
+result would look better than it is. Of copies in one import it reads one: the first whose name gives the
+recording time, else the first. The job's log and result name the skipped videos and the date of the import they
+came in with. An import that finds nothing else is done, with 0 frames, and names the videos it could not read.
+How a video is recognised:
+
+- by its size and the SHA-256 of its first and last MiB, before anything is extracted. A video URL is downloaded
+  first. One from YouTube, Vimeo, Dailymotion, Rumble, Instagram, TikTok, Reddit or a Twitch
+  recording is also recognised by the site's own ID, even when the site now sends another file of it. For every
+  other site only the file counts;
+- only when all frames the earlier import kept of it came in, and at least one is still in the folder. A video
+  whose import failed, was cancelled or lost a frame at full resolution can be imported again. For a video file,
+  the frames that are there already are not written twice, as long as its camera and recording time are the same.
+
+**Before you repeat a stopped import of a URL, delete the frames it left.** A URL has no recording time, so its
+frames get the time of the import. A second import would write all of them again, maybe on another day. The message
+of the stopped import names the files (`_imp-<id>-` in their names). The same holds for a URL import that lost a
+frame at full resolution. Its result does not name the files: `<id>` is the last part of the import's `id` in
+`imports.jsonl`.
+
+Not recognised: videos imported before 0.3.1, a re-encoded or cut copy, and pictures (those have
+[a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as
+usual.
+
+To import a skipped video again, for example to keep more frames of it, first delete the frames it left:
+
+1. Take the folders and the names from the message (`_imp-<id>-<from>` to `_imp-<id>-<to>`). The job's log has them
+   for every skipped video, the summary for the first.
+2. Delete those files in your file manager, the `.jpg` and the `.json` of each frame, and its `.labels.json` if it
+   has one. When only the `.jpg` is gone, the video comes in, but its frames at the same time and camera still count
+   as imported before.
+3. Import the video.
+
+What you marked on those frames goes with them. Frames that [retention](#retention) removed count as deleted too.
 
 The full MEVA corpus (328 h, 516 GB, `s3://mevadata-public-01/drops-123-r13/`) is not pinned; more clips can
 be added to the catalog the same way as the sample.
@@ -102,10 +148,12 @@ The Import tab shows a preview line under the path field (debounced, also after 
 "12 videos from 4 cameras, 240 images (3.1 GB); 2 .bvr skipped; up to 1,500 frames per video".
 *Candidates per video* in the page's Sampling options is `--max-candidates`.
 
-The line comes from `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]` (admin, the same path
-check as the import, so natively picked folders work). It answers what an import would read:
+The line comes from `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>][&out_dir=<d>]`
+(admin, the same path check as the import, so natively picked folders work). It answers what an import would read:
 
 - the video and image counts, videos per camera, and the total size;
+- the videos skipped because they are in the folder already (`out_dir`: *Save frames to*, else the dataset
+  folder) or twice in the path; no other number counts them;
 - the `.bvr` and other files skipped, and whether the listing was cut at 20 000 files;
 - how many files and folders could not be read (what they hold is not imported);
 - the largest and smallest per-video share, skipped videos and images used;
@@ -262,6 +310,7 @@ An import keeps up to *Frames to keep* frames out of the candidates, in five ste
 - The parts of a Blue Iris recording exported in segments (`Back.20261010_160000_1.mp4`, `_2`, ...: every part
   named after the recording's start) follow each other in part order, each after the lengths of the lower
   parts present. So they neither claim the same minute nor dedup each other away.
+- A video imported before is skipped as a whole ([Sources](#sources)).
 - A frame imported before (same camera, millisecond and dHash) is skipped, also when it was named in another
   zone or in UTC.
 

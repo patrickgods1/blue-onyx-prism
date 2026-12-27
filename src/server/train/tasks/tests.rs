@@ -459,6 +459,31 @@ async fn the_forms_answer_with_the_page() {
             .starts_with("1 video from 1 camera, 1 image ("),
         "{v}"
     );
+    // The video is in the folder the form saves the frames to: the import would skip it.
+    let other = root.join("other");
+    let rel = "day/drive/2024-01-01/20240101T120000000Z_imp-ab12-00000.jpg";
+    std::fs::create_dir_all(other.join(rel).parent().unwrap()).unwrap();
+    std::fs::write(other.join(rel), b"x").unwrap();
+    std::fs::write(other.join(rel).with_extension("json"), b"{}").unwrap();
+    let print = crate::training::import::repeats::print_of(
+        &root.join("snaps/Drive.20240101_120000.mp4"),
+        &|| false,
+    );
+    let line = serde_json::json!({"id": "20261220-120000-ab12", "created": "2026-12-20T12:00:00Z",
+        "source": "clip.mp4", "kind": "path", "license": "l", "frames": 1, "cameras": ["drive"],
+        "scenes": {"day": 1},
+        "videos": [{"name": "clip.mp4", "camera": "drive", "print": print, "frames": [rel]}]});
+    std::fs::write(other.join("imports.jsonl"), format!("{line}\n")).unwrap();
+    let out = crate::server::encode_uri_component(&other.display().to_string());
+    for (query, copies) in [(String::new(), 0), (format!("&out_dir={out}"), 1)] {
+        let (_, json) = get_text(&state, &format!("/v1/import/preview?path={q}{query}")).await;
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            (v["copies"].as_u64(), v["videos"].as_u64()),
+            (Some(copies), Some(1 - copies)),
+            "{v}"
+        );
+    }
     std::fs::remove_file(root.join("snaps/Drive.20240101_120000.mp4")).unwrap();
     // Outside the browsable folders, no path, a bad number: refused with a message.
     let (s, json) = get_text(&state, "/v1/import/preview?path=%2Fetc").await;

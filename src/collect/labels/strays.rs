@@ -5,7 +5,8 @@
 //! ([`super::queue::candidates`]) can list them; Import is how outside images enter the layout.
 //!
 //! Two kinds, told apart because they need different help. A **stray** is an image of the kinds
-//! above: Import is the way in. An **unlisted** frame is a `<stem>.jpg` in a day folder with its
+//! above: Import is the way in, from a copy outside the folder (it never reads this one:
+//! [`crate::training::import::source::Own`]). An **unlisted** frame is a `<stem>.jpg` in a day folder with its
 //! `<stem>.json` sidecar beside it and no line: a whole frame the collector wrote, whose line a
 //! copy or restore of the folder left behind (the `index.jsonl` taken before the frame came, or
 //! not at all). Import would add it a second time; [`crate::collect::reindex`] writes its line

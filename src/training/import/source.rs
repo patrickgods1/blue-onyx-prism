@@ -5,6 +5,7 @@
 //! the per-import licence confirmation, and [`blue_iris_time`] (wall time in the configured zone) /
 //! [`camera_of`] read Blue Iris file names (`Driveway.20240315_083012.mp4`).
 
+use crate::collect::layout::SCENES;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -66,6 +67,83 @@ pub fn is_image(p: &Path) -> bool {
     IMAGE_EXTS.contains(&ext_of(p).as_str())
 }
 
+/// A folder of our own that no import reads: its pictures are in use already, so a second copy of one
+/// could be used for training and for testing ([`super::own_folders`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Own {
+    pub kind: OwnKind,
+    pub dir: PathBuf,
+}
+
+/// Which folder an [`Own`] is, and with it what of the folder is ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnKind {
+    /// All of it.
+    Dataset,
+    /// Its scene folders ([`SCENES`]): a person's clips can be beside them.
+    Review,
+    /// Like [`Self::Review`].
+    SavedTo,
+    /// All of it.
+    Training,
+}
+
+impl OwnKind {
+    /// What the walk leaves out of it.
+    fn left_out(self) -> &'static str {
+        match self {
+            Self::Dataset => "the dataset folder",
+            Self::Review => "the frames in the folder under review",
+            Self::SavedTo => "the frames in the folder they are saved to",
+            Self::Training => "the training folder",
+        }
+    }
+}
+
+impl Own {
+    /// The folders of it that are ours.
+    fn dirs(&self) -> Vec<PathBuf> {
+        match self.kind {
+            OwnKind::Dataset | OwnKind::Training => vec![self.dir.clone()],
+            OwnKind::Review | OwnKind::SavedTo => SCENES.iter().map(|s| self.dir.join(s)).collect(),
+        }
+    }
+
+    /// Why `path` is not imported, which is `ours` (one of [`Self::dirs`]) or in it, and what to do.
+    fn refusal(&self, path: &Path, ours: &Path, same: bool) -> String {
+        let whole = |name: &str, why: &str| {
+            let place = if same {
+                format!("the {name}")
+            } else {
+                format!("in the {name} ({})", self.dir.display())
+            };
+            format!("is {place}, {why}: choose a video or folder outside it")
+        };
+        let ours = ours.display();
+        let why = match self.kind {
+            OwnKind::Dataset => whole("dataset folder", "whose pictures are in use already"),
+            OwnKind::Training => whole(
+                "training folder",
+                "which holds copies of pictures that are in use already",
+            ),
+            OwnKind::Review => format!(
+                "is where the frames of the folder under review ({}) are, which are in use already: \
+                 choose a video or folder outside {ours}",
+                self.dir.display()
+            ),
+            OwnKind::SavedTo => format!(
+                "is where the frames of imports into {} are saved: choose a video or folder outside \
+                 {ours}, or save the frames to another folder",
+                self.dir.display()
+            ),
+        };
+        format!(
+            "{} {why}, so that no picture comes in twice",
+            path.display()
+        )
+    }
+}
+
 /// Why a listing stopped before the end of the walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +172,8 @@ pub struct Budget<'a> {
     pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
     /// Sum the sizes of the videos and images into [`Discovered::bytes`].
     pub sizes: bool,
+    /// Folders the walk leaves out; a path inside one is refused.
+    pub own: &'a [Own],
 }
 
 /// Entries between two checks of the deadline and the cancel flag inside one folder.
@@ -107,12 +187,14 @@ impl std::fmt::Debug for Budget<'_> {
             .field("deadline", &self.deadline)
             .field("cancel", &self.cancel.is_some())
             .field("sizes", &self.sizes)
+            .field("own", &self.own)
             .finish()
     }
 }
 
 impl Budget<'_> {
-    fn interrupted(&self) -> Option<Stop> {
+    /// Why the walk stops now, or what follows it.
+    pub(super) fn interrupted(&self) -> Option<Stop> {
         if self.cancel.is_some_and(|c| c()) {
             return Some(Stop::Cancelled);
         }
@@ -145,6 +227,8 @@ pub struct Discovered {
     /// Folders that could not be listed, or not to their end, and entries that could not be looked
     /// at. One count without names: a whole drive always has system folders nobody may read.
     pub unreadable: usize,
+    /// What of our own folders was left out ([`OwnKind::left_out`]).
+    pub own: Vec<&'static str>,
 }
 
 impl Discovered {
@@ -163,6 +247,12 @@ impl Discovered {
             w.push(format!(
                 "{} file(s) or folder(s) could not be read and are left out",
                 self.unreadable
+            ));
+        }
+        if !self.own.is_empty() {
+            w.push(format!(
+                "left out, so that no picture comes in twice: {}",
+                self.own.join(", ")
             ));
         }
         match self.stopped {
@@ -191,10 +281,11 @@ pub fn discover(path: &Path) -> Result<Discovered> {
 /// [`discover`] within `budget`: the walk stops (`truncated`, [`Discovered::stopped`]) at the
 /// first limit reached and never reads another folder after it. A cancelled walk answers what
 /// it found (maybe nothing) without an error; a walk stopped by the budget before finding
-/// anything is an error that says so.
+/// anything is an error that says so. [`Budget::own`] is left out; a path inside is an error.
 pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     let meta = std::fs::metadata(path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    let own = own_in(path, budget.own)?;
     let mut d = Discovered::default();
     if meta.is_file() {
         classify(path, &mut d);
@@ -214,7 +305,7 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
         }
         return Ok(d);
     }
-    d.stopped = walk(path, budget, &mut d);
+    d.stopped = walk(path, budget, &own, &mut d);
     if d.stopped != Some(Stop::Cancelled) {
         // A folder that cannot be listed is no empty one. After the walk: its drive may have gone
         // during it, and what is not there any more counts as deleted.
@@ -254,9 +345,36 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     Ok(d)
 }
 
-/// The folder walk of [`discover_with`]: why it stopped early, None when it listed everything it could
-/// read ([`Discovered::unreadable`]; what was deleted meanwhile is not there, so it does not count).
-fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
+/// Which folders of `own` are below `path`, as the walk of `path` meets them, with what they are. An error
+/// when `path` is one of them or in one. Links are resolved on both sides; the walk itself follows none.
+fn own_in(path: &Path, own: &[Own]) -> Result<Vec<(PathBuf, &'static str)>> {
+    // As written where there is no canonical path: a folder that is not there yet, some drives.
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let root = real(path);
+    let mut below = Vec::new();
+    for o in own {
+        for ours in o.dirs() {
+            let dir = real(&ours);
+            if root.starts_with(&dir) {
+                bail!("{}", o.refusal(path, &ours, root == dir));
+            }
+            if let Ok(rel) = dir.strip_prefix(&root) {
+                below.push((path.join(rel), o.kind.left_out()));
+            }
+        }
+    }
+    Ok(below)
+}
+
+/// The folder walk of [`discover_with`], without the folders `own` ([`own_in`]): why it stopped early,
+/// None when it listed everything it could read ([`Discovered::unreadable`]; what was deleted meanwhile
+/// is not there, so it does not count).
+fn walk(
+    path: &Path,
+    budget: &Budget<'_>,
+    own: &[(PathBuf, &'static str)],
+    d: &mut Discovered,
+) -> Option<Stop> {
     let mut stack = vec![(path.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     let mut tick = |budget: &Budget<'_>| -> Option<Stop> {
@@ -312,8 +430,13 @@ fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
                 }
             };
             if ft.is_dir() {
-                if depth < MAX_DEPTH {
-                    stack.push((e.path(), depth + 1));
+                let sub = e.path();
+                if let Some((_, what)) = own.iter().find(|(dir, _)| *dir == sub) {
+                    if !d.own.contains(what) {
+                        d.own.push(*what);
+                    }
+                } else if depth < MAX_DEPTH {
+                    stack.push((sub, depth + 1));
                 }
             } else if ft.is_file() {
                 let p = e.path();
@@ -414,6 +537,11 @@ pub fn blue_iris_time(
         }
     }
     None
+}
+
+/// Whether the file name `name` gives the recording time ([`blue_iris_time`], [`meva_time`]).
+pub fn names_time(name: &str) -> bool {
+    blue_iris_time(name, crate::clock::Zone::Utc).is_some() || meva_time(name).is_some()
 }
 
 /// The part of a Blue Iris recording exported in segments (`Back.20261010_160000_3.mp4`: every

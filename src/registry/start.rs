@@ -307,7 +307,7 @@ impl ModelRegistry {
 
     /// [`Self::start_with`], ordering each `auto` model's devices by the benchmark results at
     /// `benchmark` (`benchmark.json` beside the config, read once per registry): the measured
-    /// devices fastest first, then the rest of the static ranking (see
+    /// devices in their order (`benchmark::speed_order`), then the rest of the static ranking (see
     /// `Selection::apply_measured_order`). A missing or unreadable file changes nothing.
     pub fn start_with_benchmark(
         config: &Config,

@@ -724,6 +724,24 @@ def self_test_redactor() -> None:
     assert site_fields(info, r) == {"title": "v", "uploader": None, "channel": None, "license": None, "duration": 3,
                                     "webpage_url": "https://cdn.example.com/a/v.mp4", "extractor": "generic",
                                     "upload_date": None, "id": "v"}
+    # The other extractors that make the ID from the URL, also from a piece of the query after a `/`.
+    # `is_site` in Rust has the same rows (`repeats/tests.rs`).
+    unknown = ("html5", "HTML5", "generic", "Generic", "generic:quoted-html", "wordpress:playlist",
+               "wordpress:mb.miniAudioPlayer", "CamtasiaEmbed", "DetikEmbed", "ElementorEmbed", "PlyrEmbed", "SibnetEmbed")
+    for name in (*unknown, "", None):
+        assert no_site(name), name
+        for page in (url, "https://cdn.example.com/watch.php?token=a/SECRETvalue"):
+            info = {"extractor": name, "webpage_url": page, "id": generic_id(page) + "-1", "title": "v"}
+            got = site_fields(info, Redactor(page, page.split("?")[0]))
+            assert not any(x in str(got) for x in ("AbC", "SECRET", "?")), (name, got)
+    for name in unknown:
+        assert r(f"[{name}] en.AbC+9-1: failed") == f"[{name}] failed", name
+    # The others are sites, also most names that end with `embed`: the ID stays.
+    for name in ("youtube", "RumbleEmbed", "tvp:embed", "RedBullEmbed", "telegram:embed", "Viously", "archive.org"):
+        assert not no_site(name), name
+        info = {"extractor": name, "webpage_url": "https://site.example/v/7", "id": "v7x"}
+        assert site_fields(info, r)["id"] == "v7x", name
+        assert r(f"[{name}] v7x: failed") == f"[{name}] v7x: failed", name
     # A known site keeps its page URL and ID, and messages name them.
     page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     r = Redactor(page + "&si=sharetoken1", page)
@@ -977,8 +995,13 @@ class ConnectGuard:
 
 URL_TEXT = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]*)""")
 QUERY_TEXT = re.compile(r"""\?[^\s"'<>?]*=[^\s"'<>]*""")
-# The generic extractor's messages start with its ID, which can be any piece of a query.
-GENERIC_ID_TEXT = re.compile(r"\[generic\] \S+: ")
+# yt-dlp's extractors (lower case) that belong to no site, beside `generic...` and `wordpress:...`: they read a
+# player on any page. Exact names, because most others that end with `embed` are sites (`RumbleEmbed`,
+# `tvp:embed`). `NO_SITE` in `src/training/import/repeats.rs` is the same list.
+NO_SITE = ("html5", "camtasiaembed", "detikembed", "elementorembed", "plyrembed", "sibnetembed")
+# Their messages (`no_site`) start with their ID, which can be any piece of a query.
+GENERIC_ID_TEXT = re.compile(
+    r"\[(generic[^\]\s]*|wordpress:[^\]\s]*|" + "|".join(NO_SITE) + r")\] \S+: ", re.IGNORECASE)
 
 
 def generic_id(url: str) -> str:
@@ -1023,7 +1046,7 @@ class Redactor:
         pieces = []
         for piece in str(text).split(self.url):
             piece = self.secrets.sub("...", piece)
-            piece = GENERIC_ID_TEXT.sub("[generic] ", piece)
+            piece = GENERIC_ID_TEXT.sub(r"[\1] ", piece)
             pieces.append(QUERY_TEXT.sub("", URL_TEXT.sub(self.bare, piece)))
         return self.shown.join(pieces)
 
@@ -1083,17 +1106,25 @@ def download_one(ydl, url: str, download_error=Exception, redact: Redactor | Non
 SITE_FIELDS = ("title", "uploader", "channel", "webpage_url", "extractor", "license", "duration", "upload_date", "id")
 
 
+def no_site(extractor: str | None) -> bool:
+    """Whether yt-dlp's `extractor` belongs to no site: it reads any page (`generic...`, `wordpress:...`,
+    `NO_SITE`) and mostly makes the ID from the URL or a file name. `is_site` in
+    `src/training/import/repeats.rs` is the same rule."""
+    e = (extractor or "").strip().lower()
+    return not e or e.startswith(("generic", "wordpress:")) or e in NO_SITE
+
+
 def site_fields(info: dict, redact: Redactor) -> dict:
     """What the site reports, for the provenance. A site yt-dlp knows keeps its page URL (without the
     fragment) and video ID as they are: they say which video the licence belongs to. Many sites
     report no page of their own, and yt-dlp then gives the URL that was asked for: that one becomes
-    `shown`. The generic extractor takes both, and the title, from the URL, so there they lose its query."""
+    `shown`. Without a site (`no_site`) both, and the title, come from the URL, so there they lose its query."""
     keep = {k: info.get(k) for k in SITE_FIELDS}
     page = keep["webpage_url"]
     if isinstance(page, str):
         page = page.split("#", 1)[0]
         keep["webpage_url"] = redact.shown if page == redact.url.split("#", 1)[0] else page
-    if (keep["extractor"] or "generic").lower() == "generic":
+    if no_site(keep["extractor"]):
         keep = {k: redact(v) if isinstance(v, str) else v for k, v in keep.items()}
         page = URL_TEXT.sub(Redactor.bare, info.get("webpage_url") or redact.url)
         keep.update(webpage_url=page, id=generic_id(page))

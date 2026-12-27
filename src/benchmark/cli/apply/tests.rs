@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::benchmark::cli::tests::{parse, stored_run};
+use crate::benchmark::eval::tune::suggestions;
 use crate::test_dirs::TempDir;
 
 /// The texts of an option for a person.
@@ -84,6 +85,52 @@ fn apply_thresholds_writes_the_suggestions() {
     assert!(!said.contains("already"), "{said}");
     let (again, _) = apply_thresholds(&[], &s[..2], &path).unwrap();
     assert!(text(&again, &args).contains("already has"));
+}
+
+/// P17: `--apply-threshold` leaves out a threshold picked on images its model trained on, names it with
+/// the reason, and saves the others.
+#[test]
+fn a_threshold_of_a_model_that_trained_on_the_images_is_not_applied() {
+    use crate::benchmark::combos::PICK_TRAINED;
+    let dir = TempDir::new("apply-trained");
+    let (path, mut results, preds) = stored_run(&dir);
+    results.models[0].trained_on_share = Some(0.4);
+    let config = Config::load(&path).unwrap();
+    let args = parse(&["x", "--json"]).unwrap();
+    let goal = crate::benchmark::eval::Goal::default();
+    let found = Found {
+        args: &args,
+        config: &config,
+        config_path: &path,
+        results: &results,
+        preds: &preds,
+        plain: results.models.iter().collect(),
+        goal: &goal,
+        weights: Default::default(),
+        device: &named_device,
+        elsewhere: None,
+        unread: None,
+        kept: Kept::Stored,
+        fresh: false,
+    };
+    let mut done = Done::default();
+    found.save_thresholds(&mut done).unwrap();
+    let rows: Vec<(&str, bool, Option<&str>)> = done
+        .suggested
+        .iter()
+        .map(|r| (r.model.as_str(), r.saved, r.refusal.as_deref()))
+        .collect();
+    let out = ("ipcam-general", false, Some(PICK_TRAINED));
+    assert_eq!(rows, [out, out, ("dfine-s", true, None)]);
+    let named = format!("ipcam-general on ort:coreml: unchanged ({PICK_TRAINED})");
+    assert!(
+        done.warnings.iter().any(|w| w.contains(&named)),
+        "{:?}",
+        done.warnings
+    );
+    let saved = Config::load(&path).unwrap();
+    assert!(saved.models[0].device_thresholds.is_empty());
+    assert_eq!(saved.models[1].device_thresholds.len(), 1);
 }
 
 /// C1: nothing that could be applied is not "already": neither with no plain result, nor when every

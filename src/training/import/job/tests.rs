@@ -13,6 +13,7 @@ use crate::training::service::{RunState, TrainingService};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod repeats;
 mod writing;
 
 pub(super) struct Tmp(pub(super) crate::test_dirs::TempDir);
@@ -108,6 +109,8 @@ struct ImportFake {
     url_files: Mutex<Vec<(PathBuf, serde_json::Value)>>,
     /// The site `fetched` names, when not the default one.
     site: Option<serde_json::Value>,
+    /// The bytes `fetch-url` writes, when not the default ones.
+    url_video: Option<&'static str>,
     /// `fetch-url` fails.
     fetch_fails: bool,
 }
@@ -311,7 +314,7 @@ impl CommandRunner for ImportFake {
             let out = arg_after(cmd, "--out").unwrap();
             std::fs::create_dir_all(&out).unwrap();
             let f = out.join("video.mp4");
-            std::fs::write(&f, b"video").unwrap();
+            std::fs::write(&f, self.url_video.unwrap_or("video")).unwrap();
             let url_file = arg_after(cmd, "--url-file").unwrap();
             #[cfg(unix)]
             {
@@ -390,7 +393,14 @@ impl Fetcher for ImportFake {
         progress: &mut dyn FnMut(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<()> {
-        self.inner.fetch(res, dir, progress, cancel)
+        self.inner.fetch(res, dir, progress, cancel)?;
+        // The inner fake gives every file the same bytes: these would be one video six times.
+        if res.id.starts_with("import-data:") {
+            for p in res.parts {
+                std::fs::write(dir.join(p.file_name), p.file_name).unwrap();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1002,11 +1012,11 @@ fn imports_run_on_the_training_queue_and_can_be_cancelled_while_queued() {
     svc.shutdown();
 }
 
-/// `n` empty video files `v0.mp4`.. in `dir` (one camera: `import`).
+/// `n` video files `v0.mp4`.. in `dir` (one camera: `import`), no two the same.
 fn videos(dir: &Path, n: usize) {
     std::fs::create_dir_all(dir).unwrap();
     for k in 0..n {
-        std::fs::write(dir.join(format!("v{k}.mp4")), b"v").unwrap();
+        std::fs::write(dir.join(format!("v{k}.mp4")), format!("v{k}")).unwrap();
     }
 }
 
@@ -1066,7 +1076,8 @@ fn the_parts_of_a_segmented_blue_iris_recording_are_not_duplicates_of_each_other
     // Six one-minute parts of one recording, all named after its start time (as Blue Iris
     // exports them), each with the same two pictures of a fixed camera.
     for k in 1..=6 {
-        std::fs::write(clips.join(format!("Back.20261010_160000_{k}.mp4")), b"v").unwrap();
+        let f = clips.join(format!("Back.20261010_160000_{k}.mp4"));
+        std::fs::write(f, format!("part {k}")).unwrap();
     }
     let job = plan_import(&config(root), path_request(clips), &host()).unwrap();
     let mut fake = ImportFake::new(2, 0);
@@ -1114,7 +1125,7 @@ fn each_video_gets_its_share_of_the_budget_as_max_frames() {
         "Porch.20240101_020202.mp4",
         "Porch.20240101_030303.mp4",
     ] {
-        std::fs::write(clips.join(f), b"v").unwrap();
+        std::fs::write(clips.join(f), f).unwrap();
     }
     for i in 0..2 {
         std::fs::write(

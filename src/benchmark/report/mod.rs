@@ -407,10 +407,10 @@ impl BenchmarkResults {
             .find(|m| crate::registry::normalize_name(&m.model) == key)
     }
 
-    /// The measured `auto` order of model `name` on `hw` ([`speed_order`] of its latest sweep):
-    /// None when it has no results, they were measured on other GPUs
-    /// ([`HardwareSummary::same_gpus`]) or no device qualified. Specs that no longer parse are
-    /// dropped.
+    /// The measured `auto` order of model `name` on `hw` ([`speed_order`] of its latest sweep:
+    /// by speed, the devices that refused too many burst requests last): None when it has no
+    /// results, they were measured on other GPUs ([`HardwareSummary::same_gpus`]) or no device
+    /// qualified. Specs that no longer parse are dropped.
     pub fn auto_order(&self, name: &str, hw: &HardwareInfo) -> Option<Vec<Device>> {
         if !self.hardware.same_gpus(hw) {
             return None;

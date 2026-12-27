@@ -8,7 +8,8 @@
 use super::print::print_saves;
 use super::{BLUE_IRIS_NOTE, BenchArgs};
 use crate::backend::spec::DeviceSpec;
-use crate::benchmark::eval::tune::{Suggested, suggestions};
+use crate::benchmark::combos::Parts;
+use crate::benchmark::eval::tune::{Suggested, to_save};
 use crate::benchmark::export::saves::Kept;
 use crate::benchmark::report::HardwareSummary;
 use crate::benchmark::search::{StoredPreds, preds_path};
@@ -229,12 +230,12 @@ fn apply_devices(
 }
 
 /// `--apply-threshold`: write the suggested confidence of every device each config model ran on
-/// (`suggested`, [`suggestions`]: the Tune view's cross-validated pick for the run's goal, the same
+/// (`suggested`, [`to_save`]: the Tune view's cross-validated pick for the run's goal, the same
 /// rule as the web UI's Save all) into its confidence profiles (`device_thresholds`,
 /// [`apply_device_thresholds`]); the model's `confidence_threshold` is left alone. A pick that must not
-/// be saved (pseudo labels, a target not met on its bound, a flat curve) is left alone and named; a
-/// low-confidence one is written (the command asked for it) and marked. `plain`: the models asked for,
-/// each named also when it has no suggestion.
+/// be saved (pseudo labels, a target not met on its bound, a flat curve) or that rests on images the
+/// model trained on, or may have, is left alone and named; a low-confidence one is written (the command
+/// asked for it) and marked. `plain`: the models asked for, each named also when it has no suggestion.
 pub(super) fn apply_thresholds(
     plain: &[String],
     suggested: &[Suggested],
@@ -410,12 +411,13 @@ impl Found<'_> {
     /// The models asked for, and the suggestion of each device they ran on.
     fn suggested(&self) -> (Vec<String>, Vec<Suggested>) {
         let names: Vec<String> = self.plain.iter().map(|m| m.model.clone()).collect();
-        let suggested = suggestions(
+        let suggested = to_save(
             self.results,
             self.preds,
             self.goal,
             self.weights,
             Some(&names),
+            &Parts::of(self.results, self.config),
         );
         (names, suggested)
     }

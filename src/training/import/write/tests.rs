@@ -176,8 +176,22 @@ fn frames_land_in_the_dataset_layout_with_provenance() {
     let (rels, skipped) = utc(&dir, "20261022-120000-ab12", &[f.clone(), other.clone()]).unwrap();
     assert_eq!((rels.len(), skipped), (2, 0));
     // The same footage again: skipped.
-    let (again, skipped) = utc(&dir, "20261023-000000-cd34", &[f, other]).unwrap();
+    let mut there = Vec::new();
+    let (again, skipped) = write_frames_with(
+        &dir,
+        Zone::Utc,
+        "20261023-000000-cd34",
+        &[f, other],
+        &mut |s| {
+            if let Step::Already(k, rel) = s {
+                there.push((k, rel));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
     assert_eq!((again.len(), skipped), (0, 2));
+    assert_eq!(there, [(0, rels[0].clone()), (1, rels[1].clone())]);
     assert_ne!(rels[0], rels[1], "same time: distinct numbers");
     assert!(
         rels[0].starts_with("ir/meva-school-g639/2018-03-11/"),
@@ -217,6 +231,7 @@ fn frames_land_in_the_dataset_layout_with_provenance() {
             frames: 2,
             cameras: vec!["meva-school-g639".into()],
             scenes: [("ir".to_string(), 2)].into(),
+            videos: vec![],
         },
     )
     .unwrap();
@@ -247,7 +262,7 @@ fn a_write_stopped_part_way_answers_the_complete_frames() {
         .collect();
     let mut steps = Vec::new();
     let p = write_frames_with(&dir, Zone::Utc, "20261022-120000-ab12", &frames, &mut |s| {
-        steps.push(s);
+        steps.push(s.clone());
         if s == Step::Before(2) {
             anyhow::bail!(std::io::Error::from(std::io::ErrorKind::StorageFull));
         }
@@ -357,6 +372,7 @@ fn a_damaged_imports_file_costs_only_the_damaged_lines() {
         frames: 1,
         cameras: vec![],
         scenes: Default::default(),
+        videos: vec![],
     };
     append_import(&dir, &line("a")).unwrap();
     // An invalid byte, and a torn line with no newline.

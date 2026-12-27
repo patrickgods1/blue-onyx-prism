@@ -159,7 +159,8 @@ empty, `model: "import"`, `threshold: 0`) plus:
 ```
 
 - `kind`: `video`, `image`, `url` (with `url`, without its query and fragment, where tokens are, except the
-  video ID of YouTube, Facebook and Dailymotion links; and `site`: what yt-dlp reported, such as the title,
+  video ID of YouTube, Facebook and Dailymotion links; and `site`: what yt-dlp reported (from a page without a
+  site of its own only what the URL without its query shows), such as the title,
   uploader, page URL and the site's licence) or `dataset` (with `dataset`, the pinned resource, and
   `attribution`; nothing to confirm).
 - `time_offset_s`: seconds from the start of the video (absent for an image). `timestamp` is the
@@ -174,9 +175,14 @@ empty, `model: "import"`, `threshold: 0`) plus:
   for MEVA, a URL's host, or `import`, named by the collector's rule above (a Windows device name such
   as `--camera COM1` becomes `com1_`).
 - The import appends its frames to `review-queue.jsonl` and one line to `<dir>/imports.jsonl` (id,
-  time, source, kind, licence, attribution, frames, cameras, frames per scene), which the Collect tab
-  lists. Imported frames have no bucket, so the scene x bucket table does not count them; the frame
-  total and the camera table do.
+  time, source, kind, licence, attribution, frames, cameras, frames per scene, videos), which the Collect tab
+  lists. `videos` (since 0.3.1; absent without any) has one entry for each video of which every kept frame is
+  in the dataset, by which a later import [skips the same video](../training/import.md#sources): `name` (file name, or
+  the URL without its query), `camera`, `print` (`<size>-<SHA-256 of the first and last MiB>`, of the whole file
+  when it is smaller), `site` (`<extractor>:<id>`, for the sites whose ID is enough), `seconds` (its length)
+  and `frames` (`<scene>/<camera>/<date>/<stem>.jpg`; also those an earlier import had written, which the line's
+  own `frames` does not count). Imported frames have no bucket, so the scene x bucket table does
+  not count them; the frame total and the camera table do.
 
 ### `index.jsonl`
 

@@ -160,16 +160,29 @@ fn stored_results_of_other_hardware_are_said() {
     assert!(!v["warnings"].to_string().contains("other hardware"));
 }
 
-/// Only the models of `--search-model` are applied.
+/// Only the models of `--search-model` are applied, and a pick that `--apply-threshold` leaves out for
+/// what its model trained on says so (P17).
 #[test]
 fn search_model_limits_what_is_applied() {
     let dir = TempDir::new("search-model");
-    let (path, ..) = stored_run(&dir);
-    let v = found(&path, &["--search-model", "dfine-s", "--apply-threshold"]);
+    let (path, mut results, _) = stored_run(&dir);
+    let argv = ["--search-model", "dfine-s", "--apply-threshold"];
+    let v = found(&path, &argv);
     let rows = v["suggested"].as_array().unwrap();
     assert!(rows.iter().all(|r| r["model"] == "dfine-s"), "{v:#}");
     let saved = Config::load(&path).unwrap();
     assert!(saved.models[0].device_thresholds.is_empty());
+    let picks = v["cross_validated"].as_array().unwrap();
+    assert_eq!(picks.len(), 1, "{v:#}");
+    assert!(picks[0].get("trained_on").is_none(), "{v:#}");
+
+    results.models[1].trained_on_share = Some(0.4);
+    results.save(&results_path(&path)).unwrap();
+    let v = found(&path, &argv);
+    let why = crate::benchmark::combos::PICK_TRAINED;
+    assert_eq!(v["cross_validated"][0]["trained_on"], why, "{v:#}");
+    assert!(v["cross_validated"][0]["threshold"].is_number());
+    assert_eq!(v["suggested"][0]["refusal"], why, "{v:#}");
 }
 
 /// An option that does nothing with stored predictions is not dropped without a word.

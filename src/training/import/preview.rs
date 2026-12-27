@@ -1,7 +1,8 @@
 //! What an import of a path would read, before it is queued (`GET /v1/import/preview`,
 //! the line under the Train tab's path field): the videos and images [`super::source::discover`]
 //! finds, the cameras of the videos, their size, the skipped files, and the candidate budget
-//! ([`super::select::budget`]) each video would get.
+//! ([`super::select::budget`]) each video would get. A video the import would skip, because it is in the
+//! dataset already or twice in the path, is named and not counted ([`super::repeats`]; [`leave_out`]).
 //!
 //! The page previews while a path is typed, and a path may be a whole drive, so the walk of
 //! [`preview_latest`] has a budget ([`PREVIEW_MAX_DIRS`] folders, [`PREVIEW_TIME`]) and is
@@ -11,13 +12,14 @@
 //! that is itself superseded while waiting answers [`Busy`] at once, and none waits longer than
 //! [`PREVIEW_TIME`] plus [`WAIT_SLACK`].
 
+use super::repeats::{self, Known, Look, Same};
 use super::select;
 use super::source;
 use super::{DEFAULT_MAX_CANDIDATES, MAX_CANDIDATES_TOTAL};
 use anyhow::{Result, bail};
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -124,6 +126,8 @@ pub struct Preview {
     /// The smallest quota of a video that is read.
     pub per_video_min: usize,
     pub videos_skipped: usize,
+    /// Videos left out of every other count, because the same video is in already.
+    pub copies: usize,
     /// Images used (an even spread when over their share).
     pub images_used: usize,
     pub warnings: Vec<String>,
@@ -140,17 +144,26 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// [`preview_with`] within the preview budget, one walk at a time (see the module doc); an
-/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one.
-pub fn preview_latest(path: &Path, camera: Option<&str>, per_video_max: usize) -> Result<Preview> {
+/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one. `own`: the folders
+/// the import leaves out ([`super::own_folders`]); `dataset`: the folder it writes to, whose videos it
+/// skips.
+pub fn preview_latest(
+    path: &Path,
+    camera: Option<&str>,
+    per_video_max: usize,
+    own: &[source::Own],
+    dataset: Option<&Path>,
+) -> Result<Preview> {
     PREVIEWS.run(|newer| {
         let budget = source::Budget {
             max_dirs: Some(PREVIEW_MAX_DIRS),
             deadline: Some(Instant::now() + PREVIEW_TIME),
             cancel: Some(newer),
             sizes: true,
+            own,
             ..source::Budget::default()
         };
-        preview_with(path, camera, per_video_max, &budget)
+        preview_with(path, camera, per_video_max, &budget, dataset)
     })
 }
 
@@ -166,7 +179,63 @@ pub fn preview(path: &Path, camera: Option<&str>, per_video_max: usize) -> Resul
             sizes: true,
             ..source::Budget::default()
         },
+        None,
     )
+}
+
+/// What of `videos` (with their `cams`) the import into `dataset` reads: the indices of those it does
+/// not skip, the skipped ones with their size, and how many could not be compared before `budget` ran out
+/// (they are taken for new ones).
+fn leave_out(
+    videos: &[PathBuf],
+    cams: &[String],
+    dataset: Option<&Path>,
+    budget: &source::Budget<'_>,
+) -> (Vec<usize>, Vec<(Same, u64)>, usize) {
+    let mut known = dataset.map_or_else(Known::default, |d| Known::read(d, crate::clock::zone()));
+    let stop = || budget.interrupted().is_some();
+    let sizes: Vec<Option<u64>> = videos
+        .iter()
+        .map(|v| (!stop()).then(|| std::fs::metadata(v).map_or(0, |m| m.len())))
+        .collect();
+    let mut times: HashMap<u64, usize> = HashMap::new();
+    for s in sizes.iter().flatten() {
+        *times.entry(*s).or_default() += 1;
+    }
+    let earlier = known.sizes();
+    let mut late = 0;
+    // The name and the print of each.
+    let mut signs: Vec<(String, Option<String>)> = Vec::with_capacity(videos.len());
+    for (video, size) in videos.iter().zip(&sizes) {
+        // A video of a size of its own is no copy: it is not opened.
+        let may_be =
+            size.is_none_or(|s| earlier.contains(&s) || times.get(&s).is_some_and(|n| *n > 1));
+        let print = may_be.then(|| repeats::print_of(video, &stop)).flatten();
+        late += usize::from(may_be && print.is_none() && stop());
+        let name = video
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        signs.push((name, print));
+    }
+    let looks: Vec<Look<'_>> = videos
+        .iter()
+        .zip(cams)
+        .zip(&signs)
+        .map(|((path, camera), (name, print))| Look {
+            path,
+            name,
+            camera,
+            print: print.as_deref(),
+            site: None,
+        })
+        .collect();
+    let (kept, copies) = repeats::split(&mut known, &looks);
+    let skipped = copies
+        .into_iter()
+        .map(|(i, same)| (same, sizes.get(i).copied().flatten().unwrap_or(0)))
+        .collect();
+    (kept, skipped, late)
 }
 
 /// [`preview`] with the walk limited by `budget` (its `sizes` should be set: the size comes from
@@ -176,9 +245,19 @@ pub fn preview_with(
     camera: Option<&str>,
     per_video_max: usize,
     budget: &source::Budget<'_>,
+    dataset: Option<&Path>,
 ) -> Result<Preview> {
     let d = source::discover_with(path, budget)?;
     if d.stopped == Some(source::Stop::Cancelled) {
+        bail!(Busy);
+    }
+    let all_cams: Vec<String> = d
+        .videos
+        .iter()
+        .map(|v| source::camera_of(v, camera))
+        .collect();
+    let (kept, skipped, late) = leave_out(&d.videos, &all_cams, dataset, budget);
+    if budget.interrupted() == Some(source::Stop::Cancelled) {
         bail!(Busy);
     }
     let per_video_max = if per_video_max == 0 {
@@ -186,27 +265,36 @@ pub fn preview_with(
     } else {
         per_video_max.min(MAX_CANDIDATES_TOTAL)
     };
-    let cams: Vec<String> = d
-        .videos
+    let refs: Vec<&str> = kept
         .iter()
-        .map(|v| source::camera_of(v, camera))
+        .filter_map(|i| all_cams.get(*i).map(String::as_str))
         .collect();
     let mut by_cam: BTreeMap<&str, usize> = BTreeMap::new();
-    for c in &cams {
-        *by_cam.entry(c.as_str()).or_default() += 1;
+    for c in &refs {
+        *by_cam.entry(*c).or_default() += 1;
     }
-    let refs: Vec<&str> = cams.iter().map(String::as_str).collect();
     let b = select::budget(&refs, d.images.len(), MAX_CANDIDATES_TOTAL, per_video_max);
-    let bytes = d.bytes;
+    let bytes = d
+        .bytes
+        .saturating_sub(skipped.iter().map(|(_, size)| size).sum());
     let size = crate::resources::catalog::format_size(bytes);
     let mut warnings = d.warnings();
     warnings.extend(b.warnings(MAX_CANDIDATES_TOTAL));
+    let copies: Vec<Same> = skipped.into_iter().map(|(same, _)| same).collect();
+    warnings.extend(repeats::note(&copies));
+    if late > 0 {
+        warnings.push(format!(
+            "there was no time to compare {} with earlier imports; the import does, and skips those \
+             that are in already",
+            plural(late, "video", "videos")
+        ));
+    }
 
     let mut parts: Vec<String> = Vec::new();
-    if !d.videos.is_empty() {
+    if !kept.is_empty() {
         parts.push(format!(
             "{} from {}",
-            plural(d.videos.len(), "video", "videos"),
+            plural(kept.len(), "video", "videos"),
             plural(by_cam.len(), "camera", "cameras")
         ));
     }
@@ -233,15 +321,23 @@ pub fn preview_with(
         ),
         _ => String::new(),
     };
-    if parts.is_empty() {
+    if parts.is_empty() && !copies.is_empty() {
+        summary.push_str("nothing new to import");
+    } else if parts.is_empty() {
         summary.push_str("nothing to import");
     } else {
         summary.push_str(&format!("{} ({size})", parts.join(", ")));
     }
+    if !copies.is_empty() {
+        summary.push_str(&format!(
+            "; {} skipped",
+            plural(copies.len(), "copy", "copies")
+        ));
+    }
     if d.bvr > 0 {
         summary.push_str(&format!("; {} .bvr skipped", thousands(d.bvr)));
     }
-    if !d.videos.is_empty() {
+    if !kept.is_empty() {
         let (lo, hi) = (b.min_per_video(), b.max_per_video());
         if lo == hi {
             summary.push_str(&format!("; up to {} frames per video", thousands(hi)));
@@ -263,7 +359,7 @@ pub fn preview_with(
         summary.push_str(&format!("; {} images used", thousands(b.images)));
     }
     Ok(Preview {
-        videos: d.videos.len(),
+        videos: kept.len(),
         images: d.images.len(),
         cameras: by_cam
             .into_iter()
@@ -281,6 +377,7 @@ pub fn preview_with(
         per_video: b.max_per_video(),
         per_video_min: b.min_per_video(),
         videos_skipped: b.skipped_videos(),
+        copies: copies.len(),
         images_used: b.images,
         warnings,
         summary,

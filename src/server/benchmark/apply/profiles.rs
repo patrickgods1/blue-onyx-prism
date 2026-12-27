@@ -24,8 +24,9 @@ use tracing::{info, warn};
 /// `save_config_parts` (one revision, one Undo):
 /// - `all=1` (optionally limited by repeated `model`): every measured device's suggested
 ///   confidence of every configured model of the saved results (the Tune view's
-///   cross-validated pick for the saved goal; not savable picks are left out and named, and
-///   low-confidence ones too unless `confirm=1`; results of other hardware are said);
+///   cross-validated pick for the saved goal; not savable picks and those on images the model
+///   trained on are left out and named, and low-confidence ones too unless `confirm=1`; results of
+///   other hardware are said);
 /// - `use=<device>|<model>`: set the model's device (`global` = follow the global device);
 /// - `profile=<device>|<0.xx|none>|<model>`: one profile (`none` removes it); split on the first
 ///   two `|`, so the model name may contain `|`.

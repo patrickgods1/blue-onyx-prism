@@ -10,8 +10,10 @@
 //!
 //! Saving: never for a pick on another model's detections (pseudo labels: relative,
 //! [`crate::benchmark::threshold::NOT_ON_LABELS`]) or a target not met on its bound; a
-//! low-confidence pick may be saved after a confirmation (`confirm`). The page's table and its
-//! Save all show and save the same views' suggestions ([`Pick`]).
+//! low-confidence pick may be saved after a confirmation (`confirm`). A pick on images its model
+//! trained on, or may have, is saved alone after a confirmation and never by a save of several
+//! ([`TuneView::trained_on`], [`to_save`]). The page's table and its Save all show and save the same
+//! views' suggestions ([`Pick`]).
 
 use super::assess::{Assessment, FLAT_NOTE, assess};
 use super::compare::GoalView;
@@ -20,6 +22,7 @@ use super::goal::{Goal, objective_short};
 use super::pick::{bound, met, score, target, value};
 use super::stats::Estimate;
 use super::tally::sum_all;
+use crate::benchmark::combos::Parts;
 use crate::benchmark::combos::sets::{CompareSet, compare_sets};
 use crate::benchmark::images::GroundTruth;
 use crate::benchmark::metrics::{ClassMap, image_counts};
@@ -152,6 +155,10 @@ pub struct TuneView {
     pub not_savable: Option<String>,
     /// Save asks for a confirmation first (low confidence).
     pub confirm: bool,
+    /// Why the suggestion may not fit new images: its model trained on the ones it was picked on,
+    /// or that cannot be told ([`Parts::pick_caution`]). Save asks before it saves the suggestion,
+    /// a save of several leaves it out. Only of a view that was asked for it ([`build_for`]).
+    pub trained_on: Option<String>,
     pub elapsed_ms: f64,
     /// What the groups are: `camera days`, `images`, or `camera days and single images`.
     pub group_unit: String,
@@ -367,11 +374,30 @@ fn classes_note(p: &Prepared<'_>, goal: &Goal) -> String {
     )
 }
 
-/// The Tune view (see the module docs).
+/// The Tune view (see the module docs), without [`TuneView::trained_on`].
 pub fn build(
     results: &BenchmarkResults,
     preds: &StoredPreds,
     req: Request<'_>,
+) -> Result<TuneView> {
+    view_of(results, preds, req, None)
+}
+
+/// [`build`] with [`TuneView::trained_on`], from the training records in `parts`.
+pub fn build_for(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    req: Request<'_>,
+    parts: &Parts,
+) -> Result<TuneView> {
+    view_of(results, preds, req, Some(parts))
+}
+
+fn view_of(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    req: Request<'_>,
+    parts: Option<&Parts>,
 ) -> Result<TuneView> {
     let started = std::time::Instant::now();
     let p = prepare(results, preds, req.model, req.device, req.set, req.goal)?;
@@ -477,6 +503,10 @@ pub fn build(
     } else {
         None
     };
+    let trained_on = parts.zip(results.find(req.model)).and_then(|(parts, m)| {
+        let files = p.infos.iter().map(|(_, i)| i.file.as_str());
+        parts.pick_caution(m, &p.set.datasets, files)
+    });
     let devices: Vec<String> = preds
         .runs_of(req.model)
         .iter()
@@ -504,6 +534,7 @@ pub fn build(
         suggested,
         confirm: low_confidence.is_some(),
         low_confidence,
+        trained_on: trained_on.map(str::to_string),
         pick_informative: a.pick_informative(),
         flat_note: (!a.pick_informative()).then(|| FLAT_NOTE.to_string()),
         target: target_state,
@@ -536,6 +567,8 @@ pub struct Pick {
     /// Why it must not be saved ([`TuneView::not_savable`]); None = savable.
     pub not_savable: Option<String>,
     pub low_confidence: Option<String>,
+    /// Why Save all leaves it out though it can be saved alone ([`TuneView::trained_on`]).
+    pub trained_on: Option<String>,
     /// The confidence saved for the combo now ([`TuneView::saved`]).
     pub saved: Option<f32>,
     /// The figures there; None without a saved value or when it is off the grid.
@@ -563,6 +596,7 @@ impl Pick {
             plateau: suggested.map(|s| s.plateau),
             not_savable: v.not_savable.clone(),
             low_confidence: v.low_confidence.clone(),
+            trained_on: v.trained_on.clone(),
             saved,
             at_saved: saved.and_then(|t| PickPoint::at(v, t)),
             at_suggested: suggested.and_then(|s| PickPoint::at(v, s.threshold)),
@@ -578,6 +612,7 @@ impl Pick {
             plateau: None,
             not_savable: Some(format!("not savable: {why}")),
             low_confidence: None,
+            trained_on: None,
             saved: None,
             at_saved: None,
             at_suggested: None,
@@ -602,7 +637,7 @@ impl PickPoint {
     }
 }
 
-/// One combo's suggested confidence as every "apply all" writes it ([`suggestions`]).
+/// One combo's suggested confidence ([`suggestions`]), as every "apply all" writes it ([`to_save`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggested {
     pub model: String,
@@ -610,7 +645,7 @@ pub struct Suggested {
     /// The suggestion; None when nothing could be picked (or the view failed: `refusal`).
     pub threshold: Option<f32>,
     /// Why it must not be saved (pseudo labels, a target not met on its bound, a flat curve, no
-    /// pick); None = savable.
+    /// pick; in [`to_save`] also [`TuneView::trained_on`]); None = savable.
     pub refusal: Option<String>,
     /// Too little data to rely on: saved only when asked for (the page confirms first).
     pub low_confidence: Option<String>,
@@ -646,14 +681,40 @@ impl PickFigures {
 
 /// The suggested confidence of every bare combo (no `+served` variant) with stored
 /// predictions, models in result order, devices in stored order, limited to `only` (normalized
-/// names): the Tune view's pick ([`build`] on its default set), the one rule behind the page,
-/// `apply-threshold` / `apply-profiles` `all=1` and the CLI's `--apply-threshold`.
+/// names): the Tune view's pick ([`build`] on its default set). It does not look at what a model
+/// trained on: *Use as default* saves the threshold of a trained model all the same. A save of
+/// several takes [`to_save`].
 pub fn suggestions(
     results: &BenchmarkResults,
     preds: &StoredPreds,
     goal: &Goal,
     weights: crate::benchmark::grade::Weights,
     only: Option<&[String]>,
+) -> Vec<Suggested> {
+    suggested_by(results, preds, goal, weights, only, None)
+}
+
+/// The [`suggestions`] as a save of several takes them (`apply-threshold` / `apply-profiles` `all=1`,
+/// the CLI's `--apply-threshold`) and the report lists them: one that was picked on images its model
+/// trained on, or may have, is refused with that reason. `parts` holds the training records.
+pub fn to_save(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    goal: &Goal,
+    weights: crate::benchmark::grade::Weights,
+    only: Option<&[String]>,
+    parts: &Parts,
+) -> Vec<Suggested> {
+    suggested_by(results, preds, goal, weights, only, Some(parts))
+}
+
+fn suggested_by(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    goal: &Goal,
+    weights: crate::benchmark::grade::Weights,
+    only: Option<&[String]>,
+    parts: Option<&Parts>,
 ) -> Vec<Suggested> {
     let mut out = Vec::new();
     for m in &results.models {
@@ -673,12 +734,12 @@ pub fn suggestions(
                 weights,
                 saved: None,
             };
-            out.push(match build(results, preds, req) {
+            out.push(match view_of(results, preds, req, parts) {
                 Ok(v) => Suggested {
                     model: m.model.clone(),
                     device: run.device.clone(),
                     threshold: v.suggested.as_ref().map(|s| s.threshold),
-                    refusal: v.not_savable.clone(),
+                    refusal: v.not_savable.clone().or_else(|| v.trained_on.clone()),
                     low_confidence: v.low_confidence.clone(),
                     recommended,
                     figures: PickFigures::of(&v),
