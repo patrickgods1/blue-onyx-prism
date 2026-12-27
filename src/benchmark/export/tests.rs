@@ -238,7 +238,8 @@ fn the_html_report_sorts_its_tables() {
     assert!(md.contains("| 1 | first |"), "{md}");
 }
 
-/// F3: "Best" only when every ranked model ran on the same images and trained on none of them.
+/// F3: "Best" only when every ranked model ran on the same images with the same labels and trained on
+/// none of them.
 #[test]
 fn best_is_said_only_of_models_on_the_same_images() {
     use super::super::report::best_text;
@@ -281,6 +282,32 @@ fn best_is_said_only_of_models_on_the_same_images() {
         let t = text(change);
         assert!(!t.contains("Best:"), "{i}: {t}");
         assert!(t.contains("on the same frames"), "{i}: {t}");
+    }
+    // Labels corrected between two saved models. One that recorded none (an older version) is judged as
+    // before, also between two that differ.
+    let labelled = |prints: &[Option<&str>]| {
+        let models = prints.iter().zip(["a", "b", "c"]).map(|(print, name)| {
+            let mut m = named(name, if name == "a" { 10.0 } else { 40.0 });
+            m.label_prints = print
+                .map(|p| ("cameras".to_string(), p.to_string()))
+                .into_iter()
+                .collect();
+            m
+        });
+        let r = BenchmarkResults::new(Default::default(), Default::default(), models.collect());
+        best_text(&r.models, &r.ranking())
+    };
+    assert_eq!(labelled(&[Some("l1"), Some("l1")]), fair);
+    assert_eq!(labelled(&[Some("l1"), None]), fair);
+    for prints in [
+        &[Some("l1"), Some("l2")][..],
+        &[Some("l1"), None, Some("l2")][..],
+    ] {
+        let t = labelled(prints);
+        assert!(
+            t.starts_with("These models were scored on different images or labels, or on frames"),
+            "{t}"
+        );
     }
     // A model whose training lists do not read may have trained on them too, also when both ran on
     // the same frames.
