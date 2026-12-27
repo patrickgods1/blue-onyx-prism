@@ -235,6 +235,8 @@ fn a_url_imported_before_is_skipped_after_its_download() {
 /// An import that failed, or stopped before a video was finished, locks nobody out of that video.
 #[test]
 fn a_video_an_import_did_not_finish_can_be_imported_again() {
+    // The frames of the stopped import are known again by their time.
+    let _zone = ZoneSet::new("utc");
     let t = TempDir::new("import-unfinished");
     let clips = t.join("clips");
     clip(&clips, "Yard.20240315_083012.mp4", "one");

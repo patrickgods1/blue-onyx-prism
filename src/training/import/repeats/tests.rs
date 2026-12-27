@@ -205,6 +205,7 @@ fn a_second_copy_in_one_import_is_named() {
 #[test]
 fn old_and_damaged_lines_are_read_past() {
     let t = TempDir::new("import-known-old");
+    assert_eq!(Known::read(&t, Zone::Utc).problem(), None, "no list yet");
     let old = r#"{"id":"a","created":"2026-11-01T00:00:00Z","source":"s","kind":"path","license":"l","frames":1,"cameras":[],"scenes":{}}"#;
     std::fs::write(t.join(IMPORTS_FILE), format!("{old}\n")).unwrap();
     assert_eq!(super::super::write::read_imports(&t).len(), 1);
