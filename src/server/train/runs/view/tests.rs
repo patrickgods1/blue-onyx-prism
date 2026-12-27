@@ -22,8 +22,9 @@ fn a_shown_folder_has_one_separator() {
     }
 }
 
-/// N155: a group whose runs were scored on other labels of the same frames says so, and so does one
-/// where that is not known of some runs. Known of none, or the same labels: the head as before.
+/// N155: a group whose runs were not all scored on the same images and labels says so with both causes
+/// (changed labels, an image limit), and so does one where that is not known of some runs. Known of
+/// none, or the same for all: the head as before.
 #[test]
 fn a_group_scored_on_other_labels_says_so() {
     use crate::server::train::runs::tests::record;
@@ -63,17 +64,14 @@ fn a_group_scored_on_other_labels_says_so() {
     assert_eq!(head(&[None, None]), same);
     let one = head(&[a]);
     assert!(one.ends_with("\u{2026})"), "{one}");
-    let changed = ". Labels of these frames were changed between the runs, so the order may not be \
-                   right";
+    let changed = ". But labels were changed between the runs, or a run was scored on fewer of these \
+                   frames, so the order may not be right";
     assert_eq!(head(&[a, b]), format!("{same}{changed}"));
     assert!(head(&[a, None, b]).ends_with(changed));
-    let unknown = head(&[a, None]);
-    assert!(
-        unknown.starts_with(&format!(
-            "{same}. Some of these runs did not record the labels"
-        )),
-        "{unknown}"
-    );
+    let unknown = ". Some of these runs did not record the labels they were scored on (an older \
+                   version): if labels were changed since, or a run was scored on fewer of these \
+                   frames, the order may not be right";
+    assert_eq!(head(&[a, None]), format!("{same}{unknown}"));
 }
 
 pub(super) fn mac() -> Capability {

@@ -85,9 +85,11 @@ pub(super) struct GroupItem {
     pub(super) row: ResultRow,
 }
 
-/// What a group's head adds when its runs were scored on other labels of the same frames (the group's
-/// key does not hold the labels), or when that is not known of some. Nothing when it is known of none
-/// (every run is of a version before 0.3.1): a line on every old group would say nothing new.
+/// What a group's head adds when its runs were not all scored on the same images and labels, or when
+/// that is not known of some. The group's key names the whole held-out set: not its labels, nor that an
+/// image limit (`benchmark.max_images_per_dataset`, the most images of one benchmark) scored fewer of
+/// its frames. Nothing when it is known of none (every run is of a version before 0.3.1): a line on
+/// every old group would say nothing new.
 fn labels_note(items: &[GroupItem]) -> &'static str {
     let mut known: Vec<&str> = items.iter().filter_map(|i| i.labels.as_deref()).collect();
     let missing = known.len() < items.len();
@@ -98,10 +100,12 @@ fn labels_note(items: &[GroupItem]) -> &'static str {
         1 if !missing => "",
         1 => {
             ". Some of these runs did not record the labels they were scored on (an older version): \
-             if labels were changed since, the order may not be right"
+             if labels were changed since, or a run was scored on fewer of these frames, the order may \
+             not be right"
         }
         _ => {
-            ". Labels of these frames were changed between the runs, so the order may not be right"
+            ". But labels were changed between the runs, or a run was scored on fewer of these frames, \
+             so the order may not be right"
         }
     }
 }
