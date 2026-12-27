@@ -73,9 +73,10 @@
     columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(columnLabel(c, words), "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
     var det = el("th", {scope: "col", "data-sort-off": ""}); det.appendChild(el("span", {class: "sr-only", text: "Details"})); head.appendChild(det);
     var tbody = el("tbody");
+    // Without `headlineParts` no combo is the best (none meets the goal, or none scores above 0).
     rows.forEach(function (r) {
       var k = keyOf(r), open = !!state.open[k], s = r.speed || {}, ok = r.block === "ok";
-      var tr = el("tr", {class: [r.rank === 1 && ok ? "top" : "", r.flags && r.flags.tooSlow ? "slow" : "", r.block === "unfair" ? "lineup-out" : ""].join(" ").trim() || null, "data-best": String(r.position || 0), "data-key": k});
+      var tr = el("tr", {class: [r.rank === 1 && ok && v.headlineParts ? "top" : "", r.flags && r.flags.tooSlow ? "slow" : "", r.block === "unfair" ? "lineup-out" : ""].join(" ").trim() || null, "data-best": String(r.position || 0), "data-key": k});
       var name = el("span", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), r.model]);
       chipsOf(r).forEach(function (c) { name.appendChild(document.createTextNode(" ")); name.appendChild(c); });
       tr.appendChild(td("Rank", el("span", {class: "bn-rank", text: ok ? String(r.rank) : "–"}), "num", ok ? r.rank : null));
@@ -175,8 +176,8 @@
   // enabled gets a note with a link to its Config row (which opens the disabled rows).
   var cfg = null;
   function noteBest() {
-    var box = $("c-off"), v = state.view, best = v && v.rows && v.rows[0];
-    var c = best && best.block === "ok" && cfg ? BC.configState(cfg.models, best.model) : null;
+    var box = $("c-off"), v = state.view, best = v && v.headlineParts && v.headlineParts.best;
+    var c = best && cfg ? BC.configState(cfg.models, best.model) : null;
     if (!c || c.enabled) { box.hidden = true; return; }
     box.replaceChildren(c.name + " is not enabled, so Blue Iris never gets its detections: ",
       el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "enable it on Config > Models"}), ".");

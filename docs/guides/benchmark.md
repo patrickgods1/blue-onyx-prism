@@ -706,7 +706,8 @@ one rank: they cannot be told apart.
 
 The headline names the best combo and exactly the combos not clearly worse than it (`vsBest`). Without
 an interval it names only the best and why it cannot be told from the others. When nothing meets the
-goal it says why.
+goal it says why. When no combo scores above 0 it names no best one; for the goal Grade, which counts speed
+too, that is when none has an AP50 above 0.
 
 #### Low confidence
 
@@ -720,8 +721,9 @@ goal it says why.
 - A fold whose other folds hold nothing to pick on (no counted object or, for `youden` and the `fpr` and
   `recall_at_fa` targets, no frame without one) is counted at the pick on every frame: the figures are
   partly in-sample and flagged the same way. The reason names what was missing.
-- A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
-  the night model, or a fixed night threshold) gives `pickInformative: false` and the pick is not
+- A curve on which every grid value scores within 0.002 of the best (the model finds none or almost none
+  of the labelled objects, or every scored frame is answered by the night model or held at a fixed night
+  threshold) gives `pickInformative: false` and the pick is not
   savable.
 
 #### Breakdowns

@@ -306,6 +306,18 @@ fn best_is_said_only_of_models_on_the_same_images() {
     m.trained_on_share = Some(0.2);
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
     assert_eq!(best_text(&r.models, &r.ranking()), fair);
+    // None is the best when no model has an accuracy: the fastest is only that.
+    let scored = |b: f64| {
+        let models = [("a", 10.0, 0.0), ("b", 40.0, b)].map(|(name, p50, score)| {
+            let mut m = model(vec![graded("openvino:cpu", p50, Some(score))], None);
+            m.model = name.into();
+            m
+        });
+        let r = BenchmarkResults::new(Default::default(), Default::default(), Vec::from(models));
+        best_text(&r.models, &r.ranking())
+    };
+    assert!(scored(0.0).starts_with("No model here has an accuracy above 0, so none is the best"));
+    assert!(scored(0.4).starts_with("Best: "));
 }
 
 /// N60: the device table says which device refused the burst, beside "fastest".

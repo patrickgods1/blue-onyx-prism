@@ -1241,6 +1241,36 @@ fn compare_latest_set_wins_and_a_failed_load_says_so() {
     );
 }
 
+/// Compare without a best combo (no `headlineParts`: none scores above 0): the server's sentence
+/// shows, no row is marked as the top one, and the first row's model is not called worth enabling.
+#[test]
+fn compare_marks_no_row_when_no_combo_is_the_best() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const row = (model, value, position) => ({model, device: 'ort:cpu', block: 'ok', rank: 1, position, metric: {value, low: value, high: value}, speed: {p95Ms: 100}, flags: {}});
+  const view = (value, parts) => ({goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'the server says', headlineParts: parts, notes: [], missing: [],
+    sets: [{id: 'a', title: 'A', frames: 10}], set: {id: 'a', scenes: []}, rows: [row('m1', value, 1), row('m2', value, 2)]});
+  const page = async v => {
+    const W = benchPage({path: '/benchmark/compare', step: 'compare', route: () => ({json: {success: true, compare: v}})}, []);
+    W.load('bench-compare.js');
+    await flush();
+    W.configFns.forEach(f => f({models: [{name: 'm1', key: 'm1', enabled: false}, {name: 'm2', key: 'm2', enabled: true}]}));
+    await flush();
+    return {top: W.$('c-table').all().filter(e => e.tagName === 'TR' && /\btop\b/.test(e.className)).length, off: !W.$('c-off').hidden, says: W.$('c-headline').textContent};
+  };
+  same(await page(view(0, null)), {top: 0, off: false, says: 'the server says'});
+  const best = {best: {model: 'm1', device: 'ort:cpu'}, ties: [], metric: 'F1', among: ''};
+  same(await page(view(0.8, best)), {top: 2, off: true, says: 'the server says'});
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// Compare's column heads name glossary keys (`PB.term`, which shows any other text as itself):
 /// with every optional column on, each head's term is a glossary entry, so a misspelt key cannot
 /// pass as its own one-word tooltip.

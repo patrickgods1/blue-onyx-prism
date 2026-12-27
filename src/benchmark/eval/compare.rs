@@ -432,7 +432,8 @@ pub struct Row {
     pub leader: Option<String>,
     pub vs_leader: Option<Difference>,
     /// Its paired difference from the best row (the first of the `ok` block), for the rows of
-    /// that block but the best itself: what the headline's "not clearly different" reads.
+    /// that block but the best itself: what the headline's "not clearly different" reads. None
+    /// in every row where none is the best ([`none_scores`]).
     pub vs_best: Option<Difference>,
     pub recall: Option<f64>,
     pub precision: Option<f64>,
@@ -479,7 +480,8 @@ pub struct CompareView {
     pub set: Option<SetInfo>,
     /// One or two sentences ([`headline`]).
     pub headline: String,
-    /// The headline's facts (None when no row meets the goal: `headline` says why).
+    /// The headline's facts (None when no row is the best, because none meets the goal or none
+    /// scores: `headline` says why).
     pub headline_parts: Option<HeadlineParts>,
     /// Best first.
     pub rows: Vec<Row>,
@@ -1002,6 +1004,11 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         .iter()
         .filter_map(|&i| by_index.get_mut(i).and_then(Option::take))
         .collect();
+    if none_scores(&view.rows, goal).is_some() {
+        for r in &mut view.rows {
+            r.vs_best = None;
+        }
+    }
     let (objects, empty, groups, group_unit) = first_frames.unwrap_or_default();
     let no_objects = objects == 0 && !classes.is_empty();
     view.headline = headline(&view.rows, goal, too_few, no_objects);
@@ -1166,14 +1173,49 @@ fn refused_rows(rows: &[Row]) -> usize {
         .count()
 }
 
+/// Why none of the ok rows is the best although they meet the goal: none scores above 0, so there
+/// is nothing to be best at, and their order says nothing. The words come after "No combo" (None:
+/// the first ok row is the best, or no row is ok).
+///
+/// No goal has a 0 that is a good result. An F-score, AP50, AP50-95, precision, recall or the
+/// alert rate of frames with an object is 0 when nothing is found. Youden's J is 0 (or below) when
+/// the alerts are as frequent on empty frames, and ROC AUC is 0 when every empty frame scores above
+/// every frame with an object. A Grade counts speed too, so above 0 it can be the speed's alone:
+/// where no combo has an AP50 above 0 the fastest one would be called the best at finding nothing
+/// (as without a labelled object, [`super::assess`]). Where one does find something, its Grade is
+/// what the goal asks for, the speed in it included.
+fn none_scores(rows: &[Row], goal: &Goal) -> Option<String> {
+    let above_0 = |v: Option<f64>| v.is_some_and(|v| v > 0.0);
+    let mut ok = rows.iter().filter(|r| r.block == Block::Ok).peekable();
+    ok.peek()?;
+    let grade = goal.optimize_for == Optimize::Grade;
+    if grade && !ok.clone().any(|r| above_0(r.ap50)) {
+        return Some(
+            "scores above 0.00 for AP50 on these frames, so their Grades count the speed alone \
+             and none is the best"
+                .to_string(),
+        );
+    }
+    if ok.any(|r| above_0(r.metric.map(|m| m.value))) {
+        return None;
+    }
+    Some(if grade {
+        "has a Grade above F on these frames, so none is the best".to_string()
+    } else {
+        let metric = goal.optimize_for.short();
+        format!("scores above 0.00 for {metric} on these frames, so none is the best")
+    })
+}
+
 /// [`HeadlineParts::not_burst_tested`] of `rows`. It names the best one: its idle time was
 /// compared with the others' time under load.
-fn not_burst_tested(rows: &[Row]) -> Option<String> {
+fn not_burst_tested(rows: &[Row], goal: &Goal) -> Option<String> {
     let tested = |r: &Row| r.speed.burst_tested();
     let (n, of) = (rows.iter().filter(|r| !tested(r)).count(), rows.len());
     let best = rows
         .first()
-        .is_some_and(|r| r.block == Block::Ok && !tested(r));
+        .is_some_and(|r| r.block == Block::Ok && !tested(r))
+        && none_scores(rows, goal).is_none();
     let (were, which) = match (n, best) {
         (1, true) => ("was", ": the best one"),
         (1, false) => ("was", ""),
@@ -1213,10 +1255,14 @@ fn among(rows: &[Row], goal: &Goal) -> String {
     }
 }
 
-/// [`HeadlineParts`] of `rows` (best first); None when the first row does not meet the goal.
+/// [`HeadlineParts`] of `rows` (best first); None when the first row does not meet the goal, or no
+/// row that does scores above 0 ([`none_scores`]).
 /// `too_few`: [`super::assess::Assessment::too_few`] of their frames.
 pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Option<HeadlineParts> {
     let best = rows.first().filter(|r| r.block == Block::Ok)?;
+    if none_scores(rows, goal).is_some() {
+        return None;
+    }
     let ties: Vec<&Row> = if too_few.is_some() {
         Vec::new()
     } else {
@@ -1243,7 +1289,7 @@ pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Opt
         within_budget: goal.speed_budget_ms.is_some(),
         among: among(rows, goal),
         others_worse: ties.is_empty() && ok_rows(rows) > 1 && too_few.is_none(),
-        not_burst_tested: not_burst_tested(rows),
+        not_burst_tested: not_burst_tested(rows, goal),
         low_confidence: best.flags.low_confidence.is_some(),
         range,
         same_device,
@@ -1251,17 +1297,37 @@ pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Opt
 }
 
 /// The best combo and the ok rows not clearly different from it ([`Row::vs_best`]), or that too
-/// few camera days tell them apart, or why nothing meets the goal; then, when only some rows had a
-/// burst test, a second sentence saying so. The CLI prints it and the page shows it, but for one
-/// with ties, which the page words from [`HeadlineParts`] (`BenchCore.headlineText`: twin).
+/// few camera days tell them apart, or that none scores above 0 ([`none_scores`]), or why nothing
+/// meets the goal; then, when only some rows had a burst test, a second sentence saying so. The CLI
+/// prints it and the page shows it, but for one with ties, which the page words from
+/// [`HeadlineParts`] (`BenchCore.headlineText`: twin).
 /// `too_few`: see [`headline_parts`]; `no_objects`: the counted classes have no labelled object on
 /// these frames.
 pub fn headline(rows: &[Row], goal: &Goal, too_few: Option<TooFew>, no_objects: bool) -> String {
-    let first = match headline_parts(rows, goal, too_few) {
-        Some(p) => best_sentence(&p, too_few, ok_rows(rows) > 1),
-        None => nothing_sentence(rows, goal, no_objects),
+    let first = match (headline_parts(rows, goal, too_few), none_scores(rows, goal)) {
+        (Some(p), _) => best_sentence(&p, too_few, ok_rows(rows) > 1),
+        (None, Some(why)) => {
+            let whom = match among(rows, goal) {
+                all if all.is_empty() => "No combo".to_string(),
+                some => format!("None{some}"),
+            };
+            let low = rows
+                .first()
+                .is_some_and(|r| r.flags.low_confidence.is_some());
+            format!("{whom} {why}{}.", low_text(low, too_few))
+        }
+        (None, None) => nothing_sentence(rows, goal, no_objects),
     };
-    first + &not_burst_tested(rows).unwrap_or_default()
+    first + &not_burst_tested(rows, goal).unwrap_or_default()
+}
+
+/// The end of a sentence on figures of `low` confidence; `too_few`: what it has not named yet.
+fn low_text(low: bool, too_few: Option<TooFew>) -> String {
+    match too_few {
+        _ if !low => String::new(),
+        Some(few) => format!(" (low confidence: too few {})", few.text()),
+        None => " (low confidence)".to_string(),
+    }
 }
 
 /// The first sentence of [`headline`] with a best row; `others`: it is not the only ok one.
@@ -1291,11 +1357,7 @@ fn best_sentence(p: &HeadlineParts, too_few: Option<TooFew>, others: bool) -> St
         _ if p.among.is_empty() => "; every other combo is clearly worse".to_string(),
         _ => "; every other one of them is clearly worse".to_string(),
     };
-    let low = match too_few {
-        _ if !p.low_confidence => String::new(),
-        Some(few) if !others => format!(" (low confidence: too few {})", few.text()),
-        _ => " (low confidence)".to_string(),
-    };
+    let low = low_text(p.low_confidence, too_few.filter(|_| !others));
     format!(
         "{} on {} has the best {}{so_far}{whom}{rest}{low}.",
         p.best.model, p.best.device, p.metric

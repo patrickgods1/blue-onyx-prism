@@ -148,7 +148,8 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
 
 /// What a ranking (`rows`, the results `models`) says of its first row: the best one only when the
 /// ranked models ran on the same images and trained on none of them; else their figures do not
-/// compare, and it says where they do.
+/// compare, and it says where they do. None is the best where no accuracy score is above 0: the
+/// order is the speed's alone then.
 pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
     let Some(best) = rows.first() else {
         return String::new();
@@ -174,6 +175,12 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
         "These models were scored on different images or on frames they trained on, so their order \
          here does not say which is best; Compare on the Benchmark page judges them on the same \
          frames."
+            .to_string()
+    } else if rows
+        .iter()
+        .all(|r| r.accuracy_score.is_some_and(|s| s <= 0.0))
+    {
+        "No model here has an accuracy above 0, so none is the best: their order is by speed alone."
             .to_string()
     } else {
         format!("Best: {} on {}.", best.model, best.device)

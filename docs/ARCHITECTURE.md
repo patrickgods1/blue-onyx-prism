@@ -3290,7 +3290,10 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   `templates/benchmark/`, `assets/bench-*.js`); pure logic is in `bench-core.js`, node-tested in
   `tests/it/js_bench.rs`.
 - Compare's headline is `eval::compare::headline` on the page and in the CLI. With ties the page words
-  its own from `headline_parts` (`BenchCore.headlineText`); both name the same ties.
+  its own from `headline_parts` (`BenchCore.headlineText`); both name the same ties. Without `headline_parts`
+  no combo is the best: none meets the goal, or none scores above 0 (`compare::none_scores`; a Grade counts
+  speed too, so there it is the AP50). Then nothing on the page calls a row the best, nor does the ranking
+  of the command line and the report (`report::best_text`).
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
