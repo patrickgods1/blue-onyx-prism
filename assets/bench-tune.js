@@ -158,6 +158,8 @@
     var t = st.tune, box = $("t-chart"), o = objectiveOf(t);
     var faMax = C.niceMax(Math.max(5, Math.max.apply(null, t.grid.map(function (r) { return r.fa100 || 0; }))));
     var name = t.objectiveName || "Goal";
+    // The left axis runs from 0, or from under it where Youden's J is below 0 (more alerts on empty frames).
+    var least = Math.min.apply(null, t.grid.map(function (r) { return valueAt(r, o) || 0; }).concat([0])), yMin = Math.floor(least * 4) / 4;
     var series = [
       {id: "goal", label: name, cls: "c-f", points: t.grid.map(function (r) { return {x: r.threshold, y: valueAt(r, o)}; })},
       {id: "recall", label: "Recall", cls: "c-r", points: t.grid.map(function (r) { return {x: r.threshold, y: r.recall}; })},
@@ -174,9 +176,9 @@
     var first = t.grid.length ? t.grid[0].threshold : 0.05, last = t.grid.length ? t.grid[t.grid.length - 1].threshold : 1;
     chartSvg = C.lineChart(series, {
       title: name + ", recall, precision and false alerts against the threshold for " + t.model + " on " + t.device,
-      desc: "Left axis 0 to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
+      desc: "Left axis " + yMin + " to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
       xMin: first, xMax: last, xTicks: [0.05, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= first - 1e-9 && v <= last + 1e-9; }), xFmt: function (v) { return v.toFixed(2); },
-      yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
+      yMin: yMin, yTicks: [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= yMin; }), yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
       right: {max: faMax, label: "FA/100", fmt: function (v) { return String(Math.round(v)); }, hover: fmt.n1},
       bands: sug && sug.plateau ? [{x1: sug.plateau[0], x2: sug.plateau[1]}] : [], marks: marks, hlines: hl, top: 30,
       cursor: {x: st.t}, xLabel: "threshold →", avail: box.clientWidth,

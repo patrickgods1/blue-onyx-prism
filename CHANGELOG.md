@@ -667,6 +667,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   said that the config already had the recommended devices or confidences also when there was nothing they
   could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
   by itself.
+- **History's trend chart shows a Grade inside the chart.** Its scale ended at 1, but a Grade goes up to 4, so the
+  points were drawn above the chart. A Youden's J below 0 was drawn below it, on Tune too.
 - **`POST /v1/benchmark/apply` with `all=1` no longer saves devices that were measured on other hardware.** The same
   name can mean another device on this machine. It is refused with the reason, as `--apply` does; a `model` with a
   `device` is saved as before. Thresholds from such results are still saved, and the answer and the Tune page say where

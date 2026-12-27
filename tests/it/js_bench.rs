@@ -1441,6 +1441,83 @@ const HISTORY: &str = r##"
 })().catch(e => { console.error(e); process.exit(1); });
 "##;
 
+/// The History trend's axis holds every point and interval: a Grade runs from 0 to 4 points, also
+/// beside a point of another goal, and Youden's J can be below 0. The other figures end at 1.
+#[test]
+fn the_history_trend_holds_every_point() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const run = (i, optimize_for, value) => ({threshold: {device: 'openvino:cpu', configured: 0.98}, run_id: 'r' + i, timestamp: '2026-11-0' + (9 - i) + 'T10:00:00Z', settings: {datasets: ['coco'], images: 10},
+    devices: [{device: 'openvino:cpu', total_p95_ms: 900, goal: {optimize_for, value, low: value - 0.1, high: Math.min(optimize_for === 'grade' ? 4 : 1, value + 0.1)}}]});
+  let last = null;
+  const trend = async (kind, goals) => {
+    const runs = goals.map((g, i) => run(i, g[0], g[1]));
+    const W = benchPage({path: '/benchmark/history', search: '?model=A&device=openvino:cpu', step: 'history', route: req => /history\/compare/.test(req.url) ? {json: {success: true, changes: {summary: 's', comparable: true, metrics: []}}}
+      : {json: {success: true, models: {A: runs}, comparability: {A: runs.map(r => ({run_id: r.run_id, comparable: true, reasons: [], otherGoal: {}}))}}}}, []);
+    W.$('h-metric').value = kind;
+    W.ctx.PrismBench.charts.lineChart = (series, o) => { last = {series, o}; return new W.El('svg'); };
+    W.load('bench-history.js');
+    await flush();
+    const ys = last.series.flatMap(s => s.points).flatMap(p => [p.y, p.low, p.high]).filter(v => v !== null);
+    assert.ok(ys.length >= goals.length, kind);
+    assert.ok(ys.every(v => v >= last.o.yMin && v <= last.o.yMax), kind + ' ' + JSON.stringify([goals, last.o.yMin, last.o.yMax]));
+    return last.o;
+  };
+  assert.ok((await trend('goal', [['grade', 2.8], ['grade', 3.2]])).yMax < 4);
+  same((await trend('goal', [['grade', 4], ['grade', 3.2]])).yMax, 4);
+  await trend('goal', [['f1', 0.8], ['grade', 2.4]]);
+  same((await trend('goal', [['f1', 0.95], ['f1', 0.9]])).yMax, 1);
+  assert.ok((await trend('goal', [['youden', -0.05], ['youden', 0.1]])).yMin >= -1);
+  same((await trend('conf', [['grade', 2.8]])).yMax, 1, 'a threshold ends at 1');
+  assert.ok((await trend('p95', [['grade', 2.8]])).yMax > 900);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// Tune's chart: the left axis is 0 to 1, and goes below 0 where Youden's J does.
+#[test]
+fn the_tune_chart_holds_a_negative_youden() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const goal = {metric: "Youden's J", optimizeFor: 'youden', summary: 'J'};
+  let o = null, series = null;
+  const draw = async (objective, fpr) => {
+    const grid = [0.1, 0.33, 0.5].map(t => ({threshold: t, f1: 0.5, recall: 0.5, precision: 0.5, tpr: 0.4, fpr: fpr * (1 - t), fa100: 1, tp: 1, fp: 1, fn: 1}));
+    const W = benchPage({path: '/benchmark/tune', step: 'tune', route: req => {
+      if (/tune\/images/.test(req.url)) return {json: {success: true, images: {total: 0, frames: []}}};
+      if (/benchmark\/tune\?/.test(req.url)) return {json: {success: true, tune: {model: 'm1', device: 'ort:cpu', set: 'a', sets: ['a'], devices: ['ort:cpu'], grid, suggested: {threshold: 0.5}, saved: null, savable: true, objective, objectiveName: 'J', goal}}};
+      if (/benchmark\/compare/.test(req.url)) return {json: {success: true, compare: {goal, sets: [{id: 'a', title: 'a', frames: 5}], set: {id: 'a'}, rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', position: 1, confidence: 0.5, flags: {}}]}, picks: []}};
+      return {json: {success: true}};
+    }}, ['bench-frames.js']);
+    W.ctx.PrismBench.charts.lineChart = (s, opts) => { series = s; o = opts; const e = new W.El('svg'); e.setCursor = () => {}; return e; };
+    W.load('bench-tune.js');
+    await flush();
+    return o;
+  };
+  await draw('youden', 0.9);
+  const low = Math.min(...series[0].points.map(p => p.y));
+  assert.ok(low < -0.4 && low >= o.yMin, low + ' ' + o.yMin);
+  same([o.yMin, o.yTicks[0], o.yTicks.length], [-0.5, -0.5, 7]);
+  await draw('youden', 0.1);
+  same([o.yMin, o.yTicks], [0, [0, 0.25, 0.5, 0.75, 1]]);
+  await draw('f1', 0.9);
+  same([o.yMin, o.yTicks.length], [0, 5]);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// F5, F7 on Tune & save: a slower Compare answer of the set before never replaces the table, so
 /// Save all posts the shown set's values; Save all waits while a set's table loads; a tune answer
 /// of the set before does not pull the page back; a failed load leaves no skeleton.
