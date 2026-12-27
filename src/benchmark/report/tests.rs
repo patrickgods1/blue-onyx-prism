@@ -215,8 +215,6 @@ fn results_round_trip_and_merge() {
     assert!(BenchmarkResults::load_or_warn(&path).is_none());
 }
 
-/// Results stay comparable when only GPU facts (VRAM, CUDA suffix) changed; another GPU,
-/// CPU, platform or runtime drops them, with a warning naming the lost models (BM-03).
 /// N155: a run replaces its model's whole result, the labels' fingerprint with the devices; the other
 /// models keep theirs, also when their set has other labels by now.
 #[test]
@@ -244,6 +242,8 @@ fn a_merge_keeps_each_model_with_the_labels_it_was_scored_on() {
     );
 }
 
+/// Results stay comparable when only GPU facts (VRAM, CUDA suffix) changed; another GPU,
+/// CPU, platform or runtime drops them, with a warning naming the lost models (BM-03).
 #[test]
 fn merge_compares_gpus_by_index_and_name() {
     let hw = |gpu: &str| HardwareSummary {
