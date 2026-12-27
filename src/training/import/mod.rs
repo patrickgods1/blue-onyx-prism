@@ -57,7 +57,7 @@ use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default number of frames an import keeps.
 pub const DEFAULT_FRAMES: usize = 200;
@@ -313,6 +313,7 @@ pub(crate) fn plan_import_with(
     if let Some(p) = dataset_folder_problem(&dataset_dir, dataset_absent) {
         bail!("{p}");
     }
+    let own = own_folders(config, &dataset_dir);
     let mut needs_python = request.selection == Selection::Siglip;
     let mut plan_sources = PlanSources::default();
     match &mut request.source {
@@ -323,7 +324,13 @@ pub(crate) fn plan_import_with(
         }
         ImportSource::Path(p) => {
             *p = config.data_path(p);
-            let d = source::discover(p)?;
+            let d = source::discover_with(
+                p,
+                &source::Budget {
+                    own: &own,
+                    ..Default::default()
+                },
+            )?;
             needs_python |= !d.videos.is_empty();
             plan_sources.cameras = d
                 .videos
@@ -408,6 +415,7 @@ pub(crate) fn plan_import_with(
         confirmed_at: crate::collect::utc_rfc3339(std::time::SystemTime::now()),
         dataset_dir,
         dataset_absent,
+        own,
         paths,
         platform,
         accelerator,
@@ -417,6 +425,22 @@ pub(crate) fn plan_import_with(
         finish: None,
         headroom: super::commit::now,
     })
+}
+
+/// The folders an import that writes into `dataset_dir` never reads: their pictures are in use already
+/// ([`source::Own`]).
+pub fn own_folders(config: &Config, dataset_dir: &Path) -> Vec<source::Own> {
+    let own = |what, dir| source::Own { what, dir };
+    let review = config.collect.resolved_review_dir(&config.data_root());
+    vec![
+        own(
+            "dataset folder",
+            crate::collect::CollectSettings::for_config(config).dir,
+        ),
+        own("folder under review", review),
+        own("folder the frames are saved to", dataset_dir.to_path_buf()),
+        own("training folder", super::training_dir(config)),
+    ]
 }
 
 /// The host memory commit (Windows) of an import with `selection`, for the check before its first

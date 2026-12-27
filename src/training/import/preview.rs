@@ -140,14 +140,21 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// [`preview_with`] within the preview budget, one walk at a time (see the module doc); an
-/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one.
-pub fn preview_latest(path: &Path, camera: Option<&str>, per_video_max: usize) -> Result<Preview> {
+/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one. `own`: the folders
+/// the import leaves out ([`super::own_folders`]).
+pub fn preview_latest(
+    path: &Path,
+    camera: Option<&str>,
+    per_video_max: usize,
+    own: &[source::Own],
+) -> Result<Preview> {
     PREVIEWS.run(|newer| {
         let budget = source::Budget {
             max_dirs: Some(PREVIEW_MAX_DIRS),
             deadline: Some(Instant::now() + PREVIEW_TIME),
             cancel: Some(newer),
             sizes: true,
+            own,
             ..source::Budget::default()
         };
         preview_with(path, camera, per_video_max, &budget)

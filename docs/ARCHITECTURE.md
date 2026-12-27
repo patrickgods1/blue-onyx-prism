@@ -2995,6 +2995,15 @@ Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `
   `imports.jsonl` (`record_written`). The import fails and says that the frames are there; after a Cancel its
   summary says so. A rerun skips them as imported before.
 
+### Never the same footage twice
+
+Assembly holds whole camera days out for testing, so a second copy of a picture under another day or camera could be
+trained on and tested on.
+
+- An import never reads our own folders (`source::Own`, `import::own_folders`: the dataset folder, the folder under
+  review, the folder it writes to, the training folder). The walk leaves them out and says so; a source that is one
+  of them or lies in one is refused. Links are resolved on both sides.
+
 ### Downloading a video URL
 
 The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in

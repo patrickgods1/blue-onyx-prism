@@ -13,6 +13,7 @@ use crate::training::service::{RunState, TrainingService};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod repeats;
 mod writing;
 
 pub(super) struct Tmp(pub(super) crate::test_dirs::TempDir);

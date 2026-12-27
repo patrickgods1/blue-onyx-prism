@@ -91,6 +91,8 @@ pub struct ImportJob {
     pub dataset_dir: PathBuf,
     /// Whether it may be made when it is not there ([`Self::folder_problem`]).
     pub dataset_absent: Absent,
+    /// The folders it never reads ([`super::own_folders`]).
+    pub own: Vec<source::Own>,
     /// `<training dir>/imports/<id>`: downloads and extracted candidates (deleted at the end).
     pub work: PathBuf,
     pub paths: TrainPaths,
@@ -413,7 +415,13 @@ impl ImportJob {
         let mut images: Vec<PathBuf> = Vec::new();
         match &r.source {
             ImportSource::Path(p) => {
-                let d = source::discover(p)?;
+                let d = source::discover_with(
+                    p,
+                    &source::Budget {
+                        own: &self.own,
+                        ..Default::default()
+                    },
+                )?;
                 warnings.extend(d.warnings());
                 for v in d.videos {
                     videos.push(Video {

@@ -534,7 +534,9 @@ pub(in crate::server) async fn import_preview(
             Err(e) => return fail(e.to_string()),
         };
         use crate::training::import::preview;
-        match preview::preview_latest(&path, field(&q, "camera"), per_video) {
+        let dataset = crate::collect::CollectSettings::for_config(&config).dir;
+        let own = crate::training::import::own_folders(&config, &dataset);
+        match preview::preview_latest(&path, field(&q, "camera"), per_video, &own) {
             Ok(p) => {
                 let mut v = serde_json::to_value(&p).unwrap_or_default();
                 if let Some(o) = v.as_object_mut() {

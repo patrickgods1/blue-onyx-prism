@@ -287,6 +287,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   decide. A box that was rejected as a duplicate, by a rule, by score or class in bulk, or by saving the frame
   can still bring the frame back. So can a model's hint (such as a box below the threshold) that you rejected by
   itself without a reason: it is stored like one that saving rejected.
+- **An import no longer takes in the dataset's own pictures.** A folder that holds the dataset or the training
+  folder, a whole drive for example, brought them in a second time, so that they could be used for training and for
+  testing. Those folders are now left out, and an import of one of them is refused. To add an image you put into the
+  dataset folder yourself, copy it to another folder first
+  ([Import](docs/training/import.md#sources)).
 - **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds

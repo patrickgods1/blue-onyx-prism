@@ -235,7 +235,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   collected frame only when its day's `index.jsonl` lists it, or when it has both a frame's name (it starts with
   the time stamp the collector and imports write) and its sidecar. A `.json` that LabelMe wrote beside your
   image changes nothing, and stays too. Your image does not count toward `max_gb`, and it is no frame of the
-  dataset: add it with [Import](import.md).
+  dataset: copy it to a folder outside this one and add it from there with [Import](import.md), which never reads
+  the dataset folder itself.
 
   A label file with nothing left to look at does not protect its frame. That covers an auto-label
   run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects by

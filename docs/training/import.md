@@ -73,6 +73,12 @@ A video URL is downloaded under these rules:
 - What the site reports (title, uploader, page URL, licence) goes into the provenance next to your
   confirmation. A site licence that differs from yours is a warning.
 
+**Our own folders are never read.** The dataset folder, the folder under review, the folder in *Save frames to* and
+the training folder are left out when the folder you import holds them (a whole drive, for example), and an import
+of one of them, or of something in it, is refused. Their pictures are in use already: a second copy could be used
+for training and for testing. To add an image you put into the dataset folder yourself, copy it to a folder outside it
+and import that.
+
 The full MEVA corpus (328 h, 516 GB, `s3://mevadata-public-01/drops-123-r13/`) is not pinned; more clips can
 be added to the catalog the same way as the sample.
 

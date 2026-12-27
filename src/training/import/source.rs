@@ -66,6 +66,15 @@ pub fn is_image(p: &Path) -> bool {
     IMAGE_EXTS.contains(&ext_of(p).as_str())
 }
 
+/// A folder of our own that no import reads: its pictures are in use already, so a second copy of one
+/// could be used for training and for testing ([`super::own_folders`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Own {
+    /// What a person knows it as (`dataset folder`).
+    pub what: &'static str,
+    pub dir: PathBuf,
+}
+
 /// Why a listing stopped before the end of the walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +103,8 @@ pub struct Budget<'a> {
     pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
     /// Sum the sizes of the videos and images into [`Discovered::bytes`].
     pub sizes: bool,
+    /// Folders the walk leaves out; a path inside one is refused.
+    pub own: &'a [Own],
 }
 
 /// Entries between two checks of the deadline and the cancel flag inside one folder.
@@ -107,6 +118,7 @@ impl std::fmt::Debug for Budget<'_> {
             .field("deadline", &self.deadline)
             .field("cancel", &self.cancel.is_some())
             .field("sizes", &self.sizes)
+            .field("own", &self.own)
             .finish()
     }
 }
@@ -145,6 +157,8 @@ pub struct Discovered {
     /// Folders that could not be listed, or not to their end, and entries that could not be looked
     /// at. One count without names: a whole drive always has system folders nobody may read.
     pub unreadable: usize,
+    /// Our own folders that were left out ([`Own::what`]).
+    pub own: Vec<&'static str>,
 }
 
 impl Discovered {
@@ -163,6 +177,13 @@ impl Discovered {
             w.push(format!(
                 "{} file(s) or folder(s) could not be read and are left out",
                 self.unreadable
+            ));
+        }
+        if !self.own.is_empty() {
+            w.push(format!(
+                "the {} in it {} left out, so that no picture comes in twice",
+                self.own.join(" and the "),
+                if self.own.len() == 1 { "is" } else { "are" }
             ));
         }
         match self.stopped {
@@ -191,10 +212,11 @@ pub fn discover(path: &Path) -> Result<Discovered> {
 /// [`discover`] within `budget`: the walk stops (`truncated`, [`Discovered::stopped`]) at the
 /// first limit reached and never reads another folder after it. A cancelled walk answers what
 /// it found (maybe nothing) without an error; a walk stopped by the budget before finding
-/// anything is an error that says so.
+/// anything is an error that says so. [`Budget::own`] is left out; a path inside is an error.
 pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     let meta = std::fs::metadata(path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    let own = own_in(path, budget.own)?;
     let mut d = Discovered::default();
     if meta.is_file() {
         classify(path, &mut d);
@@ -214,7 +236,7 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
         }
         return Ok(d);
     }
-    d.stopped = walk(path, budget, &mut d);
+    d.stopped = walk(path, budget, &own, &mut d);
     if d.stopped != Some(Stop::Cancelled) {
         // A folder that cannot be listed is no empty one. After the walk: its drive may have gone
         // during it, and what is not there any more counts as deleted.
@@ -254,9 +276,43 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     Ok(d)
 }
 
-/// The folder walk of [`discover_with`]: why it stopped early, None when it listed everything it could
-/// read ([`Discovered::unreadable`]; what was deleted meanwhile is not there, so it does not count).
-fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
+/// Which of `own` are below `path`, as the walk of `path` meets them, with what they are. An error when
+/// `path` is one of them or in one. Links are resolved on both sides; the walk itself follows none.
+fn own_in(path: &Path, own: &[Own]) -> Result<Vec<(PathBuf, &'static str)>> {
+    // As written where there is no canonical path: a folder that is not there yet, some drives.
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let root = real(path);
+    let mut below = Vec::new();
+    for o in own {
+        let dir = real(&o.dir);
+        if root.starts_with(&dir) {
+            let place = if root == dir {
+                format!("the {}", o.what)
+            } else {
+                format!("in the {} ({})", o.what, o.dir.display())
+            };
+            bail!(
+                "{} is {place}, whose pictures are in use already: choose a video or folder outside \
+                 it, so that no picture comes in twice",
+                path.display()
+            );
+        }
+        if let Ok(rel) = dir.strip_prefix(&root) {
+            below.push((path.join(rel), o.what));
+        }
+    }
+    Ok(below)
+}
+
+/// The folder walk of [`discover_with`], without the folders `own` ([`own_in`]): why it stopped early,
+/// None when it listed everything it could read ([`Discovered::unreadable`]; what was deleted meanwhile
+/// is not there, so it does not count).
+fn walk(
+    path: &Path,
+    budget: &Budget<'_>,
+    own: &[(PathBuf, &'static str)],
+    d: &mut Discovered,
+) -> Option<Stop> {
     let mut stack = vec![(path.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     let mut tick = |budget: &Budget<'_>| -> Option<Stop> {
@@ -312,8 +368,13 @@ fn walk(path: &Path, budget: &Budget<'_>, d: &mut Discovered) -> Option<Stop> {
                 }
             };
             if ft.is_dir() {
-                if depth < MAX_DEPTH {
-                    stack.push((e.path(), depth + 1));
+                let sub = e.path();
+                if let Some((_, what)) = own.iter().find(|(dir, _)| *dir == sub) {
+                    if !d.own.contains(what) {
+                        d.own.push(*what);
+                    }
+                } else if depth < MAX_DEPTH {
+                    stack.push((sub, depth + 1));
                 }
             } else if ft.is_file() {
                 let p = e.path();

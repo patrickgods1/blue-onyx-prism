@@ -284,6 +284,81 @@ fn folders_that_cannot_be_read_are_counted_and_the_path_itself_is_an_error() {
     );
 }
 
+/// Our own folders are left out of a folder that holds them, also behind a link; a path that is one of
+/// them or lies in one is refused with what to do.
+#[test]
+fn our_own_folders_are_never_read() {
+    let t = crate::test_dirs::TempDir::new("import-own");
+    for f in ["a.jpg", "clips/b.jpg", "ours/day/c.jpg", "ours2/d.jpg"] {
+        let f = t.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"x").unwrap();
+    }
+    let own = |dir: &str| {
+        vec![
+            Own {
+                what: "dataset folder",
+                dir: t.join(dir),
+            },
+            Own {
+                what: "training folder",
+                dir: t.join("not/there/yet"),
+            },
+        ]
+    };
+    let read = |path: &Path, own: &[Own]| {
+        discover_with(
+            path,
+            &Budget {
+                own,
+                ..Budget::default()
+            },
+        )
+    };
+    let d = read(&t, &own("ours")).unwrap();
+    // `ours2` only starts like it.
+    assert_eq!(
+        d.images,
+        [
+            t.join("a.jpg"),
+            t.join("clips/b.jpg"),
+            t.join("ours2/d.jpg")
+        ]
+    );
+    assert_eq!(
+        d.warnings(),
+        ["the dataset folder in it is left out, so that no picture comes in twice"]
+    );
+    let refused = |path: &Path, own: &[Own], says: &str| {
+        let e = read(path, own).unwrap_err().to_string();
+        assert!(e.contains(says) && e.contains("outside it"), "{e}");
+    };
+    refused(&t.join("ours"), &own("ours"), "is the dataset folder");
+    refused(
+        &t.join("ours/day"),
+        &own("ours"),
+        "is in the dataset folder (",
+    );
+    refused(
+        &t.join("ours/day/c.jpg"),
+        &own("ours"),
+        "is in the dataset folder (",
+    );
+    #[cfg(unix)]
+    {
+        let link = t.join("link");
+        std::os::unix::fs::symlink(t.join("ours"), &link).unwrap();
+        // The setting names the link, the import the folder, and the other way round.
+        assert_eq!(read(&t, &own("link")).unwrap().images.len(), 3);
+        refused(
+            &t.join("ours/day"),
+            &own("link"),
+            "is in the dataset folder (",
+        );
+        refused(&link, &own("ours"), "is the dataset folder");
+    }
+}
+
 /// A drive that goes while its folders are listed leaves no short list, but an error.
 #[test]
 fn a_folder_that_goes_while_it_is_listed_is_an_error() {
