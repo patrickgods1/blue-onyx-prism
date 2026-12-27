@@ -21,6 +21,7 @@
 //! - [`select`]: the pure selection steps.
 //! - [`write`]: the dataset layout of the imported frames.
 //! - [`preview`]: what an import of a path would read, before it is queued.
+//! - [`repeats`]: the videos that are in the dataset already, which an import skips.
 //! - [`parallel`]: the worker pools of the extraction (one helper process per video) and the
 //!   analysis (decode, dHash, scene).
 //! - [`job`]: the stage machine ([`ImportJob`], a [`super::task::Task`]).
@@ -43,6 +44,7 @@ pub mod disk;
 pub mod job;
 pub mod parallel;
 pub mod preview;
+pub mod repeats;
 pub mod select;
 pub mod source;
 pub mod write;

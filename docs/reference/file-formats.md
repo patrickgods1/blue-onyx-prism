@@ -174,9 +174,13 @@ empty, `model: "import"`, `threshold: 0`) plus:
   for MEVA, a URL's host, or `import`, named by the collector's rule above (a Windows device name such
   as `--camera COM1` becomes `com1_`).
 - The import appends its frames to `review-queue.jsonl` and one line to `<dir>/imports.jsonl` (id,
-  time, source, kind, licence, attribution, frames, cameras, frames per scene), which the Collect tab
-  lists. Imported frames have no bucket, so the scene x bucket table does not count them; the frame
-  total and the camera table do.
+  time, source, kind, licence, attribution, frames, cameras, frames per scene, videos), which the Collect tab
+  lists. `videos` (since 0.3.1; absent without any) has one entry for each video the import finished and kept
+  frames of, by which a later import [skips the same video](../training/import.md#sources): `name` (file name, or
+  the URL without its query), `camera`, `print` (`<size>-<SHA-256 of the first and last MiB>`, of the whole file
+  when it is smaller), `site` (`<extractor>:<id>`, for a site yt-dlp knows), `seconds` (its length) and `frames`
+  (`<scene>/<camera>/<date>/<stem>.jpg`). Imported frames have no bucket, so the scene x bucket table does
+  not count them; the frame total and the camera table do.
 
 ### `index.jsonl`
 

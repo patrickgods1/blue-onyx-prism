@@ -65,6 +65,30 @@ pub struct ImportLine {
     pub cameras: Vec<String>,
     /// Frames per scene.
     pub scenes: std::collections::BTreeMap<String, usize>,
+    /// The videos whose frames are in, to know them again ([`super::repeats`]); none in a line from
+    /// before 0.3.1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<ImportedVideo>,
+}
+
+/// A video an import finished and wrote frames of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportedVideo {
+    /// Its file name, or its URL as [`super::source::redact_url`] shows it.
+    pub name: String,
+    pub camera: String,
+    /// [`super::repeats::print_of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<String>,
+    /// [`super::repeats::site_key`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Its length: a later part of the same recording starts after it
+    /// ([`super::source::segment_offsets`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// Its frames (`<scene>/<camera>/<date>/<stem>.jpg`).
+    pub frames: Vec<String>,
 }
 
 impl ImportLine {

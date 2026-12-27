@@ -217,6 +217,7 @@ fn frames_land_in_the_dataset_layout_with_provenance() {
             frames: 2,
             cameras: vec!["meva-school-g639".into()],
             scenes: [("ir".to_string(), 2)].into(),
+            videos: vec![],
         },
     )
     .unwrap();
@@ -357,6 +358,7 @@ fn a_damaged_imports_file_costs_only_the_damaged_lines() {
         frames: 1,
         cameras: vec![],
         scenes: Default::default(),
+        videos: vec![],
     };
     append_import(&dir, &line("a")).unwrap();
     // An invalid byte, and a torn line with no newline.

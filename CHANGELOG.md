@@ -292,6 +292,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   testing. Those folders are now left out, and an import of one of them is refused. To add an image you put into the
   dataset folder yourself, copy it to another folder first
   ([Import](docs/training/import.md#sources)).
+- **A video you imported before is not imported a second time.** Under another name, date or camera, its frames could
+  be used both for training and for testing, which makes a model look better than it is. An import now skips such a
+  video, and the second of two copies in one folder, and names it with the date it came in. The preview
+  leaves it out too. To import a video again, delete the frames it left; the message names the files. Videos
+  imported before this version are not recognised
+  ([Import](docs/training/import.md#sources)).
 - **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
   Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
 - **An import that stops while it writes says how many frames are already in the dataset.** This also holds

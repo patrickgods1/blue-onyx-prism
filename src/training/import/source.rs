@@ -124,7 +124,8 @@ impl std::fmt::Debug for Budget<'_> {
 }
 
 impl Budget<'_> {
-    fn interrupted(&self) -> Option<Stop> {
+    /// Why the walk stops now, or what follows it.
+    pub(super) fn interrupted(&self) -> Option<Stop> {
         if self.cancel.is_some_and(|c| c()) {
             return Some(Stop::Cancelled);
         }

@@ -79,6 +79,24 @@ of one of them, or of something in it, is refused. Their pictures are in use alr
 for training and for testing. To add an image you put into the dataset folder yourself, copy it to a folder outside it
 and import that.
 
+**A video comes in once.** An import skips a video that an earlier import into the same folder brought in, also
+under another name, date or camera, and the second copy of a video in the import itself. Its frames could
+otherwise be used for training and for testing, and the test result would look better than it is. The job's log
+and result name the skipped videos and the date of the import they came in with. An import that finds nothing else
+is done, with 0 frames. How a video is recognised:
+
+- by its size and the SHA-256 of its first and last MiB, before anything is extracted. A video URL is downloaded
+  first; a video of a site yt-dlp knows (YouTube, for example) is also recognised by the site's own ID;
+- only when the earlier import finished the video and kept a frame of it that is still in the folder.
+
+Not recognised: videos imported before 0.3.1, a re-encoded or cut copy, and pictures (those have
+[a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as usual.
+
+To import a skipped video again, for example to keep more frames of it, first delete the frames it left. The
+message names the files (`_imp-<id>-<from>` to `_imp-<id>-<to>` in their names, `.jpg`, `.json` and
+`.labels.json`) and their folders. What you marked on those frames goes with them. Frames that
+[retention](#retention) removed count as deleted too.
+
 The full MEVA corpus (328 h, 516 GB, `s3://mevadata-public-01/drops-123-r13/`) is not pinned; more clips can
 be added to the catalog the same way as the sample.
 
@@ -108,10 +126,12 @@ The Import tab shows a preview line under the path field (debounced, also after 
 "12 videos from 4 cameras, 240 images (3.1 GB); 2 .bvr skipped; up to 1,500 frames per video".
 *Candidates per video* in the page's Sampling options is `--max-candidates`.
 
-The line comes from `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]` (admin, the same path
-check as the import, so natively picked folders work). It answers what an import would read:
+The line comes from `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>][&out_dir=<d>]`
+(admin, the same path check as the import, so natively picked folders work). It answers what an import would read:
 
 - the video and image counts, videos per camera, and the total size;
+- the videos skipped because they are in the folder already (`out_dir`: *Save frames to*, else the dataset
+  folder) or twice in the path; no other number counts them;
 - the `.bvr` and other files skipped, and whether the listing was cut at 20 000 files;
 - how many files and folders could not be read (what they hold is not imported);
 - the largest and smallest per-video share, skipped videos and images used;
@@ -268,6 +288,7 @@ An import keeps up to *Frames to keep* frames out of the candidates, in five ste
 - The parts of a Blue Iris recording exported in segments (`Back.20261010_160000_1.mp4`, `_2`, ...: every part
   named after the recording's start) follow each other in part order, each after the lengths of the lower
   parts present. So they neither claim the same minute nor dedup each other away.
+- A video imported before is skipped as a whole ([Sources](#sources)).
 - A frame imported before (same camera, millisecond and dHash) is skipped, also when it was named in another
   zone or in UTC.
 

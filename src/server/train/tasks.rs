@@ -492,7 +492,7 @@ pub(in crate::server) async fn import(
     .await
 }
 
-/// `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]`: what an import
+/// `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>][&out_dir=<d>]`: what an import
 /// of `path` would read ([`crate::training::import::preview::Preview`] plus `success` and the
 /// resolved `path`); a missing path, one outside the browsable (or natively picked) folders or
 /// nothing importable there is also 200, `{success: false, message}` (the page previews while the
@@ -534,9 +534,22 @@ pub(in crate::server) async fn import_preview(
             Err(e) => return fail(e.to_string()),
         };
         use crate::training::import::preview;
-        let dataset = crate::collect::CollectSettings::for_config(&config).dir;
-        let own = crate::training::import::own_folders(&config, &dataset);
-        match preview::preview_latest(&path, field(&q, "camera"), per_video, &own) {
+        // The folder the frames go to, whose videos are skipped. One the import would refuse is asked
+        // nothing.
+        let usual = crate::collect::CollectSettings::for_config(&config).dir;
+        let dataset = match field(&q, "out_dir") {
+            Some(d) => crate::server::review::allowed_folder(&state, &config, d).ok(),
+            None => Some(usual.clone()),
+        };
+        let own =
+            crate::training::import::own_folders(&config, dataset.as_deref().unwrap_or(&usual));
+        match preview::preview_latest(
+            &path,
+            field(&q, "camera"),
+            per_video,
+            &own,
+            dataset.as_deref(),
+        ) {
             Ok(p) => {
                 let mut v = serde_json::to_value(&p).unwrap_or_default();
                 if let Some(o) = v.as_object_mut() {

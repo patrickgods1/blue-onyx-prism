@@ -29,15 +29,20 @@
 //! written but could not be queued for review stay too, are listed in `imports.jsonl` and named in the
 //! error (a later import of the same source skips them, so it would never queue them).
 //!
+//! A video that is in the dataset already, or twice in the import, is left out before anything is
+//! extracted ([`repeats`], `ImportJob::without_repeats`), and the log, the warnings and the summary say so.
+//! With nothing else to import the import ends there, done and without a line in `imports.jsonl`.
+//!
 //! The work folder is held busy while the import runs ([`crate::storage::Busy`]) and removed when
 //! it ends, unless `keep_work`; a removal that fails (a file still open) leaves the folder with its
 //! marker to the next storage sweep.
 
 use super::disk::{self, Guard, Trip};
 use super::parallel;
+use super::repeats::{self, Known, Look, Same};
 use super::select;
 use super::source::{self, ImportSource};
-use super::write::{self, ImportLine};
+use super::write::{self, ImportLine, ImportedVideo};
 use super::{ImportRequest, MAX_CANDIDATES_TOTAL, Selection};
 use crate::collect::config::{Absent, dataset_folder_problem};
 use crate::collect::layout::{Queued, append_review};
@@ -144,9 +149,30 @@ struct FrameRef {
 #[derive(Debug, Clone)]
 struct Video {
     path: PathBuf,
+    /// What the import calls it: its file name or its URL.
+    name: String,
     camera: String,
     base: SystemTime,
     kind: &'static str,
+    /// [`repeats::print_of`], once it was looked up.
+    print: Option<String>,
+    /// [`repeats::site_key`].
+    site: Option<String>,
+}
+
+impl Video {
+    /// The video file `path`, its camera named by the import's `camera` or its own name.
+    fn file(path: PathBuf, camera: Option<&str>, zone: crate::clock::Zone) -> Self {
+        Self {
+            name: file_name(&path),
+            camera: source::camera_of(&path, camera),
+            base: base_time(&path, zone),
+            path,
+            kind: "video",
+            print: None,
+            site: None,
+        }
+    }
 }
 
 /// The report of a finished import.
@@ -169,6 +195,8 @@ pub struct ImportReport {
     /// The first written frames (`<scene>/<camera>/<date>/<stem>.jpg`).
     pub sample: Vec<String>,
     pub warnings: Vec<String>,
+    /// The videos that were skipped, as they are in the dataset or twice in the import ([`Same::text`]).
+    pub skipped_videos: Vec<String>,
     /// Kept frames that were not written: their image was gone or could not be read.
     pub unread: usize,
     /// Stopped by Cancel while writing: `frames` of the kept ones are in the dataset.
@@ -299,16 +327,22 @@ impl ImportJob {
 
     /// Queue the written frames `rels` for review and list the import in `imports.jsonl`, also when
     /// the queueing failed; the frames per scene and the cameras are the [`written_tally`] of
-    /// `frames` at `written`, the indices [`write::Step::Written`] reported.
+    /// `frames` at `written`, the indices [`write::Step::Written`] reported. `videos`: those of
+    /// [`finished_videos`].
     fn record_written(
         &self,
         frames: &[write::Frame],
         written: &[usize],
         rels: &[String],
         license: &str,
-        kind: &str,
         attribution: Option<String>,
+        videos: Vec<ImportedVideo>,
     ) -> Recorded {
+        let kind = match &self.request.source {
+            ImportSource::Path(_) => "path",
+            ImportSource::Url(_) => "url",
+            ImportSource::Dataset(_) => "dataset",
+        };
         let (scenes, cameras) = written_tally(frames, written);
         let line = ImportLine {
             id: self.id.clone(),
@@ -320,6 +354,7 @@ impl ImportJob {
             frames: rels.len(),
             cameras: cameras.clone(),
             scenes: scenes.clone(),
+            videos,
         };
         let queued = append_review(&self.dataset_dir, rels)
             .context("queueing the imported frames for review");
@@ -348,6 +383,89 @@ impl ImportJob {
             queued,
             problem,
         }
+    }
+
+    /// `videos` without those that are in the dataset already or twice among them ([`Known`]). Those go
+    /// to `skipped`, each with a line in the log, all in one warning ([`repeats::note`]).
+    fn without_repeats(
+        &self,
+        videos: Vec<Video>,
+        zone: crate::clock::Zone,
+        skipped: &mut Vec<Same>,
+        warnings: &mut Vec<String>,
+        report: &mut dyn FnMut(TaskReport<'_>),
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Video>> {
+        let mut known = Known::read(&self.dataset_dir, zone);
+        warnings.extend(known.problem());
+        let total = videos.len();
+        let mut kept = Vec::with_capacity(total);
+        for (i, mut v) in videos.into_iter().enumerate() {
+            // Two MiB each: a folder of clips on a slow share takes a while. (A URL is one video, and
+            // the pinned footage few: they are looked up in step 3.)
+            if i > 0 && i % 10 == 0 {
+                self.step(
+                    report,
+                    1,
+                    u8::try_from(100 * i / total).unwrap_or(99),
+                    &format!("looking for videos imported before: {i} of {total}"),
+                );
+            }
+            v.print = repeats::print_of(&v.path, &|| cancel.load(Ordering::Relaxed));
+            check(cancel)?;
+            let look = Look {
+                path: &v.path,
+                name: &v.name,
+                camera: &v.camera,
+                print: v.print.as_deref(),
+                site: v.site.as_deref(),
+            };
+            match known.find(&look) {
+                Some(same) => {
+                    report(TaskReport::Line(&format!("{}: skipped", same.text)));
+                    skipped.push(same);
+                }
+                None => kept.push(v),
+            }
+        }
+        warnings.extend(repeats::note(skipped));
+        Ok(kept)
+    }
+
+    /// The end of an import that found only videos that are in already: done, nothing written.
+    fn nothing_new(
+        &self,
+        license: String,
+        warnings: Vec<String>,
+        skipped: &[Same],
+    ) -> Result<TaskOutcome> {
+        let summary = format!(
+            "nothing new to import: {}",
+            repeats::note(skipped).unwrap_or_default()
+        );
+        let rep = ImportReport {
+            import_id: self.id.clone(),
+            source: self.request.source.describe(),
+            license,
+            videos: 0,
+            images: 0,
+            candidates: 0,
+            unique: 0,
+            frames: 0,
+            scenes: BTreeMap::new(),
+            cameras: Vec::new(),
+            selection: self.request.selection.as_str().into(),
+            dataset_dir: self.dataset_dir.clone(),
+            sample: Vec::new(),
+            warnings,
+            skipped_videos: skipped.iter().map(|s| s.text.clone()).collect(),
+            unread: 0,
+            cancelled: false,
+        };
+        Ok(TaskOutcome {
+            summary,
+            result: serde_json::to_value(&rep)?,
+        })
     }
 
     /// Run `import_footage.py --self-check` (step 2, after the environment is set up) and report
@@ -413,6 +531,7 @@ impl ImportJob {
         self.step(report, 1, 0, &r.source.describe());
         let mut videos: Vec<Video> = Vec::new();
         let mut images: Vec<PathBuf> = Vec::new();
+        let mut skipped_videos: Vec<Same> = Vec::new();
         match &r.source {
             ImportSource::Path(p) => {
                 let d = source::discover_with(
@@ -423,14 +542,19 @@ impl ImportJob {
                     },
                 )?;
                 warnings.extend(d.warnings());
-                for v in d.videos {
-                    videos.push(Video {
-                        camera: source::camera_of(&v, r.camera.as_deref()),
-                        base: base_time(&v, zone),
-                        path: v,
-                        kind: "video",
-                    });
-                }
+                let found = d
+                    .videos
+                    .into_iter()
+                    .map(|v| Video::file(v, r.camera.as_deref(), zone))
+                    .collect();
+                videos = self.without_repeats(
+                    found,
+                    zone,
+                    &mut skipped_videos,
+                    &mut warnings,
+                    report,
+                    cancel,
+                )?;
                 images = d.images;
             }
             ImportSource::Url(u) => {
@@ -440,6 +564,9 @@ impl ImportJob {
         }
         self.step(report, 1, 100, &r.source.describe());
         check(cancel)?;
+        if videos.is_empty() && images.is_empty() && !skipped_videos.is_empty() {
+            return self.nothing_new(license, warnings, &skipped_videos);
+        }
         // Before the first Python process: the SigLIP 2 selection loads a model (hours of
         // extraction later; refused now rather than then).
         if let Some(need) = super::commit_need(r.selection) {
@@ -454,7 +581,12 @@ impl ImportJob {
         // 2. The environment.
         let _lock =
             crate::resources::export::train::TrainLock::try_acquire(&self.paths.train_lock_file())?;
-        let scripts = if self.needs_python {
+        // Not for a folder whose videos are all skipped, when the images need none.
+        let needs_python = self.needs_python
+            && (r.selection == Selection::Siglip
+                || !videos.is_empty()
+                || !matches!(r.source, ImportSource::Path(_)));
+        let scripts = if needs_python {
             let accel = self.accelerator.as_ref().ok_or_else(|| {
                 anyhow!("no NVIDIA GPU or Apple silicon: the training environment cannot run here")
             })?;
@@ -509,12 +641,7 @@ impl ImportJob {
             let dir = pyenv::dataset_dir(&self.root, res);
             for p in res.parts {
                 let v = dir.join(p.file_name);
-                videos.push(Video {
-                    camera: source::camera_of(&v, r.camera.as_deref()),
-                    base: base_time(&v, zone),
-                    path: v,
-                    kind: "video",
-                });
+                videos.push(Video::file(v, r.camera.as_deref(), zone));
             }
         }
         let mut url_info: Option<(String, serde_json::Value)> = None;
@@ -524,8 +651,21 @@ impl ImportJob {
             url_info = Some((u.clone(), fetched.site));
             videos.push(fetched.video);
         }
+        if !matches!(r.source, ImportSource::Path(_)) {
+            videos = self.without_repeats(
+                videos,
+                zone,
+                &mut skipped_videos,
+                &mut warnings,
+                report,
+                cancel,
+            )?;
+        }
         self.step(report, 3, 100, "done");
         check(cancel)?;
+        if videos.is_empty() && images.is_empty() && !skipped_videos.is_empty() {
+            return self.nothing_new(license, warnings, &skipped_videos);
+        }
 
         // 4. Extract: the candidate budget shared fairly by the cameras, their videos and the
         // images, then the videos `workers` at a time.
@@ -554,6 +694,8 @@ impl ImportJob {
         };
         disk::check(disk::estimate(&plan), &self.work, &self.dataset_dir)?;
         let mut cands: Vec<Candidate> = Vec::new();
+        // The length of each video.
+        let mut seconds: Vec<Option<f64>> = vec![None; videos.len()];
         if !todo.is_empty() {
             let script = script()?;
             let expr = r.select_expr();
@@ -677,23 +819,27 @@ impl ImportJob {
                 read.push((i, ex));
             }
             // The parts of a segmented Blue Iris recording all carry its start time: each part
-            // starts after the ones before it (a capped part's length is still its whole video).
-            let names: Vec<String> = read
-                .iter()
-                .filter_map(|(i, _)| {
-                    videos
-                        .get(*i)
-                        .map(|v| v.path.to_string_lossy().into_owned())
-                })
-                .collect();
-            let lengths: Vec<(&str, Option<f64>)> = names
-                .iter()
-                .zip(&read)
-                .map(|(n, (_, ex))| {
+            // starts after the ones before it (a capped part's length is still its whole video), those
+            // that were skipped too.
+            for (i, ex) in &read {
+                if let Some(s) = seconds.get_mut(*i) {
                     let last = ex.found.iter().map(|f| f.t).reduce(f64::max);
-                    (n.as_str(), ex.duration.or(last))
-                })
+                    *s = ex.duration.or(last);
+                }
+            }
+            let length_of = |i: usize| seconds.get(i).copied().flatten();
+            let parts: Vec<(String, Option<f64>)> = read
+                .iter()
+                .filter_map(|(i, _)| Some((&videos.get(*i)?.path, length_of(*i))))
+                .chain(
+                    skipped_videos
+                        .iter()
+                        .map(|s| (&s.path, s.seconds.or_else(|| length_of(s.of?)))),
+                )
+                .map(|(p, len)| (p.to_string_lossy().into_owned(), len))
                 .collect();
+            let lengths: Vec<(&str, Option<f64>)> =
+                parts.iter().map(|(p, len)| (p.as_str(), *len)).collect();
             let shifts = source::segment_offsets(&lengths);
             for ((i, ex), shift) in read.into_iter().zip(shifts) {
                 let Some(v) = videos.get(i) else { continue };
@@ -919,7 +1065,8 @@ impl ImportJob {
             guard,
             &mut warnings,
         )?;
-        let frames: Vec<write::Frame> = chosen
+        // The frames, and the video each is from.
+        let (frames, from): (Vec<write::Frame>, Vec<Option<usize>>) = chosen
             .iter()
             .filter_map(|i| {
                 let c = cands.get(*i)?;
@@ -931,7 +1078,7 @@ impl ImportJob {
                     }
                     _ => (c.file.clone(), (*info.get(*i)?)?),
                 };
-                Some(write::Frame {
+                let frame = write::Frame {
                     file,
                     image_name: c.image_name.clone(),
                     camera: c.camera.clone(),
@@ -944,9 +1091,10 @@ impl ImportJob {
                         license: license.clone(),
                         ..self.provenance(c, url_info.as_ref())
                     },
-                })
+                };
+                Some((frame, c.at.map(|a| a.video)))
             })
-            .collect();
+            .unzip();
         let n_write = frames.len();
         self.step(report, 7, 60, &format!("writing {n_write} frames"));
         let full_dir = self.work.join("full");
@@ -954,6 +1102,8 @@ impl ImportJob {
         let mut written_at: Vec<usize> = Vec::new();
         // The images that could not be read (`Step::Unreadable`).
         let mut unread: Vec<&Path> = Vec::new();
+        // The frame the write was at.
+        let mut reached = 0usize;
         let written = write::write_frames_with(
             &self.dataset_dir,
             zone,
@@ -961,6 +1111,7 @@ impl ImportJob {
             &frames,
             &mut |st| match st {
                 write::Step::Before(k) => {
+                    reached = k;
                     if k % 10 == 0 {
                         guard.check_dataset();
                         // 60..100 of the step: `k` frames are behind (written or skipped).
@@ -993,11 +1144,11 @@ impl ImportJob {
                 },
             },
         );
-        let kind = match &r.source {
-            ImportSource::Path(_) => "path",
-            ImportSource::Url(_) => "url",
-            ImportSource::Dataset(_) => "dataset",
+        let (so_far, reached) = match &written {
+            Ok((rels, _)) => (rels, n_write),
+            Err(p) => (&p.rels, reached),
         };
+        let finished = finished_videos(&videos, &seconds, &from, reached, &written_at, so_far);
         let attribution = dataset_res.map(|_| catalog::MEVA_ATTRIBUTION.to_string());
         let (rels, skipped, stopped) = match written {
             Ok((rels, skipped)) => (rels, skipped, false),
@@ -1018,8 +1169,8 @@ impl ImportJob {
                         &written_at,
                         &p.rels,
                         &license,
-                        kind,
-                        attribution.clone(),
+                        attribution,
+                        finished,
                     );
                     guard.note(format!(
                         "{} frame(s) were written to {} before it stopped{}{}",
@@ -1066,7 +1217,7 @@ impl ImportJob {
             cameras,
             queued,
             problem,
-        } = self.record_written(&frames, &written_at, &rels, &license, kind, attribution);
+        } = self.record_written(&frames, &written_at, &rels, &license, attribution, finished);
         let problem = match problem {
             Some((what, e)) => {
                 let text = format!(
@@ -1109,11 +1260,12 @@ impl ImportJob {
             dataset_dir: self.dataset_dir.clone(),
             sample: rels.iter().take(20).cloned().collect(),
             warnings,
+            skipped_videos: skipped_videos.iter().map(|s| s.text.clone()).collect(),
             unread: unread.len(),
             cancelled: stopped,
         };
         let summary = format!(
-            "{}{} frames from {} ({} candidates, {} unique; {}) in {}{}{}{}{problem}",
+            "{}{} frames from {} ({} candidates, {} unique; {}) in {}{}{}{}{problem}{}",
             // (The service's stop comes the same way: the text names no cause.)
             if stopped {
                 format!(
@@ -1139,13 +1291,52 @@ impl ImportJob {
                 None => String::new(),
             },
             gone.map(|g| format!("; {g}")).unwrap_or_default(),
-            unread_note.map(|n| format!("; {n}")).unwrap_or_default()
+            unread_note.map(|n| format!("; {n}")).unwrap_or_default(),
+            repeats::note(&skipped_videos)
+                .map(|n| format!("; {n}"))
+                .unwrap_or_default()
         );
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&rep)?,
         })
     }
+}
+
+/// The videos the import is done with and wrote frames of, for its line in `imports.jsonl`: a video
+/// with a frame from `reached` on, where the write stopped, is not finished, so it can be imported again.
+/// `from` is the video of each frame, `rels` the frames written, at `written` in the same order.
+fn finished_videos(
+    videos: &[Video],
+    seconds: &[Option<f64>],
+    from: &[Option<usize>],
+    reached: usize,
+    written: &[usize],
+    rels: &[String],
+) -> Vec<ImportedVideo> {
+    let open: HashSet<usize> = from.iter().skip(reached).flatten().copied().collect();
+    let mut by_video: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (k, rel) in written.iter().zip(rels) {
+        if let Some(i) = from.get(*k).copied().flatten()
+            && !open.contains(&i)
+        {
+            by_video.entry(i).or_default().push(rel.clone());
+        }
+    }
+    by_video
+        .into_iter()
+        .filter_map(|(i, frames)| {
+            let v = videos.get(i)?;
+            Some(ImportedVideo {
+                name: v.name.clone(),
+                camera: v.camera.clone(),
+                print: v.print.clone(),
+                site: v.site.clone(),
+                seconds: seconds.get(i).copied().flatten(),
+                frames,
+            })
+        })
+        .collect()
 }
 
 /// What [`ImportJob::record_written`] did with the frames written.

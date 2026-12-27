@@ -7,15 +7,18 @@ use super::*;
 fn a_folder_preview_counts_cameras_bytes_and_skips() {
     let dir = crate::test_dirs::TempDir::new("import-preview");
     std::fs::create_dir_all(dir.join("Clips")).unwrap();
-    for (f, n) in [
+    for (i, (f, n)) in [
         ("Clips/Drive.20240101_010101.mp4", 1000),
         ("Clips/Drive.20240101_020202.mp4", 1000),
         ("Clips/Porch.20240101_010101.mkv", 500),
         ("Clips/Porch.20240101_020202.bvr", 10),
         ("a.jpg", 20),
         ("notes.txt", 5),
-    ] {
-        std::fs::write(dir.join(f), vec![0u8; n]).unwrap();
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        std::fs::write(dir.join(f), vec![u8::try_from(i).unwrap(); n]).unwrap();
     }
     let p = preview(&dir, None, 0).unwrap();
     assert_eq!((p.videos, p.images, p.bvr, p.other), (3, 1, 1, 1));
@@ -62,14 +65,14 @@ fn a_large_folder_preview_says_what_it_counted() {
     for i in 0..6 {
         let sub = dir.join(format!("d{i}"));
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join(format!("Cam.2024010{i}_010101.mp4")), b"v").unwrap();
+        std::fs::write(sub.join(format!("Cam.2024010{i}_010101.mp4")), [b'a' + i]).unwrap();
     }
     let folders = source::Budget {
         max_dirs: Some(3),
         sizes: true,
         ..source::Budget::default()
     };
-    let p = preview_with(&dir, None, 0, &folders).unwrap();
+    let p = preview_with(&dir, None, 0, &folders, None).unwrap();
     assert!(p.truncated);
     assert!(
         p.summary.starts_with(
@@ -84,7 +87,7 @@ fn a_large_folder_preview_says_what_it_counted() {
         sizes: true,
         ..source::Budget::default()
     };
-    let p = preview_with(&dir, None, 0, &files).unwrap();
+    let p = preview_with(&dir, None, 0, &files, None).unwrap();
     assert!(
         p.summary
             .starts_with("large folder: 4+ videos and images, counted the first 4: 4 videos"),
@@ -96,15 +99,86 @@ fn a_large_folder_preview_says_what_it_counted() {
         deadline: Some(Instant::now()),
         ..source::Budget::default()
     };
-    let e = preview_with(&dir, None, 0, &late).unwrap_err();
+    let e = preview_with(&dir, None, 0, &late, None).unwrap_err();
     assert!(e.to_string().contains("large folder"), "{e}");
     let stop = || true;
     let cancelled = source::Budget {
         cancel: Some(&stop),
         ..source::Budget::default()
     };
-    let e = preview_with(&dir, None, 0, &cancelled).unwrap_err();
+    let e = preview_with(&dir, None, 0, &cancelled, None).unwrap_err();
     assert_eq!(e.downcast_ref::<Busy>(), Some(&Busy));
+}
+
+/// The videos the import would skip are named and not counted: one of an earlier import into the folder
+/// the frames go to, and a second copy in the path. A size of its own is enough to be new.
+#[test]
+fn a_preview_leaves_out_the_videos_that_are_in_already() {
+    let t = crate::test_dirs::TempDir::new("import-preview-copies");
+    let clips = t.join("clips");
+    std::fs::create_dir_all(&clips).unwrap();
+    for (f, bytes) in [
+        ("Drive.20240101_010101.mp4", "old"),
+        ("Drive.20240101_020202.mp4", "new one"),
+        ("Porch.20240101_010101.mp4", "twice"),
+        ("Porch.20240101_020202.mp4", "twice"),
+    ] {
+        std::fs::write(clips.join(f), bytes).unwrap();
+    }
+    let dataset = t.join("dataset");
+    let rel = "day/drive/2024-01-01/20240101T010101000Z_imp-ab12-00000.jpg";
+    std::fs::create_dir_all(dataset.join(rel).parent().unwrap()).unwrap();
+    std::fs::write(dataset.join(rel), b"x").unwrap();
+    std::fs::write(dataset.join(rel).with_extension("json"), b"{}").unwrap();
+    let line = super::super::write::ImportLine {
+        id: "20261220-120000-ab12".into(),
+        created: "2026-12-20T12:00:00Z".into(),
+        source: "clip.mp4".into(),
+        kind: "path".into(),
+        license: "l".into(),
+        attribution: None,
+        frames: 1,
+        cameras: vec![],
+        scenes: Default::default(),
+        videos: vec![super::super::write::ImportedVideo {
+            name: "clip.mp4".into(),
+            camera: "drive".into(),
+            print: repeats::print_of(&clips.join("Drive.20240101_010101.mp4"), &|| false),
+            site: None,
+            seconds: None,
+            frames: vec![rel.into()],
+        }],
+    };
+    super::super::write::append_import(&dataset, &line).unwrap();
+    let budget = source::Budget {
+        sizes: true,
+        ..source::Budget::default()
+    };
+    let p = preview_with(&clips, None, 0, &budget, Some(&dataset)).unwrap();
+    assert_eq!((p.videos, p.copies, p.bytes), (2, 2, 12), "{p:?}");
+    assert_eq!(p.cameras.iter().map(|c| c.videos).sum::<usize>(), 2);
+    assert_eq!(
+        p.summary,
+        "2 videos from 2 cameras (12 bytes); 2 copies skipped; up to 1,500 frames per video"
+            .replace("12 bytes", &p.size)
+    );
+    let said = p.warnings.join("\n");
+    assert!(
+        said.contains("2 videos skipped, so their frames are not used for both training and testing: ")
+            && said.contains("Drive.20240101_010101.mp4 is the same video as clip.mp4, imported on ")
+            && said.contains(
+                "Porch.20240101_020202.mp4 is the same video as Porch.20240101_010101.mp4 in this import"
+            ),
+        "{said}"
+    );
+    // Another folder for the frames: nothing was imported into it.
+    let p = preview_with(&clips, None, 0, &budget, Some(&t.join("other"))).unwrap();
+    assert_eq!((p.videos, p.copies), (3, 1));
+    // Nothing else there.
+    let one = clips.join("Drive.20240101_010101.mp4");
+    let p = preview_with(&one, None, 0, &budget, Some(&dataset)).unwrap();
+    assert_eq!(p.summary, "nothing new to import; 1 copy skipped");
+    assert!(p.warnings[0].contains("again, first delete the frames it left: "));
 }
 
 /// One walk at a time: a newer request stops the running walk (which answers busy) and runs

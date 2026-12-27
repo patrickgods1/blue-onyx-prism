@@ -3,7 +3,7 @@
 //! site's metadata for the provenance ([`site_info`]).
 
 use super::super::disk::Guard;
-use super::super::{MAX_URL_BYTES, source};
+use super::super::{MAX_URL_BYTES, repeats, source};
 use super::{ImportJob, STAGES, Video};
 use crate::resources::export::CommandRunner;
 use crate::training::pyenv::{self, stage};
@@ -178,9 +178,12 @@ impl ImportJob {
         Ok(FetchedUrl {
             video: Video {
                 path: file,
+                name: source::redact_url(u),
                 camera,
                 base: SystemTime::now(),
                 kind: "video",
+                print: None,
+                site: repeats::site_key(&site),
             },
             site,
             warning,
