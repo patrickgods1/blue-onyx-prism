@@ -101,7 +101,8 @@ How a video is recognised:
 **Before you repeat a stopped import of a URL, delete the frames it left.** A URL has no recording time, so its
 frames get the time of the import. A second import would write all of them again, maybe on another day. The message
 of the stopped import names the files (`_imp-<id>-` in their names). The same holds for a URL import that lost a
-frame at full resolution.
+frame at full resolution. Its result does not name the files: `<id>` is the last part of the import's `id` in
+`imports.jsonl`.
 
 Not recognised: videos imported before 0.3.1, a re-encoded or cut copy, and pictures (those have
 [a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as
