@@ -2654,6 +2654,11 @@ The Models tab shows one row per run:
 
 - A `CurrentDefault` line above the rows names a disabled default and, for a default with no
   `benchmark.json` result, its earlier runs in History (`HISTORY_RUNS`, counted by History's loader).
+- Runs share a group by their held-out frames, classes and merges. The key names the whole held-out set, not its
+  labels nor how many of its images an image limit left: `BenchSummary::heldout_labels` differs for both, and when
+  it does in a group, or is known of some runs only, the head says so (`labels_note`). The Comparison card does
+  not compare such runs, nor runs on other held-out frames: only the time keeps a best mark, and the runs stay in
+  queue order (`Comparison::comparable`).
 - The rows are a fixed-layout table while its box is at least 40rem wide (container query
   `tr-results`), cards below.
 - It never scrolls sideways, so an open Details row is never cut.
@@ -3208,6 +3213,15 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   replaces or drops it.
 - Pure `comparable` / `compare` / `trust`, with the noise rules as named constants in
   `history/compare.rs`.
+- Accuracy is not judged between runs scored on other labels (`compare::labels_changed`): a better score can be
+  the corrected labels alone. The runs still compare: speed is judged, the baseline is chosen as ever, and the
+  figures show with the reason.
+  - A run records a fingerprint of its labels per dataset (`ModelResult::label_prints`, `label_print.rs`), over
+    the images the model was scored on. It holds no order and no `s<N>-` prefix. Labels of a reference model
+    have none: they differ a little at every run.
+  - A missing fingerprint (a run saved before 0.3.1) says nothing: judged as before.
+  - A re-score of Your cameras renews it. When a device keeps figures of other labels, because it has no stored
+    predictions, the model gets a fingerprint that equals no run's (`label_print::mixed`).
 
 ### Benchmark combos (`combos/`)
 
@@ -3297,13 +3311,16 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   (`compare::none_scores`: above 0, for the ROC AUC above 0.5; a Grade counts speed too, so it also needs an
   AP50 above 0). Then nothing on the page calls a row the best. The ranking of the command line and the report
   is by grade, not by the goal: it names no best model where no accuracy score, or not that of its first
-  row, is above that (`report::best_text`), so the two can differ.
+  row, is above that, nor of models scored on different images or labels (`report::best_text`), so the two can
+  differ.
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
 - History shows a goal metric of another goal with that goal's name and compares it with nothing
   (`GoalSnap::same_goal`; `otherGoal` in the answer). A Grade with another accuracy weight is another goal;
   an entry before 0.3.1 has no weight and counts as the same.
+- A run on other labels than the newest (`otherLabels` in the answer) is hollow on the trend of the goal metric
+  only; its speed compares, and the saved threshold is a setting of the run.
 - History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
 - History's A/B opens on `pairs` (`history::default_pair`): the newest run against the pinned baseline
   when they compare, else the newest comparable pair.

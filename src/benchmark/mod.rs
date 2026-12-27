@@ -56,6 +56,7 @@ pub mod trained_on;
 pub mod variant;
 
 mod job;
+mod label_print;
 mod run;
 #[cfg(test)]
 mod run_tests;

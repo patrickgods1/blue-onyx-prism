@@ -215,6 +215,33 @@ fn results_round_trip_and_merge() {
     assert!(BenchmarkResults::load_or_warn(&path).is_none());
 }
 
+/// N155: a run replaces its model's whole result, the labels' fingerprint with the devices; the other
+/// models keep theirs, also when their set has other labels by now.
+#[test]
+fn a_merge_keeps_each_model_with_the_labels_it_was_scored_on() {
+    let scored = |name: &str, device: &str, print: &str| {
+        let mut m = model(vec![dev(device, 37.0, scene())], None);
+        m.model = name.into();
+        m.label_prints = [("cameras".to_string(), print.to_string())].into();
+        m
+    };
+    let file = |models| BenchmarkResults::new(Default::default(), Default::default(), models);
+    let prev = file(vec![
+        scored("a", "openvino:cpu", "old"),
+        scored("b", "openvino:cpu", "old"),
+    ]);
+    let merged = BenchmarkResults::merge(Some(prev), file(vec![scored("b", "ort:cpu", "new")]));
+    let of = |name: &str| merged.find(name).unwrap();
+    assert_eq!(of("a").label_prints["cameras"], "old");
+    assert_eq!(of("b").label_prints["cameras"], "new");
+    let devices: Vec<&str> = of("b").devices.iter().map(|d| d.device.as_str()).collect();
+    assert_eq!(
+        devices,
+        ["ort:cpu"],
+        "no device of the labels before stays beside it"
+    );
+}
+
 /// Results stay comparable when only GPU facts (VRAM, CUDA suffix) changed; another GPU,
 /// CPU, platform or runtime drops them, with a warning naming the lost models (BM-03).
 #[test]

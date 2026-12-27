@@ -10,6 +10,7 @@ use super::super::{Bench, Job, REFERENCE_DEVICES, RunResult};
 use super::{Agreement, NOISE_MARGIN, Verdict, now, recommend, run_agreement};
 use crate::backend::spec::Device;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// One device of a model's sweep: the run, or why it did not run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +172,12 @@ pub struct ModelResult {
     /// run without the set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOut>,
+    /// Dataset id -> the fingerprint of the labels the devices' accuracy rests on
+    /// (`benchmark::label_print`), for the datasets with ground truth of their own. Empty in
+    /// files of versions before 0.3.1. A run records it; a re-score renews it
+    /// ([`super::super::cameras::rescore`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_prints: BTreeMap<String, String>,
     /// An As served result (`<model>+served`, [`super::super::variant`]): the serving settings it
     /// ran with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +264,7 @@ impl ModelResult {
             threshold: None,
             trained_on_share: None,
             left_out: None,
+            label_prints: super::super::label_print::of_sets(bench.sets),
             served: job.variant.as_ref().and_then(|v| {
                 v.served.as_ref().map(|s| ServedSettings {
                     fingerprint: s.fingerprint.clone(),
@@ -291,6 +299,7 @@ impl ModelResult {
             threshold: None,
             trained_on_share: None,
             left_out: None,
+            label_prints: BTreeMap::new(),
             served: None,
             stale_rules: None,
         }

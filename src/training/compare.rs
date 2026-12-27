@@ -30,7 +30,7 @@ pub struct CompareRun {
     /// Model label (`yolo26n`, `rfdetr-nano`).
     pub model: String,
     pub scene: SceneFilter,
-    /// The run's classes (head order).
+    /// The run's classes (head order); empty = not known yet (it asked for none and has no dataset).
     pub classes: Vec<String>,
     /// Its class merges (`TrainRequest.rename`; an empty target drops the label).
     pub rename: BTreeMap<String, String>,
@@ -283,12 +283,14 @@ pub struct Comparison {
     pub rows: Vec<Row>,
     /// Column id ([`COLUMNS`]: AP50-95 per scene, `<scene>_ap50`, `ms_p50`, `person_recall`,
     /// `vehicle_recall`, `false_alerts`) -> index of the best run row (highest AP / recall,
-    /// lowest time / false-alert rate; ties: the first). Routed rows never count.
+    /// lowest time / false-alert rate; ties: the first). Routed rows never count. Without
+    /// [`Self::comparable`] only `ms_p50`: it is the one figure that does not rest on the held-out
+    /// images and their labels.
     pub best_per_column: BTreeMap<String, usize>,
     /// One summary per set of two or more runs of the same model and scene that differ only by
     /// training seed. Never counted for `best_per_column`.
     pub seed_summaries: Vec<SeedSummary>,
-    /// False when the runs were not benchmarked on the same held-out frames.
+    /// False when the runs were not benchmarked on the same held-out frames and labels.
     pub comparable: bool,
     /// Whether the `random` column is shown: every benchmarked run has at least
     /// [`MIN_RANDOM_HELDOUT`] held-out random picks. Without it the column is neither shown nor
@@ -408,11 +410,16 @@ pub fn best_order_by(keys: &[BestKeys]) -> Vec<usize> {
     idx.into_iter().map(|(i, _)| i).collect()
 }
 
-/// The run rows of a comparison best first (indices into `rows`; [`best_order_by`] over person
+/// The run rows of a comparison best first (indices into its `rows`; [`best_order_by`] over person
 /// R, vehicle R, all AP50-95): the Comparison card's `data-best`. Routed rows are left out
-/// (they copy other rows' cells and stay pinned under the runs).
-pub fn best_order(rows: &[Row]) -> Vec<usize> {
-    let runs: Vec<(usize, BestKeys)> = rows
+/// (they copy other rows' cells and stay pinned under the runs). Empty when the runs are not
+/// [`Comparison::comparable`]: they keep the order they were queued in.
+pub fn best_order(c: &Comparison) -> Vec<usize> {
+    if !c.comparable {
+        return Vec::new();
+    }
+    let runs: Vec<(usize, BestKeys)> = c
+        .rows
         .iter()
         .enumerate()
         .filter(|(_, r)| !r.routed)
@@ -451,7 +458,10 @@ pub fn compare(runs: &[CompareRun]) -> Comparison {
     let rows: Vec<Row> = runs.iter().map(row_of).collect();
     let (random_column, picks_warning) = random_picks(&rows, runs);
     warnings.extend(picks_warning);
-    let best_per_column = best_per_column(&rows, random_column);
+    let mut best_per_column = best_per_column(&rows, random_column);
+    if !comparable {
+        best_per_column.retain(|col, _| col == "ms_p50");
+    }
     let seed_summaries = seed_summaries(&rows, random_column);
     let mut c = Comparison {
         comparable,
@@ -465,8 +475,8 @@ pub fn compare(runs: &[CompareRun]) -> Comparison {
     c
 }
 
-/// Whether the runs were benchmarked on the same held-out frames, and the warning when not (or
-/// when some recorded no fingerprint).
+/// Whether the runs were benchmarked on the same held-out frames and labels, and the warning when not
+/// (or when some recorded no fingerprint of the frames).
 fn fingerprint_warnings(runs: &[CompareRun]) -> (bool, Vec<String>) {
     let prints: Vec<(&str, Option<&str>)> = runs
         .iter()
@@ -483,6 +493,23 @@ fn fingerprint_warnings(runs: &[CompareRun]) -> (bool, Vec<String>) {
             vec![
                 "the runs were benchmarked on different held-out frames (the exports changed \
                  between them), so their AP is not comparable; queue the comparison again"
+                    .into(),
+            ],
+        );
+    }
+    // Of runs with the same classes only: others are scored on other labels by their settings.
+    let mut labels: BTreeMap<_, &String> = BTreeMap::new();
+    let relabelled = runs.iter().any(|r| {
+        let print = r.bench.as_ref().and_then(|b| b.heldout_labels.as_ref());
+        print.is_some_and(|p| *labels.entry((&r.classes, &r.rename)).or_insert(p) != p)
+    });
+    if relabelled {
+        return (
+            false,
+            vec![
+                "the runs were not all scored on the same held-out images and labels (labels were \
+                 changed between them, or a run was scored on fewer images), so their AP is not \
+                 comparable; queue the comparison again"
                     .into(),
             ],
         );
@@ -514,7 +541,8 @@ fn setting_warnings(runs: &[CompareRun]) -> Vec<String> {
     let Some(first) = runs.first() else {
         return w;
     };
-    if runs.iter().any(|r| r.classes != first.classes) {
+    let known = runs.iter().map(|r| &r.classes).filter(|c| !c.is_empty());
+    if distinct(known).len() > 1 {
         w.push("the runs train different classes: AP is averaged over different classes".into());
     }
     if runs.iter().any(|r| r.rename != first.rename) {

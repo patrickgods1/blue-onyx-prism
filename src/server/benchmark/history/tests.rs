@@ -561,3 +561,36 @@ async fn a_delete_with_an_empty_name_deletes_nothing() {
         assert_eq!(left.models, h.models, "{body}");
     }
 }
+
+/// N155: a run scored on other labels than the newest still compares, and says that its accuracy
+/// does not.
+#[tokio::test]
+async fn a_run_on_other_labels_says_so() {
+    let st = state();
+    let hist = history_path(&results_path(&st.config_path));
+    let mut h = History::seeded(Some(&results_with(T1, 40.0)));
+    let list = h.models.get_mut("ipcam-general").unwrap();
+    let mut e = list.remove(0);
+    let set = e.settings.datasets.first().cloned().unwrap_or("s".into());
+    // Oldest first; the first run is of a version that did not record its labels.
+    for (k, print) in [None, Some("a"), Some("b"), Some("b")]
+        .into_iter()
+        .enumerate()
+    {
+        e.run_id = format!("r{k}");
+        e.settings.label_prints = print
+            .map(|p| (set.clone(), p.to_string()))
+            .into_iter()
+            .collect();
+        list.push(e.clone());
+    }
+    h.save(&hist).unwrap();
+    let (s, v) = call(&st, get("/v1/benchmark/history")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let comp = v["comparability"]["ipcam-general"].as_array().unwrap();
+    assert!(comp.iter().all(|c| c["comparable"] == true), "{v}");
+    let of: Vec<&serde_json::Value> = comp.iter().map(|c| &c["otherLabels"]).collect();
+    let changed = serde_json::json!("the images or their labels changed");
+    let none = serde_json::Value::Null;
+    assert_eq!(of, [&none, &none, &changed, &none]);
+}

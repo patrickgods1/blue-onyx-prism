@@ -6,7 +6,9 @@
 // of the goal metric (with its interval), p95 or the saved threshold on one device; runs not
 // comparable with the newest (`history/compare.rs` `comparable`: images, labels, hardware,
 // runtimes, a device in common) are hollow and marked "not comparable", as is a goal metric of
-// another goal (`otherGoal`). A run without the shown device has no figure; its saved threshold
+// another goal (`otherGoal`) and one scored on other images or labels (`otherLabels`, the reason: the
+// speed of that run still compares, so its p95 is not hollow; nor is the saved threshold, which is a
+// setting of the run). A run without the shown device has no figure; its saved threshold
 // counts for the one device it was recorded for (`threshold.device`), not named in some old runs. Opens on `?model=`, else
 // the default model (`defaultModel`), else the model with the newest run
 // (BenchCore.historyModel). A / B open on the server's `pairs` (the newest comparable pair), else
@@ -96,6 +98,8 @@
       if (e.run_id === newest) chips.push(el("span", {class: "chip same", text: "newest"}));
       if (e.pinned) chips.push(el("span", {class: "chip ok", text: "pinned baseline"}));
       if (!c.comparable) { var b = el("button", {type: "button", class: "term chip warn", "data-tip": "Not comparable with the newest run: " + (c.reasons || []).join("; "), "aria-expanded": "false"}); b.textContent = "not comparable"; chips.push(b); }
+      // Its speed compares: a neutral chip, not the warning of a run that does not compare at all.
+      else if (c.otherLabels) { var l = el("button", {type: "button", class: "term chip", "data-tip": "Accuracy is not compared with the newest run: " + c.otherLabels + ". Speed still compares.", "aria-expanded": "false"}); l.textContent = "other labels"; chips.push(l); }
       var lead = el("td", {class: "bn-lead rc-title", "data-label": "When", "data-v": e.timestamp}, [el("time", {datetime: e.timestamp, text: when(e.timestamp)})]);
       chips.forEach(function (x) { lead.appendChild(document.createTextNode(" ")); lead.appendChild(x); });
       var pin = el("button", {type: "button", class: "small secondary", text: e.pinned ? "Unpin" : "Pin", "aria-label": (e.pinned ? "Unpin" : "Pin") + " the run of " + when(e.timestamp)});
@@ -191,7 +195,7 @@
     var kind = $("h-metric").value, box = $("h-trend"), list = st.entries.slice().reverse();
     var pts = list.map(function (e, i) {
       var d = devOf(e), c = comparable(e), y = null, lo = null, hi = null, grade = kind === "goal" && !!d && !!d.goal && d.goal.optimize_for === "grade";
-      var other = kind === "goal" ? otherGoal(e) : null, no = !c.comparable ? "not comparable" : other ? "another goal: " + other : "";
+      var other = kind === "goal" ? otherGoal(e) : null, no = !c.comparable ? "not comparable" : other ? "another goal: " + other : kind === "goal" && c.otherLabels || "";
       if (kind === "goal" && d && d.goal) { y = d.goal.value; lo = d.goal.low; hi = d.goal.high; }
       else if (kind === "p95" && d) y = d.total_p95_ms;
       else if (kind === "conf" && e.threshold && BC.sameDevice(e.threshold.device, st.device)) y = e.threshold.configured;

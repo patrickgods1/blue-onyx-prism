@@ -4,6 +4,7 @@
 use super::super::grade::{AccuracyMetric, Grade, Grades};
 use super::{DeviceResult, ModelResult};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// One row of the cross-model ranking: a model on its recommended device (or, in
 /// [`BenchmarkResults::points`], on any device that ran).
@@ -147,10 +148,11 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
 }
 
 /// What a ranking (`rows` as [`BenchmarkResults::ranking`] orders them, the results `models`) says of
-/// its first row: the best one only when the ranked models ran on the same images and trained on
-/// none of them; else their figures do not compare, and it says where they do. None is the best
-/// where no accuracy score is above that of a model that finds nothing
-/// ([`AccuracyMetric::above_nothing`]), nor where none was scored: only the speed is known then.
+/// its first row: the best one only when the ranked models ran on the same images with the same labels
+/// (as far as both recorded them, [`ModelResult::label_prints`]) and trained on none of them; else
+/// their figures do not compare, and it says where they do. None is the best where no accuracy score
+/// is above that of a model that finds nothing ([`AccuracyMetric::above_nothing`]), nor where none was
+/// scored: only the speed is known then.
 /// Nor is a first row that finds nothing itself: it leads for its speed.
 ///
 /// [`BenchmarkResults::ranking`]: super::BenchmarkResults::ranking
@@ -167,8 +169,17 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
         sets.sort();
         (sets, m.images)
     };
+    let mut prints: BTreeMap<&str, &str> = BTreeMap::new();
+    let relabelled = ran
+        .iter()
+        .flat_map(|m| &m.label_prints)
+        .any(|(set, print)| *prints.entry(set).or_insert(print) != print);
+    // A trained model that saw none of the frames ran on them all, like one without a record. Where both
+    // have a print of the set, it says more than the counts of the frames left out: `relabelled` asks it.
+    let left = |m: &ModelResult| m.left_out.clone().filter(|l| l.frames > 0);
+    let printed = |m: &ModelResult| m.label_prints.contains_key(super::super::cameras::ID);
     let same = ran.windows(2).all(|w| match w {
-        [a, b] => on(a) == on(b) && a.left_out == b.left_out,
+        [a, b] => on(a) == on(b) && (left(a) == left(b) || (printed(a) && printed(b))),
         _ => true,
     });
     let trained = ran.iter().any(|m| {
@@ -200,10 +211,10 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
         }
         .to_string();
     }
-    if rows.len() > 1 && (!same || trained) {
-        "These models were scored on different images or on frames they trained on, so their order \
-         here does not say which is best; Compare on the Benchmark page judges them on the same \
-         frames."
+    if rows.len() > 1 && (!same || relabelled || trained) {
+        "These models were scored on different images or labels, or on frames they trained on, so \
+         their order here does not say which is best; Compare on the Benchmark page judges them on \
+         the same frames."
             .to_string()
     } else if !best
         .accuracy_score

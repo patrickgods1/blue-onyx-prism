@@ -372,6 +372,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   threshold, and `--apply-threshold` saves it with a note. Frames without a known camera or date
   still count one by one. History does not judge the goal metric against older runs on frames that are neither
   Your cameras nor a built-in set.
+- **History no longer calls a model more accurate because its labels were corrected.** When the images or their
+  labels changed between two runs, their accuracy shows without a verdict, with the reason. Speed is still judged
+  when both runs have the same number of images; runs of another number never compared, and still do not.
+  The report names no best model when the labels changed between its models. The Trained models tab says when the
+  runs of a group were not scored on the same images and labels, and its Comparison does not compare them. Runs
+  saved before 0.3.1 did not record their labels and are judged as before.
+- **A Comparison of training runs that says *not comparable* no longer marks the best values.** Only the time
+  still has one, and the runs are in the order they were queued instead of best first.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
@@ -384,7 +392,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
-  trained on none of them.
+  trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
+  cameras' frames.
 - **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
   served* and a night threshold, a weak detection on a night frame ranked above every other frame.
 - **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the

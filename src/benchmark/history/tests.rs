@@ -38,6 +38,7 @@ fn entry(run_id: &str, devices: Vec<DeviceSnap>) -> HistoryEntry {
             metric: "ap50".into(),
             reference: None,
             labels: Labels::Human,
+            label_prints: BTreeMap::new(),
         },
         hardware_key: "windows/x86_64/i5/#0 UHD 630".into(),
         hardware: HardwareSummary {
@@ -1883,4 +1884,133 @@ fn an_old_entry_on_a_held_out_set_is_not_judged() {
             );
         }
     }
+}
+
+/// A run with every metric, on labels of the fingerprint `print` (none: a version before 0.3.1).
+fn labelled(id: &str, p50: f64, score: f64, alerts: usize, print: Option<&str>) -> HistoryEntry {
+    let goal = serde_json::json!({"optimize_for": "f1", "value": score, "low": score - 0.01,
+        "high": score + 0.01, "object_days": 6, "frames": 500, "objects": 400});
+    let mut e = entry(
+        id,
+        vec![DeviceSnap {
+            ap50: Some(score),
+            ap50_95: Some(score),
+            roc_auc: Some(score),
+            precision: Some(score),
+            f1: Some(score),
+            tp: Some(300),
+            fp: Some(100),
+            frames: Some(500),
+            person_free_frames: Some(200),
+            person_false_alerts: Some(alerts),
+            goal: Some(serde_json::from_value(goal).unwrap()),
+            live_requests_per_min: Some(1.0),
+            burst_p95_ms: Some(p50 * 4.0),
+            burst_load: Some("8 x 4 x 500 ms".into()),
+            burst_requests: Some(96),
+            burst_refused: Some(0),
+            ..snap("openvino:cpu", p50, Some(score), 400)
+        }],
+    );
+    e.threshold = Some(thr(score as f32, None, Some(score)));
+    if let Some(p) = print {
+        e.settings.label_prints = [("coco-cctv".to_string(), p.to_string())].into();
+    }
+    e
+}
+
+/// N155: after a change of the labels a better score is no better model. What rests on labels keeps
+/// its values and is not judged, speed is judged, and the runs still compare.
+#[test]
+fn other_labels_leave_accuracy_unjudged_and_speed_judged() {
+    let before = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    let after = labelled("r2", 50.0, 0.9, 10, Some("b"));
+    let c = compare(&before, &after);
+    assert!(c.comparable && c.reasons.is_empty());
+    assert_eq!(
+        c.summary,
+        "50% faster; better in the burst test; accuracy not judged: the images or their labels \
+         changed; confidence 0.60 -> 0.90, not judged"
+    );
+    let speed = ["p50_ms", "infer_p50_ms", "fps", "burst_p95_ms"];
+    for m in &c.metrics {
+        let want = match m.metric.as_str() {
+            s if speed.contains(&s) => Verdict::Better,
+            "live_requests_per_min" => Verdict::Same,
+            _ => Verdict::NotComparable,
+        };
+        assert_eq!(m.verdict, want, "{}: {}", m.metric, m.why);
+        assert!(m.before.is_some() && m.after.is_some() && m.delta.is_some());
+        if want == Verdict::NotComparable {
+            assert!(m.why.starts_with(LABELS_CHANGED), "{}", m.why);
+        }
+    }
+    assert_eq!(c.metrics.len(), 14, "every metric is in this test");
+    // Fewer labels found: not "less accurate" either.
+    let worse = compare(&after, &labelled("r3", 50.0, 0.5, 90, Some("c")));
+    assert!(
+        worse.summary.contains("accuracy not judged"),
+        "{}",
+        worse.summary
+    );
+    // The baseline is chosen as ever: the newest comparable run, also on other labels.
+    let c = compare_with_history(&[labelled("r0", 90.0, 0.5, 60, Some("b")), before], &after);
+    assert_eq!(c.baseline.unwrap().run_id, "r1");
+}
+
+/// The same labels, or labels not known of one run, or of a dataset only one run has: as before.
+#[test]
+fn the_same_or_unknown_labels_are_judged() {
+    let a = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    for print in [Some("a"), None] {
+        let c = compare(&a, &labelled("r2", 100.0, 0.9, 10, print));
+        assert!(c.summary.contains("more accurate"), "{}", c.summary);
+        assert_eq!(metric(&c, "threshold").verdict, Verdict::Better);
+        assert_eq!(metric(&c, "goal").verdict, Verdict::Better);
+    }
+    let mut other_set = labelled("r2", 100.0, 0.9, 10, None);
+    other_set.settings.label_prints = [("another".to_string(), "b".to_string())].into();
+    assert!(!labels_changed(&a, &other_set));
+}
+
+/// A reason that says more stays: another goal, a value one run does not have.
+#[test]
+fn other_labels_keep_a_closer_reason() {
+    let a = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    let mut b = labelled("r2", 100.0, 0.9, 10, Some("b"));
+    let mut goal = serde_json::to_value(b.devices[0].goal.as_ref().unwrap()).unwrap();
+    goal["optimize_for"] = "f2".into();
+    b.devices[0].goal = Some(serde_json::from_value(goal).unwrap());
+    b.devices[0].ap50 = None;
+    b.threshold.as_mut().unwrap().objective = "f2".into();
+    let c = compare(&a, &b);
+    assert_eq!(metric(&c, "goal").why, "another goal (F1 -> F2)");
+    assert_eq!(metric(&c, "ap50").why, "no AP50 in the later run");
+    assert!(metric(&c, "threshold").why.contains("goal changed"));
+    assert!(c.summary.ends_with("another goal"), "{}", c.summary);
+    assert!(c.summary.contains("accuracy not judged"), "{}", c.summary);
+}
+
+/// The fingerprint goes from the result into its entry and through the file; an entry without one
+/// (0.3.0) loads and is written without the key.
+#[test]
+fn label_prints_reach_the_entry_and_its_file() {
+    let mut m = model(vec![dev("openvino:cpu", 10.0, scene())], None);
+    m.label_prints = [("cameras".to_string(), "p1".to_string())].into();
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(v["label_prints"]["cameras"], "p1");
+    let e = HistoryEntry::from(&m);
+    assert_eq!(e.settings.label_prints, m.label_prints);
+    let dir = temp_dir();
+    let path = dir.join(HISTORY_FILE);
+    let mut h = History::default();
+    let name = e.model.clone();
+    h.append(e);
+    h.save(&path).unwrap();
+    let back = History::load(&path).unwrap().unwrap();
+    assert_eq!(back.entries(&name)[0].settings.label_prints, m.label_prints);
+    let old = serde_json::to_value(entry("r1", vec![])).unwrap();
+    assert!(old["settings"].get("label_prints").is_none());
+    let old: HistoryEntry = serde_json::from_value(old).unwrap();
+    assert!(old.settings.label_prints.is_empty());
 }

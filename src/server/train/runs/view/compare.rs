@@ -34,7 +34,7 @@ pub(in crate::server::train::runs) struct CompareRowView {
     /// AP50-95 on the held-out random picks (shown with [`CompareCard::random`]).
     pub(in crate::server::train::runs) random: AlertCell,
     /// Its place in the card's Best first order ([`compare::best_order`], `data-best`); None for
-    /// a routed row.
+    /// a routed row, and for every row of runs that do not compare.
     pub(in crate::server::train::runs) best: Option<usize>,
 }
 
@@ -196,7 +196,11 @@ fn compare_run(r: &RunRecord) -> CompareRun {
         name: r.name.clone(),
         model: r.request.recipe.label(),
         scene: r.request.scene,
-        classes: r.request.classes.clone().unwrap_or_default(),
+        // A run that asked for no classes trained those of its exports.
+        classes: r.dataset.as_ref().map_or_else(
+            || r.request.classes.clone().unwrap_or_default(),
+            |d| d.classes.clone(),
+        ),
         rename: r.request.rename.clone(),
         excluded: r.request.excluded,
         ignore: p
@@ -254,7 +258,7 @@ pub(in crate::server::train::runs) fn compare_cards(records: &[RunRecord]) -> Ve
         .map(|(i, (group, runs))| {
             let c = compare::compare(&runs.iter().map(|r| compare_run(r)).collect::<Vec<_>>());
             let best = |row: usize, col: &str| c.best_per_column.get(col) == Some(&row);
-            let order = compare::best_order(&c.rows);
+            let order = compare::best_order(&c);
             let rows = c
                 .rows
                 .iter()

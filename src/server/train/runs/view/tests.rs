@@ -1,7 +1,7 @@
 //! Tests of the training tabs' views ([`super`]): the rows of runs and results, and which cards
 //! each tab draws.
 
-use super::models_tab::result_items;
+use super::models_tab::{result_groups, result_items};
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::training::capability::capability;
@@ -19,6 +19,131 @@ fn a_shown_folder_has_one_separator() {
         assert_eq!(s, r"D:\x\training\exports");
     } else {
         assert_eq!(s, "D:/x/training/exports");
+    }
+}
+
+/// N155: a group whose runs were not all scored on the same images and labels says so with both causes
+/// (changed labels, an image limit), and so does one where that is not known of some runs. Known of
+/// none, or the same for all: the head as before.
+#[test]
+fn a_group_scored_on_other_labels_says_so() {
+    use crate::server::train::runs::tests::record;
+    let head = |labels: &[Option<&str>]| {
+        let runs: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let ap = Some((0.5, 0.4, 0.3));
+                let mut r = record(&format!("r{i}"), SceneFilter::DAY, None, RunState::Done, ap);
+                r.benchmark.as_mut().unwrap().heldout_labels = l.map(str::to_string);
+                r.output = Some(crate::training::job::TrainOutput {
+                    name: format!("m{i}"),
+                    onnx: "m.onnx".into(),
+                    yaml: "m.yaml".into(),
+                    provenance: "m.provenance.json".into(),
+                    family: crate::model::ModelFamilyKind::Yolo26,
+                    classes: vec!["person".into()],
+                    license: "AGPL-3.0".into(),
+                    heldout: None,
+                    device: "mps".into(),
+                    train_seconds: 1.0,
+                });
+                r
+            })
+            .collect();
+        let cache = SizeCache::new();
+        let sizes = PageSizes::of_cache(&cache, Duration::MAX);
+        let items = result_items(&runs, &[], "", "", &BTreeMap::new(), &sizes);
+        let groups = result_groups(items);
+        assert_eq!(groups.len(), 1, "one group whatever the labels");
+        groups[0].head.clone()
+    };
+    let (a, b) = (Some("a"), Some("b"));
+    let same = "2 runs scored on the same held-out frames (set f1\u{2026})";
+    assert_eq!(head(&[a, a]), same);
+    assert_eq!(head(&[None, None]), same);
+    let one = head(&[a]);
+    assert!(one.ends_with("\u{2026})"), "{one}");
+    let changed = ". But labels were changed between the runs, or a run was scored on fewer of these \
+                   frames, so the order may not be right";
+    assert_eq!(head(&[a, b]), format!("{same}{changed}"));
+    assert!(head(&[a, None, b]).ends_with(changed));
+    let unknown = ". Some of these runs did not record the labels they were scored on (an older \
+                   version): if labels were changed since, or a run was scored on fewer of these \
+                   frames, the order may not be right";
+    assert_eq!(head(&[a, None]), format!("{same}{unknown}"));
+}
+
+/// The Comparison card knows the classes of runs that asked for none: runs whose exports had other
+/// classes were scored on other labels for that reason, and are not told that labels were changed.
+/// A queued run, whose classes are not known yet, differs from nothing.
+#[test]
+fn runs_of_other_export_classes_are_not_told_of_changed_labels() {
+    use crate::server::train::runs::tests::record;
+    let run = |id: &str, class: &str, labels: &str| {
+        let ap = Some((0.5, 0.4, 0.3));
+        let mut r = record(id, SceneFilter::DAY, Some("g"), RunState::Done, ap);
+        r.request.classes = None;
+        r.benchmark.as_mut().unwrap().heldout_labels = Some(labels.into());
+        r.dataset = Some(
+            serde_json::from_value(serde_json::json!({
+                "classes": [class], "train_images": 1, "valid_images": 1, "heldout_images": 1,
+                "heldout_dir": null, "warnings": [],
+            }))
+            .unwrap(),
+        );
+        r
+    };
+    let mut queued = record("q", SceneFilter::DAY, Some("g"), RunState::Queued, None);
+    queued.request.classes = None;
+    let card = |runs: &[RunRecord]| {
+        let cards = compare_cards(runs);
+        (cards[0].comparable, cards[0].warnings.join("; "))
+    };
+    let (ok, said) = card(&[run("a", "person", "l1"), run("b", "car", "l2")]);
+    assert!(ok, "{said}");
+    assert!(said.contains("train different classes"), "{said}");
+    assert!(!said.contains("labels were changed"), "{said}");
+    let (ok, said) = card(&[run("a", "person", "l1"), run("b", "person", "l2")]);
+    assert!(!ok && said.contains("labels were changed"), "{said}");
+    let (ok, said) = card(&[run("a", "person", "l1"), queued]);
+    assert!(ok && !said.contains("different classes"), "{said}");
+}
+
+/// The Comparison card of runs on other held-out frames, or on other labels of them: the time alone has
+/// a best value, and the runs stand as they were queued, also after a sort is reset.
+#[test]
+fn a_card_that_does_not_compare_marks_no_best_run() {
+    use crate::server::train::runs::tests::record;
+    let table = |frames: &str, labels: &str| {
+        let runs = [("a", 0.3, "f1", "l1"), ("b", 0.6, frames, labels)].map(|(id, ap, f, l)| {
+            let ap = Some((ap, ap, ap));
+            let mut r = record(id, SceneFilter::DAY, Some("g"), RunState::Done, ap);
+            let b = r.benchmark.as_mut().unwrap();
+            b.heldout_fingerprint = Some(f.into());
+            b.heldout_labels = Some(l.into());
+            r
+        });
+        let (page, _) = pages_with_sizes(&runs, &SizeCache::new(), Duration::MAX);
+        let (_, card) = page.split_once("id=\"compare\"").unwrap();
+        card.split_once("</table>").unwrap().0.to_string()
+    };
+    let t = table("f1", "l1");
+    assert!(t.contains("data-sort-default=\"best\""), "{t}");
+    assert!(
+        t.contains("data-best=\"1\"") && t.contains("data-best=\"2\""),
+        "{t}"
+    );
+    assert!(t.matches("best-val").count() > 1, "{t}");
+    for (frames, labels) in [("f2", "l1"), ("f1", "l2")] {
+        let t = table(frames, labels);
+        assert!(t.contains("Not comparable: "), "{t}");
+        assert!(!t.contains("data-best"), "{t}");
+        assert!(!t.contains("data-sort-default"), "{t}");
+        assert_eq!(t.matches("best-val").count(), 1, "the time: {t}");
+        assert!(t.contains("best-val\">10.3</td>"), "{t}");
+        let at = |run: &str| t.find(&format!("-yolo26n-{run}</code>")).unwrap();
+        assert!(at("a") < at("b"), "{t}");
     }
 }
 

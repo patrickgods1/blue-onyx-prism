@@ -1441,6 +1441,55 @@ const HISTORY: &str = r##"
 })().catch(e => { console.error(e); process.exit(1); });
 "##;
 
+/// A run scored on other labels than the newest: its goal metric is hollow on the trend, with the
+/// reason, its p95 and saved threshold are not, and the runs list and the A / B table say why.
+#[test]
+fn history_marks_accuracy_on_other_labels() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const why = 'the images or their labels changed';
+  const run = (i, value) => ({threshold: {device: 'openvino:cpu', configured: i / 4}, run_id: 'r' + i, timestamp: '2026-11-0' + i + 'T10:00:00Z', settings: {datasets: ['cameras'], images: 10},
+    devices: [{device: 'openvino:cpu', total_p95_ms: 100 + i, goal: {optimize_for: 'f1', value, low: value - 0.02, high: value + 0.02}}]});
+  const runs = [run(3, 0.9), run(2, 0.7), run(1, 0.6)];
+  const comp = runs.map((r, k) => ({run_id: r.run_id, comparable: k !== 2, reasons: k === 2 ? ['OpenVINO changed'] : [], otherGoal: {}, otherLabels: k ? why : null}));
+  const metrics = [{metric: 'p50_ms', device: 'openvino:cpu', before: 100, after: 80, verdict: 'better', why: 'w'}, {metric: 'recall', device: 'openvino:cpu', before: 0.7, after: 0.9, delta: 0.2, verdict: 'not_comparable', why: why + ' between the runs: not judged'}];
+  const charts = [];
+  const W = benchPage({path: '/benchmark/history', search: '?model=A&device=openvino:cpu', step: 'history', route: req => /history\/compare/.test(req.url)
+    ? {json: {success: true, changes: {summary: '20% faster; accuracy not judged: ' + why, comparable: true, metrics}}}
+    : {json: {success: true, models: {A: runs}, comparability: {A: comp}}}}, []);
+  W.$('h-metric').value = 'goal';
+  W.ctx.PrismBench.charts.lineChart = (series, o) => { charts.push(series); return new W.El('svg'); };
+  W.load('bench-history.js');
+  await flush();
+  const drawn = () => charts[charts.length - 1].map(s => s.points.map(p => p.y));
+  same(drawn(), [[0.9], [0.6, 0.7]], 'filled: the newest only');
+  const hollow = charts[charts.length - 1][1].points;
+  assert.ok(hollow[1].label.endsWith('0.70 (' + why + ')'), hollow[1].label);
+  assert.ok(hollow[0].label.endsWith('(not comparable)'), 'the reason that covers the speed too: ' + hollow[0].label);
+  assert.ok(W.$('h-trend-table').textContent.includes('no (' + why + ')'), W.$('h-trend-table').textContent);
+  W.$('h-metric').choose('p95'); await flush();
+  same(drawn(), [[102, 103], [101]], 'the speed compares');
+  W.$('h-metric').choose('conf'); await flush();
+  same(drawn(), [[0.5, 0.75], [0.25]], 'the saved threshold is a setting of the run');
+  const chips = W.$('h-runs').all().filter(e => /chip/.test(e.className || e.getAttribute('class') || '')).map(e => e.textContent);
+  same(chips, ['newest', 'other labels', 'not comparable']);
+  const chip = W.$('h-runs').all().filter(e => e.textContent === 'other labels' && e.tagName === 'BUTTON')[0];
+  assert.ok(chip.getAttribute('data-tip').includes(why) && /Speed still compares/.test(chip.getAttribute('data-tip')));
+  assert.ok(W.$('h-ab-summary').textContent.includes('accuracy not judged: ' + why));
+  const rows = W.$('h-ab').all().filter(e => e.tagName === 'TR').slice(1).map(tr => tr.children.map(td => td.textContent));
+  assert.ok(/clearly better/.test(rows[0][4]) && /not comparable/.test(rows[1][4]), JSON.stringify(rows));
+  same(rows[1].slice(2, 4), ['0.70', '0.90'], 'the values stay');
+  assert.ok(rows[1][5].startsWith(why), rows[1][5]);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// The History trend's axis holds every point and interval: a Grade runs from 0 to 4 points, also
 /// beside a point of another goal, and Youden's J can be below 0. The other figures end at 1.
 #[test]

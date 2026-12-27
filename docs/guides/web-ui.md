@@ -159,7 +159,8 @@ What **Best first** means, table by table (the server decides it; the page only 
   step shows.
 - **Benchmark → History**: newest run first.
 - **Train → Models → Comparison**: person recall, then vehicle recall, then AP50-95 on every
-  held-out frame (missing values last); routed and seed-summary rows stay at the bottom.
+  held-out frame (missing values last); routed and seed-summary rows stay at the bottom. Runs that do not
+  compare are in the order they were queued.
 - **Train → Models → Use a trained model**: grouped by held-out set (runs scored on the same
   held-out frames with the same classes and merges), newest group first; inside a group, best
   first by the Comparison's rule. A sort by a column sorts inside each group.

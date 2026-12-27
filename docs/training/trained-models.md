@@ -49,6 +49,10 @@ benchmark, their trained classes and their class merges
 
 - Each group starts with a header row, e.g. "4 runs scored on the same held-out frames (set 3f2a1c…)". When
   two groups share a held-out set, their headers name their classes and merges.
+- The group does not depend on the labels of those frames, nor on how many of them were scored
+  (`benchmark.max_images_per_dataset`; one benchmark scores at most 2000 images). When the runs differ in either,
+  or some did not record it (older versions), the header adds that the order may not be right. When none of the
+  runs recorded it, it says nothing.
 - A run without a held-out benchmark is its own group, "No held-out score yet"; its Details say
   *no held-out score*.
 - A run of an older version, without a fingerprint, is its own group too: "Scored before held-out sets were
@@ -66,9 +70,9 @@ A click on a column header sorts the runs inside each group (`data-sort-group` i
 across groups.
 **Best first** goes back to the order above.
 
-The Comparison card's runs start in the same best-first order, its routed and seed rows at the bottom (a seed
-row reads *mean (min–max)*). A table wider than the card scrolls sideways with its Run column kept and a
-shadow at the edge that has more. Its columns: [The table](#the-table).
+The Comparison card's runs start in the same best-first order (runs that do not compare: as queued), its routed and
+seed rows at the bottom (a seed row reads *mean (min–max)*). A table wider than the card scrolls sideways with its Run
+column kept and a shadow at the edge that has more. Its columns: [The table](#the-table).
 
 ### A run's row
 
@@ -291,7 +295,9 @@ Every option: [`blue-onyx-prism train run`](../reference/cli.md#blue-onyx-prism-
 The held-out set is chosen before the scene filter, so every run of the group is benchmarked on the same
 frames, all scenes included. The fingerprint in each run's benchmark summary proves it. If the fingerprints
 differ (an export was edited between queuing and running), the comparison shows a warning instead of
-comparing.
+comparing. The same goes for runs of the same classes when their labels were changed in between, or one was
+scored on fewer of these frames. The card then marks a best value for the time alone, and the runs keep the order
+they were queued in.
 
 Runs trained with different shares of empty frames (`training.negative_share`) or different static caps
 (`training.static_cap`) are flagged with a warning; runs from before these were recorded say nothing.
@@ -319,7 +325,7 @@ camera that always sees a parked car has no empty frame, so its false person ale
 **Person FA**.
 
 - The best value of each column is marked (`*` in the CLI): highest AP and recall, lowest time and false-alert
-  rates.
+  rates. Of runs that do not compare, only the time is ([Same held-out frames](#same-held-out-frames)).
 - Runs of older versions show a dash in the new columns.
 - Runs that differ in classes, class merges, excluded mode or threshold get a warning.
 - So do runs whose AP averages different classes: AP50 and AP50-95 average only the classes with at least 20

@@ -25,6 +25,10 @@
 //!   run's near-optimal range (it is that range's midpoint rounded down to 0.01, so small
 //!   confidence shifts move it across a 0.01 boundary); otherwise better or worse by the best
 //!   score, by more than [`super::super::threshold::PLATEAU`].
+//!
+//! When the images or their labels changed between the runs ([`labels_changed`]), whatever rests on
+//! labels (`LABEL_METRICS`) keeps its values and is not judged: more objects found can be the
+//! corrected labels alone. Speed is judged as ever.
 
 use super::{DeviceSnap, HistoryEntry, same_model};
 use crate::benchmark::burst::{refused_text, refused_too_many};
@@ -37,6 +41,21 @@ pub const SPEED_REL: f64 = crate::benchmark::report::NOISE_MARGIN;
 pub const SPEED_ABS_MS: f64 = 0.5;
 /// An accuracy change counts past this many standard errors.
 pub const SE_FACTOR: f64 = 2.0;
+
+/// The metrics that rest on the labels.
+const LABEL_METRICS: [&str; 9] = [
+    "ap50",
+    "ap50_95",
+    "roc_auc",
+    "precision",
+    "recall",
+    "f1",
+    "person_false_alerts",
+    "goal",
+    "threshold",
+];
+/// Why accuracy is not judged after [`labels_changed`] (the summary, the reasons and the page).
+pub const LABELS_CHANGED: &str = "the images or their labels changed";
 
 /// What a change means for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +231,33 @@ pub fn comparable(a: &HistoryEntry, b: &HistoryEntry) -> Result<(), Vec<String>>
         Ok(())
     } else {
         Err(reasons)
+    }
+}
+
+/// Whether the two runs scored a dataset they share on other labels
+/// ([`super::RunSettings::label_prints`]). A run without a fingerprint of it (one of a version
+/// before 0.3.1, labels of a reference model) says nothing.
+pub fn labels_changed(a: &HistoryEntry, b: &HistoryEntry) -> bool {
+    let of_b = &b.settings.label_prints;
+    a.settings
+        .label_prints
+        .iter()
+        .any(|(set, print)| of_b.get(set).is_some_and(|p| p != print))
+}
+
+/// The change `c` of a pair with [`labels_changed`], when it rests on labels and was judged: its
+/// values stay, its verdict goes. One that says more about why it does not compare (another goal, no
+/// value in a run) keeps that.
+fn labels_not_judged(c: &mut MetricChange) {
+    if LABEL_METRICS.contains(&c.metric.as_str())
+        && c.delta.is_some()
+        && c.verdict != Verdict::NotComparable
+    {
+        c.verdict = Verdict::NotComparable;
+        c.why = format!(
+            "{LABELS_CHANGED} between the runs: not judged. Only runs on the same images and labels \
+             compare"
+        );
     }
 }
 
@@ -980,7 +1026,11 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
         })
         .collect();
     metrics.extend(threshold_change(a.threshold.as_ref(), b.threshold.as_ref()));
-    let summary = summary(b, &metrics);
+    let other_labels = labels_changed(a, b);
+    if other_labels {
+        metrics.iter_mut().for_each(labels_not_judged);
+    }
+    let summary = summary(b, &metrics, other_labels);
     Changes {
         baseline,
         comparable: true,
@@ -992,8 +1042,8 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
 
 /// "9% faster; worse in the burst test; accuracy about the same; confidence 0.41 -> 0.42, no real
 /// change (rounding)" (the burst test only with a verdict), on `b`'s main device
-/// ([`HistoryEntry::main_device`], else the first compared one).
-fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
+/// ([`HistoryEntry::main_device`], else the first compared one). `other_labels`: [`labels_changed`].
+fn summary(b: &HistoryEntry, metrics: &[MetricChange], other_labels: bool) -> String {
     let main = b
         .main_device()
         .map(|d| d.device.clone())
@@ -1026,7 +1076,9 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
                 )
         })
         .collect();
-    if !acc.is_empty() {
+    if !acc.is_empty() && other_labels {
+        parts.push(format!("accuracy not judged: {LABELS_CHANGED}"));
+    } else if !acc.is_empty() {
         let better = acc.iter().any(|m| m.verdict == Verdict::Better);
         let worse = acc.iter().any(|m| m.verdict == Verdict::Worse);
         // The goal metric may have moved far without a verdict (no interval, another goal): then
@@ -1055,6 +1107,10 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
             }
             Verdict::Better => format!("confidence {x:.2} -> {y:.2}, a better best score"),
             Verdict::Worse => format!("confidence {x:.2} -> {y:.2}, a lower best score"),
+            // A difference is only given for the same goal.
+            Verdict::NotComparable if t.delta.is_some() => {
+                format!("confidence {x:.2} -> {y:.2}, not judged")
+            }
             Verdict::NotComparable => format!("confidence {x:.2} -> {y:.2}, another goal"),
             Verdict::Same => format!("confidence {x:.2} -> {y:.2}, about the same score"),
         });

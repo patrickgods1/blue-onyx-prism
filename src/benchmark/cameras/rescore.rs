@@ -18,12 +18,14 @@
 //!   `collect.classes` changed since the run) is refused ([`SourceChanged`]; the route answers
 //!   409): its frames are of another set, so the benchmark has to run again.
 //!
-//! The other sets of a run keep their labels; each model's recommendation, threshold advice and
-//! grades are recomputed. Under the results lock ([`crate::benchmark::results_io::lock`], as a
-//! [`crate::benchmark::results_io::Holder::Rescore`]): the snapshot is written first, then
-//! `benchmark.json` with the snapshot's identity ([`super::snapshot::stamp`]).
+//! The other sets of a run keep their labels; each model's recommendation, threshold advice, grades
+//! and label fingerprint (`benchmark::label_print`) are recomputed. Under the results lock
+//! ([`crate::benchmark::results_io::lock`], as a [`crate::benchmark::results_io::Holder::Rescore`]):
+//! the snapshot is written first, then `benchmark.json` with the snapshot's identity
+//! ([`super::snapshot::stamp`]).
 
 use super::super::images::{ImageSet, SetImage};
+use super::super::label_print;
 use super::super::report::{BenchmarkResults, ImageInfo, ImageSetInfo};
 use super::super::results_io::{self, Holder, ResultsLock};
 use super::super::search::StoredPreds;
@@ -127,6 +129,26 @@ fn rebuilt(old: &ImageSetInfo, now: &ImageSet, unknown: &dyn Fn(&str) -> bool) -
     out
 }
 
+/// Put the fingerprint `new` of the labels now in the place of a model's one for this set. With
+/// `kept_old`, a device that could not be re-scored still has figures of the labels before: when
+/// those were others, the model gets a fingerprint of its own ([`label_print::mixed`]), so that no
+/// run is said to have its labels; when they are not known, neither are the model's.
+fn renew_print(
+    prints: &mut std::collections::BTreeMap<String, String>,
+    new: Option<String>,
+    kept_old: bool,
+) {
+    let old = prints.remove(ID);
+    let now = match (kept_old, old, new) {
+        (true, Some(old), Some(new)) if old != new => Some(label_print::mixed(&old, &new)),
+        (true, None, _) => None,
+        (_, _, new) => new,
+    };
+    if let Some(p) = now {
+        prints.insert(ID.to_string(), p);
+    }
+}
+
 /// Re-score the device runs of `results` that ran images of the cameras set, against its new
 /// images (already in `results`); `gone`: file names that left the set. Returns (models, runs,
 /// runs not re-scored).
@@ -149,6 +171,9 @@ fn rescore_runs(
     for m in &mut results.models {
         let stored = preds.map(|p| p.runs_of(&m.model)).unwrap_or_default();
         let mut touched = false;
+        // The fingerprint of the labels now; a device added to `skipped` keeps figures of the ones
+        // before.
+        let (mut print, skipped_before) = (None, skipped.len());
         for d in &mut m.devices {
             let device = d.device.clone();
             let ok = d.ok();
@@ -226,11 +251,16 @@ fn rescore_runs(
             run.accuracy_note = note;
             run.images = per_image.len();
             run.per_image = per_image;
+            print = set_of.get(ID).and_then(|set| {
+                let of_set = all.iter().filter(|(s, _)| s.id == ID).map(|(_, i)| *i);
+                label_print::of(set, of_set)
+            });
             runs += 1;
             touched = true;
         }
         if touched {
             models += 1;
+            renew_print(&mut m.label_prints, print, skipped.len() > skipped_before);
             m.finish();
         }
     }

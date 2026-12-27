@@ -263,7 +263,7 @@ every device on one image set for the goal.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
 rank the models ("best model for this machine"); the report names a best one only when all of them ran on
-the same images, trained on none of those, and at least one of them finds something.
+the same images and labels, trained on none of those, and at least one of them finds something.
 How the ranks, grades and the device recommendation are computed: [How results are computed](#how-results-are-computed).
 
 ## Confidence profiles
@@ -747,6 +747,20 @@ are (`goal.object_days`), so an interval without width counts there. Runs saved 
 each frame of a held-out or exported set on its own, so their intervals may be too narrow. History cannot tell
 those sets from another folder of yours, so on every set except Your cameras and the built-in ones the goal
 metric shows, but is not judged against such a run.
+
+When the labels changed between two runs, a better score can come from the labels alone. So History shows their
+accuracy, goal metric and suggested threshold, but does not judge them:
+
+- The run has the chip *other labels*, the reason stands beside its figures, and its goal metric is a hollow point
+  on the trend. Speed is still judged when both runs have the same number of images.
+- What counts as a change: a corrected label, an image added, removed or renamed, and, for Your cameras, other
+  classes (`collect.classes`) or a size floor (`collect.size_floor`) that now leaves out other objects. Another
+  picture under the same name is not noticed.
+- With another number of images (you reviewed new frames of Your cameras, for example) nothing is judged.
+- To compare again, benchmark once after a round of corrections: later runs are judged against that one until the
+  labels change again. If an older run is pinned as the baseline, pin the new one instead. Re-score does not help
+  here: it updates the saved results, not the runs already in History.
+- Runs saved before 0.3.1 did not record their labels and are judged as before.
 
 Burst tests compare only when both runs have a burst result, under the same load. A run that refused
 more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither

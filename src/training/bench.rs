@@ -237,6 +237,10 @@ fn run_with(
         DatasetRef::Dir { dir, .. } => dataset::read_heldout_fingerprint(dir),
         _ => None,
     });
+    let heldout = sets.iter().find_map(|s| match s {
+        DatasetRef::Dir { name, .. } => name.clone(),
+        _ => None,
+    });
     req.datasets = sets;
     req.devices = devices;
     req.reference_model = None;
@@ -288,6 +292,7 @@ fn run_with(
     }
     Ok(Some(BenchSummary {
         heldout_fingerprint: fingerprint,
+        heldout_labels: heldout.and_then(|id| m.label_prints.get(&id).cloned()),
         ..summarize(m)
     }))
 }
@@ -661,6 +666,7 @@ pub fn summarize(m: &ModelResult) -> BenchSummary {
         by_scene,
         in_scope,
         heldout_fingerprint: None,
+        heldout_labels: None,
         trained_on_share: m.trained_on_share,
         random,
         ap_basis,
