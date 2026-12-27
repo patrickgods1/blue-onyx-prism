@@ -322,13 +322,19 @@ fn the_fastest_model_is_not_called_the_best() {
                     speed alone.";
     let alone = "a on openvino:cpu was not scored for accuracy, only for speed.";
     let best = "Best: a on openvino:cpu.";
-    let cases: [(AccuracyMetric, &[Option<f64>], &str); 11] = [
+    let fast = "a on openvino:cpu is first for its speed alone (its accuracy is 0), so it is not \
+                called the best.";
+    let fast_auc = "a on openvino:cpu is first for its speed alone (it does no better than \
+                    guessing), so it is not called the best.";
+    let cases: [(AccuracyMetric, &[Option<f64>], &str); 13] = [
         (Ap50, &[Some(0.0), Some(0.0)], nothing),
         (Ap50, &[Some(0.0), Some(0.0), None], nothing),
         (Ap50, &[Some(0.0)], nothing),
         (Ap50, &[None, None], unscored),
         (Ap50, &[None], alone),
         (Ap50, &[Some(0.8), Some(0.0), None], best),
+        (Ap50, &[Some(0.0), Some(0.1)], fast),
+        (RocAuc, &[Some(0.5), Some(0.55)], fast_auc),
         (RocAuc, &[Some(0.5), Some(0.5)], guessing),
         (RocAuc, &[Some(0.5), Some(0.3), None], guessing),
         (RocAuc, &[None, None], unscored),
@@ -338,7 +344,8 @@ fn the_fastest_model_is_not_called_the_best() {
     for (metric, scores, want) in cases {
         let models: Vec<ModelResult> = scores
             .iter()
-            .zip([("a", 10.0), ("b", 40.0), ("c", 20.0)])
+            // b is slower by two speed grades: a leads it by grade where neither accuracy counts.
+            .zip([("a", 10.0), ("b", 140.0), ("c", 20.0)])
             .map(|(&score, (name, p50))| {
                 let d = match metric {
                     Ap50 => graded("openvino:cpu", p50, score),

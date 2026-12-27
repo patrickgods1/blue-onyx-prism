@@ -3296,8 +3296,8 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   no combo is the best: none meets the goal, or none scores above a model that finds nothing
   (`compare::none_scores`: above 0, for the ROC AUC above 0.5; a Grade counts speed too, so it also needs an
   AP50 above 0). Then nothing on the page calls a row the best. The ranking of the command line and the report
-  is by grade, not by the goal: it names no best model where no accuracy score is above that
-  (`report::best_text`), so the two can differ.
+  is by grade, not by the goal: it names no best model where no accuracy score, or not that of its first
+  row, is above that (`report::best_text`), so the two can differ.
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).

@@ -151,6 +151,7 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
 /// none of them; else their figures do not compare, and it says where they do. None is the best
 /// where no accuracy score is above that of a model that finds nothing
 /// ([`AccuracyMetric::above_nothing`]), nor where none was scored: only the speed is known then.
+/// Nor is a first row that finds nothing itself: it leads for its speed.
 ///
 /// [`BenchmarkResults::ranking`]: super::BenchmarkResults::ranking
 pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
@@ -204,6 +205,19 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
          here does not say which is best; Compare on the Benchmark page judges them on the same \
          frames."
             .to_string()
+    } else if !best
+        .accuracy_score
+        .is_some_and(|s| best.metric.above_nothing(s))
+    {
+        // The grade counts the speed too: a fast model that finds nothing can lead it.
+        let found = match best.metric {
+            AccuracyMetric::Ap50 => "its accuracy is 0",
+            AccuracyMetric::RocAuc => "it does no better than guessing",
+        };
+        format!(
+            "{} on {} is first for its speed alone ({found}), so it is not called the best.",
+            best.model, best.device
+        )
     } else {
         format!("Best: {} on {}.", best.model, best.device)
     }
