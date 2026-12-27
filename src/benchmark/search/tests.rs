@@ -350,6 +350,42 @@ fn search_hand_computed_and_filters() {
     assert!(csv.contains("\nm,0.05,"), "{csv}");
 }
 
+/// `night` in a search is `night` of the run's own columns: the computed scene, whatever the
+/// manifest says, and the manifest's tag only where no scene was recorded.
+#[test]
+fn a_scene_filter_goes_by_the_computed_scene() {
+    use crate::image_stats::Scene;
+    let (mut results, preds) = fixture();
+    // Of a folder without tags.
+    let a = &mut results.image_sets[0].images[0];
+    a.tags.clear();
+    a.scene = Some(Scene::Night);
+    // Tagged by hand, but the service would call it day.
+    let b = &mut results.image_sets[0].images[1];
+    b.tags = vec!["night".into(), "yard".into()];
+    b.scene = Some(Scene::Day);
+    let images = |tags: &[&str]| {
+        let req = SearchRequest {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            datasets: vec!["night-set".into()],
+            ..Default::default()
+        };
+        let out = search(&results, &preds, &req, &|_, _| None).unwrap();
+        out.results.first().map(|r| (r.images, r.gt))
+    };
+    assert_eq!(images(&["night"]), Some((1, 2)), "a.jpg");
+    assert_eq!(images(&["day"]), Some((1, 1)), "b.jpg");
+    assert_eq!(
+        images(&["yard"]),
+        Some((1, 1)),
+        "any other tag is the manifest's"
+    );
+    assert_eq!(images(&["night", "yard"]), None);
+    // The page offers what a search finds: no `night`, which only the manifest says of b.jpg.
+    results.image_sets[0].images[0].scene = Some(Scene::Ir);
+    assert_eq!(options(&results, &preds).tags, ["day", "ir", "yard"]);
+}
+
 /// Frame ROC and the frame objectives from the stored predictions alone.
 #[test]
 fn search_frame_roc_and_youden() {
@@ -614,7 +650,7 @@ fn unloadable_preds_are_moved_aside_and_bad_runs_dropped() {
 
     // Truncated: moved aside before the new file is written.
     std::fs::write(&path, &text[..text.len() / 2]).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]).warnings;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains(".bad-"), "{}", warnings[0]);
     let aside = std::fs::read_dir(&dir)
@@ -658,7 +694,9 @@ fn unreadable_preds_are_left_alone_and_not_saved_over() {
     let dir = crate::test_dirs::TempDir::new("preds-unreadable");
     let path = dir.join(PREDS_FILE);
     std::fs::create_dir(&path).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let end = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    assert!(!end.saved, "the run's predictions are not in the file");
+    let warnings = end.warnings;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("not saved"), "{}", warnings[0]);
     assert!(warnings[0].contains("cannot be read"), "{}", warnings[0]);
@@ -702,7 +740,9 @@ fn a_dropped_preds_run_is_kept_aside_before_the_save() {
         .push(serde_json::json!({"model": "m", "device": "ort:cpu", "configured": "x"}));
     let original = v.to_string();
     std::fs::write(&path, &original).unwrap();
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let end = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    assert!(end.saved, "a warning is no failure");
+    let warnings = end.warnings;
     assert!(
         warnings.iter().any(|w| w.contains("kept a copy")),
         "{warnings:?}"
@@ -712,7 +752,7 @@ fn a_dropped_preds_run_is_kept_aside_before_the_save() {
     assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), original);
     // Saved without the run; the next merge drops nothing and copies nothing.
     assert_eq!(StoredPreds::load(&path).unwrap().unwrap().runs, preds.runs);
-    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]);
+    let warnings = save_beside(&dir.join("benchmark.json"), &results, &[]).warnings;
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(preds_asides(&dir), aside);
 }

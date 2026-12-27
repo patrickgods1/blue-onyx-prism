@@ -507,7 +507,7 @@ label, else *the better-fitting box* (larger or shifted; `ReviewRules.tightenWor
 Your own edits end a suggestion without an answer (`refine::live`, computed when the file is read):
 
 - A `relabel`, `tighten` or `verify` is stale once its box is rejected (also as too small), marked unsure
-  (`t`), deleted, moved (`tighten`, `verify`) or relabelled (`relabel`).
+  (`t`), deleted, moved (`tighten`, `verify`) or given another class (`relabel`).
 - An unsure or too-small box is an ignore region, which the judge never judges either; taking the unsure mark
   back makes an unanswered suggestion about it live again.
 - An `add` is stale once a box of its object or an ignore box covers it, or a judged reject of its object lies
@@ -765,9 +765,9 @@ a label to verify. Then:
 
 | Result | When |
 |---|---|
-| Loose label (counted in the report) | A matched pair below IoU 0.75 on a box no reviewer drew, moved or relabelled. With a detection at score 0.5 or more, of a class RF-DETR L can see, on a label not too small (the `add` floor), it is a candidate for the [closer look](#closer-look-at-loose-labels-tighten), which may propose a `tighten`. |
+| Loose label (counted in the report) | A matched pair below IoU 0.75 on a box no reviewer drew, moved or gave another class. With a detection at score 0.5 or more, of a class RF-DETR L can see, on a label not too small (the `add` floor), it is a candidate for the [closer look](#closer-look-at-loose-labels-tighten), which may propose a `tighten`. |
 | `add`: a box for an object no box labels | An unmatched detection at score 0.5 or more (0.3 or more at a [static spot](#static-spots) that holds without the frame's camera-day), 10 px or more on its short side at model input, that no live box of its object and no ignore box covers, and no judged reject of its object lies on at IoU 0.5 or more. |
-| `relabel`: another class | A training box no reviewer drew or relabelled, with a detection of another object at score 0.8 or more at IoU 0.7 or more, and no detection of its own object at score 0.3 or more at IoU 0.3 or more. The detection makes no `add`, the box no `verify`. |
+| `relabel`: another class | A training box no reviewer drew or gave another class, with a detection of another object at score 0.8 or more at IoU 0.7 or more, and no detection of its own object at score 0.3 or more at IoU 0.3 or more. The detection makes no `add`, the box no `verify`. |
 | `verify`: a label no model found | An unmatched training box no reviewer drew or moved, with no detection of its object at score 0.15 or more at IoU 0.3 or more, of a class with 50 boxes or more in the frames its fold model trained on, 10 px or more on its short side. |
 
 Before judging and writing:
@@ -969,9 +969,10 @@ overlap check's zoom stage (`refine/tighten.rs`; [Overlap suggestions](autolabel
 
 1. **Candidates** (`judge.rs`, pure): each loose pair the judge counts, whose fold detection `D` scores
    `TIGHTEN_FOLD_SCORE` 0.5 or more, on a label of a class RF-DETR L can see (`coco_class`: a `van` cannot be
-   looked at). Not a candidate: a reviewer's box (drawn, with an `orig_bbox` or a `model_label`), an ignore
-   region, a label under the size floor or 10 px at the fold models' input. Each fold appends its candidates,
-   with the fold model's detections of the frame, to `<work>/tighten-candidates.jsonl` as it finishes.
+   looked at). Not a candidate: a reviewer's box (drawn, with an `orig_bbox`, or with a `model_label` of
+   another class, `LabelBox::relabelled_from`), an ignore region, a label under the size floor or 10 px at the
+   fold models' input. Each fold appends its candidates, with the fold model's detections of the frame, to
+   `<work>/tighten-candidates.jsonl` as it finishes.
 2. **The look**, once after the last fold, under the training lock the check holds:
    - `scripts/autolabel.py --zoom-pairs` (unchanged; the overlap check's runner, `overlaps::zoom::prepare` and
      `run`) runs RF-DETR L on one crop per candidate, the union of the label `L` and `D`, padded by 20%

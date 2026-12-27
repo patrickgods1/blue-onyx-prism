@@ -3,9 +3,10 @@
 //! its one script is the inlined table sorter `assets/sort.js`, so every table sorts by a click
 //! on a header opened from disk too, numeric cells carry their value as `data-v`). Both show the machine, the datasets, the cross-model ranking, and per model
 //! the device table with grades plus the recommended device's breakdown by dataset, tag and
-//! resolution, and the confidence-threshold sweep (best threshold per model, a compact
-//! P/R/F1/F2 table per model), and the frame-level ROC (AUC per class with the positive and
-//! negative frame counts, frame TPR / FPR at the configured and the best threshold).
+//! resolution, the confidence threshold to save per model and device ([`Saves`]), the
+//! confidence-threshold curve on all frames (its best value per model, a compact P/R/F1/F2 table
+//! per model; never what is saved), and the frame-level ROC (AUC per class with the positive and
+//! negative frame counts, frame TPR / FPR at the configured threshold and the curve's best).
 
 use super::grade::{
     ACCURACY_THRESHOLDS, AccuracyMetric, ROC_AUC_THRESHOLDS, SMALL_RECALL_WEIGHT,
@@ -18,6 +19,9 @@ use super::{AccuracyReport, Breakdown, RunResult};
 use anyhow::{Context, Result, bail};
 use std::fmt::Write as _;
 use std::path::Path;
+
+pub(crate) mod saves;
+pub use saves::Saves;
 
 /// A table: title, header, rows of cells.
 struct Table {
@@ -76,14 +80,15 @@ fn grade_cells(r: &RunResult) -> [String; 3] {
 fn device_row(m: &ModelResult, d: &DeviceResult) -> Vec<String> {
     let mut marks = Vec::new();
     if m.recommended.as_deref() == Some(d.device.as_str()) {
-        marks.push("recommended");
+        marks.push("recommended".to_string());
     }
     if m.configured.as_deref() == Some(d.device.as_str()) {
-        marks.push("configured");
+        marks.push("configured".to_string());
     }
     if m.fastest().is_some_and(|f| f.device == d.device) {
-        marks.push("fastest");
+        marks.push("fastest".to_string());
     }
+    marks.extend(d.burst_refusal());
     let mut device = d.device.clone();
     if !marks.is_empty() {
         device.push_str(&format!(" ({})", marks.join(", ")));
@@ -192,7 +197,7 @@ fn delta(a: Option<f64>, b: Option<f64>) -> String {
     }
 }
 
-/// The best-threshold summary across models.
+/// The best of each model's threshold curve, across models.
 fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
     let rows: Vec<(&ModelResult, &ThresholdAdvice)> = r
         .models
@@ -214,10 +219,10 @@ fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
             .join(", ")
     };
     Some(Section {
-        heading: "Best confidence threshold".into(),
+        heading: "Threshold curve on all frames".into(),
         level: 2,
         paragraphs: vec![
-            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the best one for the objective. The best threshold is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A pick fitted on pseudo ground truth (another model's detections) is shown, never applied. Apply with `benchmark --apply-threshold` or the Benchmark page. The server threshold is what a model reports; Blue Iris may send its own min_confidence per request (it then replaces the server threshold for that request), and each camera's minimum confidence filters the returned objects again."
+            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the curve's best one for the objective. The curve pools every frame of the run, so its best is not the threshold that Tune saves: that one is in \"Confidence threshold to save\". The curve's best is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A curve on pseudo ground truth (another model's detections) is marked relative."
                 .into(),
             "Frame level: a frame alerts for a class when its most confident prediction of the class reaches the threshold. ROC AUC is the macro mean over classes of the chance that a frame with the class scores higher than a frame without it (ties count half); TPR is the alert rate on frames with an object, FPR the false-alert rate on frames without one (classes pooled). Computed from the 0.05+ predictions: frames below 0.05 score 0, which can only understate the AUC slightly."
                 .into(),
@@ -233,7 +238,7 @@ fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
                 "P",
                 "R",
                 "F1",
-                "best",
+                "curve's best",
                 "P",
                 "R",
                 "F1",
@@ -330,14 +335,14 @@ fn group_table(title: &str, a: &ThresholdAdvice, groups: &[GroupPick]) -> Table 
     }
 }
 
-/// The "Confidence threshold" tables of one model.
+/// The threshold-curve tables of one model.
 fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &mut Vec<Table>) {
     let obj = a.objective().describe();
     match &a.best {
         Some(b) => {
             let c = a.now_point();
             let mut p = format!(
-                "Confidence threshold ({obj}, on {}): best {:.2} with P {} R {} F1 {}, configured {} with P {} R {} F1 {} (F1 {}).",
+                "Threshold curve on all frames ({obj}, on {}): best {:.2} with P {} R {} F1 {}, configured {} with P {} R {} F1 {} (F1 {}).",
                 a.device,
                 b.threshold,
                 pct(b.point.precision),
@@ -355,7 +360,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
                 ));
             }
             if let Some(why) = a.not_on_labels() {
-                p.push_str(&format!(" Not applied: {why}."));
+                p.push_str(&format!(" Relative: {why}."));
             }
             if let (Some(c), Some(f)) = (
                 c.and_then(|c| c.alert_rates().copied()),
@@ -375,7 +380,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
             paragraphs.push(p);
         }
         None => paragraphs.push(format!(
-            "Confidence threshold ({obj}, on {}): no ground truth for a curve.",
+            "Threshold curve on all frames ({obj}, on {}): no ground truth for a curve.",
             a.device
         )),
     }
@@ -386,7 +391,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
         extra.push(b.point);
     }
     tables.push(Table {
-        title: format!("Confidence threshold on {} (%, IoU 0.5)", a.device),
+        title: format!("Threshold curve on {} (%, IoU 0.5)", a.device),
         numbers: Numbers::default(),
         head: ["confidence", "P", "R", "F1", "F2", "FP / image", ""]
             .map(String::from)
@@ -396,7 +401,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
             .map(|p| {
                 let mut marks = Vec::new();
                 if best.is_some_and(|b| (b - p.threshold).abs() < 1e-6) {
-                    marks.push("best");
+                    marks.push("curve's best");
                 }
                 if (now - p.threshold).abs() < 1e-6 {
                     marks.push("configured");
@@ -415,14 +420,14 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
     });
     let groups: Vec<GroupPick> = a.by_dataset.iter().chain(&a.by_tag).cloned().collect();
     if !groups.is_empty() {
-        tables.push(group_table("Best threshold by dataset and tag", a, &groups));
+        tables.push(group_table("Curve's best by dataset and tag", a, &groups));
     }
     if !a.per_class.is_empty() {
-        tables.push(group_table("Best threshold by class", a, &a.per_class));
+        tables.push(group_table("Curve's best by class", a, &a.per_class));
     }
     if a.by_device.len() > 1 {
         tables.push(Table {
-            title: "Best threshold by device".into(),
+            title: "Curve's best by device".into(),
             numbers: Numbers::default(),
             head: ["device", "best", "P", "R", "F1"]
                 .map(String::from)
@@ -445,13 +450,14 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
     }
 }
 
-fn sections(r: &BenchmarkResults) -> Vec<Section> {
+fn sections(r: &BenchmarkResults, saves: &Saves<'_>) -> Vec<Section> {
     let mut out = vec![machine_section(r), datasets_section(r)];
     let ranking = r.ranking();
     let metric = r.accuracy_metric();
     if !ranking.is_empty() {
-        out.push(ranking_section(&ranking, metric));
+        out.push(ranking_section(&r.models, &ranking, metric));
     }
+    out.extend(saves.section(r));
     if let Some(s) = threshold_summary(r) {
         out.push(s);
     }
@@ -533,17 +539,20 @@ fn datasets_section(r: &BenchmarkResults) -> Section {
 }
 
 /// The models ranked on their recommended devices (`ranking` is not empty).
-fn ranking_section(ranking: &[super::report::RankRow], metric: AccuracyMetric) -> Section {
+fn ranking_section(
+    models: &[ModelResult],
+    ranking: &[super::report::RankRow],
+    metric: AccuracyMetric,
+) -> Section {
     Section {
         heading: "Best model for this machine".into(),
         level: 2,
         paragraphs: vec![format!(
             "Each model on its recommended device, ranked by overall grade, then accuracy, then \
              speed; accuracy graded by {}. Models with no class in the datasets are not \
-             scored for accuracy and rank last. Best: {} on {}.",
+             scored for accuracy and rank last. {}",
             metric.label(),
-            ranking.first().map_or("-", |r| r.model.as_str()),
-            ranking.first().map_or("-", |r| r.device.as_str())
+            super::report::best_text(models, ranking)
         )],
         tables: vec![Table {
             title: String::new(),
@@ -619,8 +628,8 @@ fn model_section(m: &ModelResult) -> Section {
         paragraphs.push(format!("Not benchmarked: {e}"));
     }
     paragraphs.push(match &m.recommended {
-        Some(d) => format!("Recommended device: {d} ({})", m.recommendation),
-        None => format!("No recommendation: {}", m.recommendation),
+        Some(d) => format!("Recommended device: {d} ({})", m.recommendation_text()),
+        None => format!("No recommendation: {}", m.recommendation_text()),
     });
     if !m.skipped.is_empty() {
         paragraphs.push(format!("Not runnable here: {}", m.skipped.join("; ")));
@@ -975,9 +984,9 @@ fn md_escape(s: &str, cell: bool) -> String {
 }
 
 /// Markdown report.
-pub fn markdown(r: &BenchmarkResults) -> String {
+pub fn markdown(r: &BenchmarkResults, saves: &Saves<'_>) -> String {
     let mut out = String::from("# Blue Onyx Prism benchmark report\n\n");
-    for s in sections(r) {
+    for s in sections(r, saves) {
         let _ = writeln!(
             out,
             "{} {}\n",
@@ -1028,7 +1037,7 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Self-contained HTML report.
-pub fn html(r: &BenchmarkResults) -> String {
+pub fn html(r: &BenchmarkResults, saves: &Saves<'_>) -> String {
     let mut out = String::from(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -1050,7 +1059,7 @@ pub fn html(r: &BenchmarkResults) -> String {
          </style></head><body><main>\n<h1>Blue Onyx Prism benchmark report</h1>\n",
     );
     let mut index = 0;
-    for s in sections(r) {
+    for s in sections(r, saves) {
         let _ = writeln!(out, "<h{l}>{}</h{l}>", html_escape(&s.heading), l = s.level);
         for p in &s.paragraphs {
             let _ = writeln!(out, "<p>{}</p>", html_escape(p));
@@ -1109,15 +1118,15 @@ pub fn html(r: &BenchmarkResults) -> String {
 }
 
 /// Write the report for `path` by its extension (`.html`/`.htm` or `.md`/`.markdown`).
-pub fn write(r: &BenchmarkResults, path: &Path) -> Result<()> {
+pub fn write(r: &BenchmarkResults, saves: &Saves<'_>, path: &Path) -> Result<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let text = match ext.as_str() {
-        "html" | "htm" => html(r),
-        "md" | "markdown" => markdown(r),
+        "html" | "htm" => html(r, saves),
+        "md" | "markdown" => markdown(r, saves),
         _ => bail!("--report {}: use a .html or .md file name", path.display()),
     };
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))

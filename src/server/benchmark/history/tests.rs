@@ -247,6 +247,61 @@ async fn an_old_one_day_interval_is_not_shown() {
     assert_eq!((&g["low"], &g["high"]), (&0.8.into(), &0.8.into()), "{v}");
 }
 
+/// P5: a goal metric of another goal than the newest one on that device is named, by the rule the
+/// comparison of two runs has; a device the newest run lacks is judged by its own newest.
+#[tokio::test]
+async fn a_goal_metric_of_another_goal_is_named() {
+    let st = state();
+    let hist = history_path(&results_path(&st.config_path));
+    let mut h = History::seeded(Some(&results_with(T1, 40.0)));
+    let goal = |of: &str, classes: &[&str]| -> Option<crate::benchmark::eval::tune::GoalSnap> {
+        let g = serde_json::json!({"optimize_for": of, "value": 0.8, "classes": classes});
+        Some(serde_json::from_value(g).unwrap())
+    };
+    let list = h.models.get_mut("ipcam-general").unwrap();
+    let mut e = list.remove(0);
+    // Oldest first: (openvino:cpu, ort:cpu).
+    for (k, goals) in [
+        (goal("f2", &["person"]), goal("f1", &["person"])),
+        (goal("f1", &["person", "car"]), goal("ap50", &["person"])),
+        (goal("f1", &["person"]), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        e.run_id = format!("r{k}");
+        (e.devices[0].goal, e.devices[1].goal) = goals;
+        list.push(e.clone());
+    }
+    let (old, mid) = (&list[0], &list[1]);
+    let newest = &list[2];
+    let judged = |a: &HistoryEntry, i: usize| {
+        crate::benchmark::history::compare(a, newest)
+            .metrics
+            .into_iter()
+            .find(|m| {
+                m.metric == "goal" && m.device.as_deref() == Some(a.devices[i].device.as_str())
+            })
+            .unwrap()
+            .why
+    };
+    assert_eq!(judged(old, 0), "another goal (F2 -> F1)");
+    assert!(judged(mid, 0).starts_with("another goal"));
+    h.save(&hist).unwrap();
+    let (s, v) = call(&st, get("/v1/benchmark/history")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let of = |k: usize| v["comparability"]["ipcam-general"][k]["otherGoal"].clone();
+    assert_eq!(of(0), serde_json::json!({}));
+    assert_eq!(
+        of(1),
+        serde_json::json!({"openvino:cpu": "F1 over other classes"})
+    );
+    assert_eq!(
+        of(2),
+        serde_json::json!({"openvino:cpu": "F2", "ort:cpu": "F1"})
+    );
+}
+
 #[tokio::test]
 async fn history_routes_refuse_remote_peers() {
     let st = state();
@@ -433,8 +488,8 @@ async fn a_damaged_history_is_an_error_and_a_good_one_needs_no_results() {
 }
 
 /// N142: without a history file an edit starts from the saved results. When those do not load it is
-/// refused: an empty history would be saved, and a model's saved result gets into it only when the
-/// model runs again.
+/// refused: an empty history would be saved, and a model's saved result gets into it only when a
+/// run replaces or drops it.
 #[tokio::test]
 async fn an_edit_is_refused_when_the_results_it_starts_from_do_not_load() {
     let st = state();

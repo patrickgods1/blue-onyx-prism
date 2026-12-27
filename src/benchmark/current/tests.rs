@@ -73,7 +73,13 @@ fn rebase_evaluates_the_configured_threshold_now_exactly() {
     assert_eq!((n.source, n.threshold), (NowSource::Run, 0.5));
     assert_eq!(n.point, Some(a.configured));
     assert!(a.by_dataset.iter().all(|g| g.now == Some(g.configured)));
-    assert_eq!(r.models[0].recommendation, results.models[0].recommendation);
+    // The curve's best an older version wrote into the text is not what a save writes.
+    assert!(
+        results.models[0]
+            .recommendation
+            .contains("P/R at the best confidence threshold")
+    );
+    assert_eq!(r.models[0].recommendation, "fastest agreeing device");
 
     // After "Apply threshold" (0.35, the best): exact from the stored predictions, equal
     // to the search's evaluation at the threshold configured now.
@@ -107,12 +113,7 @@ fn rebase_evaluates_the_configured_threshold_now_exactly() {
     for (g, sg) in a.per_class.iter().zip(&s.per_class) {
         assert_eq!(g.now, sg.now, "{}", g.key);
     }
-    // The recommendation now compares with the configured 0.35 (= the best).
-    let rec = &r.models[0].recommendation;
-    assert!(rec.starts_with("fastest agreeing device; "), "{rec}");
-    assert!(rec.contains("(the configured threshold)"), "{rec}");
-    assert!(rec.contains("running 0.50 until a restart"), "{rec}");
-    assert!(!rec.contains("at the configured 0.50"), "{rec}");
+    assert_eq!(r.models[0].recommendation, "fastest agreeing device");
 
     // Without stored predictions: a stored grid point is exact (0.35 is on the grid) ...
     let mut r = results.clone();
@@ -138,13 +139,6 @@ fn rebase_evaluates_the_configured_threshold_now_exactly() {
     let n = a.now.as_ref().unwrap();
     assert_eq!((n.source, n.point), (NowSource::None, None));
     assert_eq!(a.now_point(), None);
-    assert!(
-        r.models[0]
-            .recommendation
-            .contains("(configured 0.37, not evaluated)"),
-        "{}",
-        r.models[0].recommendation
-    );
     // An off-grid threshold with predictions: exact.
     let mut r = results.clone();
     rebase_model(
@@ -241,11 +235,4 @@ fn rebase_uses_the_profile_of_the_advice_device() {
     rebase(&mut r, Some(&preds), &map);
     let n = r.models[0].threshold.as_ref().unwrap().now.clone().unwrap();
     assert_eq!(n.threshold, 0.35);
-    assert!(
-        r.models[0]
-            .recommendation
-            .contains("(the configured threshold)"),
-        "{}",
-        r.models[0].recommendation
-    );
 }

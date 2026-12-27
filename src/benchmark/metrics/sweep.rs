@@ -113,6 +113,10 @@ pub struct SweepPred {
     /// same ([`SweepImage::with_iou`]).
     pub confidence: f32,
     pub after: f32,
+    /// The box's own confidence, whatever stretch it counts on: what a frame ranks by
+    /// ([`AlertSample::score`]). Equal to `confidence` on a plain run; a box returned at every
+    /// threshold ([`super::Window::ALWAYS`]) has `confidence` 2.
+    pub score: f32,
     /// Scored class.
     pub class: String,
     pub tp: bool,
@@ -147,8 +151,8 @@ pub struct AlertSample {
     pub positive: bool,
     /// Not positive, but it has an ignore region of a class in scope.
     pub ignore_only: bool,
-    /// The highest confidence of its detections of a class in scope outside every ignore
-    /// region (0 without one).
+    /// The highest own confidence ([`SweepPred::score`]) of its detections of a class in scope
+    /// outside every ignore region (0 without one).
     pub score: f32,
     /// The thresholds `t` at which the frame alerts, as disjoint `(after, until]` stretches
     /// ascending: `[(-inf, score)]` for a plain run (it alerts exactly when `score >= t`), the
@@ -184,6 +188,7 @@ impl SweepImage {
                     Some(SweepPred {
                         confidence: p.confidence,
                         after: f32::NEG_INFINITY,
+                        score: p.confidence,
                         class: p.label.clone(),
                         tp,
                         small,
@@ -226,7 +231,8 @@ impl SweepImage {
     /// it annotates none of them, the small-object scope, or no frame classes were added). A
     /// prediction's match does not depend on the threshold (greedy matching, see the module
     /// docs), and neither does a prediction falling in an ignore region; so "the frame alerts
-    /// at `t`" is exactly "`score >= t`", for empty frames and frames with objects alike.
+    /// at `t`" is exactly "`score >= t`" on a plain run, for empty frames and frames with objects
+    /// alike; with serving rules it is what `spans` says.
     pub fn alert_sample(&self, scope: SweepScope) -> Option<AlertSample> {
         if matches!(scope, SweepScope::Small) {
             return None;
@@ -241,7 +247,7 @@ impl SweepImage {
         Some(AlertSample {
             positive,
             ignore_only: !positive && self.ignored.iter().any(|c| in_scope(c)),
-            score: mine().map(|p| p.confidence).fold(0.0f32, f32::max),
+            score: mine().map(|p| p.score).fold(0.0f32, f32::max),
             spans: if spans.is_empty() {
                 vec![(f32::NEG_INFINITY, 0.0)]
             } else {
@@ -259,7 +265,8 @@ impl SweepImage {
 /// same). Exact at every threshold, not only on a grid.
 #[allow(
     clippy::indexing_slicing,
-    reason = "every index comes from enumerate() over the slice it indexes; `open` and `next`      have img.preds.len() entries, `out` indices come from its own pushes"
+    reason = "every index comes from enumerate() over the slice it indexes; `open` and `next` have \
+              img.preds.len() entries, `out` indices come from its own pushes"
 )]
 fn windowed_preds(img: &EvalImage, iou: f32) -> Vec<SweepPred> {
     let is_small = |b: &BBox| area(b) < SMALL_AREA;
@@ -301,6 +308,7 @@ fn windowed_preds(img: &EvalImage, iou: f32) -> Vec<SweepPred> {
                     out.push(SweepPred {
                         confidence: t,
                         after: lower,
+                        score: present[k].confidence,
                         class: present[k].label.clone(),
                         tp,
                         small,

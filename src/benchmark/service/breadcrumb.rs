@@ -104,7 +104,7 @@ pub(crate) struct Trail {
 enum TrailState {
     /// No device started yet.
     Idle,
-    /// Holds the file, locked, with the step last written and when.
+    /// Holds the file, locked, with the step in it and when that was written; None between two.
     Open(File, Option<(Breadcrumb, std::time::Instant)>),
     /// Not writable, or held by a run in another process: no breadcrumb for this run.
     Off,
@@ -149,6 +149,18 @@ impl Trail {
                 self.warn(&e);
             }
             *last = Some((crumb, std::time::Instant::now()));
+        }
+    }
+
+    /// The device is done: a stop or a crash in what follows (saving the results, which can wait
+    /// for another process) is not its doing. The file stays, locked and empty, which
+    /// [`left_behind`] reports as nothing, until the next [`Self::note`].
+    pub(crate) fn step_done(&self) {
+        if let TrailState::Open(file, last) = &mut *self.state.lock_recover() {
+            *last = None;
+            if let Err(e) = file.set_len(0).and_then(|()| file.sync_all()) {
+                self.warn(&e);
+            }
         }
     }
 

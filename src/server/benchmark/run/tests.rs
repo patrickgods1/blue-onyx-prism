@@ -59,6 +59,39 @@ use crate::server::router;
 use crate::training::task::TaskKind;
 use std::time::Duration;
 use tower::ServiceExt;
+/// P12: with stored predictions that are there but do not load, the saved results keep their exact
+/// advice, and the answer says why; without the file (older results) the grid is all there is.
+#[tokio::test]
+async fn damaged_predictions_leave_the_saved_advice_alone() {
+    use crate::benchmark::report::test_support::{dev, scene, with_sweep};
+    let st = state();
+    let path = results_path(&st.config_path);
+    let preds = crate::benchmark::search::preds_path(&st.config_path);
+    let mut r = super::super::tests::profile_results(Default::default());
+    let curve = [(0.95, true), (0.7, false), (0.6, true), (0.55, true)];
+    r.models[0].devices = vec![with_sweep(dev("openvino:cpu", 20.0, scene()), 3, &curve)];
+    r.models[0].finish();
+    r.save(&path).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&preds, "{ broken").unwrap();
+    let settings = || {
+        post(
+            "/v1/benchmark/settings",
+            "dataset=sample&threshold_objective=f2",
+        )
+    };
+    let (s, v) = call(&st, settings()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["regraded"], false, "{v}");
+    let said = v["message"].as_str().unwrap();
+    assert!(said.contains("were not re-ranked"), "{said}");
+    assert!(said.contains("stored predictions did not load"), "{said}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    std::fs::remove_file(&preds).unwrap();
+    let (_, v) = call(&st, settings()).await;
+    assert_eq!(v["regraded"], true, "{v}");
+}
+
 #[tokio::test]
 async fn settings_save_accuracy_metric_and_objective() {
     let st = state();

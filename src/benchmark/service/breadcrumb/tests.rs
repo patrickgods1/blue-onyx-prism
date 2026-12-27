@@ -112,6 +112,33 @@ fn a_run_left_busy_at_a_stop_is_reported_as_such() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// While a run saves its results it is on no device: a stop then must not call the last one hung,
+/// nor the next start report it, and the file is still this run's.
+#[test]
+fn a_run_between_two_devices_names_none() {
+    let root = crate::test_dirs::TempDir::new("crumb-between");
+    let trail = Trail::new(&root);
+    trail.step_done();
+    assert!(!path_in(&root).exists(), "nothing to end yet");
+    trail.note("openvino:gpu.0", "rtdetr");
+    trail.step_done();
+    assert_eq!(trail.mark_stopped(), None);
+    let second = Trail::new(&root);
+    second.note("ort:cpu", "other");
+    assert!(second.mark_stopped().is_none(), "the first one holds it");
+    trail.note("ort:cpu", "m");
+    assert_eq!(trail.recorded().model, "m", "the next device is on record");
+    trail.step_done();
+    // The process goes away while it saves.
+    let TrailState::Open(file, _) =
+        std::mem::replace(&mut *trail.state.lock_recover(), TrailState::Off)
+    else {
+        panic!("the trail holds the file");
+    };
+    drop(file);
+    assert_eq!(left_behind(&root), None);
+}
+
 #[test]
 fn a_second_run_stays_off_the_file_of_the_first() {
     let root = tmp();

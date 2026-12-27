@@ -2019,6 +2019,11 @@ fn proposed_labels_are_judged_machine_boxes() {
         model_label: Some("motorbike".into()),
         ..b("motorcycle", BoxState::Accepted)
     };
+    // A name that says nothing: the box's label too.
+    let blank = LabelBox {
+        model_label: Some(" ".into()),
+        ..b("train", BoxState::Accepted)
+    };
     // Rejects and accepts nobody judged: a bulk reject by score, a model hint the page's save
     // default rejected, a labelers run's parked-spot accept.
     let low_score = LabelBox {
@@ -2061,6 +2066,7 @@ fn proposed_labels_are_judged_machine_boxes() {
             unsure,
             relabelled,
             spelled,
+            blank,
             low_score,
             hint_defaulted,
             parked,
@@ -2078,6 +2084,7 @@ fn proposed_labels_are_judged_machine_boxes() {
             "elephant",
             "kite",
             "motorcycle",
+            "train",
             "truck",
             "umbrella"
         ])

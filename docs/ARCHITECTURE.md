@@ -795,8 +795,8 @@ plain).
 - HTTPS on `https_port`: retried every 30 s while its port or certificate fails; the bound port is in
   `Shared::https_port`.
 - The address this machine reaches the service at comes from `bind_address` through `src/local_url.rs` alone
-  (`local_ip`, `web_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code` and
-  `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
+  (`local_ip`, `web_url`, `plain_url`): the watchdog, `diagnostics`, the tray app, the log lines, `setup-code`
+  and `tls-fingerprint`. The last two also list this machine's other addresses, only those the bind answers on
   (`0.0.0.0` is IPv4 only).
 - At accept, in this order: `guard::admit`, then the connection caps, then the TLS handshake (10 s), which
   runs in the connection task so a client that never handshakes holds only its own slot.
@@ -883,11 +883,16 @@ User view:
 ### Commands shown to a person
 
 - **`cli/shown.rs` words the commands a person copies** (first account, forgotten password, API token, SAM 3
-  login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder, config
-  file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing, in the CLI's own
-  output and in most log lines, stay short. An installed service (`installed`): PowerShell as administrator, or
-  `sudo -u <account>`; started by hand: the plain command. In a container (`system_info::in_container`, the one reader of
-  `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a command that asks something.
+  login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder,
+  config file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing stay
+  short (`` `blue-onyx-prism setup-code` ``). Under a command's error or list that names some, one line on
+  stderr says what the short name stands for here. Under a list a second one says how to run them
+  (`shown::explain`); under an error it does not (`shown::explain_error`), because the error may ask for
+  administrator rights or another account. The log lines on signing in and on the
+  API token show the whole line; most others stay short. An installed service (`installed`): PowerShell as
+  administrator, or `sudo -u <account>`; started by hand: the plain command. In a container
+  (`system_info::in_container`, the one reader of `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a
+  command that asks something.
 - An error that knows no command (`users.json` refused) ends with `if_refused`: one fixed sentence per system and
   the address of the guide's repair,
   [The service may not read its own files](guides/troubleshooting.md#the-service-may-not-read-its-own-files). It does
@@ -2267,6 +2272,12 @@ frame it was made on, never lands on the next one, and an error always belongs t
   unreadable label file counts as protected too).
 - A class name only brought to another spelling of the same class (`coco::same_class`) is no human decision;
   a model's box changed to another class is one (`LabelBox::has_human_decision`).
+- Every other rule that asks whether a person gave a box another class goes by `LabelBox::relabelled_from` (JS
+  twin `relabelledFrom`): the keeper of a stack, the dataset check, the parked spots of an export, a save's
+  slivers and the classes a model proposed. With a class list that holds both spellings, a person's change
+  between them reads as a respelling too. A blank `model_label` is no name there; for deletion it counts
+  as another class, so the frame stays. The guard of an overlap suggestion (`overlaps::guarded`) asks the class
+  list instead.
 - Retention deletes through `labels::unless_protected`, which checks under the label write lock, so a save
   cannot land between the check and the delete ([One label write path](#one-label-write-path)).
 - Reopened frames (`disagreement` + `reviewed_at`) stay out of exports until saved or restored.
@@ -3149,18 +3160,30 @@ way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored resu
 Tune and History pages and the threshold suggestions every save uses. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
-Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's runs),
-`server/benchmark/` (`apply/` the saves), `benchmark/save.rs`, `benchmark/search.rs`, `benchmark/search/stored.rs`,
-`benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the results file, `load.rs` reading a store
-without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`plan.rs` what a run is made of,
-`run_ctx.rs` its steps), `assets/bench-core.js`.
+Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's
+runs), `server/benchmark/` (`apply/` the saves), `benchmark/save.rs`, `benchmark/search.rs`,
+`benchmark/search/stored.rs`, `benchmark/metrics/`, `benchmark/threshold/`, `benchmark/report/` (`mod.rs` the
+results file, `load.rs` reading a store without losing it), `benchmark/history/`, `benchmark/eval/`,
+`benchmark/cli/` (`plan.rs` what a run is made of, `run_ctx.rs` its steps, `search.rs` `--threshold-search`,
+`apply.rs` the saves and the report of the command line), `assets/bench-core.js`.
 
 ### Results and saving
 
 - Results: models x devices into `benchmark.json` next to the config (preds in
   `benchmark-preds.json`).
-- The CLI and the service save through one `benchmark/save.rs::commit`: merge, seeds, stamp, regrade,
-  write.
+- The CLI and the service save through one `benchmark/save.rs::save`, under the results lock: load, merge, keep
+  what the write takes away, labels snapshot, stamp, regrade, write, history, predictions. The CLI saves a run
+  once, the service after each model.
+- A save never takes away the only saved result of a model: when History has no entry of the model, the result
+  goes into it before `benchmark.json` is replaced (`history::keep_replaced`), also when the run that replaces it
+  failed. (A run missing beside others was deleted there, its record failed with a warning, or the process ended
+  between `benchmark.json` and the record.) When History cannot take it, the file is copied aside
+  (`.bad-<time>`, once per run while that copy holds what is at risk). Without that copy nothing is saved, the
+  labels snapshot included.
+- Removing a model (`forget.rs`) and a re-score of Your cameras copy the file aside before they save it when it
+  holds entries of other models that this version cannot read.
+- A cancelled run's save waits 5 s more for another process that holds the results, then ends and says that its
+  last model is not saved (`results_io::lock_for_run`).
 - Stored runs are picked by `StoredPreds::run_for`.
 - On Compare, Tune, Images, History and the Config page "no results yet" means that there is no file. One that
   is there and does not load is a 500 with the reason (`server::benchmark::not_loaded`), so that nobody takes
@@ -3181,8 +3204,8 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - `benchmark-history.json` holds recent runs per model + one pinned baseline; failed runs are never
   recorded.
 - Without the file the history starts from `benchmark.json`. An edit (pin, delete) is refused when that does
-  not load: it would save an empty history, and a model's saved result gets into that only when the model
-  runs again.
+  not load: it would save an empty history, and a model's saved result gets into that only when a run
+  replaces or drops it.
 - Pure `comparable` / `compare` / `trust`, with the noise rules as named constants in
   `history/compare.rs`.
 
@@ -3197,14 +3220,52 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   and paired bootstrap (fixed seed), rank groups, speed budget (user view
   [Benchmark, "Goal, cross-validation and ranks"](guides/benchmark.md#goal-cross-validation-and-ranks)).
 - `compare.rs` / `tune.rs` build `GET /v1/benchmark/compare` and `/tune`.
+- Groups are camera days on every set whose frames name one (`ImageInfo::group_key`: Your cameras, held-out
+  and exported sets), else single images; a frame of an unknown camera or date is its own group. Compare,
+  Tune and the history build their frames through one place (`eval/frames.rs`), so a pick is never judged on
+  near copies of the frames it was picked on.
 - No interval, and so no "clearly" anything, with labelled objects on fewer than 2 camera days
-  (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it). Days count by `ImageInfo::camera_day`, also
-  on held-out and exported sets, which are folded image by image; a frame of an unknown date counts for
-  itself.
+  (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it), nor, for ROC AUC and Youden's J, with the frames
+  without an object on fewer than 2. A grade without a labelled object is no goal figure.
+- History does not judge the goal metric of an entry before 0.3.1 on a set other than Your cameras and the
+  built-in ones (`history/compare.rs`, `folded_by_image`): it took each frame as a group, so on a held-out or
+  exported set its interval is too narrow, and an entry holds only the ids of its sets.
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
-- `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`.
+- The Tune view's suggestion is the one rule every save uses. `tune::suggestions` gives it to `all=1` and
+  `--apply-threshold`, for the saved goal (the command line's `--goal` options choose another) and each
+  model's own default set, and to the report (`export/saves.rs`) and the command line after a run, which print it
+  with that set as the value Tune saves there; `--apply-threshold` runs first and saves what that run picks, or
+  with `--threshold-search` takes the stored results. `saves::Kept::how` is the one text on this: of results or
+  predictions that were not stored it names no way to save, because the stored ones are another run's. The
+  sweep's own best (`ThresholdAdvice`) is shown as the curve's only.
+- The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
+  those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
+  compared model has, so another model in the table would change it.
+- A save writes a device only for a model whose device a person changed on the page (`newDevice` in
+  `bench-tune.js`): one written without that would stop following the global device. *Save all* writes only one
+  that its table has a row for, and names the others.
+- An "As served" row and a model that is not in the config are never saved (`no_model_of`,
+  `src/server/benchmark/eval.rs`).
+- The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
+  an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order
+  (`speed_order`) does not look at the burst.
+- `--apply`, `--apply-threshold` and `--report` go through `Found::apply_and_report`
+  (`benchmark/cli/apply.rs`), for the results of a sweep and for the stored ones `--threshold-search` reads
+  without a run. Each model that was not changed is named with its reason; "already" needs every model to have
+  the value.
+- With `--json` a finished run, or a search of stored predictions, prints one document on stdout, at its end;
+  everything else goes to stderr. A step that fails after the measuring (saving, `--apply`, `--report`, the
+  search) does not take it away: the error is in its `errors` and on stderr, and the exit code is 1. A run
+  that is refused before it measures, or cancelled, prints none.
+- `--apply` leaves the devices of stored results of other hardware (`HardwareSummary::difference`) as they
+  are: a device named there can be another one here.
+- A folder in the data folder that is typed on the command line as a relative path keeps its short set id,
+  `dir:pics` (`plan::typed_dir`), so the config's set, a run of the service and earlier results are one set.
+  An absolute path stays the id of its set.
+- The note on how the figures were counted (cross-validated or not) is `compare::counted_note`, for the page
+  and the terminal.
 
 ### Threshold picks
 
@@ -3217,7 +3278,11 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 ### Threshold profiles
 
 - `POST /v1/benchmark/apply-profiles` / `--apply-threshold` save `device_thresholds`.
-- Re-ranking saved results: `benchmark/rescore.rs`.
+- Re-ranking saved results: `benchmark/rescore.rs`. Not while the predictions do not load: a pick from the
+  0.05 grid would replace the exact one for good (`run::rescore_saved`).
+- The answer to a saved device says what the save did (`save::Saved`): the reloads, a download that started, a
+  model that was not reloaded. All three apply routes name the config file that a save replaced.
+- The Goal dialog saves the goal and the accuracy weight in one `POST /v1/benchmark/goal`: both or none.
 
 ### Benchmark pages
 
@@ -3229,6 +3294,8 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
+- History shows a goal metric of another goal with that goal's name and compares it with nothing
+  (`GoalSnap::same_goal`; `otherGoal` in the answer).
 - History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
 - History's A/B opens on `pairs` (`history::default_pair`): the newest run against the pinned baseline
   when they compare, else the newest comparable pair.
@@ -3245,7 +3312,10 @@ without losing it), `benchmark/history/`, `benchmark/eval/`, `benchmark/cli/` (`
   run that has a next candidate goes on there. This covers what detects through `Bench` in the service:
   benchmarks, *Label with a model* and the dataset check's detection, not the Python jobs. A command such as
   `benchmark` is its own process and does not know the service's hangs ([Hung devices](#hung-devices)).
-- `benchmark-breadcrumb.json` names the last device after a hang.
+- `benchmark-breadcrumb.json` names the last device after a hang. In the service it is empty between two
+  models, so a stop while the results are saved names no device, unless the model left one busy: a burst
+  test's worker that hangs or still compiles, or a call that has not returned. Then it names that one, which
+  need not be the last (`busy_device` in `benchmark/service/run.rs`).
 
 ## Web UI
 
@@ -3885,15 +3955,36 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   ([`blue-onyx-prism service`](reference/cli.md#blue-onyx-prism-service)).
 - `src/tray/` + `src/bin/blue_onyx_prism_tray.rs` is the tray / menu bar app (Windows and macOS only; its pure
   parts are tested on every OS).
+- **The address the tray asks** (`tray::config::Finder`). It starts from the service's config, which a
+  signed-in user on macOS may not read (mode 0640), or from 32168. The config is read again only in a round
+  without a status answer, and the address it names is taken over only when a status answer comes from it:
+  `port` and `bind_address` apply with a new process, so a saved one is not in force yet, and a new
+  `generation` in `/v1/status` says nothing about it. A config that cannot be read or parsed changes nothing.
+  With `--port` the tray asks that port only; its host follows `bind_address` in the same way.
+- **The page the tray opens** (`tray::config::web_ui_url`) is the plain port of the server that answers.
+  `server::plain_gate` redirects the browser to the HTTPS port really bound, or says why there is none.
+- **A service that stays silent** (`tray::schedule::Schedule::silent_too_long`): running or starting for
+  `SILENT_FOR` (60 s) without a status answer, counted anew after an action that was done, not after one that
+  was declined or failed. Unless an action runs, the menu then names the address, also when something there
+  answers without a status report, and the tooltip names `--port` (the error of a failed action comes first).
+- The tray compares the `version` of `/v1/status` with its own and names both in the tooltip when they differ.
+  `uptimeSecs` stays out of `tray::probe::HttpStatus`: `Schedule::next_wait` takes any difference for a
+  change, so the tray would poll every 3 s for ever.
 
 ### Release builds
 
 - **Binary startup.** `panic::install()` runs first in every binary. Then the CLI's body runs on an 8 MiB
   thread named `main` (`main_thread::run`; the service's server thread gets the same stack), because a debug
   build's clap parse alone overflows Windows' 1 MiB main stack.
-- **Diagnostics bundle.** `blue-onyx-prism diagnostics` / `GET /v1/diagnostics` (`src/diagnostics.rs`) scrub
-  known tokens, on the web page also those of the data root the service started with (`Auth::data_root`), and
-  never include token files, frames or labels
+- **Before and after a command.** `blue-onyx-prism` and `blue-onyx-prism-benchmark` run through `cli::start`
+  (`src/cli/entry.rs`): the check of a run as root, the config's time zone, the load guard, then the command,
+  then its error. Only the server also logs its error: a command's is on the terminal.
+- **Diagnostics bundle.** `blue-onyx-prism diagnostics` saves the zip of the running service
+  (`GET /v1/diagnostics`, asked with the API token): only the service has its recent log and knows every token
+  to scrub. When that gives none, the command builds one from the files and says why. What cannot be read is
+  named in `problems.txt`, never left out in silence. Both (`src/diagnostics.rs`) scrub known tokens, on the
+  web page also those of the data root the service started with (`Auth::data_root`), and never include token
+  files, frames or labels
   ([Collecting diagnostics](guides/troubleshooting.md#collecting-diagnostics-for-a-bug-report)).
 - **VC++ runtime.** The VC++ DLLs ship app-local (`packaging/windows/stage-vcruntime.ps1`).
 - **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: a push must have started `ci.yml`

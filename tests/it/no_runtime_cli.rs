@@ -165,6 +165,18 @@ fn no_runtime_commands_never_load_a_runtime_or_start_a_tool() {
     }
 }
 
+/// The error of a command that keeps a log stands on the terminal once: not as a log line as well.
+#[test]
+fn the_error_of_a_command_is_said_once() {
+    let dir = common::temp_dir("one-error-cli");
+    let config = junk_root(&dir);
+    let missing = dir.join("no-such-dataset");
+    let args = ["repair-index", "--dir", missing.to_str().unwrap()];
+    let (code, text) = run(&config, &args, &dir);
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(text.matches("is not a folder").count(), 1, "{text}");
+}
+
 /// A config file without models means the default one for these commands too, as it does for the
 /// service: the log sends people to them when its files are missing. The file stays as it is. A file
 /// that is not there is named, and needs nothing.

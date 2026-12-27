@@ -1437,6 +1437,40 @@ fn another_spelling_of_a_box_s_class_leaves_its_decision_as_it_was() {
 }
 
 #[test]
+fn only_another_class_reads_as_relabelled() {
+    let from = |label: &str, model_label: Option<&str>| {
+        let b = LabelBox {
+            model_label: model_label.map(str::to_string),
+            ..tests_support::auto_box(label)
+        };
+        b.relabelled_from().map(str::to_string)
+    };
+    // No name, a blank one, and the same class spelled another way.
+    for (label, was) in [
+        ("motorcycle", None),
+        ("motorcycle", Some("")),
+        ("motorcycle", Some(" \u{2003}")),
+        ("motorcycle", Some("motorcycle")),
+        ("motorcycle", Some("motorbike")),
+        ("motorcycle", Some(" Motorbike ")),
+        (" motorcycle", Some("MOTORBIKE")),
+        ("Raccoon", Some("raccoon")),
+    ] {
+        assert_eq!(from(label, was), None, "{label:?} was {was:?}");
+    }
+    // Another class, one of no list too: its name, trimmed.
+    for (label, was, name) in [
+        ("motorcycle", "bicycle", "bicycle"),
+        ("car", "truck", "truck"),
+        ("car", " truck ", "truck"),
+        ("raccoon", "cat", "cat"),
+        ("cat", "raccoon", "raccoon"),
+    ] {
+        assert_eq!(from(label, Some(was)).as_deref(), Some(name), "{label:?}");
+    }
+}
+
+#[test]
 fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
     let dir = crate::test_dirs::TempDir::new("prot");
     let p = dir.join("a.labels.json");

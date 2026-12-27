@@ -318,12 +318,25 @@ fn tighten_verify_and_relabel_keep_off_a_reviewers_boxes() {
         ..accepted("car", CAR)
     };
     assert_eq!(all(moved), [2]);
-    // Relabelled by the reviewer (or mapped by a labelers run): no relabel.
+    // Relabelled by the reviewer: no relabel.
     let relabelled = LabelBox {
         model_label: Some("truck".into()),
         ..accepted("car", CAR)
     };
     assert_eq!(all(relabelled), [0, 1]);
+    // Only spelled another way, by the pre-fill or a labelers run: as the box it is.
+    let respelled = LabelBox {
+        model_label: Some("motorbike".into()),
+        ..accepted("motorcycle", CAR)
+    };
+    assert_eq!(all(respelled.clone()), [0, 1, 2]);
+    // Accepting it is the reviewer's relabel: the model's first name stays, and no more is asked.
+    let mut f = file(vec![respelled], vec![relabel(CAR, "dog")]);
+    assert!(accept(&mut f, 0, Some(&w)));
+    assert_eq!(f.boxes[0].label, "dog");
+    assert_eq!(f.boxes[0].model_label.as_deref(), Some("motorbike"));
+    f.refine = vec![relabel(CAR, "person")];
+    assert!(live(&f, Some(&w)).is_empty());
     // Rejected or pending: no training box.
     assert!(all(rejected("car", CAR, None, None)).is_empty());
     assert!(all(at("car", CAR)).is_empty());

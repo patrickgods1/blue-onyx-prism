@@ -6,15 +6,15 @@ use super::*;
 #[test]
 fn the_first_account_is_made_at_an_address_that_answers() {
     use tracing_subscriber::layer::SubscriberExt as _;
-    let dir = crate::diagnostics::tests::Scratch::new();
+    let dir = crate::test_dirs::TempDir::new("sign-in");
     let start = |bind: &str| {
         let config = Config {
-            download_dir: Some(dir.0.clone()),
+            download_dir: Some(dir.to_path_buf()),
             bind_address: bind.parse().unwrap(),
             https_port: 8443,
             ..Config::default()
         };
-        prepare_sign_in(&config, &dir.0.join("config.json"));
+        prepare_sign_in(&config, &dir.join("config.json"));
     };
     // As in `config_store`'s test of the log: met here first, and with two subscribers.
     start("0.0.0.0");

@@ -10,7 +10,7 @@
 //   (BenchCore.estimate), with the burst test's time per combo when it is ticked
 //   (BenchCore.burstSeconds; its three numbers are off while it is unticked).
 // - While a run goes: its combos and their state from the run poll (BenchCore.comboStates); Start
-//   is off; at the end "Compare results".
+//   is off; at the end "Compare results". Its warnings (`run.warnings`) stay listed after it ended.
 // Downloads (POST /v1/resources/download) follow GET /v1/resources until done, then reload.
 (function () {
   "use strict";
@@ -51,11 +51,13 @@
   });
 
   // ---- estimate ------------------------------------------------------------------------------------
+  // The images of each ticked set and of the typed folder; 0 = the number is not known (a folder,
+  // Your cameras while it counts), which starts all the same.
   function images() {
-    var max = Math.max(0, parseInt($("o-max").value, 10) || 0), n = 0;
-    ticked("dataset").forEach(function (c) { var k = parseInt(c.dataset.images, 10) || 0; n += max > 0 && k > 0 ? Math.min(max, k) : k; });
-    if ($("add-folder").value.trim()) n += max || 0;
-    return n;
+    var max = Math.max(0, parseInt($("o-max").value, 10) || 0);
+    var out = ticked("dataset").map(function (c) { var k = parseInt(c.dataset.images, 10) || 0; return max > 0 && k > 0 ? Math.min(max, k) : k; });
+    if (folderField()) out.push(max);
+    return out;
   }
   function burstLoad() {
     if (!$("o-burst").checked) return null;
@@ -78,17 +80,17 @@
   function estimate() {
     var models = ticked("model"), devs = ticked("device"), timing = {};
     models.forEach(function (c) { try { timing[c.value] = JSON.parse(c.dataset.timing || "{}"); } catch (e) { timing[c.value] = {}; } });
-    var n = images(), burst = burstLoad();
+    var sets = images(), n = sets.reduce(function (a, b) { return a + b; }, 0), burst = burstLoad();
     $("o-burst-fields").disabled = !burst;
     burstNote(burst, models, devs, timing);
     var e = BC.estimate({models: models.map(function (c) { return c.value; }), devices: devs.map(function (c) { return c.value; }), timing: timing, images: n,
       repeat: parseInt($("o-repeat").value, 10) || 1, warmup: parseInt($("o-warmup").value, 10) || 0, burst: burst});
-    var what = models.length + " model" + (models.length === 1 ? "" : "s") + " × " + devs.length + " device" + (devs.length === 1 ? "" : "s") + " × " + fmt.int(n) + " images";
-    var missing = BC.pickMissing(n, models.length, devs.length);
+    var what = models.length + " model" + (models.length === 1 ? "" : "s") + " × " + devs.length + " device" + (devs.length === 1 ? "" : "s") + " × " + BC.imagesText(sets);
+    var missing = BC.pickMissing(sets.length, models.length, devs.length);
     if (missing) { $("est").textContent = missing; $("est-detail").textContent = ""; return; }
-    if (!BC.has(e.seconds)) { $("est").textContent = "Time unknown"; $("est-detail").textContent = "for " + what + " (no earlier run of these models on these devices)"; return; }
+    if (!BC.has(e.seconds)) { $("est").textContent = "Time unknown"; $("est-detail").textContent = "for " + what + (n > 0 ? " (no earlier run of these models on these devices)" : ""); return; }
     $("est").textContent = "About " + fmt.duration(e.seconds);
-    $("est-detail").textContent = "for " + what + (BC.has(e.burst) && e.burst > 0 ? ", burst test " + fmt.duration(e.burst) + " of it" : "") + (e.known < e.pairs ? " (" + e.known + " of " + e.pairs + " pairs ran before; the others add to it)" : "") + ". Downloads and the reference model add to it.";
+    $("est-detail").textContent = "for " + what + (BC.has(e.burst) && e.burst > 0 ? ", burst test " + fmt.duration(e.burst) + " of it" : "") + (e.known < e.pairs ? " (" + e.known + " of " + e.pairs + " pairs ran before; the others add to it)" : "") + ". Downloads" + (sets.indexOf(0) >= 0 ? ", the images not counted" : "") + " and the reference model add to it.";
   }
   form.addEventListener("change", function (e) { if (e.target && e.target.name === "device") deviceRules(e.target); estimate(); });
   form.addEventListener("input", estimate);
@@ -191,13 +193,13 @@
   var live = $("run-live"), list = $("run-combos"), lastKey = "";
   var CHIP = {done: "ok", failed: "bad", skipped: "same", queued: "same"};
   S.onPoll(function (st) {
-    var items = BC.comboStates(st.run), show = st.running || (st.ended && items.length);
-    live.hidden = !items.length || (!show && !(st.state === "done" || st.state === "failed" || st.state === "cancelled"));
+    var items = BC.comboStates(st.run), warned = (st.run && st.run.warnings) || [], show = st.running || (st.ended && items.length);
+    live.hidden = !(items.length || warned.length) || (!show && !(st.state === "done" || st.state === "failed" || st.state === "cancelled"));
     start.disabled = !!st.running;
     start.textContent = st.running ? "Running…" : "Start benchmark";
     $("run-done").hidden = st.running || !(st.state === "done" || st.state === "cancelled" || st.state === "failed");
     $("run-live-note").textContent = st.running ? "Compare keeps showing the previous results until this run ends." : (st.run && st.run.error ? "The run stopped: " + st.run.error : st.run && st.run.message ? st.run.message : "");
-    var key = JSON.stringify(items);
+    var key = JSON.stringify([items, warned]);
     if (key === lastKey) return;
     lastKey = key;
     list.replaceChildren();
@@ -207,6 +209,10 @@
         el("span", {class: "chip " + (CHIP[it.state] || "warn"), text: it.text})
       ]));
     });
+    // What the run could not do as asked (images left out, no entry in the History, ...).
+    var warn = $("run-warnings");
+    warn.hidden = !warned.length;
+    warn.replaceChildren.apply(warn, warned.map(function (w) { return el("li", {text: w}); }));
   });
 
   deviceRules(); estimate();

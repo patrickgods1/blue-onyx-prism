@@ -8,14 +8,14 @@
   "use strict";
   var TERMS = {
     // Benchmark
-    oof: "Cross-validated: the threshold is picked on the other camera days (single images on other sets) and counted on the frames it never saw, so the number holds on new frames.",
+    oof: "Cross-validated: the threshold is picked on the other camera days (a frame whose camera or day is not known counts on its own) and counted on the frames it never saw, so the number holds on new frames.",
     ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in; none with labelled objects on fewer than 2 camera days (images, where the day is not known).",
     rank: "Rows that share a rank are not clearly different (the 95% interval of their paired difference includes zero) or cannot be told apart (no interval).",
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
-    confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
+    confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame of these images for your goal, on the classes every compared model knows (0.34 is a minimum confidence of 34% in Blue Iris); Tune & save counts every class of the model that the goal counts, so its value can differ.",
     p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time, or in the burst test where one ran (queue wait included): 19 in 20 are this fast or faster.",
     recall: "Share of the labelled objects of every scored class on these images found at the threshold shown (the Trained models tab's Person R counts people on held-out frames only).",
-    precision: "Share of the detections that were a labelled object at the threshold shown.",
+    precision: "Of the boxes it reports at the threshold shown, the share that are a labelled object, counted per box, not per frame or alert.",
     f1: "Precision and recall with equal weight.",
     f2: "Recall counts more than precision: fewer missed objects.",
     f05: "Precision counts more than recall: fewer false alerts.",

@@ -95,6 +95,68 @@ async fn saves_the_report_into_an_allowed_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// B4: the values to save are picked for the config's goal, as the page's are.
+#[tokio::test]
+async fn the_report_picks_for_the_configs_goal() {
+    let (st, dir) = rooted();
+    let out = dir.join("reports");
+    std::fs::create_dir_all(&out).unwrap();
+    let (results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    results.save(&results_path(&st.config_path)).unwrap();
+    preds
+        .save(&crate::benchmark::search::preds_path(&st.config_path))
+        .unwrap();
+    for (goal, unmet) in [("f1", false), ("precision:0.95", true)] {
+        save_config(&st, "test", move |c| {
+            c.benchmark.goal.optimize_for = goal.parse().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let (s, v) = call(
+            &st,
+            post("/v1/benchmark/report", &format!("dir={}", enc(&out))),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let html = std::fs::read_to_string(v["path"].as_str().unwrap()).unwrap();
+        assert!(html.contains("Confidence threshold to save"), "{goal}");
+        assert!(!html.contains("no stored predictions"), "{goal}");
+        // dfine-s is never that precise.
+        assert_eq!(html.contains("the target is not met"), unmet, "{goal}");
+    }
+}
+
+/// P11: results or stored predictions that are there and do not load are no report without them: the
+/// answer says which file and why, and nothing is written. Without the predictions file (older
+/// results) the report is made.
+#[tokio::test]
+async fn no_report_from_files_that_do_not_load() {
+    let (st, dir) = rooted();
+    let out = dir.join("reports");
+    std::fs::create_dir_all(&out).unwrap();
+    let results = results_path(&st.config_path);
+    let preds = crate::benchmark::search::preds_path(&st.config_path);
+    let (r, _) = crate::benchmark::search::tests::fixture();
+    let ask = || post("/v1/benchmark/report", &format!("dir={}", enc(&out)));
+    for (file, what) in [
+        (&results, "benchmark results did not load"),
+        (&preds, "stored predictions did not load"),
+    ] {
+        r.save(&results).unwrap();
+        std::fs::write(file, "{ broken").unwrap();
+        let (s, v) = call(&st, ask()).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+        let m = v["message"].as_str().unwrap();
+        assert!(m.starts_with("The report was not saved."), "{m}");
+        assert!(m.contains(what), "{m}");
+        assert!(m.contains(&file.display().to_string()), "{m}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+    std::fs::remove_file(&preds).unwrap();
+    let (s, v) = call(&st, ask()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 /// No report inside the data root's protected folders, also through a link; the folder
 /// holding the data root stays fine.
 #[tokio::test]

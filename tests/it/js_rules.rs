@@ -261,7 +261,11 @@ fn fresh_box(r: &mut Rng, bbox: [f32; 4], label: &str) -> LabelBox {
         state,
         origin,
         reason,
-        model_label: r.chance(15).then(|| r.pick(&["truck", "car"]).to_string()),
+        // Another class, or another spelling of the box's own: which one depends on its label.
+        model_label: r.chance(15).then(|| {
+            r.pick(&["truck", "car", "Car", "motorbike", "pedestrian"])
+                .to_string()
+        }),
         orig_bbox: r.chance(10).then_some([1.0, 2.0, 3.0, 4.0]),
         difficult: r.chance(10),
         reject_reason: (state == BoxState::Rejected && r.chance(20))
@@ -747,6 +751,134 @@ fn the_rules_agree_with_their_rust_twins() {
     }
 }
 
+/// An accepted auto box of `label` the model called `was`.
+fn accepted_as(label: &str, was: Option<&str>, bbox: [f32; 4], score: f32) -> LabelBox {
+    LabelBox {
+        label: label.to_string(),
+        bbox,
+        source: Source::Auto,
+        score: Some(score),
+        state: BoxState::Accepted,
+        origin: None,
+        reason: None,
+        model_label: was.map(str::to_string),
+        orig_bbox: None,
+        difficult: false,
+        reject_reason: None,
+        auto: AutoInfo::default(),
+    }
+}
+
+/// `relabelledFrom` says what [`LabelBox::relabelled_from`] says for every pair of these names, and
+/// both sides go by it: a class only spelled another way neither wins a stack nor hides a suggested
+/// class; a class a person changed does both.
+#[test]
+fn a_respelled_class_is_no_relabel_on_either_side() {
+    if !have_node() {
+        return;
+    }
+    const RELABELLED: &str = r#"
+const fs = require('fs');
+require(process.argv[2]);
+const R = globalThis.ReviewRules;
+const boxes = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(boxes.map(R.relabelledFrom)));
+"#;
+    let (a, near) = ([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 95.0]);
+    let names = [
+        "",
+        " ",
+        "\u{2003}",
+        "car",
+        "Car",
+        " car ",
+        "truck",
+        "person",
+        "PEDESTRIAN",
+        "people",
+        "motorcycle",
+        "motorbike\u{2003}",
+        "Bike",
+        "bicycle",
+        "raccoon",
+        "Raccoon",
+    ];
+    let boxes: Vec<LabelBox> = names
+        .iter()
+        .flat_map(|label| {
+            std::iter::once(None)
+                .chain(names.map(Some))
+                .map(move |was| accepted_as(label, was, a, 0.5))
+        })
+        .collect();
+    let rust: Vec<Option<&str>> = boxes.iter().map(LabelBox::relabelled_from).collect();
+    assert_eq!(node_with(RELABELLED, &json!(boxes)), json!(rust));
+
+    let (classes, none) = (
+        ["person", "car", "truck", "motorcycle", "dog"]
+            .map(String::from)
+            .to_vec(),
+        Vec::<String>::new(),
+    );
+    let w = Wanted {
+        classes: &classes,
+        hidden: &none,
+    };
+    for (label, was, relabelled) in [
+        ("motorcycle", "motorbike", false),
+        ("person", "pedestrian", false),
+        ("car", "truck", true),
+        ("motorcycle", "bicycle", true),
+    ] {
+        // The other box of the stack has the better score.
+        let stack = LabelFile {
+            boxes: vec![
+                accepted_as(label, Some(was), a, 0.2),
+                accepted_as(label, None, near, 0.9),
+            ],
+            ..LabelFile::default()
+        };
+        let keeper = usize::from(!relabelled);
+        assert_eq!(stacks::stacks(&stack.boxes, &w)[0].keeper, keeper, "{was}");
+        let page = node(&json!({
+            "classes": classes,
+            "hidden": none,
+            "frames": [request_of(&stack, &w)],
+        }));
+        let groups = json!([{"members": [0, 1], "keeper": keeper}]);
+        assert_eq!(page["frames"][0]["groups"], groups, "{was}");
+
+        let suggested = LabelFile {
+            status: Status::Reviewed,
+            boxes: vec![accepted_as(label, Some(was), a, 0.5)],
+            refine: vec![refine::Suggestion {
+                kind: refine::Kind::Relabel,
+                target: Some(a),
+                target_label: None,
+                bbox: None,
+                label: Some("dog".to_string()),
+                score: Some(0.9),
+                why: String::new(),
+                spot: None,
+                answer: None,
+                run: String::new(),
+            }],
+            ..LabelFile::default()
+        };
+        let live = rust_refine_live(&suggested, Some(&w));
+        assert_eq!(live.len(), usize::from(!relabelled), "{was}");
+        let page = node_with(
+            REFINE_DRIVER,
+            &json!({
+                "classes": classes,
+                "hidden": none,
+                "cases": [{"labels": suggested, "wanted": true}],
+            }),
+        );
+        assert_eq!(js_refine_live(&page["cases"][0]["live"]), live, "{was}");
+    }
+}
+
 #[test]
 fn the_constants_are_the_rust_ones() {
     if !have_node() {
@@ -845,7 +977,7 @@ fn the_differences_are_the_documented_ones() {
     };
     assert!(stacks::stacks(&clocks, &w).is_empty());
 
-    // An alias of a hidden class: the page knows no aliases.
+    // An alias of a hidden class: the page's `isUnwanted` knows no aliases.
     let plants = vec!["potted plant".to_string()];
     let aliased = vec![plain("pottedplant", a), plain("pottedplant", near)];
     let w = Wanted {

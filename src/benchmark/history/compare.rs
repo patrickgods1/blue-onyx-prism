@@ -666,12 +666,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     if ga.is_none() && gb.is_none() {
         return None;
     }
-    let name = |g: &crate::benchmark::eval::tune::GoalSnap| {
-        g.optimize_for
-            .parse::<crate::benchmark::eval::Optimize>()
-            .map(|o| o.short())
-            .unwrap_or_else(|_| g.optimize_for.clone())
-    };
+    let name = crate::benchmark::eval::tune::GoalSnap::metric_name;
     let mut c = MetricChange {
         metric: "goal".to_string(),
         device: Some(dev.to_string()),
@@ -689,7 +684,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         );
         return Some(c);
     };
-    if x.optimize_for != y.optimize_for || x.classes != y.classes {
+    if !x.same_goal(y) {
         c.verdict = Verdict::NotComparable;
         c.why = format!("another goal ({} -> {})", name(x), name(y));
         return Some(c);
@@ -700,7 +695,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         c.verdict = Verdict::NotComparable;
         c.why = format!(
             "{} without an interval in at least one of the runs (too few camera days or images with \
-             labelled objects): not judged",
+             labelled objects, or without any): not judged",
             name(x)
         );
         return Some(c);
@@ -730,6 +725,31 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         );
     }
     Some(c)
+}
+
+/// Whether the goal metric of `d` in `e` may rest on camera days taken apart: an entry of a
+/// version before 0.3.1 (no [`crate::benchmark::eval::tune::GoalSnap::object_days`]) on images
+/// other than "Your cameras" and the built-in sets. That version took each frame of such a set as a
+/// group of its own, so on a held-out or exported one near copies counted as independent and the
+/// 95% interval came out too narrow. An entry holds only the ids of its sets: a folder whose frames
+/// name no camera and day, where that was right, looks the same, so the text says when it matters.
+fn folded_by_image(e: &HistoryEntry, d: &DeviceSnap) -> bool {
+    use crate::benchmark::{cameras, images};
+    let known = |id: &String| {
+        id == cameras::ID || id == images::SAMPLE_ID || images::KNOWN_SET_IDS.contains(&id.as_str())
+    };
+    d.goal.as_ref().is_some_and(|g| g.object_days.is_none())
+        && !e.settings.datasets.iter().all(known)
+}
+
+/// The goal change `c` of a pair with an entry [`folded_by_image`]: shown, not judged.
+fn not_judged(c: &mut MetricChange) {
+    c.verdict = Verdict::NotComparable;
+    c.why =
+        "a run of a version before 0.3.1 counted each frame of these images on its own. Where the \
+             frames name their camera and day, as held-out and exported ones do, its 95% interval \
+             may be too narrow: not judged. Benchmark the model again to compare"
+            .to_string();
 }
 
 /// The burst test of two runs of one device (one of them had one). Not comparable when the other
@@ -944,7 +964,15 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
     let mut metrics: Vec<MetricChange> = common_devices(a, b)
         .into_iter()
-        .flat_map(|(x, y)| device_changes(x, y))
+        .flat_map(|(x, y)| {
+            let mut v = device_changes(x, y);
+            if folded_by_image(a, x) || folded_by_image(b, y) {
+                v.iter_mut()
+                    .filter(|c| c.metric == "goal" && c.delta.is_some())
+                    .for_each(not_judged);
+            }
+            v
+        })
         .collect();
     metrics.extend(threshold_change(a.threshold.as_ref(), b.threshold.as_ref()));
     let summary = summary(b, &metrics);
@@ -957,8 +985,9 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
 }
 
-/// "9% faster; accuracy about the same; confidence 0.41 -> 0.42, no real change (rounding)",
-/// on `b`'s main device ([`HistoryEntry::main_device`], else the first compared one).
+/// "9% faster; worse in the burst test; accuracy about the same; confidence 0.41 -> 0.42, no real
+/// change (rounding)" (the burst test only with a verdict), on `b`'s main device
+/// ([`HistoryEntry::main_device`], else the first compared one).
 fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
     let main = b
         .main_device()
@@ -974,6 +1003,13 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
             Verdict::Worse => format!("{} slower", pct(rel)),
             _ => "speed about the same".to_string(),
         });
+    }
+    // Not "slower": a run that refused too many requests is worse whatever its p95 says.
+    let burst = metrics.iter().find(|m| on(m) && m.metric == "burst_p95_ms");
+    match burst.map(|m| m.verdict) {
+        Some(Verdict::Better) => parts.push("better in the burst test".to_string()),
+        Some(Verdict::Worse) => parts.push("worse in the burst test".to_string()),
+        _ => {}
     }
     let acc: Vec<&MetricChange> = metrics
         .iter()

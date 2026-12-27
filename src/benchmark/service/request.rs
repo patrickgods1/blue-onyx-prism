@@ -127,16 +127,7 @@ impl RunRequest {
             req.reference_model = (!r.is_empty()).then(|| r.to_string());
         }
         if let Some(w) = one("accuracy_weight").filter(|w| !w.is_empty()) {
-            let a: f64 = w
-                .parse()
-                .map_err(|_| anyhow::anyhow!("accuracy_weight: '{w}' is not a number"))?;
-            if !(0.0..=1.0).contains(&a) {
-                bail!("accuracy_weight: must be between 0 and 1");
-            }
-            req.weights = Weights {
-                accuracy: a,
-                speed: 1.0 - a,
-            };
+            req.weights = parse_accuracy_weight(w)?;
         }
         if let Some(o) = one("threshold_objective").filter(|o| !o.is_empty()) {
             req.threshold_objective =
@@ -206,6 +197,20 @@ impl RunRequest {
         b.served = self.served;
         b.burst = self.burst;
     }
+}
+
+/// The form field `accuracy_weight` (0..1): speed gets the rest.
+pub fn parse_accuracy_weight(w: &str) -> Result<Weights> {
+    let a: f64 = w
+        .parse()
+        .map_err(|_| anyhow::anyhow!("accuracy_weight: '{w}' is not a number"))?;
+    if !(0.0..=1.0).contains(&a) {
+        bail!("accuracy_weight: must be between 0 and 1");
+    }
+    Ok(Weights {
+        accuracy: a,
+        speed: 1.0 - a,
+    })
 }
 
 /// Device specs to devices (`auto` is refused): None for an empty list.

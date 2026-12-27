@@ -48,7 +48,8 @@ blue-onyx-prism benchmark --list-datasets
   card counts (`openvino:gpu` and `ort:directml` on the same UHD 630 are two), because the spec does
   not say which share a card. Such a sweep hung a GTX 1070 Ti + UHD 630 machine twice. The web UI
   asks the same question before it starts.
-- `--apply`, `--apply-threshold`, `--threshold-search` and `--report` sweep every device.
+- `--apply`, `--apply-threshold` and `--report` sweep every device. So does `--threshold-search` when there
+  are no stored predictions; with them it runs nothing, also together with the other three.
 - Like a run from the web page, the command line benchmarks at most 2000 images in total (spread
   over the datasets, with a warning when it cuts); `--no-image-cap` lifts that for a deliberate
   large run, which holds every result in memory until it ends.
@@ -97,7 +98,9 @@ them, see *What is timed*).
 
 **Save report** on **2 Compare** writes the same standalone HTML report as `--report` into a folder you
 choose (Browse...) as `benchmark-report-<YYYYMMDD-HHMMSS>.html` (wall time in `timezone`); a folder
-added as a dataset must also be browsable or picked.
+added as a dataset must also be browsable or picked. Its *Confidence threshold to save* lists, per model
+and device, the value that Tune saves or why there is none, and how to save it
+([One rule for saving](#one-rule-for-saving)); the *Threshold curve on all frames* below it is for reading.
 
 The Benchmark is three steps at their own addresses, with the goal chip and the run's progress on
 each:
@@ -130,6 +133,11 @@ file (it stays there: `auto` device ordering reads it). The predictions go to
 A results, history or predictions file, or the Your cameras labels snapshot `benchmark-gt.json`,
 that cannot be read is never saved over; a damaged one is moved aside as `<name>.bad-<time>`, and a
 file with entries this version cannot read is copied aside the same way before a save drops them.
+A new run replaces a model's earlier result, and the first run after an update of OpenVINO or ONNX Runtime drops
+those of all models, because their times no longer compare. History keeps them. A run you deleted in History can
+come back when it was the model's only one there and is still its saved result: the next run that replaces it
+puts it into History again, so that it is not lost.
+
 While a results or history file does not load, the pages show the reason instead of results. A damaged one
 stays until the next run moves it aside; one another program holds shows again after a reload, once it
 can be read.
@@ -205,7 +213,10 @@ while you keep reviewing.
 | `sample` | the embedded test image, offline |
 | a folder | `dir:<path>` or `{"dir": "...", "gt": "...", "name": "..."}`, or on the CLI the option below |
 
-- A folder from the CLI: `--images <dir> [--gt <file|dir>]`.
+- A folder from the CLI: `--images <dir> [--gt <file|dir>]`. A relative path typed on the command line is
+  under the current folder; one in the config is under the data folder. A folder in the data folder keeps its
+  short name (`dir:pics`) when you type a relative path to it, so its results stay with those of the config's
+  set.
 - The three built-in sets are pinned and SHA-256-checked, downloaded on demand to
   `<data root>/bench/<id>/` (resource `bench:<id>`, also on the Config page's Resources card).
   Their sources, licences and manifests: [Benchmark image sets](../reference/bench-images.md).
@@ -214,6 +225,9 @@ while you keep reviewing.
   - A YOLO label file that cannot be read (e.g. UTF-16 or no permission) skips that folder with a
     warning naming the file; a UTF-8 byte-order mark is fine.
   - A YOLO label file with no .jpg/.jpeg/.png of the same name gives a warning naming it.
+  - A file that does not read as an image is left out, with a warning.
+  - Instead of labels, `manifest.json` can list the `objects` of every image. When some images have none
+    listed, the listed ones are not used, and a warning says so.
 - Without ground truth a dataset is scored against a reference model (the most accurate installed
   one, or `benchmark.reference_model`). Such scores are marked *relative*, and the reference model,
   its As served result and its `--variants` results are never scored on it (they would grade their
@@ -232,19 +246,24 @@ every device on one image set for the goal.
   and says whether the best is one of them.
 - Columns: the cross-validated goal metric with its 95% interval, recall, precision, false alerts
   per 100 empty frames (*FA/100*), the suggested threshold and p95 (short column heads, each with a
-  `?`; a shade marks columns past the box's edge).
+  `?`; a shade marks columns past the box's edge). Precision is counted per box, not per frame or alert.
+  Beside a burst p95 the cells and columns say which time is the burst's and which the idle one.
 - Chips: default, trained here, too slow (its tip says why), target not met, served, stale rules, low
   confidence.
 - Optional columns (remembered in the browser), and details per row with links to Tune and Images,
   the frames left out and why.
-- Models not run on these images (folded away past three, with a button to run them).
+- Models without a result on these images, and why (folded away past three, with a button to run them). An
+  As served or variant result is run from its model: the list says how.
+- Which classes are counted, under the table: the ones every model here has, with car, truck and bus as
+  one *vehicle*. Tune counts the model's own classes, so its figures can differ.
 - A scatter of the goal metric against p95 and the Day / Night / IR, Classes, Cameras and Speed
   breakdowns.
 - Save report and Download CSV. In the CSV `p95_ms` is one image at a time; the burst test is in
   `burst_p95_ms`, `burst_requests` and `burst_refused` at the end of each row.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
-rank the models ("best model for this machine"). How the ranks, grades and the device
+rank the models ("best model for this machine"); the report names a best one only when all of them ran on
+the same images and trained on none of those. How the ranks, grades and the device
 recommendation are computed: [How results are computed](#how-results-are-computed).
 
 ## Confidence profiles
@@ -261,8 +280,9 @@ so it is saved per model and device in `device_thresholds`.
 - Save in a bar that stays at the window's foot and says what it replaces and where the model runs
   (a low-confidence pick asks first; a pick that cannot be saved says why; a model that is not
   enabled is said so, with a link to its Config row);
-- *All models and devices* saves every suggestion at once
-  (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo.
+- *All models and devices* shows the suggestion of every model on every device and saves them at once
+  (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo. What it leaves
+  out is named with the reason, for example an *As served* row: its threshold is saved on the model itself.
 
 On the Config page, choosing another device in a model's dropdown shows that device's saved
 profile, or pre-fills its benchmark best (Save keeps it). `/v1/status` shows each model's
@@ -281,8 +301,25 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective fpr:0.05   # 
 blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:5   # most found, <= 5 false alerts per 100 empty frames
 ```
 
-`--apply-threshold`, like Tune's *Save all*, writes the Tune view's suggestion:
+`--apply-threshold` writes the Tune view's suggestion, picked on the run it has just made or, with
+`--threshold-search`, on the stored predictions:
 [One rule for saving](#one-rule-for-saving).
+
+`--threshold-search` reads the stored predictions of the last runs, and runs the benchmark only when there are
+none. `--apply`, `--apply-threshold` and `--report` then use the stored results too:
+
+- `--search-model` says which models are saved.
+- `--dataset`, `--tag`, `--class`, `--search-device` and `--iou` narrow only the search that is shown. The
+  suggested confidences stay those of the Tune view.
+- Each model that was not changed is listed with the reason.
+- `--apply` saves the device that the stored run recommended. `--goal`, `--accuracy-metric` and
+  `--accuracy-weight` do not change it. When the results were measured on other hardware, no device is saved,
+  and `--apply-threshold` warns. A newer OpenVINO or ONNX Runtime is not noticed: benchmark again after an
+  update.
+- Options that say how to run (`--model`, `--repeat`, `--burst`, ...) do nothing, and a warning names them.
+- `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
+  `cross_validated` (the search's pick per model and device). After a run the search is under `search`. What
+  failed is in `errors`, beside the results.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
 request (when it does, it replaces the server threshold for that request), and each camera's
@@ -300,14 +337,16 @@ One model:
 
 All models at once, in the table *All models and devices* below it:
 
-1. Pick each model's device under *Run on*. It starts at the device the model runs on now, not at the
+1. Pick each model's device under *Run on*. It starts at the device the model is set to, not at the
    benchmark's recommendation. That one is on the Config page, in the model's row ("benchmark recommends
-   ...").
+   ..."). A model whose device you do not change keeps its device setting.
 2. Press **Save all suggested and use chosen devices**, or **Save thresholds only** to leave the devices
    alone.
 
 A new device applies at once where it can; else the answer says that it waits for a restart and shows
-**Restart now**. **Undo** beside the answer puts the previous values back.
+**Restart now**. When the device needs a runtime that is not installed, it is downloaded, also with
+[`auto_download`](../reference/config.md#the-config-file) off, and the answer names the download. **Undo**
+beside the answer puts the previous values back.
 
 ### Confidence search
 
@@ -539,7 +578,12 @@ Without a CPU device in the run (the default: each model on the device it runs o
 - An unchecked device is recommended only when it is the only device of its model that ran (so a
   default run still recommends the configured device), never over or beside another device; the
   measured `auto` order follows the same rule.
-- Within 5% of the best p50 the configured device is kept.
+- A device that refused more than 5% of its burst test's requests is passed over while another one that is
+  as accurate did not. When all of those did, the one that refused the smallest share is recommended, and
+  speed decides between equal shares. The recommendation names each device passed over and what it refused.
+  Without a burst test nothing changes. The measured `auto` order goes by speed and accuracy alone.
+- Within 5% of the best p50 the configured device is kept, unless it did worse in the burst test: it refused
+  more than 5% and the best one did not, or refused a smaller share.
 - The page and the report also rank the models ("best model for this machine").
 
 ### Confidence threshold
@@ -548,7 +592,10 @@ The same low-threshold (0.05) predictions are scored at every confidence thresho
 inference: TP/FP/FN, precision, recall, F1, F2, false positives per image and false alerts per 100
 empty frames, overall, per dataset, per tag (day, night, small objects) and per class.
 
-**The pick.** The best threshold per model is chosen on the 0.01 grid: every step from 0.05 to 1.00
+This is the curve on all frames of the run. The threshold a save writes is picked for the goal instead
+([One rule for saving](#one-rule-for-saving)).
+
+**The curve's best.** The best threshold per model is chosen on the 0.01 grid: every step from 0.05 to 1.00
 is scored exactly (filtering 0.05-threshold output at a higher threshold equals running at it, NMS
 included). The steps scoring within 0.002 of the best one form runs, and the middle of the widest run
 is taken (the lower middle for an even count; equally wide runs: the higher one), so the pick is
@@ -574,7 +621,6 @@ always a step that scores within 0.002 of the best.
   out), scored by its most confident such detection outside every unsure region. The TPR / FPR shown
   beside their picks are these rates (the ROC curve and ROC AUC keep one sample per frame and
   class).
-- The recommendation text adds P/R (and frame TPR / FPR) at the best threshold.
 - On a dataset without ground truth the reference model is not scored at all (its detections are
   the labels), and a best threshold fitted on such a dataset is shown but never applied ("fitted on
   another model's detections, not on labels"); a value you type is.
@@ -602,9 +648,11 @@ empty frames. Youden, `fpr:<x>` and ROC AUC use one sample per frame.
 
 #### Cross-validation
 
-The frames are grouped by camera day on Your cameras (single images on other sets) and dealt into
-K = min(5, groups) folds by the SHA-256 of the group (stable: the same day always lands in the same
-fold). Each fold's confidence is picked on the other folds and counted on it; the pooled counts are
+The frames are grouped by camera day: on Your cameras, and on held-out and exported sets, whose frames
+name their camera and date. Frames of one camera on one day look alike, so a fold must not see some and be
+judged on others. An image without a known camera and date (every image of the built-in sets) is a group of
+its own. The groups are dealt into K = min(5, groups) folds by the SHA-256 of the group (stable: the same
+day always lands in the same fold). Each fold's confidence is picked on the other folds and counted on it; the pooled counts are
 the reported figures (P, R, F1 / F2 / F0.5, FA/100, frame TPR / FPR). The suggested confidence is the
 pick on every frame.
 
@@ -638,9 +686,8 @@ the difference excludes 0.
 With labelled objects of the counted classes on fewer than 2 camera days there is no interval: every
 resample would know the objects of one day only, so the interval would be far too narrow or have no
 width. The figures then show without a ±, no combo is called clearly better or worse, and the headline
-says so. Camera days count wherever the frames name their camera and date: on Your cameras, and on the
-held-out and exported sets, which are folded image by image. A frame without a known date counts for
-itself, as each image does on the other sets.
+says so. ROC AUC and `youden` rest on the frames without an object as much: for them those must be from
+2 camera days too. An image that is a group of its own counts for itself.
 
 #### Ranks
 
@@ -663,14 +710,16 @@ goal it says why.
 
 #### Low confidence
 
-- Under 4 groups or 50 labelled objects of the counted classes the figures are in-sample (at the
+- Under 4 groups (camera days, or images where none is known) or 50 labelled objects of the counted classes the figures are in-sample (at the
   pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed
-  (from 2 camera days with labelled objects on) and Save asks to confirm.
+  (from 2 camera days with labelled objects on) and Save asks to confirm. In-sample figures flatter:
+  the same set cross-validated often shows a lower one.
 - Labelled objects on fewer than 2 camera days ([Intervals](#intervals)) are low confidence too, however
-  many frames there are. A held-out set of one camera day therefore asks before its threshold is saved,
-  also when a trained model becomes the default.
-- A fold whose other folds hold no counted object is counted at the pick on every frame: the figures
-  are partly in-sample and flagged the same way.
+  many frames there are. A held-out set of fewer than 4 camera days therefore asks before its threshold is
+  saved, also when a trained model becomes the default.
+- A fold whose other folds hold nothing to pick on (no counted object or, for `youden` and the `fpr` and
+  `recall_at_fa` targets, no frame without one) is counted at the pick on every frame: the figures are
+  partly in-sample and flagged the same way. The reason names what was missing.
 - A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
   the night model, or a fixed night threshold) gives `pickInformative: false` and the pick is not
   savable.
@@ -692,27 +741,52 @@ History records per run and device the goal metric with its interval (`goal`), t
 overlap, and none when a run has no interval. Runs saved before 0.3.1 hold one also from a single camera
 day. Where that interval has no width (both ends equal, with low confidence) it is read as none; one
 with a width cannot be told from a real one. Newer runs record on how many days their labelled objects
-are (`goal.object_days`), so an interval without width counts there.
+are (`goal.object_days`), so an interval without width counts there. Runs saved before 0.3.1 counted
+each frame of a held-out or exported set on its own, so their intervals may be too narrow. History cannot tell
+those sets from another folder of yours, so on every set except Your cameras and the built-in ones the goal
+metric shows, but is not judged against such a run.
 
 Burst tests compare only when both runs have a burst result, under the same load. A run that refused
 more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
 is there one against a run saved before 0.3.1, which did not record the refused requests: both values
 show, with the reason. A burst without an answer shows "no answer".
 
+The page shows one device at a time. A run that was made for another goal (another metric, target or other
+classes) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
+comparison of two runs has the earlier one first, and each change is the later run against the earlier one.
+
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
-combo's cross-validated pick and interval.
+combo's cross-validated pick and interval. A `-` instead of a rank means that the row is not ranked, with the
+reason beside it. The line under the table says when there was too little data to cross-validate.
 
 #### One rule for saving
 
 The Tune step's Save and Save all, `POST /v1/benchmark/apply-profiles` and `apply-threshold` with
 `all=1`, and `benchmark --apply-threshold` all write the Tune view's suggestion (the pick on every
-frame for the saved goal, its target judged on the 95% bound).
+frame for the goal, its target judged on the 95% bound). It is picked on the classes the model itself
+knows, so it does not depend on which other models you compare it with; Compare's *Suggested threshold* is
+picked on the classes all of them have and can differ.
+
+The page saves what it shows: the image set you chose there and, while you try a goal without saving it, that
+goal; the page then says so. The API's `all=1` and the command line take each model's own default set (*Your
+cameras* where the model ran on them, else the labelled set with the most frames) and the saved goal; on the
+command line `--goal`, `--tune-for`, `--threshold-objective` and `--goal-classes` choose another.
+`apply-threshold` is for scripts: the pages use `apply-profiles`.
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left
   alone and named.
-- A low-confidence one is asked about on the page, needs `confirm=1` in the API and is written and
-  marked by the CLI.
-- The run's own `threshold` advice in `benchmark.json` is kept for the report and older readers.
+- A low-confidence one is asked about on the page (*Save all* asks once for all of them), needs `confirm=1` in
+  the API and is written and marked by the CLI.
+- `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
+  (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
+  With `--threshold-search` it writes the values of the stored results, without a run.
+  For an installed service add `--config <file>` with the service's config and run the command as the service's
+  account: without it the command uses the config file beside the program and the results stored there.
+- The report, and the command line after a run, name the value that Tune saves ("Confidence threshold to
+  save") and the image set it was picked on: choose that set in Tune to save the same value. For results that are
+  not stored (`--no-save`) they say so instead. The run's own
+  `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
+  readers; it is marked as that and never saved.
 
 ## Reference
 

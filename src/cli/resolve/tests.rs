@@ -120,11 +120,11 @@ fn model_is_appended_when_not_configured() {
 fn model_matches_a_relative_config_entry() {
     // A relative entry (what `download-models --add-to-config` writes) resolves under
     // `download_dir`; `--model` with the same file enables it instead of adding a copy.
-    let root = std::env::temp_dir().join(format!("bo_cli_root_{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("cli-root");
     std::fs::create_dir_all(root.join("models")).unwrap();
     std::fs::write(root.join("models/IPcam-general.onnx"), b"x").unwrap();
     let mut cfg = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         models: vec![
             ModelConfig {
                 name: Some("IPcam-general".into()),
@@ -152,7 +152,6 @@ fn model_matches_a_relative_config_entry() {
     assert!(cfg.models[0].enabled);
     assert_eq!(cfg.models[0].path, before.models[0].path);
     assert_eq!(cfg.models[1], before.models[1]);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]

@@ -155,6 +155,7 @@ pub(crate) fn with_sweep(
             .map(|&(confidence, tp)| SweepPred {
                 confidence,
                 after: f32::NEG_INFINITY,
+                score: confidence,
                 class: "person".into(),
                 tp,
                 small: false,

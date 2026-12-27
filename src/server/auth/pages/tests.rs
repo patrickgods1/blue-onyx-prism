@@ -1346,3 +1346,28 @@ async fn refused_sign_ins_are_logged_at_most_once_a_minute() {
     // Another test may have taken this minute's line; either way, not one per request.
     assert!(lines <= 1, "{lines} lines");
 }
+
+/// N73: what the log says to run is the whole line for this install, with its config file.
+#[test]
+fn the_log_names_the_commands_with_the_config_file() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let state = test_state();
+    let config = Path::new("/data/my.json");
+    let mut user = Store::open(&root(&state)).load().unwrap().unwrap().users[0].clone();
+    user.hash = "not a hash".into();
+    let buf = crate::logbuf::LogBuffer::new(100);
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
+    // With a second subscriber no other test's thread decides that the line is unwanted.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let hashing = state.login.acquire(None).unwrap();
+    assert!(!verify_logged(&user, "x", &hashing.permit, config));
+    let entries = buf.since(0, None, 100).entries;
+    let line = &entries.last().unwrap().message;
+    assert!(line.contains("my.json"), "{line}");
+    assert!(line.contains(" user reset-password NAME"), "{line}");
+    let unlock = unlock_command(config);
+    assert!(
+        unlock.contains("my.json") && unlock.ends_with(" user unlock NAME"),
+        "{unlock}"
+    );
+}

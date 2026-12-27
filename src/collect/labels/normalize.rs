@@ -10,7 +10,6 @@ use super::{
     classes_version,
 };
 use super::{bulk, overlaps, refine, spots};
-use crate::model::coco::same_class;
 use anyhow::{Context, Result, bail};
 
 /// What a pending box becomes when its frame is saved as reviewed: a human box is added; a
@@ -87,12 +86,7 @@ fn under_min(b: &[f32; 4]) -> bool {
 pub(super) fn is_model_sliver(b: &LabelBox, w: u32, h: u32) -> bool {
     let bbox = clamp_box(b.bbox, w, h);
     let moved = b.orig_bbox.is_some_and(|o| clamp_box(o, w, h) != bbox);
-    let relabelled = b
-        .model_label
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|m| !m.is_empty() && !same_class(m, &b.label));
-    under_min(&bbox) && b.source != Source::Human && !moved && !relabelled
+    under_min(&bbox) && b.source != Source::Human && !moved && b.relabelled_from().is_none()
 }
 
 pub(super) fn label_ok(l: &str) -> bool {
@@ -200,8 +194,8 @@ pub fn normalize(
         } else if b.state == BoxState::Added {
             b.state = BoxState::Accepted;
         }
-        // QA-071: a blank model label is none (the page's `dupGroups` reads "" as none, the
-        // server's `stacks::rank` as one), and one is bounded like the label it once was.
+        // QA-071: a blank model label is none ([`LabelBox::relabelled_from`] and the page's twin read
+        // it so too), and one is bounded like the label it once was.
         if b.model_label
             .as_deref()
             .is_some_and(|m| m.trim().is_empty() || m == b.label)

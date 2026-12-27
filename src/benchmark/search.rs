@@ -55,7 +55,8 @@ pub struct SearchRequest {
     pub device: Option<String>,
     /// Dataset ids; empty = all.
     pub datasets: Vec<String>,
-    /// Only images carrying every one of these tags (e.g. `night`).
+    /// Only images carrying every one of these tags; `day`, `night` and `ir` go by the computed
+    /// scene where there is one ([`super::images::in_split`]).
     pub tags: Vec<String>,
     /// Scored classes to count (model label space, e.g. `person`); empty = all.
     pub classes: Vec<String>,
@@ -233,7 +234,16 @@ pub fn options(results: &BenchmarkResults, preds: &StoredPreds) -> SearchOptions
         .image_sets
         .iter()
         .filter(|s| datasets.contains(&s.id))
-        .flat_map(|s| s.images.iter().flat_map(|i| i.tags.iter().cloned()))
+        .flat_map(|s| s.images.iter())
+        // The tags the image is found by in a search ([`super::images::in_split`]).
+        .flat_map(|i| {
+            let by_scene = |t: &&String| super::images::SCENE_KEYS.contains(&t.as_str());
+            let tags = i
+                .tags
+                .iter()
+                .filter(move |t| i.scene.is_none() || !by_scene(t));
+            tags.cloned().chain(i.scene.map(|s| s.as_str().to_string()))
+        })
         // The held-out set's per-camera tags only feed a training run's recall cells; the
         // `camera:` tags offer each camera already.
         .filter(|t| !crate::training::dataset::is_cell_tag(t))
@@ -367,7 +377,9 @@ fn scored_inputs<'a>(
         let Some(info) = set.images.iter().find(|i| i.file == img.file) else {
             continue;
         };
-        if !req.tags.iter().all(|t| info.tags.iter().any(|x| x == t)) {
+        // As the run's own columns split: `night` is what the service would call the frame.
+        let has = |t: &String| super::images::in_split(&info.tags, info.scene, t);
+        if !req.tags.iter().all(has) {
             continue;
         }
         let Some(gt) = &info.objects else { continue };

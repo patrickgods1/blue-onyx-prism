@@ -780,3 +780,30 @@ async fn apply_threshold_with_device_writes_a_profile() {
         assert_eq!(Config::load(&cfg_path).unwrap(), original, "{body}");
     }
 }
+
+/// A save of the benchmark's pages that replaces a config file the service could not use names the
+/// copy, as a save on the Config page does.
+#[tokio::test]
+async fn an_apply_over_a_refused_file_names_the_copy() {
+    for (route, body) in [
+        ("apply", "model=DFINE-S&device=ort%3Acoreml"),
+        ("apply-threshold", "model=DFINE-S&threshold=0.31"),
+        ("apply-profiles", "profile=ort%3Acpu%7C0.31%7CDFINE-S"),
+    ] {
+        let st = state();
+        // Any save, so there is a file that this one replaces.
+        let first = post(
+            "/v1/benchmark/apply-threshold",
+            "model=DFINE-S&threshold=0.3",
+        );
+        assert_eq!(call(&st, first).await.0, StatusCode::OK);
+        std::fs::write(&st.config_path, "{ not json").unwrap();
+        let (s, v) = call(&st, post(&format!("/v1/benchmark/{route}"), body)).await;
+        assert_eq!(s, StatusCode::OK, "{route}: {v}");
+        let msg = v["message"].as_str().unwrap();
+        assert!(
+            msg.contains("Your edited file is kept as "),
+            "{route}: {msg}"
+        );
+    }
+}

@@ -186,6 +186,54 @@ fn weighted_auc_equals_brute_force() {
     assert_eq!(AucData::default().auc(None), None);
 }
 
+/// A box of a night frame at a fixed threshold is returned at every threshold
+/// ([`Window::ALWAYS`]): its frame still ranks by the box's own confidence, as in the run's own ROC
+/// AUC ([`crate::benchmark::roc`]), not above every day frame.
+#[test]
+fn a_box_returned_at_every_threshold_ranks_by_its_own_confidence() {
+    use crate::benchmark::metrics::Window;
+    use crate::benchmark::roc::auc;
+    let night = |c: f32| PredBox {
+        window: Some(Window::ALWAYS),
+        ..p("person", c, 300.0)
+    };
+    let frame = |gt: Vec<GtBox>, preds: Vec<PredBox>| EvalImage {
+        gt,
+        preds,
+        annotated: None,
+    };
+    let person = || vec![gt("person", 0.0, false)];
+    let imgs = [
+        frame(vec![], vec![night(0.3)]),
+        frame(person(), vec![p("person", 0.9, 0.0)]),
+        // On a stretch of its own (overlap rules): the box's confidence too, not the stretch's end.
+        frame(
+            person(),
+            vec![PredBox {
+                window: Some(Window::from([0.05, 0.2])),
+                ..p("person", 0.6, 0.0)
+            }],
+        ),
+        frame(vec![], vec![night(0.7)]),
+    ];
+    let classes = vec!["person".to_string()];
+    let sweep: Vec<SweepImage> = imgs
+        .iter()
+        .map(|e| SweepImage::of(e).with_frames(e, &classes))
+        .collect();
+    let two = AucData::new(&sweep[..2], &Groups::new(["a", "b"]));
+    assert_eq!(two.auc(None), Some(1.0));
+    // 0.9 is above 0.3 and 0.7, 0.6 only above 0.3: 3 of 4 pairs. The run's own samples agree.
+    let all = AucData::new(&sweep, &Groups::new(["a", "b", "c", "d"]));
+    assert_eq!(all.auc(None), Some(0.75));
+    let own: Vec<(f32, bool)> = sweep
+        .iter()
+        .flat_map(|s| &s.frames)
+        .map(|f| (f.score, f.positive))
+        .collect();
+    assert_eq!(auc(&own), Some(0.75));
+}
+
 /// S5: an As served box returned on two separate threshold stretches is stored once per
 /// stretch; AP counts it once (the copy is not a second, unmatched detection).
 #[test]

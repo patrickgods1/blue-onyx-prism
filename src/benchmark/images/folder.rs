@@ -1,7 +1,7 @@
 //! A user directory as an image set ([`load_dir`]): its images, the tags and ground truth of its
 //! `manifest.json`, else a COCO JSON ([`parse_coco`]) or YOLO label files ([`parse_yolo`]).
 
-use super::set::add_resolution_tag;
+use super::set::{add_resolution_tag, image_size};
 use super::{
     DIR_PREFIX, GroundTruth, IMAGE_EXTENSIONS, ImageSet, Manifest, ManifestImage, SetImage,
     SetKind, manifest_image,
@@ -9,7 +9,7 @@ use super::{
 use crate::benchmark::metrics::GtBox;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The manifest's entries by file name, built once so a folder of N files costs N lookups, not
@@ -49,7 +49,8 @@ fn list_images(dir: &Path) -> Result<Vec<PathBuf>> {
 /// directory of YOLO txt labels) or found automatically (`_annotations.coco.json`,
 /// `annotations.json`, `instances*.json`; `labels/` or `<stem>.txt` beside the images).
 /// Returns the set and warnings (images left out because the ground truth does not cover
-/// them or their size is unknown, duplicate COCO file names, YOLO label files with no image of
+/// them or their file does not read as an image, `objects` of a manifest that are not used because
+/// other images have none, duplicate COCO file names, YOLO label files with no image of
 /// their name: files without a .jpg/.jpeg/.png extension are not images here). A missing YOLO label file is an
 /// image without objects; one that does not read (permissions, not UTF-8) fails the folder,
 /// naming the file; a UTF-8 byte-order mark is skipped.
@@ -91,7 +92,7 @@ pub fn load_dir(
         images.push(match entry {
             Some(e) => manifest_image(e, path),
             None => {
-                let (w, h) = image::image_dimensions(&path).unwrap_or((0, 0));
+                let (w, h) = image_size(&path).unwrap_or((0, 0));
                 let mut tags = Vec::new();
                 add_resolution_tag(&mut tags, w, h);
                 SetImage {
@@ -106,7 +107,12 @@ pub fn load_dir(
         });
     }
     let mut warnings = Vec::new();
-    let mut ground_truth = if images.iter().all(|i| i.gt.is_some()) {
+    // With the ones left out now: their label files are not without an image.
+    let stems = stems_of(&images);
+    warnings.extend(leave_out_unreadable(&mut images, &img_dir)?);
+    let described = images.iter().filter(|i| i.gt.is_some()).count();
+    let total = images.len();
+    let mut ground_truth = if described == total {
         GroundTruth::Manifest
     } else {
         GroundTruth::None
@@ -124,12 +130,25 @@ pub fn load_dir(
         } else {
             let labels = match gt {
                 Some(p) if p.is_dir() => Some(p.to_path_buf()),
-                _ => find_yolo_labels(dir, &img_dir, &images),
+                _ => find_yolo_labels(dir, &img_dir, &stems),
             };
             if let Some(l) = labels {
-                warnings.extend(apply_yolo(&mut images, &l, dir)?);
+                warnings.extend(apply_yolo(&mut images, &stems, &l, dir)?);
                 ground_truth = GroundTruth::Yolo;
             }
+        }
+        if described > 0 {
+            warnings.push(format!(
+                "{} of {total} images have no `objects` in manifest.json, so those of the other \
+                 {described} are not used: {}. To score against them, give every image `objects` \
+                 (an empty list where there is nothing).",
+                total - described,
+                if ground_truth == GroundTruth::None {
+                    "the whole set counts as not labelled"
+                } else {
+                    "the COCO or YOLO labels of the folder count for every image"
+                }
+            ));
         }
     }
     let id = match name {
@@ -317,14 +336,10 @@ fn apply_coco(images: &mut Vec<SetImage>, path: &Path) -> Result<Vec<String>> {
     Ok(warnings)
 }
 
-fn find_yolo_labels(dir: &Path, img_dir: &Path, images: &[SetImage]) -> Option<PathBuf> {
-    let has_txt = |d: &Path| {
-        images.iter().any(|i| {
-            Path::new(&i.file)
-                .file_stem()
-                .is_some_and(|s| d.join(format!("{}.txt", s.to_string_lossy())).is_file())
-        })
-    };
+/// The folder of the YOLO labels: one with a label file of any image. `stems`: of every image in
+/// the folder, the ones left out of the set too, whose labels still say that it is labelled.
+fn find_yolo_labels(dir: &Path, img_dir: &Path, stems: &HashSet<String>) -> Option<PathBuf> {
+    let has_txt = |d: &Path| stems.iter().any(|s| d.join(format!("{s}.txt")).is_file());
     [dir.join("labels"), img_dir.to_path_buf()]
         .into_iter()
         .find(|d| d.is_dir() && has_txt(d))
@@ -471,17 +486,20 @@ pub fn parse_yolo(text: &str, names: &[String], w: u32, h: u32) -> Result<Vec<Gt
     Ok(out)
 }
 
-/// Apply YOLO txt labels to the images of a folder. An image whose size could not be read
-/// (its normalized boxes can not be placed) is left out with a warning (BQ-09). Returns
-/// warnings.
-fn apply_yolo(images: &mut Vec<SetImage>, labels: &Path, dir: &Path) -> Result<Vec<String>> {
-    let names = yolo_class_names(&[labels, dir])?;
-    let stems: std::collections::HashSet<String> = images
+/// The file names of `images` without their extension: what a YOLO label file is named after.
+fn stems_of(images: &[SetImage]) -> HashSet<String> {
+    images
         .iter()
         .filter_map(|i| Path::new(&i.file).file_stem())
         .map(|s| s.to_string_lossy().into_owned())
-        .collect();
-    let orphans = orphan_labels(labels, &stems);
+        .collect()
+}
+
+/// Leave out the images whose size could not be read, with a warning: one of them would fail the
+/// run on every device, and YOLO boxes cannot be placed without it (BQ-09). An image whose manifest
+/// entry gives the size is not looked at. An error when none is left.
+fn leave_out_unreadable(images: &mut Vec<SetImage>, dir: &Path) -> Result<Option<String>> {
+    let total = images.len();
     let mut unreadable = Vec::new();
     images.retain(|img| {
         let ok = img.width > 0 && img.height > 0;
@@ -492,12 +510,33 @@ fn apply_yolo(images: &mut Vec<SetImage>, labels: &Path, dir: &Path) -> Result<V
     });
     if images.is_empty() {
         bail!(
-            "none of the images in {} could be read (e.g. {}). The files are probably damaged \
-             or not JPEG/PNG; replace them.",
+            "none of the images in {} could be read (e.g. {}). Check that they open as JPEG or PNG \
+             and that this account may read them.",
             dir.display(),
             unreadable.first().map_or("", String::as_str)
         );
     }
+    Ok((!unreadable.is_empty()).then(|| {
+        format!(
+            "{} of {total} images in {} could not be read (e.g. {}) and were left out of the set. \
+             Check that they open as JPEG or PNG and that this account may read them.",
+            unreadable.len(),
+            dir.display(),
+            examples(&unreadable)
+        )
+    }))
+}
+
+/// Apply YOLO txt labels to the images of a folder. `stems`: of every image in it, the ones left
+/// out of `images` too. Returns warnings.
+fn apply_yolo(
+    images: &mut [SetImage],
+    stems: &HashSet<String>,
+    labels: &Path,
+    dir: &Path,
+) -> Result<Vec<String>> {
+    let names = yolo_class_names(&[labels, dir])?;
+    let orphans = orphan_labels(labels, stems);
     for img in images.iter_mut() {
         let stem = Path::new(&img.file)
             .file_stem()
@@ -528,16 +567,6 @@ fn apply_yolo(images: &mut Vec<SetImage>, labels: &Path, dir: &Path) -> Result<V
         );
     }
     let mut warnings = Vec::new();
-    if !unreadable.is_empty() {
-        warnings.push(format!(
-            "{} image(s) in {} could not be read (e.g. {}) and were left out of the set: their \
-             YOLO boxes can not be placed without the image size. The files are probably \
-             damaged; replace them.",
-            unreadable.len(),
-            dir.display(),
-            examples(&unreadable)
-        ));
-    }
     if !orphans.is_empty() {
         warnings.push(format!(
             "{} YOLO label file(s) in {} have no .jpg/.jpeg/.png image of the same name in the \
@@ -556,7 +585,7 @@ fn apply_yolo(images: &mut Vec<SetImage>, labels: &Path, dir: &Path) -> Result<V
 /// sorted (QA-063: a frame whose name lost its extension is otherwise left out without a word).
 /// A label file is a `.txt` that is empty (a frame with no objects) or whose lines all hold five
 /// numbers; `classes.txt`, hidden files and other text (notes beside the images) are not.
-fn orphan_labels(labels: &Path, stems: &std::collections::HashSet<String>) -> Vec<String> {
+fn orphan_labels(labels: &Path, stems: &HashSet<String>) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(labels) else {
         return Vec::new();
     };

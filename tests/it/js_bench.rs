@@ -398,7 +398,8 @@ fn the_run_bar_names_what_is_missing() {
     }
     let v = eval(
         r#"[BC.pickMissing(0, 14, 1), BC.pickMissing(120, 0, 1), BC.pickMissing(120, 2, 0),
-            BC.pickMissing(0, 0, 0), BC.pickMissing(0, 3, 0), BC.pickMissing(120, 2, 1)]"#,
+            BC.pickMissing(0, 0, 0), BC.pickMissing(0, 3, 0), BC.pickMissing(120, 2, 1),
+            BC.imagesText([1200, 50]), BC.imagesText([0]), BC.imagesText([50, 0, 0])]"#,
     );
     assert_eq!(
         v,
@@ -408,8 +409,93 @@ fn the_run_bar_names_what_is_missing() {
             "Tick at least one device",
             "Tick at least one image set, one model and one device",
             "Tick at least one image set and one device",
-            null
+            null,
+            "1,250 images",
+            "a set whose number of images is not known",
+            "50 images and 2 sets whose number of images is not known"
         ])
+    );
+}
+
+/// The Run bar with a folder of your own ticked or typed, whose number of images the page does not
+/// know: Start works, so the bar asks for no image set, and says neither "0 images" nor that the
+/// models never ran.
+#[test]
+fn the_run_bar_counts_a_set_of_unknown_size() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const W = benchPage({path: '/benchmark/run', step: 'run', route: () => ({json: {success: true}})}, []);
+  const box = (name, value, data) => { const b = new W.El('input'); b.name = name; b.value = value; b.checked = true; Object.assign(b.dataset, data); return b; };
+  const boxes = {model: [box('model', 'm', {timing: '{"ort:cpu": 100}'})], device: [box('device', 'ort:cpu', {cpu: '1'})],
+    dataset: [box('dataset', 'dir:/own', {images: '0'}), box('dataset', 'coco', {images: '120'})]};
+  const form = W.$('run-form');
+  form.querySelectorAll = sel => boxes[(/name=(\w+)/.exec(sel) || [])[1]] || [];
+  W.load('bench-run.js');
+  const bar = () => { form.dispatch('input'); return W.$('est').textContent + ' | ' + W.$('est-detail').textContent; };
+  const [own, coco] = boxes.dataset;
+  assert.strictEqual(bar(), 'About 12 s | for 1 model × 1 device × 120 images and a set whose number of images is not known. Downloads, the images not counted and the reference model add to it.');
+  coco.checked = false;
+  assert.strictEqual(bar(), 'Time unknown | for 1 model × 1 device × a set whose number of images is not known');
+  own.checked = false;
+  assert.strictEqual(bar(), 'Tick at least one image set | ');
+  W.$('add-folder').value = '/typed';
+  assert.strictEqual(bar(), 'Time unknown | for 1 model × 1 device × a set whose number of images is not known');
+  W.$('o-max').value = '50';
+  assert.strictEqual(bar(), 'About 5 s | for 1 model × 1 device × 50 images. Downloads and the reference model add to it.');
+  W.$('add-folder').value = ''; coco.checked = true; W.$('o-max').value = '0'; boxes.model[0].dataset.timing = '{}';
+  assert.strictEqual(bar(), 'Time unknown | for 1 model × 1 device × 120 images (no earlier run of these models on these devices)');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// Compare without a result of some models: the note on the default model and the list say that no
+/// result is here and why (a run may have kept none), never that it "was not run". A phone card
+/// names how its figure was validated, and a scene of the Grade goal the AP50 it shows. The Images
+/// page opens the false alerts for the old `?kind=fp`.
+#[test]
+fn compare_says_what_its_figures_are() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const row = (model, position, folds, partlyInSample) => ({model, device: 'ort:cpu', block: 'ok', rank: position, position, metric: {value: 0.8, low: null, high: null}, speed: {p95Ms: 40}, flags: {}, folds, partlyInSample,
+    scenes: [{scene: 'day', frames: 60, objects: 80, metric: 0.71, fa100: 1}]});
+  const view = {goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'v', notes: [],
+    missing: [{model: 'Def', device: 'ort:cpu', why: 'its last run kept no predictions to score on these images', blocked: null}, {model: 'gone', device: null, why: 'no saved result yet', blocked: 'its file is missing'}],
+    sets: [{id: 'a', title: 'A', frames: 10}], set: {id: 'a', scenes: []}, rows: [row('v', 1, 5, false), row('p', 2, 5, true), row('i', 3, 0, false)]};
+  let tab = null;
+  const tabs = (sel, w) => { if (sel !== '#c-tabs [role=tab]') return []; if (!tab) { tab = new w.El('button'); tab.dataset.bt = 'scenes'; } return [tab]; };
+  const W = benchPage({path: '/benchmark/compare', step: 'compare', qsa: tabs, route: () => ({json: {success: true, compare: view}})}, ['bench-compare.js']);
+  await flush();
+  W.config({models: [{name: 'def', key: 'def', enabled: true, default: true}, {name: 'v', key: 'v', enabled: true}]});
+  assert.strictEqual(W.$('c-default').textContent, 'def (default) has no result on these images (its last run kept no predictions to score on these images): Run it');
+  const list = W.$('c-missing');
+  assert.strictEqual(list.all().filter(e => e.tagName === 'SUMMARY')[0].textContent, 'No result on these images (2)');
+  assert.ok(list.textContent.indexOf('no saved result yet; its file is missing') >= 0, list.textContent);
+  const labels = () => W.$('c-table').all().filter(e => e.tagName === 'TD').map(e => e.getAttribute('data-label') || '').filter(l => /^F1|^Grade/.test(l));
+  same(labels(), ['F1 (cross-validated)', 'F1 (partly in-sample)', 'F1 (in-sample)']);
+  const heads = () => W.$('c-breakdown').all().filter(e => e.tagName === 'TH').map(e => e.textContent);
+  tab.click();
+  assert.strictEqual(heads()[1], 'Day F1');
+  view.goal = {metric: 'Grade', optimizeFor: 'grade', rankOnly: true, summary: 'Grade'};
+  W.$('c-scene').choose('day'); await flush();
+  same(heads(), ['Model · device', 'Day AP50', 'Day FA/100', 'Night AP50', 'Night FA/100', 'IR AP50', 'IR FA/100']);
+  same(W.$('c-breakdown').all().filter(e => /AP50$/.test(e.getAttribute('data-label') || '')).slice(0, 3).map(e => e.textContent), ['0.71', '-', '-']);
+
+  const I = benchPage({path: '/benchmark/images', search: '?kind=fp', step: 'images', route: () => ({hold: true})}, ['bench-frames.js', 'bench-images.js']);
+  await flush();
+  assert.strictEqual(I.$('i-kind').value, 'fa');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
     );
 }
 
@@ -569,7 +655,8 @@ fn compare_never_shows_the_idle_time_of_a_burst_nobody_answered() {
   const cells = (rows, label) => rows.map(tr => tr.children.filter(td => (td.getAttribute('data-label') || '').indexOf(label) === 0)[0]);
   const trs = W.$('c-table').all().filter(e => e.tagName === 'TR' && e.getAttribute('data-key'));
   same(cells(trs, 'p95').map(c => [c.getAttribute('data-label'), c.textContent, c.getAttribute('data-v')]),
-    [['p95', '41 ms', '41'], ['p95 (burst)', 'no answer', ''], ['p95', '43 ms', '43']]);
+    [['p95', '41 ms', '41'], ['p95', 'no answer (burst)', ''], ['p95', '43 ms', '43']], 'the cell says which time it is');
+  assert.ok(/one image at a time; p95 \(burst\) = /.test(W.$('c-foot').textContent), W.$('c-foot').textContent);
   const heads = W.$('c-table').all().filter(e => e.tagName === 'TH').map(e => e.textContent);
   assert.ok(heads.indexOf('p95 (burst when run)') >= 0, 'the head names the burst: ' + heads);
   same(points.map(p => p.x), [41, 43], 'no point for a burst without an answer');
@@ -586,10 +673,22 @@ fn compare_never_shows_the_idle_time_of_a_burst_nobody_answered() {
   same(speed.map(tr => tr.children.filter(td => td.getAttribute('data-label') === 'Burst p95')[0]).filter(Boolean).map(c => c.textContent), ['not run', 'no answer', 'not measured']);
   const load = speed.map(tr => tr.children).filter(tds => tds.some(td => td.getAttribute('data-label') === 'Most waiting'))[0];
   same(load.filter(td => /^p\d\d$/.test(td.getAttribute('data-label'))).map(td => td.textContent), ['no answer', 'no answer', 'no answer']);
-  // Every row burst-tested: the plain title.
+  // Every row burst-tested: the head, the chart and the footnote speak of the burst only, and p50
+  // and p99 beside it are named as the idle times.
   view.rows = [view.rows[1]];
+  const names = () => W.$('c-table').all().filter(e => e.tagName === 'TH').map(e => e.textContent);
+  W.$('c-cols-list').all().filter(e => /^p(50|99)$/.test(e.getAttribute('value'))).forEach(e => { e.checked = true; e.dispatch('change'); });
   W.$('c-scene').choose('day'); await flush();
   assert.strictEqual(W.$('sc-title').textContent, 'F1 against burst p95');
+  assert.ok(names().indexOf('p95 (burst)') >= 0 && names().indexOf('p50 (idle)') >= 0 && names().indexOf('p99 (idle)') >= 0, names().join());
+  same(cells(W.$('c-table').all().filter(e => e.getAttribute('data-key')), 'p95').map(c => [c.getAttribute('data-label'), c.textContent]), [['p95 (burst)', 'no answer']]);
+  assert.strictEqual(W.$('c-foot').textContent.trim(), "p95 (burst) = the burst test's answered requests, queue wait included.");
+  // None: no word of a burst.
+  view.rows = [row('idle', 1, {p95Ms: 41})];
+  W.$('c-scene').choose('night'); await flush();
+  assert.ok(names().indexOf('p95') >= 0 && names().indexOf('p50') >= 0, names().join());
+  assert.strictEqual(W.$('sc-title').textContent, 'F1 against p95 latency');
+  assert.strictEqual(W.$('c-foot').textContent.trim(), 'p95 = the whole request, one image at a time.');
   // The head's tip holds for both times.
   assert.ok(/burst/.test(W.ctx.PrismGlossary.text('p95')), W.ctx.PrismGlossary.text('p95'));
   console.log('ok');
@@ -912,7 +1011,7 @@ function page(o) {
     addEventListener() {}, scrollTo() {}, CSS: {escape: s => String(s)}, Blob: function () {},
     PrismSort: {attach() {}, apply() {}},  // sort.js, the page's table sorter
     // live.js's page part (loaded here before `document`): W.config(p) answers GET /v1/config.
-    PrismLive: {onConfig(f) { W.configFns.push(f); }}
+    PrismLive: {onConfig(f) { W.configFns.push(f); }, poll() { W.polls = (W.polls || 0) + 1; return Promise.resolve(null); }}
   });
   // fetch: each request is kept in W.reqs; `route` answers it (now or after `delay` ms of the fake
   // clock) or leaves it held: req.respond(json, status) answers it, req.headers(status) sends
@@ -1021,6 +1120,47 @@ fn the_run_poll_keeps_its_period() {
   assert.strictEqual(W.reqs.length, k0 + 1, 'kick asks at once');
   await W.advance(1400);
   assert.ok(W.reqs.length <= k0 + 2, 'then waits: ' + JSON.stringify(W.reqs.slice(k0).map(r => r.at)));
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// The Run step lists what a run could not do as asked (images left out, no entry in the History,
+/// a kept copy): while it goes, after it ended, and on a page opened later; as text, never markup.
+#[test]
+fn the_run_step_lists_the_runs_warnings() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const LEFT = '2 of 20 images were left out: <b>x.jpg</b>', LOST = 'This run is missing from History.';
+  const S = {running: true, warnings: [LEFT], models: [{model: 'm1', devices: [{device: 'ort:cpu', run: {}}]}]};
+  const answer = () => { const a = runAnswer(S.running); a.run.warnings = S.warnings; a.run.models = S.models; return a; };
+  const open = async () => {
+    const W = page({path: '/benchmark/run', step: 'run', route: req => /only=run/.test(req.url) ? {json: answer()} : {json: {success: false}, status: 404}});
+    W.load('bench-core.js'); W.load('bench-shell.js'); W.load('bench-run.js'); await flush();
+    W.warned = () => W.$('run-warnings').hidden ? null : W.$('run-warnings').children.map(e => [e.tagName, e.textContent]);
+    return W;
+  };
+  const W = await open();
+  assert.ok(!W.$('run-live').hidden);
+  same(W.warned(), [['LI', LEFT]], 'while it goes');
+  S.running = false; S.warnings = [LEFT, LOST];
+  await W.advance(2000);
+  same(W.warned(), [['LI', LEFT], ['LI', LOST]], 'after its end');
+  const L = await open();
+  assert.ok(!L.$('run-live').hidden);
+  same(L.warned(), [['LI', LEFT], ['LI', LOST]], 'on a page opened later');
+  S.models = [];
+  const N = await open();
+  assert.ok(!N.$('run-live').hidden, 'warnings alone show the card');
+  S.warnings = [];
+  await N.advance(21000);
+  assert.strictEqual(N.warned(), null);
+  assert.ok(N.$('run-live').hidden);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##,
@@ -1159,16 +1299,117 @@ fn history_shows_no_answer_for_a_burst_nobody_answered() {
   const shown = async (a, b) => {
     W.$('h-a').choose(a); W.$('h-b').choose(b); await flush();
     const tds = W.$('h-ab').all().filter(e => e.tagName === 'TD');
-    return ['A', 'B'].map(l => tds.filter(td => td.getAttribute('data-label') === l)[0].textContent);
+    return ['Earlier', 'Later'].map(l => tds.filter(td => td.getAttribute('data-label').startsWith(l))[0].textContent);
   };
-  same(await shown('r3', 'r2'), ['no answer', '400 ms']);
+  // The earlier run always stands first, whichever select names it.
+  same(await shown('r3', 'r2'), ['400 ms', 'no answer']);
   same(await shown('r2', 'r3'), ['400 ms', 'no answer']);
-  same(await shown('r3', 'r1'), ['no answer', '-']);
+  same(await shown('r3', 'r1'), ['-', 'no answer']);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##,
     );
 }
+
+/// P5, P14, N58 on History: a run without the shown device has no figure of it (not another
+/// device's); a goal metric of another goal is named, not sorted with the others and hollow in the
+/// trend; the A / B table reads from the earlier to the later run whichever is A, its verdict the
+/// server's as sent, and says none where a run has no value or for the live load; every metric the
+/// server names has words.
+#[test]
+fn history_shows_one_device_one_goal_and_reads_forward() {
+    if !have_node() {
+        return;
+    }
+    let metrics: Vec<String> = {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/benchmark/history/compare.rs"),
+        )
+        .unwrap();
+        let names = src.split("fn metric_name").nth(1).unwrap();
+        let names = names.split("\n}").next().unwrap();
+        names
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix('"')?
+                    .split_once("\" =>")
+                    .map(|(n, _)| n)
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(metrics.iter().any(|m| m == "live_requests_per_min"));
+    let names = serde_json::to_string(&metrics).unwrap();
+    run_page(&format!("const METRICS = {names};\n{HISTORY}"));
+}
+
+/// The driver of [`history_shows_one_device_one_goal_and_reads_forward`].
+const HISTORY: &str = r##"
+(async () => {
+  const goal = (value, optimize_for) => ({optimize_for: optimize_for || 'f1', value, low: value - 0.02, high: value + 0.02});
+  const run = (day, devices, conf = ['', 0.5]) => ({threshold: {device: conf[0], configured: conf[1]}, run_id: 'r' + day, timestamp: '2026-11-0' + day + 'T10:00:00Z', devices, settings: {datasets: ['coco'], images: 10}});
+  const cpu = (value, g) => ({device: 'openvino:cpu', total_p95_ms: 100 + value, goal: goal(value, g)}), gpu = {device: 'openvino:gpu.0', total_p95_ms: 7, goal: goal(0.99)};
+  const hist = {success: true, models: {A: [run(4, [cpu(0.8)], ['openvino:cpu', 0.41]), run(3, [gpu], ['openvino:cpu', 0.42]), run(2, [cpu(0.95, 'recall:0.9'), gpu], ['openvino:gpu.0', 0.77]), run(1, [cpu(0.7)], ['', 0.66])]},
+    comparability: {A: [{run_id: 'r4', comparable: true, reasons: [], otherGoal: {}}, {run_id: 'r3', comparable: true, reasons: [], otherGoal: {}}, {run_id: 'r2', comparable: true, reasons: [], otherGoal: {'openvino:cpu': 'Precision @ R≥90%'}}, {run_id: 'r1', comparable: true, reasons: [], otherGoal: {}}]}};
+  let metrics = [], asked = null, charts = [];
+  const W = benchPage({path: '/benchmark/history', search: '?model=A&device=openvino:cpu', step: 'history', route: req => {
+    if (!/history\/compare/.test(req.url)) return {json: hist};
+    asked = [q(req, 'a'), q(req, 'b')];
+    return {json: {success: true, changes: {summary: 's', comparable: true, metrics}}};
+  }}, []);
+  W.$('h-metric').value = 'goal';
+  W.ctx.PrismBench.charts.lineChart = (series, o) => { charts.push({series, o}); return new W.El('svg'); };
+  W.load('bench-history.js');
+  await flush();
+  const cells = (id, label) => W.$(id).all().filter(e => e.tagName === 'TD' && e.getAttribute('data-label').startsWith(label));
+  const goals = cells('h-runs', 'Goal'), p95 = cells('h-runs', 'p95');
+  same(goals.map(td => td.textContent), ['0.80±0.02', '-', '0.95±0.02 for Precision @ R≥90%', '0.70±0.02']);
+  same(goals.map(td => td.getAttribute('data-v')), ['0.8', '', '', '0.7'], 'another goal is not sorted with these');
+  same(p95.map(td => td.textContent)[1], '-', 'no figure of the other device');
+  const c = charts[charts.length - 1];
+  same(c.series.map(s => s.points.filter(p => p.y !== null).map(p => p.y)), [[0.7, 0.8], [0.95]], 'hollow: another goal');
+  assert.ok(/another goal: Precision @ R≥90%/.test(c.series[1].points[0].label), c.series[1].points[0].label);
+  assert.ok(/another goal/.test(W.$('h-trend-table').textContent), W.$('h-trend-table').textContent);
+  // The saved threshold is the one of the device it was recorded for: a run that recorded it for
+  // another device, or does not say for which, has none here.
+  W.$('h-metric').choose('conf'); await flush();
+  same(charts[charts.length - 1].series.map(s => s.points.map(p => p.y)).slice(0, 1), [[null, null, 0.42, 0.41]]);
+  assert.ok(!/0\.77|0\.66/.test(W.$('h-trend-table').textContent), W.$('h-trend-table').textContent);
+  W.$('h-metric').choose('goal'); await flush();
+  // A / B: the earlier run first, Change = later - earlier, the verdict as the server sent it.
+  const ab = async (a, b, m) => {
+    metrics = m; W.$('h-a').choose(a); W.$('h-b').choose(b); await flush();
+    const heads = W.$('h-ab').all().filter(e => e.tagName === 'TH').map(e => e.textContent);
+    const rows = W.$('h-ab').all().filter(e => e.tagName === 'TR').slice(1).map(tr => tr.children.map(td => td.textContent));
+    return {heads, rows};
+  };
+  const speed = [{metric: 'p50_ms', device: 'openvino:cpu', before: 100, after: 80, verdict: 'better', why: 'w'}];
+  let t = await ab('r4', 'r1', speed);
+  same(t.heads.slice(2, 5), ['Earlier (B)', 'Later (A)', 'Change']);
+  same(t.rows[0].slice(2, 5), ['100 ms', '80 ms', '−20 ms clearly better']);
+  t = await ab('r1', 'r4', speed);
+  same(asked, ['r1', 'r4']);
+  same(t.heads.slice(2, 4), ['Earlier (A)', 'Later (B)']);
+  same(t.rows[0].slice(2, 5), ['100 ms', '80 ms', '−20 ms clearly better'], 'the same change, whichever run is A');
+  const m = (metric, before, after, verdict) => ({metric, device: 'openvino:cpu', before, after, verdict, why: 'w'});
+  t = await ab('r4', 'r1', [m('ap50', null, 0.8, 'same'), m('live_requests_per_min', 2, 40, 'same'), m('burst_p95_ms', 400, null, 'worse'), m('goal', 0.7, null, 'not_comparable'), m('f1', 0.7, 0.7, 'same')]);
+  same(t.rows.map(r => r[4]), ['-', '+38.00', '- worse', '- not comparable', '±0.00 within noise']);
+  // Every metric the server compares has a name here.
+  t = await ab('r4', 'r1', METRICS.map(n => m(n, 1, 1, 'same')));
+  const unnamed = t.rows.map((r, i) => r[0] === METRICS[i] ? r[0] : null).filter(Boolean);
+  same(unnamed, []);
+  same(t.rows[METRICS.indexOf('threshold')][0], 'Suggested threshold');
+  // Many runs: only as many dates as fit, the newest always.
+  hist.models.A = []; for (let i = 0; i < 40; i++) hist.models.A.push(Object.assign(run(1, [cpu(0.5)]), {run_id: 'x' + i, timestamp: '2026-10-' + String(28 - (i % 28)).padStart(2, '0') + 'T10:00:00Z'}));
+  hist.comparability.A = [];
+  W.$('h-device').value = 'openvino:cpu'; W.ctx.BenchShell.viewChanged('run'); await flush();
+  const x = charts[charts.length - 1].o.xTicks;
+  assert.ok(x.length <= 17 && x.length >= 8 && x[x.length - 1] === 39, JSON.stringify(x));
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##;
 
 /// F5, F7 on Tune & save: a slower Compare answer of the set before never replaces the table, so
 /// Save all posts the shown set's values; Save all waits while a set's table loads; a tune answer
@@ -1183,7 +1424,8 @@ fn tune_saves_only_the_set_it_shows() {
 (async () => {
   const goal = {metric: 'F1', optimizeFor: 'f1', summary: 'F1'};
   const cmp = (set, conf) => ({success: true, compare: {goal, sets: ['a', 'b', 'c', 'd', 'e'].map(id => ({id, title: id, frames: 5})), set: {id: set},
-    rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', position: 1, confidence: conf, flags: {}, atSaved: {}, atSuggested: {}}]}});
+    rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', position: 1, confidence: 0.77, flags: {}}]},
+    picks: [{model: 'm1', device: 'ort:cpu', threshold: conf, plateau: [conf, conf], notSavable: null, lowConfidence: null, saved: 0.5, atSaved: null, atSuggested: null}]});
   const grid = [0.1, 0.11, 0.33, 0.5].map(t => ({threshold: t, f1: 0.5, recall: 0.5, precision: 0.5, fa100: 1, tp: 1, fp: 1, fn: 1}));
   const tune = set => ({success: true, tune: {model: 'm1', device: 'ort:cpu', set, sets: ['a', 'b', 'c', 'd', 'e'], devices: ['ort:cpu'], grid, suggested: {threshold: 0.5}, saved: null, savable: true, objective: 'f1', objectiveName: 'F1', goal}});
   const W = benchPage({path: '/benchmark/tune', step: 'tune', route: req => {
@@ -1250,6 +1492,286 @@ fn tune_saves_only_the_set_it_shows() {
     ['t-chart', 't-side', 't-examples', 't-all'].forEach(id => assert.ok(!V.$(id).has('bn-skel'), id + ': no skeleton after a failed load'));
     assert.ok(/not loaded/i.test(V.$('t-side').textContent));
   }
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// P1, P2, P3, P10, P16 on Tune & save: the table and Save all hold each row's own suggestion
+/// (`picks`), never Compare's; a device is posted only when it was chosen here and is another than
+/// the model's; a result that is no configured model is named and never posted; what is chosen
+/// but not saved is not said to run; a goal that is only tried is named in the answer.
+#[test]
+fn tune_posts_only_chosen_devices_and_its_own_suggestions() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+const goal = {metric: 'F1', optimizeFor: 'f1', summary: 'Balanced (F1)', classes: []};
+const NO = "not savable: this is a result of m1 (As served); save the threshold on m1 itself";
+const GONE = 'not savable: this model is no longer in the config';
+// Compare's own `confidence` is 0.77 everywhere: nothing on this page may show or save it.
+const row = (model, device, flags) => ({model, device, block: 'ok', position: 1, confidence: 0.77, plateau: [0.7, 0.8], servedThreshold: 0.66, flags: flags || {}, atSaved: {value: 0.11, fa100: 99}, atSuggested: {value: 0.12, fa100: 98}});
+const pick = (model, device, threshold, more) => Object.assign({model, device, threshold, plateau: [threshold - 0.02, threshold + 0.02], notSavable: null, lowConfidence: null, saved: 0.5, atSaved: {value: 0.6, fa100: 4}, atSuggested: {value: 0.7, fa100: 3}}, more || {});
+const ROWS = [row('m1+served', 'ort:cpu'), row('m1', 'openvino:gpu'), row('m1', 'ort:cpu'), row('gone', 'ort:cpu'), row('m2', 'ort:cpu', {trainedHere: true}), row('m3', 'ort:cpu'), row('m4', 'ort:cpu')];
+const PICKS = [pick('m1+served', 'ort:cpu', 0.41, {notSavable: NO}), pick('m1', 'openvino:gpu', 0.42), pick('m1', 'ort:cpu', 0.43), pick('gone', 'ort:cpu', 0.44, {notSavable: GONE, saved: null, atSaved: null}), pick('m2', 'ort:cpu', 0.45), pick('m3', 'ort:cpu', 0.46, {lowConfidence: 'only 12 objects'})];
+const compare = (set, rows, picks) => ({success: true, compare: {goal, sets: [{id: 'a', title: 'A', frames: 5}, {id: 'b', title: 'B', frames: 5}], set: {id: set}, rows}, picks});
+const cmp = compare('a', ROWS, PICKS);
+// Two models on two sets; b has no result of m1 on ort:cpu, and one suggestion per set is low.
+const two = {a: compare('a', [row('m1', 'openvino:gpu'), row('m1', 'ort:cpu'), row('m2', 'ort:cpu')], [pick('m1', 'openvino:gpu', 0.42), pick('m1', 'ort:cpu', 0.43), pick('m2', 'ort:cpu', 0.44, {lowConfidence: 'few'})]),
+  b: compare('b', [row('m1', 'openvino:gpu'), row('m2', 'ort:cpu')], [pick('m1', 'openvino:gpu', 0.52, {lowConfidence: 'few'}), pick('m2', 'ort:cpu', 0.54)])};
+const grid = [0.1, 0.42, 0.43, 0.5].map(t => ({threshold: t, f1: 0.5, recall: 0.5, precision: 0.5, fa100: 1, tp: 1, fp: 1, fn: 1}));
+const tune = (model, device, more) => ({success: true, tune: Object.assign({model, device, set: 'a', sets: ['a', 'b'], devices: ['openvino:gpu', 'ort:cpu'], grid, suggested: {threshold: 0.42}, saved: {threshold: 0.5, source: 'global'}, savable: true, notSavable: null, objective: 'f1', objectiveName: 'F1', goal, classes: ['person', 'car']}, more || {})});
+const config = device => ({models: [{name: 'm1', key: 'm1', enabled: true, resolvedDevice: device, running: {device: 'openvino:gpu'}}, {name: 'm2', key: 'm2', enabled: true, resolvedDevice: 'ort:cpu', running: {device: 'ort:cpu'}}, {name: 'm3', key: 'm3', enabled: true, resolvedDevice: 'ort:cpu', running: {device: 'ort:cpu'}}, {name: 'm4', key: 'm4', enabled: true, resolvedDevice: 'ort:cpu', running: {device: 'ort:cpu'}}]});
+// What the page would find of its ticked radios (`#t-all input[type=radio][name="use-m1"]:checked`).
+const ticked = (s, W) => { const m = /name="(use-[^"]+)"\]:checked/.exec(s); return m ? W.$('t-all').all().filter(e => e.tagName === 'INPUT' && e.attrs.name === m[1] && e.checked)[0] || null : null; };
+async function open(o) {
+  const W = benchPage({path: '/benchmark/tune', step: 'tune', qs: ticked, search: (o && o.search) || '', route: req => {
+    if (/tune\/images/.test(req.url)) return {json: {success: true, images: {total: 0, frames: []}}};
+    if (/apply-profiles/.test(req.url)) return o && o.hold ? {hold: true} : {json: (o && o.answer) || {success: true, message: 'Saved.', undo: []}};
+    if (/\/compare/.test(req.url)) return {json: o && o.two ? two[q(req, 'set') || 'a'] : cmp};
+    if (/\/tune\?/.test(req.url)) return {json: tune(q(req, 'model') || 'm1', q(req, 'device') || 'openvino:gpu', Object.assign({set: q(req, 'set') || 'a'}, o && o.tune))};
+    return {hold: true};
+  }}, ['bench-frames.js', 'bench-tune.js']);
+  if (!o || !o.noConfig) W.config(config('openvino:gpu'));
+  await flush();
+  W.posts = () => W.reqs.filter(r => /apply-profiles/.test(r.url)).map(r => new URLSearchParams(r.sent));
+  W.last = () => W.posts()[W.posts().length - 1];
+  W.rows = () => W.$('t-all').all().filter(e => e.tagName === 'TR').slice(1).map(tr => ({text: tr.textContent, why: (tr.all().filter(e => e.textContent === 'not savable')[0] || {attrs: {}}).attrs['data-tip'], radio: tr.all().filter(e => e.tagName === 'INPUT')[0] || null}));
+  W.pick = (box, value, name) => { const r = W.$(box).all().filter(e => e.tagName === 'INPUT' && e.attrs.value === value && (!name || e.attrs.name === name))[0]; r.checked = true; r.dispatch('change'); };
+  return W;
+}
+(async () => {
+  { // The table holds the picks; Save all without a touched radio posts no device.
+    const W = await open();
+    assert.strictEqual(q(W.reqs.filter(r => /\/compare/.test(r.url))[0], 'picks'), '1', 'asks for the picks');
+    const rows = W.rows();
+    assert.ok(!W.$('t-all').textContent.includes('0.77') && !W.$('t-all').textContent.includes('0.66'), W.$('t-all').textContent);
+    assert.ok(/0\.42 \(0\.40–0\.44\)/.test(rows[1].text) && /0\.60 → 0\.70/.test(rows[1].text) && /4\.0 → 3\.0/.test(rows[1].text), rows[1].text);
+    // Why a row is not saved is behind its label: as text in the cell it pushed the other columns out of view.
+    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', null, null, 'This model is no longer in the config', 'Trained on these frames', null, 'No suggestion']);
+    assert.ok(!rows[0].text.includes('this is a result of') && rows[6].text.includes('not savable'), rows[0].text + rows[6].text);
+    // No Run on for a result that is no configured model; else the device the model is set to.
+    same(rows.map(r => r.radio && r.radio.checked), [null, true, false, null, true, true, true]);
+    W.$('t-save-all').click(); await flush();
+    assert.ok(/m3 on ort:cpu/.test(W.$('t-all-confirm-text').textContent), 'the low one is asked about');
+    W.$('t-all-yes').click(); await flush();
+    same([...W.last()], [['profile', 'openvino:gpu|0.42|m1'], ['profile', 'ort:cpu|0.43|m1'], ['profile', 'ort:cpu|0.46|m3']]);
+    const said = W.$('t-result').textContent;
+    ['m1+served on ort:cpu', 'gone on ort:cpu', 'm2 on ort:cpu (not savable: trained on these frames)', 'm4 on ort:cpu'].forEach(t => assert.ok(said.includes(t), t + ' in: ' + said));
+    assert.ok(!/trying/.test(said), said);
+    assert.strictEqual(W.polls, 1, 'the config is read again');
+  }
+  { // Without the config the page cannot know a model's device: no radio is set, nothing posted.
+    const W = await open({noConfig: true});
+    assert.ok(W.rows().every(r => !r.radio || !r.radio.checked), 'no preset');
+    W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    same(W.last().getAll('use'), []);
+  }
+  { // A device chosen here: said to be a choice, posted by both saves, and gone once saved.
+    const W = await open({answer: {success: true, message: 'Saved.', undo: [['use', 'openvino:gpu|m1']]}});
+    W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
+    let line = W.$('t-save-line').textContent;
+    assert.ok(/m1 runs on openvino:gpu/.test(line) && /saving moves it to ort:cpu/.test(line), line);
+    assert.ok(!/runs on ort:cpu[;.]/.test(line), line);
+    assert.ok(/openvino:gpu in use/.test(W.$('t-save').textContent), W.$('t-save').textContent);
+    W.$('t-save-conf').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    same(W.last().getAll('use'), [], 'Save thresholds only leaves the devices alone');
+    W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    same(W.last().getAll('use'), ['ort:cpu|m1']);
+    // Saved: the choice is gone; until the reload ends the model still runs on the old device, and
+    // the new one is what the config says.
+    W.config(config('ort:cpu')); await flush();
+    line = W.$('t-save-line').textContent;
+    assert.ok(/m1 runs on openvino:gpu/.test(line) && !/saving moves/.test(line), line);
+    same(W.rows().slice(1, 3).map(r => r.radio.checked), [false, true]);
+    W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    same(W.last().getAll('use'), [], 'nothing more to change');
+    // A choice for one model stays while another is saved.
+    W.pick('t-all', 'openvino:gpu', 'use-m1'); await flush();
+    W.$('t-save-btns').firstChild.click(); await flush();
+    same([...W.last()], [['profile', 'openvino:gpu|0.42|m1'], ['use', 'openvino:gpu|m1']]);
+  }
+  { // The card of a result that is no configured model: no Run on.
+    const W = await open({search: '?model=m1%2Bserved&device=ort:cpu', tune: {savable: false, notSavable: NO}});
+    assert.ok(!/Run m1/.test(W.$('t-save').textContent), W.$('t-save').textContent);
+    assert.ok(W.$('t-save-btns').firstChild.disabled);
+    assert.ok(W.$('t-save-line').textContent.includes(NO));
+  }
+  { // The device the model is set to, picked again, is no change; Undo ends a choice too.
+    const W = await open({answer: {success: true, message: 'Saved.', undo: [['use', 'openvino:gpu|m1']]}});
+    const all = async () => { W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush(); return W.last().getAll('use'); };
+    W.pick('t-all', 'openvino:gpu', 'use-m1'); await flush();
+    same(await all(), [], 'it is set to it already');
+    W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
+    same(await all(), ['ort:cpu|m1']);
+    W.config(config('ort:cpu')); await flush();
+    W.pick('t-all', 'openvino:gpu', 'use-m1'); await flush();
+    const polls = W.polls, undo = W.$('t-result').all().filter(e => e.tagName === 'BUTTON' && e.textContent === 'Undo')[0];
+    undo.click(); await flush();
+    same([...W.last()], [['use', 'openvino:gpu|m1']]);
+    assert.strictEqual(W.polls, polls + 1, 'the config is read again after Undo');
+    W.config(config('openvino:gpu')); await flush();
+    same(await all(), [], 'the choice before Undo is not saved again');
+    W.config(config('ort:cpu')); await flush(); // set elsewhere: the page has no wish of its own
+    same(await all(), []);
+  }
+  { // Chosen again while the save was under way: that one is still a choice.
+    const W = await open({hold: true, two: true});
+    W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
+    W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    W.pick('t-all', 'openvino:gpu', 'use-m1'); await flush();
+    W.reqs.filter(r => /apply-profiles/.test(r.url))[0].respond({success: true, message: 'Saved.', undo: []}); await flush();
+    W.config(config('ort:cpu')); await flush();
+    same(W.rows().slice(0, 2).map(r => r.radio.checked), [true, false]);
+  }
+  { // A chosen device that the table of these images does not show is named, never posted.
+    const W = await open({two: true});
+    W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
+    W.$('t-set').choose('b'); await flush();
+    assert.strictEqual(W.rows().length, 2, 'the table of b');
+    W.$('t-save-all').click(); await flush(); W.$('t-all-yes').click(); await flush();
+    same([...W.last()], [['profile', 'openvino:gpu|0.52|m1'], ['profile', 'ort:cpu|0.54|m2']]);
+    assert.ok(/Not saved: ort:cpu as the device of m1 \(not measured on these images\)\./.test(W.$('t-result').textContent), W.$('t-result').textContent);
+    // The same for one chosen on the card.
+    const V = await open({two: true, search: '?set=b'});
+    V.pick('t-save', 'ort:cpu', 't-runon'); await flush();
+    V.$('t-save-all').click(); await flush(); V.$('t-all-skip').click(); await flush();
+    same([...V.last()], [['profile', 'ort:cpu|0.54|m2']]);
+    assert.ok(/ort:cpu as the device of m1/.test(V.$('t-result').textContent), V.$('t-result').textContent);
+  }
+  { // A model removed while the page is open is left out; the others are saved.
+    const W = await open({two: true});
+    W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
+    const left = config('openvino:gpu'); left.models = left.models.filter(m => m.name === 'm2');
+    W.config(left); await flush();
+    W.$('t-save-all').click(); await flush(); W.$('t-all-yes').click(); await flush();
+    same([...W.last()], [['profile', 'ort:cpu|0.44|m2']]);
+    assert.ok(/m1 on openvino:gpu \(not savable: this model is no longer in the config\)/.test(W.$('t-result').textContent), W.$('t-result').textContent);
+  }
+  { // "Save them too?" is about the table it was asked from: another set, device or table ends it,
+    // and its answer saves what it asked about.
+    const W = await open({two: true}), box = W.$('t-all-confirm');
+    const ask = async () => { W.$('t-save-all').click(); await flush(); assert.ok(!box.hidden && /m2 on ort:cpu/.test(W.$('t-all-confirm-text').textContent)); };
+    await ask(); W.pick('t-all', 'ort:cpu', 'use-m1'); assert.ok(box.hidden, 'a device in the table');
+    await ask(); W.pick('t-save', 'openvino:gpu', 't-runon'); assert.ok(box.hidden, 'a device on the card');
+    await ask(); W.config(config('ort:cpu')); assert.ok(box.hidden, 'the table drawn again');
+    W.config(config('openvino:gpu')); await flush();
+    await ask(); const yes = W.$('t-all-yes').onclick;
+    W.$('t-set').choose('b'); assert.ok(box.hidden, 'at once, not when the table is in');
+    await flush();
+    yes(); await flush(); // the last question's own plan, whatever the page shows now
+    same([...W.last()], [['profile', 'openvino:gpu|0.42|m1'], ['profile', 'ort:cpu|0.43|m1'], ['profile', 'ort:cpu|0.44|m2']]);
+  }
+  { // The card's question stays while the page learns something new, and the card follows after it.
+    const W = await open({two: true, tune: {confirm: true, lowConfidence: 'few objects'}}), conf = W.$('t-save-confirm');
+    const button = t => conf.all().filter(e => e.tagName === 'BUTTON' && e.textContent === t)[0];
+    assert.ok(conf.hidden);
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(!conf.hidden && /Save 0\.42 anyway\?/.test(conf.textContent), conf.textContent);
+    W.config(config('ort:cpu')); await flush();
+    assert.ok(!conf.hidden && button('Save anyway'), 'still open');
+    const set = () => W.$('t-save').all().filter(e => e.tagName === 'INPUT' && e.checked).map(e => e.attrs.value);
+    same(set(), ['openvino:gpu'], 'the card waits');
+    button('Cancel').click(); await flush();
+    assert.ok(conf.hidden);
+    same(set(), ['ort:cpu'], 'then shows it');
+    W.$('t-save-btns').firstChild.click(); await flush(); button('Save anyway').click(); await flush();
+    same([...W.last()], [['profile', 'openvino:gpu|0.42|m1']]);
+  }
+  { // A tried goal: every request is for it; the answer names it only for a suggestion that
+    // changed something.
+    const changes = {profiles: [{model: 'm1', device: 'openvino:gpu', from: 0.5, to: 0.42}], devices: []};
+    const W = await open({search: '?goal=f2', answer: {success: true, message: 'Saved.', undo: [], changes}});
+    const asked = W.reqs.filter(r => /\/(compare|tune)(\/images)?\?/.test(r.url));
+    assert.ok(asked.length >= 3, 'compare, tune and the strips');
+    asked.forEach(r => assert.strictEqual(q(r, 'goal'), 'f2', r.url));
+    W.$('t-save-conf').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    assert.ok(/Picked for the goal you are trying \(Balanced \(F1\)\), which is not saved/.test(W.$('t-result').textContent), W.$('t-result').textContent);
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(/Picked for the goal you are trying/.test(W.$('t-save-bar').textContent), W.$('t-save-bar').textContent);
+    W.$('t-slider').value = '10'; W.$('t-slider').dispatch('input'); await flush();
+    W.$('t-save-btns').firstChild.click(); await flush();
+    same([...W.last()], [['profile', 'openvino:gpu|0.10|m1']]);
+    assert.ok(/Saved\./.test(W.$('t-save-bar').textContent) && !/trying/.test(W.$('t-save-bar').textContent), 'a value of my own: ' + W.$('t-save-bar').textContent);
+    const N = await open({search: '?goal=f2', answer: {success: true, message: 'Nothing changed.', undo: [], changes: {profiles: [], devices: []}}});
+    N.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(/Nothing changed\./.test(N.$('t-save-bar').textContent) && !/trying/.test(N.$('t-save-bar').textContent), N.$('t-save-bar').textContent);
+  }
+  { // W4: the classes the pick counts, and a saved value the grid does not hold is still saved.
+    const W = await open({tune: {saved: {threshold: 0.03, source: 'model'}, classesNote: "Counted: person, car: this model's own classes."}});
+    const side = W.$('t-side').textContent;
+    assert.ok(side.includes("Counted: person, car: this model's own classes."), side);
+    assert.ok(!/nothing saved/.test(side) && /no figure at the saved 0\.03/.test(side), side);
+    const N = await open({tune: {saved: null}});
+    assert.ok(/nothing saved for this device/.test(N.$('t-side').textContent));
+  }
+  { // A target met on the frames of the pick itself is not said to be met on others.
+    const target = {met: true, text: 'met (95% bound 0.91)'};
+    for (const [folds, end] of [[0, 'on the frames it was picked on.'], [5, 'on frames the pick never saw.']]) {
+      const side = (await open({tune: {target, folds}})).$('t-side').textContent;
+      assert.ok(side.includes('Target met (95% bound 0.91) ' + end), side);
+    }
+  }
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// P4: the Goal dialog saves the goal and the grade's accuracy weight in one request: "Nothing
+/// changed" on a refusal is true, and a goal is never saved without its weight.
+#[test]
+fn the_goal_dialog_saves_the_goal_and_its_weight_at_once() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  let answer = {json: {success: false, message: 'accuracy_weight: must be between 0 and 1.'}, status: 400};
+  const W = page({path: '/benchmark/compare', step: 'compare', route: req => /only=run/.test(req.url) ? {json: runAnswer(false)} : /\/goal$/.test(req.url) ? answer : {json: {success: true}}});
+  const D = W.$('goal-dlg').dataset; D.optimize = 'grade'; D.weight = '0.60'; D.classes = 'person';
+  const gone = [];
+  W.load('bench-core.js'); W.load('bench-shell.js');
+  W.ctx.PrismPoll.navigate = u => gone.push(u);
+  await flush();
+  const posts = () => W.reqs.filter(r => r.method === 'POST');
+  W.$('goal-chip').click(); await flush();
+  W.$('goal-weight').value = '0.8';
+  W.$('goal-save').click(); await flush();
+  same(posts().map(r => r.url), ['/v1/benchmark/goal']);
+  const sent = new URLSearchParams(posts()[0].sent);
+  assert.strictEqual(sent.get('optimize_for'), 'grade');
+  assert.strictEqual(sent.get('accuracy_weight'), '0.8');
+  assert.ok(/must be between 0 and 1\. Nothing changed\./.test(W.$('goal-err').textContent), W.$('goal-err').textContent);
+  assert.strictEqual(gone.length, 0);
+  answer = {json: {success: true}};
+  W.$('goal-save').click(); await flush();
+  same(posts().map(r => r.url), ['/v1/benchmark/goal', '/v1/benchmark/goal']);
+  assert.strictEqual(gone.length, 1, 'the page opens again on the saved goal');
+  assert.strictEqual(W.$('bn-shell-msg').textContent, 'Goal saved.');
+  // What the server adds is said, also by the page that opens then, once.
+  const store = {}, text = 'Goal saved. The saved results were not re-ranked.';
+  const opened = () => {
+    const P = page({path: '/benchmark/compare', step: 'compare', route: req => /only=run/.test(req.url) ? {json: runAnswer(false)} : {json: {success: true, message: text}}});
+    P.ctx.sessionStorage = {getItem: k => k in store ? store[k] : null, setItem(k, v) { store[k] = String(v); }, removeItem(k) { delete store[k]; }};
+    P.load('bench-core.js'); P.load('bench-shell.js'); P.ctx.PrismPoll.navigate = () => {};
+    return P;
+  };
+  const A = opened(); await flush();
+  assert.strictEqual(A.$('bn-shell-msg').textContent, '');
+  A.$('goal-chip').click(); await flush(); A.$('goal-save').click(); await flush();
+  assert.strictEqual(A.$('bn-shell-msg').textContent, text);
+  assert.strictEqual(opened().$('bn-shell-msg').textContent, text);
+  assert.strictEqual(opened().$('bn-shell-msg').textContent, '', 'once');
+  // The weight as it was: not sent.
+  W.$('goal-weight').value = '0.6';
+  W.$('goal-save').disabled = false;
+  W.$('goal-save').click(); await flush();
+  assert.strictEqual(new URLSearchParams(posts()[2].sent).get('accuracy_weight'), null);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##,
@@ -1339,7 +1861,7 @@ fn history_delete_asks_about_one_run() {
   assert.ok(delButton('2026-11-02').parentNode.parentNode.className.indexOf('in-place') >= 0, 'the menu opens in place');
   // No run has a goal value: that column is left out; p95 stays.
   const heads = W.created.filter(e => e.tagName === 'TH' && e.isConnected && e.parentNode && e.parentNode.parentNode && e.parentNode.parentNode.parentNode === W.$('h-runs')).map(e => e.textContent);
-  assert.ok(!heads.some(h => /Goal/.test(h)) && heads.indexOf('p95') >= 0, 'columns: ' + JSON.stringify(heads));
+  assert.ok(!heads.some(h => /Goal/.test(h)) && heads.indexOf('p95 (ort:cpu)') >= 0, 'columns: ' + JSON.stringify(heads));
   // The A / B options name the devices first, then the images.
   assert.ok(W.$('h-a').children.some(o => /^ort:cpu · .* · coco \(10 images\)$/.test(o.textContent)), 'A options: ' + W.$('h-a').children.map(o => o.textContent).join(' | '));
   // F2: Delete A's r2, then switch to model B before answering: the box goes, and its yes still
@@ -1625,6 +2147,7 @@ fn compare_headline_from_its_parts() {
             BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85)], metric: "F2", withinBudget: true, among: "", range: [0.85, 0.87], sameDevice: "openvino:gpu.0", notBurstTested: " 1 of 3 combos was not burst-tested (timed one image at a time only): the best one."}),
             BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", withinBudget: true, among: " of the combos that are within budget and meet the target", range: [0.83, 0.87], sameDevice: "openvino:gpu.0"}),
             BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85)], metric: "F2", among: " of the combos that are not too slow", range: [0.85, 0.87], sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.9288)], metric: "F2", among: "", range: [0.9288, 0.9312], sameDevice: null}),
             BC.headlineText({best: b, ties: [], metric: "F2", withinBudget: true, among: "", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
             BC.headlineText(null)
           ];
@@ -1639,6 +2162,7 @@ fn compare_headline_from_its_parts() {
             {"text": "m has the best F2 within budget on openvino:gpu.0; n is not clearly different (0.85 to 0.87). 1 of 3 combos was not burst-tested (timed one image at a time only): the best one.", "list": []},
             {"text": "m on openvino:gpu.0 has the best F2 of the combos that are within budget and meet the target; 2 other models on openvino:gpu.0 are not clearly different (0.83 to 0.87).", "list": ["n 0.85", "o 0.83"]},
             {"text": "m on openvino:gpu.0 has the best F2 of the combos that are not too slow; n on openvino:gpu.0 is not clearly different (0.85 to 0.87).", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2; n on ort:cpu is not clearly different (0.93).", "list": []},
             null,
             null
         ])
@@ -1684,7 +2208,7 @@ fn history_model_columns_and_empty_trend() {
             {"text": "No run of A on openvino:gpu.0 yet.", "action": "run"},
             {"text": "No run of A on any device yet.", "action": "run"},
             {"text": "Its runs on ort:cpu had no labelled images, so there is no goal metric to draw.", "action": "p95"},
-            {"text": "No saved threshold was recorded with its runs.", "action": "p95"},
+            {"text": "Its runs recorded no saved threshold for ort:cpu.", "action": "p95"},
             {"text": "Its runs on ort:cpu recorded no p95.", "action": null},
             "ort:cpu, openvino:gpu.0 · Dec 1 10:00 (pinned) · coco-cctv (1,200 images)",
             "Dec 1 10:00"
@@ -1711,7 +2235,11 @@ fn tune_counts_save_line_and_config_state() {
             BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, "openvino:gpu.0"),
             BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, null),
             BC.saveLine({savable: true, model: "m", device: "openvino:gpu.0", saved: {threshold: 0.25, source: "profile for openvino:gpu.0"}}, "openvino:gpu.0", 0.25),
-            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: {threshold: 0.3, source: "profile"}}, "ort:cpu", 0.35)],
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: {threshold: 0.3, source: "profile"}}, "ort:cpu", 0.35),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, "openvino:gpu", 0.35, "ort:cpu"),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, "ort:cpu", 0.35, "openvino:gpu"),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, null, 0.35, "ort:cpu"),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, "ort:cpu", 0.35, "ort:cpu")],
           cfg: [BC.configState([{name: "IPcam-general", key: "ipcam-general", enabled: false}], "ipcam-general+served"),
             BC.configState([{name: "a", key: "a", enabled: true}], "A"), BC.configState([{name: "a"}], "b"), BC.configState(null, "a")]
         })"#,
@@ -1733,7 +2261,11 @@ fn tune_counts_save_line_and_config_state() {
             "Nothing saved for ort:cpu yet; m runs on openvino:gpu.0, so it applies only once it runs on ort:cpu.",
             "Nothing saved for ort:cpu yet.",
             "0.25 is already saved (profile for openvino:gpu.0); m runs on openvino:gpu.0.",
-            "Replaces 0.30 (profile); m runs on ort:cpu."
+            "Replaces 0.30 (profile); m runs on ort:cpu.",
+            "Nothing saved for ort:cpu yet; m runs on openvino:gpu, saving moves it to ort:cpu.",
+            "Nothing saved for ort:cpu yet; m runs on ort:cpu, saving moves it to openvino:gpu, so it applies only once it runs on ort:cpu.",
+            "Nothing saved for ort:cpu yet; saving moves m to ort:cpu.",
+            "Nothing saved for ort:cpu yet; m runs on ort:cpu, saving keeps it there."
         ])
     );
     assert_eq!(
@@ -1786,11 +2318,12 @@ fn texts_of_labels_rescore_best_and_validation() {
             {frames: null, computing: true}, {frames: null, folderMissing: true, message: "gone"}, {frames: 0, unknown: 1}, {frames: 1, joined: 1}].map(BC.labelsText),
           rescored: [BC.rescoredText({frames: 50, runs: 2, needRun: 3, unknown: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], notRescored: ["m on ort:cpu"]}), BC.rescoredText({frames: 1, runs: 1, unknown: []})],
           best: [null, {value: -0.05, low: -0.08, high: -0.02}, {value: -0.01, low: -0.04, high: 0.02}, {value: -0.03, low: null, high: null}].map(BC.vsBestText),
-          cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, set: "cameras", lowConfidence: "low confidence: a fold borrowed", partlyInSample: true, objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
-            {folds: 5, groups: 20, frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
-            {folds: 3, groups: 1, frames: 9, set: "cameras", suggested: {}},
-            {folds: 5, groups: 25, frames: 25, set: "heldout-m", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
-          facts: [BC.cvFact(0, null), BC.cvFact(5, true), BC.cvFact(5, false)]
+          cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, groupUnit: "camera days", set: "cameras", lowConfidence: "low confidence: a fold borrowed", partlyInSample: true, objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
+            {folds: 5, groups: 20, groupUnit: "images", frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
+            {folds: 5, groups: 6, groupUnit: "camera days and single images", frames: 9, set: "heldout-n", suggested: {}},
+            {folds: 5, groups: 25, groupUnit: "camera days", frames: 25, set: "heldout-m", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
+          facts: [BC.cvFact(0, null), BC.cvFact(5, true), BC.cvFact(5, false)],
+          met: [{folds: 0}, {folds: 5, partlyInSample: true}, {folds: 5}].map(BC.targetMetOn)
         })"#,
     );
     assert_eq!(
@@ -1807,6 +2340,14 @@ fn texts_of_labels_rescore_best_and_validation() {
         ])
     );
     assert_eq!(
+        v["met"],
+        json!([
+            " on the frames it was picked on.",
+            ", partly on frames the pick saw.",
+            " on frames the pick never saw."
+        ])
+    );
+    assert_eq!(
         v["rescored"],
         json!([
             "Re-scored 50 frames of 2 runs against the current labels. Frames reviewed since the run need a new run. 4 frames could not be read (a.jpg, b.jpg, c.jpg, and 1 more) and keep their old figures; re-score again once they read. Not re-scored (no stored detections): m on ort:cpu.",
@@ -1819,7 +2360,7 @@ fn texts_of_labels_rescore_best_and_validation() {
             null,
             "clearly below the best by 0.050 (95% interval of the difference −0.080 to −0.020)",
             "not clearly different from the best: −0.010 (95% interval of the difference −0.040 to +0.020)",
-            "−0.030 against the best (no interval: too few camera days or images with labelled objects)"
+            "−0.030 against the best (no interval: the labelled objects, or the empty frames this goal needs, are on too few camera days or images)"
         ])
     );
     assert_eq!(
@@ -1829,8 +2370,8 @@ fn texts_of_labels_rescore_best_and_validation() {
             "Checked partly on frames the pick saw (5 rounds over 20 camera days): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 images): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 groups of frames).",
-            "Checked on frames the pick never saw (3 rounds over 1 camera day).",
-            "Checked on frames the pick never saw (5 rounds over 25 images): F1 0.44."
+            "Checked on frames the pick never saw (5 rounds over 6 camera days and single images).",
+            "Checked on frames the pick never saw (5 rounds over 25 camera days): F1 0.44."
         ])
     );
     assert_eq!(

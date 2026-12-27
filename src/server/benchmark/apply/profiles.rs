@@ -2,15 +2,15 @@
 //! per-model devices in one save, with the form pairs that undo it.
 
 use super::{
-    BLUE_IRIS_THRESHOLD_NOTE, device_outcome, form_models, nothing_to_apply, previous_profile,
-    skipped_note, suggested,
+    BLUE_IRIS_THRESHOLD_NOTE, device_outcome, form_models, kept_note, nothing_to_apply,
+    previous_profile, skipped_note, suggested,
 };
 use crate::config_form::{
     DeviceChange, ProfileChange, apply_device_thresholds, apply_model_devices,
 };
 use crate::server::answer::{Refused, json_fail};
 use crate::server::form::{self, checked};
-use crate::server::{AppState, save_config};
+use crate::server::{AppState, save_config_parts};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -21,7 +21,7 @@ use tracing::{info, warn};
 
 /// `POST /v1/benchmark/apply-profiles` (urlencoded): write per-device confidence profiles
 /// ([`crate::config::ModelConfig::device_thresholds`]) and per-model devices in one
-/// `save_config` (one revision, one Undo):
+/// `save_config_parts` (one revision, one Undo):
 /// - `all=1` (optionally limited by repeated `model`): every measured device's suggested
 ///   confidence of every configured model of the saved results (the Tune view's
 ///   cross-validated pick for the saved goal; not savable picks are left out and named, and
@@ -142,7 +142,7 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
     let mut devices: Vec<DeviceChange> = Vec::new();
     let mut profiles: Vec<ProfileChange> = Vec::new();
     let mut undo: Vec<[String; 2]> = Vec::new();
-    let saved = save_config(state, "benchmark apply-profiles", |c| {
+    let saved = match save_config_parts(state, "benchmark apply-profiles", |c| {
         let before = c.clone();
         devices = apply_model_devices(c, &asked.uses)?;
         profiles = apply_device_thresholds(c, &asked.profiles)?;
@@ -161,11 +161,13 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
             }))
             .collect();
         Ok(())
-    });
-    if let Err(e) = saved {
-        warn!("benchmark apply-profiles refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("benchmark apply-profiles refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
     let described: Vec<String> = devices
         .iter()
         .map(DeviceChange::describe)
@@ -180,9 +182,10 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
             described.join("; ")
         )
     };
+    message.push_str(&kept_note(&saved));
     let (mut restarting, mut needs_restart) = (false, false);
     if !devices.is_empty() {
-        let (rest, r, n) = device_outcome(state, &devices, restart);
+        let (rest, r, n) = device_outcome(state, &devices, restart, saved.applied);
         message.push_str(&rest);
         (restarting, needs_restart) = (r, n);
     }

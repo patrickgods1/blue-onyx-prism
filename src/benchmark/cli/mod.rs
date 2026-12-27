@@ -24,9 +24,10 @@
 //! Its parts:
 //! - `args`: [`BenchArgs`] (the doc comments are the help text);
 //! - `plan`: what a run is made of: its jobs, datasets, timing, runtimes and GPUs;
-//! - `run_ctx`: the steps of a run: pseudo ground truth, the jobs, saving, `--apply`, the report;
+//! - `run_ctx`: the steps of a run: pseudo ground truth, the jobs, saving;
 //! - `interrupts`: Ctrl-C;
-//! - `search`: `--threshold-search` and `--apply-threshold`;
+//! - `search`: `--threshold-search`;
+//! - `apply`: `--apply`, `--apply-threshold` and `--report`, on fresh and on stored results;
 //! - `print`: every table, and the report `--json` prints.
 //!
 //! This file has the entry point, the order of a run ([`run`]), its goal, `--rescore` and the Compare view.
@@ -43,6 +44,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod apply;
 mod args;
 mod interrupts;
 mod plan;
@@ -63,9 +65,10 @@ use print::{Report, print_header};
 use run_ctx::RunCtx;
 use search::stored_threshold_search;
 
-/// Parse-independent entry point: set up logging, run, map the outcome to an exit code.
-/// `config_fallback` is the main binary's `--config` (used when the subcommand has none).
-pub fn main(mut args: BenchArgs, config_fallback: Option<PathBuf>) -> ExitCode {
+/// Parse-independent entry point of both programs, run inside [`crate::cli::start`] (which prints the
+/// error): set up logging, run, map the outcome to an exit code. `config_fallback` is the main binary's
+/// `--config` (used when the subcommand has none).
+pub fn main(mut args: BenchArgs, config_fallback: Option<PathBuf>) -> Result<ExitCode> {
     if args.config.is_none() {
         args.config = config_fallback;
     }
@@ -76,14 +79,11 @@ pub fn main(mut args: BenchArgs, config_fallback: Option<PathBuf>) -> ExitCode {
         .try_init();
     // An elevated or root run has read the config before this.
     crate::logbuf::replay_early();
-    match run(args) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(if run(args)? {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn load_config(path: &Path) -> Result<Config> {
@@ -149,18 +149,22 @@ pub fn run(args: BenchArgs) -> Result<bool> {
         .unwrap_or_else(Config::default_config_path);
     let config = load_config(&config_path)?;
     if args.list_datasets {
-        list_datasets(&config);
+        list_datasets(&config, args.config.as_deref());
         return Ok(true);
     }
     if args.rescore {
         return rescore_cli(&args, &config, &config_path);
     }
-    if args.threshold_search
-        && let Some(ok) = stored_threshold_search(&args, &config, &config_path)?
-    {
-        return Ok(ok);
-    }
     check_args(&args, &config_path)?;
+    if args.threshold_search
+        && let Some(found) =
+            stored_threshold_search(&args, &config, &config_path, &HardwareSummary::current)?
+    {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&found)?);
+        }
+        return Ok(found.ok());
+    }
     let low_priority = !args.no_low_priority && config.benchmark.low_priority;
     let goal = goal_of(&args, &config)?;
     let (objective, metric) = goal.legacy();
@@ -247,6 +251,12 @@ pub fn run(args: BenchArgs) -> Result<bool> {
         nms_iou: config.nms_iou,
     };
     let progress = cli_progress(args.json);
+    let shared = Shared {
+        cache_dir: cache_dir.as_deref(),
+        cancel: &cancel,
+        progress: &progress,
+        priority: priority::PER_DEVICE.then_some(&per_device),
+    };
 
     let ctx = RunCtx {
         args: &args,
@@ -264,11 +274,7 @@ pub fn run(args: BenchArgs) -> Result<bool> {
 
     // Pseudo ground truth for datasets without it (accuracy relative to a reference model).
     if sets.iter().any(|s| !s.annotated()) {
-        let mut pb = Bench::new(&[], 0, 1, params);
-        pb.cache_dir = cache_dir.as_deref();
-        pb.cancel = Some(&cancel);
-        pb.progress = Some(&progress);
-        pb.priority = priority::PER_DEVICE.then_some(&per_device);
+        let pb = shared.bench(&[], 0, 1, params);
         ctx.pseudo_ground_truth(&pb, &jobs, &mut sets, &mut report);
     }
 
@@ -280,14 +286,11 @@ pub fn run(args: BenchArgs) -> Result<bool> {
             None => (None, None),
         })
         .collect();
-    let mut bench = Bench::new(&sets, warmup, repeat, params);
+    let mut bench = shared.bench(&sets, warmup, repeat, params);
     bench.object_filter = &config.object_filter;
-    bench.cache_dir = cache_dir.as_deref();
-    bench.cancel = Some(&cancel);
     bench.weights = weights;
     bench.threshold_objective = objective;
     bench.accuracy_metric = metric;
-    bench.priority = priority::PER_DEVICE.then_some(&per_device);
     // Windows: the GPU's video-decode load during each timed phase (another process's decode,
     // such as Blue Iris', shares the iGPU).
     bench.video_decode = true;
@@ -305,7 +308,6 @@ pub fn run(args: BenchArgs) -> Result<bool> {
     let run_id = crate::benchmark::history::new_run_id();
     let mut swept = ctx.run_jobs(
         &mut bench,
-        &progress,
         &jobs,
         (&sets, &own_sets),
         all_devices,
@@ -317,30 +319,56 @@ pub fn run(args: BenchArgs) -> Result<bool> {
 
     if cancel.load(Ordering::SeqCst) {
         // The finished models are kept, as the service keeps a cancelled run's.
-        let saved = if all_devices && !swept.is_empty() {
+        let end = if all_devices && !swept.is_empty() {
             let results =
                 BenchmarkResults::new(HardwareSummary::current(), versions, swept.clone())
                     .with_sets(&sets);
-            ctx.save_results(results, &swept, &sets, cameras.as_ref(), &mut report)?;
-            (!args.no_save).then(|| results_path(&config_path))
+            ctx.save_results(results, &sets, cameras.as_ref(), &mut report)
+                .map(|_| (!args.no_save).then(|| results_path(&config_path)))
         } else {
-            None
+            Ok(None)
         };
-        bail!("{}", cancelled_message(swept.len(), saved.as_deref()));
+        // No document is printed after a Ctrl-C, so what it would say goes to stderr.
+        if args.json {
+            report.problems().iter().for_each(|l| eprintln!("{l}"));
+        }
+        bail!("{}", cancelled_message(swept.len(), end?.as_deref()));
     }
 
-    if all_devices
-        && !swept.is_empty()
-        && let Some(ok) =
-            ctx.finish_sweep(&sets, cameras.as_ref(), versions, &swept, &mut report)?
-    {
-        return Ok(ok);
+    if all_devices && !swept.is_empty() {
+        ctx.finish_sweep(&sets, cameras.as_ref(), versions, &swept, &mut report);
     }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     }
-    Ok(report.errors.is_empty())
+    Ok(report.ok())
+}
+
+/// What every inference of a run has in common.
+struct Shared<'a> {
+    cache_dir: Option<&'a Path>,
+    cancel: &'a AtomicBool,
+    progress: &'a (dyn Fn(&crate::benchmark::Progress) + Sync),
+    priority: Option<&'a priority::DevicePriority>,
+}
+
+impl<'a> Shared<'a> {
+    /// A bench over `sets` with them.
+    fn bench(
+        &self,
+        sets: &'a [crate::benchmark::images::ImageSet],
+        warmup: usize,
+        repeat: usize,
+        params: PostParams,
+    ) -> Bench<'a> {
+        let mut b = Bench::new(sets, warmup, repeat, params);
+        b.cache_dir = self.cache_dir;
+        b.cancel = Some(self.cancel);
+        b.progress = Some(self.progress);
+        b.priority = self.priority;
+        b
+    }
 }
 
 /// The checks of `args` that need no runtime: `--apply` / `--apply-threshold` need an existing

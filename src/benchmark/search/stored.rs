@@ -274,7 +274,9 @@ impl StoredPreds {
     /// ([`crate::json_aside::open_retrying`]); a file that cannot be opened, or whose read fails
     /// part-way (a serde error that is an I/O error), is unreadable
     /// (`report::load::Unreadable`: never set aside), not damaged (QA-032).
-    fn load_counted(path: &Path) -> Result<super::super::report::Load<Self>> {
+    pub(in crate::benchmark) fn load_counted(
+        path: &Path,
+    ) -> Result<super::super::report::Load<Self>> {
         let file = match crate::json_aside::open_retrying(path) {
             Ok(Some(f)) => f,
             Ok(None) => {
@@ -331,6 +333,11 @@ impl StoredPreds {
     /// The previous runs of models still in `merged` and not re-run in `new`, plus the runs of
     /// `new` (like [`BenchmarkResults::merge`]).
     pub fn merge(previous: Option<Self>, merged: &BenchmarkResults, new: &[ModelResult]) -> Self {
+        Self::merge_refs(previous, merged, &new.iter().collect::<Vec<_>>())
+    }
+
+    /// [`Self::merge`] of results that stay where they are (a run's, inside `merged`).
+    fn merge_refs(previous: Option<Self>, merged: &BenchmarkResults, new: &[&ModelResult]) -> Self {
         let key = crate::registry::normalize_name;
         let mut runs: Vec<StoredRun> = previous
             .map(|p| p.runs)
@@ -546,16 +553,25 @@ mod lenient {
     }
 }
 
+/// What [`save_beside`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Beside {
+    /// The predictions of this run are in the file.
+    pub saved: bool,
+    /// Also logged.
+    pub warnings: Vec<String>,
+}
+
 /// Merge the predictions of `new` into the file beside `results_file`. Does not fail the
-/// benchmark: returns the warnings (also logged). Through [`super::super::report::load_or_move_aside`]:
+/// benchmark: what went wrong is in the warnings. Through [`super::super::report::load_or_move_aside`]:
 /// a file that does not load is set aside (`<name>.bad-<timestamp>`) rather than overwritten, one
 /// whose runs were dropped is first copied aside whole, and one that cannot be read is left
 /// alone; in those failures nothing is saved.
 pub(crate) fn save_beside(
     results_file: &Path,
     merged: &BenchmarkResults,
-    new: &[ModelResult],
-) -> Vec<String> {
+    new: &[&ModelResult],
+) -> Beside {
     let path = results_file
         .parent()
         .map(|d| d.join(PREDS_FILE))
@@ -566,15 +582,22 @@ pub(crate) fn save_beside(
             Err(e) => {
                 let w = format!("stored predictions not saved: {e:#}");
                 tracing::warn!("{w}");
-                return vec![w];
+                return Beside {
+                    saved: false,
+                    warnings: vec![w],
+                };
             }
         };
-    if let Err(e) = StoredPreds::merge(prev, merged, new).save(&path) {
+    let end = StoredPreds::merge_refs(prev, merged, new).save(&path);
+    if let Err(e) = &end {
         let w = format!("saving the stored predictions: {e:#}");
         tracing::warn!("{w}");
         warnings.push(w);
     }
-    warnings
+    Beside {
+        saved: end.is_ok(),
+        warnings,
+    }
 }
 
 #[cfg(test)]

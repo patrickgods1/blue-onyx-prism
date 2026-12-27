@@ -55,7 +55,9 @@ mod download;
 mod request;
 mod run;
 
-pub use request::{MAX_IMAGES_PER_RUN, MAX_REPEAT, MAX_WARMUP, RunRequest, parse_devices};
+pub use request::{
+    MAX_IMAGES_PER_RUN, MAX_REPEAT, MAX_WARMUP, RunRequest, parse_accuracy_weight, parse_devices,
+};
 pub(crate) use run::{cap_images, run_runtimes};
 pub use run::{default_models, run};
 
@@ -365,9 +367,14 @@ impl BenchmarkService {
                         g.message = Some(msg);
                     }
                     Ok(Err(e)) if is_cancelled(&e) => {
-                        tracing::info!("benchmark cancelled");
+                        let text = format!("{e:#}");
+                        if says_more_than_cancelled(&text) {
+                            tracing::warn!("{text}");
+                        } else {
+                            tracing::info!("{text}");
+                        }
                         g.state = RunState::Cancelled;
-                        g.message = Some(format!("{e:#}"));
+                        g.message = Some(text);
                     }
                     Ok(Err(e)) => {
                         tracing::warn!("benchmark failed: {e:#}");
@@ -466,7 +473,7 @@ impl BenchmarkService {
             ),
             None => tracing::warn!(
                 "benchmark thread abandoned after waiting {waited} s for it to stop (it was not \
-                 on a device yet)"
+                 on a device)"
             ),
         }
         false
@@ -483,6 +490,12 @@ impl BenchmarkService {
         }
         true
     }
+}
+
+/// Whether the message of a cancelled run holds more than the cancel itself, such as a finished
+/// model that was not saved.
+pub(crate) fn says_more_than_cancelled(message: &str) -> bool {
+    message != super::Cancelled.to_string()
 }
 
 /// The running job's view of the service.

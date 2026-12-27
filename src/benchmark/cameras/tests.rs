@@ -942,6 +942,25 @@ fn a_rescore_with_damaged_preds_writes_nothing() {
     assert_eq!(std::fs::read(&results_path).unwrap(), results_before);
 }
 
+/// A re-score saves the whole results file: a result this version cannot read is copied aside
+/// first.
+#[test]
+fn a_rescore_keeps_a_copy_of_results_it_cannot_read() {
+    let t = Tmp::new();
+    let (results_path, preds_path, _dir, cfg) = saved_run(&t, &["m", "later"]);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&results_path).unwrap()).unwrap();
+    v["models"][1]["devices"] = "of a later version".into();
+    let whole = v.to_string();
+    std::fs::write(&results_path, &whole).unwrap();
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let after = BenchmarkResults::load(&results_path).unwrap().unwrap();
+    assert_eq!(after.models.len(), 1);
+    let kept = crate::json_aside::asides(&results_path, crate::benchmark::report::ASIDE_TAG);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), whole);
+}
+
 /// QA-051: a run's snapshot save sets a snapshot this build does not read (a newer build's)
 /// aside with its bytes, as `benchmark.json` is, instead of writing over it.
 #[test]
@@ -1058,7 +1077,7 @@ fn a_smaller_later_run_keeps_the_frames_of_earlier_runs() {
     let mut merged = BenchmarkResults::merge(prev, new);
     snapshot::stamp(&mut merged, &id);
     merged.save(&results_path).unwrap();
-    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[m2]);
+    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[&m2]).warnings;
     assert!(warnings.is_empty(), "{warnings:?}");
     let back = BenchmarkResults::load(&results_path).unwrap().unwrap();
     let set = back.image_set(ID).unwrap();

@@ -583,10 +583,21 @@ async fn status_and_search_follow_the_configured_threshold_now() {
     assert_eq!(a["now"]["threshold"].as_f64().unwrap() as f32, 0.5);
     assert_eq!(a["now"]["source"], "run");
     assert_eq!(a["now"]["point"]["fp"], a["configured"]["fp"]);
-    let rec = v["results"]["models"][0]["recommendation"]
-        .as_str()
+    // The text of an older version ends with the best of the curve, which no save writes: left out
+    // here and on the Config page.
+    let text = "fastest agreeing device";
+    let old = &results.models[0].recommendation;
+    assert!(old.contains("P/R at the best confidence threshold"));
+    assert_eq!(v["results"]["models"][0]["recommendation"], text);
+    let (s, live) = call(&st, get("/v1/config")).await;
+    assert_eq!(s, StatusCode::OK, "{live}");
+    let on_config = live["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
         .unwrap();
-    assert!(rec.contains("at the configured 0.50"), "{rec}");
+    assert_eq!(on_config["bench"]["recommendation"], text, "{on_config}");
     // Polling with nothing changed does not recompute.
     let computed = SAVED_COMPUTED.load(Ordering::Relaxed);
     let (_, v2) = call(&st, get("/v1/benchmark")).await;
@@ -622,10 +633,6 @@ async fn status_and_search_follow_the_configured_threshold_now() {
     // The run's own threshold is kept as history.
     assert_eq!(a["configured"]["threshold"].as_f64().unwrap() as f32, 0.5);
     assert!(a["by_dataset"][0]["now"]["f1"].is_number());
-    let rec = v["results"]["models"][0]["recommendation"]
-        .as_str()
-        .unwrap();
-    assert!(rec.contains("(the configured threshold)"), "{rec}");
     // The per-model config view shows it too.
     let cm = v["config"]["models"]
         .as_array()

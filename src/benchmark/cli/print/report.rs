@@ -1,6 +1,8 @@
 //! The report of a run that `--json` prints ([`Report`], one [`ModelReport`] per model), its warnings
 //! and errors, and the banner before the tables.
 
+use crate::benchmark::cli::apply::SuggestedRow;
+use crate::benchmark::cli::search::SearchFound;
 use crate::benchmark::images::ImageSet;
 use crate::benchmark::report::RuntimeVersions;
 use crate::benchmark::threshold::ThresholdAdvice;
@@ -67,6 +69,12 @@ pub(in crate::benchmark::cli) struct Report {
     /// ([`crate::benchmark::eval::compare`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::benchmark::cli) compare: Option<crate::benchmark::eval::compare::CompareView>,
+    /// `--apply-threshold`: every suggestion, saved or not, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::benchmark::cli) suggested: Vec<SuggestedRow>,
+    /// `--threshold-search` of a run (nothing was stored before it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::benchmark::cli) search: Option<SearchFound>,
 }
 
 /// The banner of a table run: versions, devices, cache, datasets, iterations, then the
@@ -109,15 +117,17 @@ pub(in crate::benchmark::cli) fn print_header(
         .collect();
     println!("datasets: {}", names.join("; "));
     println!("warmup {warmup} | {repeat} timed run(s) per image");
-    for w in &report.warnings {
-        eprintln!("warning: {w}");
-    }
-    for e in &report.errors {
-        eprintln!("error: {e}");
-    }
+    report.problems().iter().for_each(|l| eprintln!("{l}"));
 }
 
 impl Report {
+    /// The warnings and errors so far, as the lines for stderr.
+    pub(in crate::benchmark::cli) fn problems(&self) -> Vec<String> {
+        let warnings = self.warnings.iter().map(|w| format!("warning: {w}"));
+        let errors = self.errors.iter().map(|e| format!("error: {e}"));
+        warnings.chain(errors).collect()
+    }
+
     /// An empty report of a run over `sets`, with the errors and warnings so far.
     pub(in crate::benchmark::cli) fn new(
         info: crate::backend::RuntimeInfo,
@@ -138,7 +148,14 @@ impl Report {
             warnings,
             ranking: Vec::new(),
             compare: None,
+            suggested: Vec::new(),
+            search: None,
         }
+    }
+
+    /// Whether everything the run was asked for was done.
+    pub(in crate::benchmark::cli) fn ok(&self) -> bool {
+        self.errors.is_empty() && self.search.as_ref().is_none_or(SearchFound::ok)
     }
 
     /// Record a warning, printed on stderr unless `quiet`.

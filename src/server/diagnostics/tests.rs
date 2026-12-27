@@ -72,6 +72,14 @@ async fn diagnostics_route_answers_a_zip_without_secrets() {
     .await
     .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // The API token opens it, as for the command `diagnostics`, which saves this zip.
+    let token = "ab".repeat(32);
+    let file = crate::admin_token::prepare(&remote.config_read()).unwrap();
+    std::fs::write(file, format!("{token}\n")).unwrap();
+    let ask = Request::get("/v1/diagnostics").body(Body::empty()).unwrap();
+    let (s, _, body) = call(&remote, bearer(ask, &token)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(entries(&body).iter().any(|(n, _)| n == "devices.json"));
     let _ = std::fs::remove_dir_all(remote.config_read().data_root());
 }
 

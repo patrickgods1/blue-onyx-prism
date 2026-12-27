@@ -806,10 +806,12 @@ fn breakpoints_match_brute_force() {
             ));
         }
         for _ in 0..(rnd() * 8.0) as usize {
+            // Coarse values so equal confidences occur.
+            let confidence = 0.05 + ((rnd() * 0.95) * 60.0).floor() / 60.0;
             img.preds.push(SweepPred {
-                // Coarse values so equal confidences occur.
-                confidence: 0.05 + ((rnd() * 0.95) * 60.0).floor() / 60.0,
+                confidence,
                 after: f32::NEG_INFINITY,
+                score: confidence,
                 class: ["person", "car"][(rnd() * 2.0) as usize % 2].into(),
                 tp: rnd() < 0.5,
                 small: rnd() < 0.3,

@@ -99,8 +99,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A download asked for right after its job was cancelled is no longer lost.** While the cancelled one was still
   stopping, the new request did nothing. Now the download starts again once the old one has stopped.
 - **The diagnostics zip of the web page has the logs of the folder in use.** After a changed `log_path`, and
-  before the restart that applies it, the zip looked in the new folder and held no log files. The one of the
-  command `diagnostics` still looks there.
+  before the restart that applies it, the zip looked in the new folder and held no log files.
 - **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
   device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
@@ -243,6 +242,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The clean-up no longer keeps a frame for ever because a class name was only spelled another way.** A model's
   `motorbike` that became your list's `motorcycle` counted as your decision. The clean-up may now delete frames it
   kept before for this reason only, and *Too small* on the Refine tab now hides such boxes too.
+- **A box whose class name was only spelled another way is no longer taken for one you changed.** Among boxes
+  stacked on one object, such a box was kept instead of one with a better score. The dataset check suggested no
+  other class and no tighter box for it; the next check can, and may count more loose labels. After the next
+  review export, frames showing nothing but such boxes at a parked spot count toward the 20 kept per spot, so
+  training may leave some out.
 - **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
   said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
   the message after it now give that number.
@@ -344,7 +348,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   camera day (a single image on the built-in sets) every difference looked certain. Now such results show
   without a ±, the models share a rank, and the headline says that there are too few camera days to tell
   them apart. Their order stays. This also holds for the held-out frames of a model you trained, and a
-  threshold picked on a single day asks before it is saved. From two days on nothing changes. History calls
+  threshold picked on a single day asks before it is saved. History calls
   no such difference better or worse, also for older runs that were saved with a ± of 0.
 - **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
   while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
@@ -355,6 +359,36 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   first* on Home and Stats, without a new run. History compares the refused requests too. Its older entries
   did not record them, so their burst times show without a verdict. The CSV has the burst test in three new
   columns at its end.
+- **Benchmarks on held-out and exported frames count by camera day, as on Your cameras.** Each frame counted
+  on its own, so a threshold was judged on near copies of the frames it was picked on, and the ± came out too
+  small. Saved results change at once, without a new run: the ± is usually wider. With fewer than 4 camera
+  days the figures are marked low confidence; they can also be higher than before, because they are then counted
+  on the frames the threshold was picked on. Tune, its *Save all* and *Use as default* ask before they save such a
+  threshold, and `--apply-threshold` saves it with a note. Frames without a known camera or date
+  still count one by one. History does not judge the goal metric against older runs on frames that are neither
+  Your cameras nor a built-in set.
+- **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
+  refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
+  names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
+  refused the smallest share. This needs a new benchmark with the burst test. What `auto` picks does not
+  change.
+- **The benchmark report, and the command line after a run, name the threshold that Tune saves.** Both
+  printed the best one of another calculation, which Tune does not save. They now list the value per model
+  and device with the images it was picked on, or why there is none, and say how to save it;
+  `--apply-threshold` benchmarks again and saves what that run picks, unless you add `--threshold-search`.
+  The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
+  also not that of results you already have.
+- **With several models, the report says "Best" only when all of them were scored on the same images** and
+  trained on none of them.
+- **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
+  served* and a night threshold, a weak detection on a night frame ranked above every other frame.
+- **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the
+  grade is no goal figure without a labelled object: it was the speed's alone.
+- **Compare no longer ranks a model that trained on frames of an export shown together with Your cameras.**
+- **Compare and Tune say which classes they count.** Compare takes the ones all models have, Tune the model's
+  own, so one model can show two figures.
+- **An As served result missing on Compare no longer says that its model is not in the config.** It says how to
+  run it.
 - **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
   nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
   device, or with the Download button for a model that had failed without it, was installed but not used: the
@@ -513,6 +547,24 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame
   pictures and `GET /v1/benchmark` also stayed empty after the file could be read again, for as long as something
   kept asking for them; now they come back.
+- **A benchmark run no longer loses earlier results that History does not have.** After an update of the
+  runtimes the first run drops the earlier results of every model. When History held none for a model, for
+  instance because they came from 0.1.0, and that run failed, or was of another model, they were gone. Now they
+  go into History first, and when it cannot take them, a copy of the results file keeps them. A failed run of
+  a model whose earlier result was not in History replaced it in the same way.
+- **Removing a model, or a Re-score of Your cameras, no longer loses results this version cannot read**, such as
+  those a later version saved for another model. The file is copied aside first, as a benchmark run does.
+- **A file in an image folder that does not read as an image no longer fails the benchmark.** It is left out with a
+  warning. (A damaged image whose first bytes are still good can fail it as before.)
+  A PNG named `.jpg` in a folder with YOLO labels is no longer left out. A `manifest.json` that lists `objects` for
+  only some images says that they are not used.
+- **A threshold search (`--threshold-search`, `POST /v1/benchmark/threshold-search`) with the tag `night`, `day` or
+  `ir` covers the same frames as the run's own columns.** It went by the tags in `manifest.json` only, so a folder
+  without tags had no night frames.
+- **History's sentence also says when a run did better or worse in the burst test.** It could read "speed about the
+  same" for a run that refused many requests.
+- **Cancel works while a benchmark waits to save.** When another process held the results file, it had no effect
+  for up to ten minutes. And a service stopped at that moment no longer says that a device may have hung.
 - **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
   it.
 - **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
@@ -559,6 +611,76 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   command was using the folder, and to press Ctrl+C there.
 - **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
   of runs could not be read.** It names the file.
+- **The tray / menu bar app follows a changed port.** After a change of `port` or `bind_address` it said
+  "starting (waiting for the web server)" until you quit it and opened it again; now it finds the new one by
+  itself, where it may read the service's config file (on macOS it usually may not). When nothing answers for
+  a minute it says so and names the address it asks
+  ([Tray / menu bar icon](docs/guides/install.md#tray--menu-bar-icon)). Started with `--port`, it keeps that
+  port and follows only `bind_address`.
+- ***Open Web UI* of the tray / menu bar app opens the right page after a change of `https_port`.** It went to
+  the old port, and on macOS usually to 32169 whatever the port was.
+- **The tray / menu bar app says when it and the service are of different versions**, in its tooltip, for
+  example when it stayed open during an update.
+- **Tune's *Save all suggested* saves the thresholds that Tune suggests.** It saved Compare's, which are picked on
+  the classes that all compared models have, so adding or removing another model could change what was saved for this
+  one. The table now shows the same values as the model's own view, and *Save all* leaves out what cannot be saved,
+  such as a model that is no longer in the config, and says why.
+- **Saving a threshold on the Benchmark pages no longer fixes the device of every model.** *Save all suggested* wrote
+  the current device into each model's settings, also where you had chosen none, so these models no longer followed
+  the global device. If you used it: on the Config page, choose *Global* as the device again for the models that
+  shall follow it. After Undo the page also forgets the device you had chosen.
+- **Saving a device on the Benchmark page says when it starts a download.** It said "Reloading the models on their new
+  devices", also while the runtime for the device was still being downloaded. The answer also says when a model was
+  not reloaded, and where your config file is kept when a save replaced it.
+- **The Goal dialog saves the goal and the accuracy weight together or not at all.** When the weight was refused, the
+  goal was saved all the same, and the message said that nothing was. It also says when the saved results could not be
+  re-ranked for the new goal.
+- **The benchmark's History never shows another device's figures under the chosen one, and names figures of another
+  goal.** An F1 and a recall at a target looked like one series, and the saved threshold's line mixed the devices it
+  was recorded for (a run that does not say for which shows "-"). The comparison of two runs has the earlier run first,
+  and a missing value is no longer called "within noise".
+- **Compare says why a model has no result on these images** instead of "not run": its last run may have failed, or
+  kept no predictions. p95, p50 and p99 say whether they are the time of the burst test or of one image at a time.
+- **A benchmark report is no longer written from half the results.** When the results or the stored predictions cannot
+  be read, *Save report* says so and what to do. While the predictions cannot be read, *Save as default* on the Run step
+  and saving the accuracy weight in the Goal dialog no longer replace the saved results' exact thresholds with rough
+  ones.
+- **The Run step no longer asks for an image set when a folder of your own is ticked.** It says that it does not know
+  the number of images.
+- **The Run step lists a run's warnings,** such as images that were left out, while the run goes and after it. They were
+  only in the log and in the answer of `GET /v1/benchmark`.
+- **The command `diagnostics` saves the zip of the running service**, with its recent log, the same as the web
+  page. On Linux and in Docker its zip had no log at all unless `log_path` is set. When the service does not
+  answer, it still makes one from the files, and says why and where the log is. Log files that it may not read
+  are named; it called them missing.
+- **`benchmark --threshold-search` with `--apply`, `--apply-threshold` or `--report` does what these say.**
+  With stored predictions it only searched and left the other options out without a word. Devices recommended
+  on other hardware are not saved, and options that do nothing without a run are named.
+- **`benchmark --apply` and `--apply-threshold` name each model they did not change, with the reason.** They
+  said that the config already had the recommended devices or confidences also when there was nothing they
+  could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
+  by itself.
+- **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
+  them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
+  after the run, the document is still printed, with the error in it.
+- **`benchmark --iou` refuses 0 and 1 at once**, not after the run.
+- **A folder typed for `benchmark --images`, `--gt` or `--dataset dir:` is looked for in the current folder**,
+  as every other path on the command line. A relative one was looked for in the data folder. A folder in the
+  data folder keeps its short name (`dir:pics`) when you type a relative path to it, so its results stay with
+  those of the config's set.
+- **The benchmark in the terminal agrees with the Compare page.** The ± is the larger side of the interval, a
+  row that is not ranked shows `-` instead of a rank, and figures counted on the frames their threshold was
+  picked on are no longer called cross-validated, on the page neither.
+- **`benchmark` shows its progress also when it runs one device per model**, not only with `--all-devices`.
+- **`benchmark` says so when the results of earlier runs cannot be read**, instead of leaving their figures
+  out of the comparison and the report.
+- **`benchmark --rescore --report` is refused.** It wrote no report and did not say so.
+- **`blue-onyx-prism-benchmark` uses the `timezone` of your config**, as `blue-onyx-prism benchmark` does.
+- **A command's error is shown once**, not a second time as a log line. When it names another command
+  (`blue-onyx-prism setup-code`), a line below says how to type it on your system. So do the log lines about
+  signing in and the API token.
+- **`list-resources` no longer says that everything is installed when something is missing that it cannot
+  download.** It says that there is nothing to download, and the list above it has the reason.
 
 ### Security
 

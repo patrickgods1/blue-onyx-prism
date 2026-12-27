@@ -2,10 +2,12 @@
 // bench-shell.js). One model across runs, from GET /v1/benchmark/history[?model=]: the runs (pin a
 // baseline: POST /v1/benchmark/history/pin; delete one, asked in the page:
 // POST /v1/benchmark/history/delete), two runs compared (GET /v1/benchmark/history/compare:
-// A = the later run, B = the earlier; Change = A - B with the server's verdict and why) and the
-// trend of the goal metric (with its interval), p95 or the saved threshold on one device; runs not
+// always read from the earlier to the later, whichever is A, as the server judges it) and the trend
+// of the goal metric (with its interval), p95 or the saved threshold on one device; runs not
 // comparable with the newest (`history/compare.rs` `comparable`: images, labels, hardware,
-// runtimes, a device in common) are hollow and marked "not comparable". Opens on `?model=`, else
+// runtimes, a device in common) are hollow and marked "not comparable", as is a goal metric of
+// another goal (`otherGoal`). A run without the shown device has no figure; its saved threshold
+// counts for the one device it was recorded for (`threshold.device`), not named in some old runs. Opens on `?model=`, else
 // the default model (`defaultModel`), else the model with the newest run
 // (BenchCore.historyModel). A / B open on the server's `pairs` (the newest comparable pair), else
 // the newest run against the pinned baseline or the run before it.
@@ -22,10 +24,11 @@
   function when(ts) { return window.PrismTime && PrismTime.when ? PrismTime.when(ts) : String(ts || "").replace("T", " ").slice(0, 16); }
   function day(ts) { return window.PrismTime && PrismTime.date ? PrismTime.date(ts) : String(ts || "").slice(0, 10); }
   function devOf(e) {
-    var d = (e.devices || []).filter(function (x) { return BC.sameDevice(x.device, st.device); })[0];
-    return d || (e.devices || []).filter(function (x) { return x.goal; })[0] || (e.devices || [])[0] || null;
+    return (e.devices || []).filter(function (x) { return BC.sameDevice(x.device, st.device); })[0] || null;
   }
   function comparable(e) { var c = st.comp.filter(function (x) { return x.run_id === e.run_id; })[0]; return c ? c : {comparable: true, reasons: []}; }
+  // The goal of the run's goal metric on the shown device when it is another than the newest one's.
+  function otherGoal(e) { var d = devOf(e), o = comparable(e).otherGoal; return (d && o && o[d.device]) || null; }
 
   function load() {
     var t = loads.begin();
@@ -84,11 +87,11 @@
     var g0 = st.entries.map(devOf).filter(function (d) { return d && d.goal; })[0];
     if (g0 && g0.goal.optimize_for) goalName = "Goal (" + g0.goal.optimize_for + ")";
     var head = el("tr", {}, [el("th", {scope: "col", "data-sort-col": "when", text: "When"}), el("th", {scope: "col", "data-sort-col": "images", text: "Images"}), el("th", {scope: "col", "data-sort-col": "devices", text: "Devices"}),
-      noGoal ? null : el("th", {scope: "col", class: "num", "data-sort-col": "goal", "data-sort-first": "desc", text: goalName + " (" + (st.device || "device") + ")"}), noP95 ? null : el("th", {scope: "col", class: "num", "data-sort-col": "p95", text: "p95"}),
+      noGoal ? null : el("th", {scope: "col", class: "num", "data-sort-col": "goal", "data-sort-first": "desc", text: goalName + " (" + (st.device || "device") + ")"}), noP95 ? null : el("th", {scope: "col", class: "num", "data-sort-col": "p95", text: "p95 (" + (st.device || "device") + ")"}),
       el("th", {scope: "col", "data-sort-off": ""}, [el("span", {class: "sr-only", text: "Actions"})])]);
     var newest = st.entries[0] && st.entries[0].run_id;
     var rows = st.entries.map(function (e, i) {
-      var d = devOf(e), c = comparable(e), g = d && d.goal;
+      var d = devOf(e), c = comparable(e), g = d && d.goal, other = g ? otherGoal(e) : null;
       var chips = [];
       if (e.run_id === newest) chips.push(el("span", {class: "chip same", text: "newest"}));
       if (e.pinned) chips.push(el("span", {class: "chip ok", text: "pinned baseline"}));
@@ -105,7 +108,7 @@
       return el("tr", {"data-best": String(i + 1)}, [lead,
         el("td", {"data-label": "Images", text: (s.datasets || []).join(", ") + (s.images ? " · " + fmt.int(s.images) : "")}),
         el("td", {"data-label": "Devices", text: (e.devices || []).map(function (x) { return x.device; }).join(", ")}),
-        noGoal ? null : el("td", {class: "num", "data-label": goalName, "data-v": g ? String(g.value) : ""}, [fmt.n2(g && g.value), g && BC.has(g.low) ? el("span", {class: "bn-ci", text: fmt.ci(g)}) : null]),
+        noGoal ? null : el("td", {class: "num", "data-label": goalName, "data-v": g && !other ? String(g.value) : ""}, [fmt.n2(g && g.value), g && BC.has(g.low) ? el("span", {class: "bn-ci", text: fmt.ci(g)}) : null, other ? el("span", {class: "muted small", text: " for " + other}) : null]),
         noP95 ? null : el("td", {class: "num", "data-label": "p95", "data-v": d && BC.has(d.total_p95_ms) ? String(d.total_p95_ms) : "", text: fmt.ms(d && d.total_p95_ms)}),
         el("td", {class: "rc-action", "data-label": ""}, [pin, " ", menu])]);
     });
@@ -135,7 +138,7 @@
 
   // ---- A / B -------------------------------------------------------------------------------------
   var VERDICT = {better: ["ok", "clearly better"], worse: ["bad", "worse"], same: ["same", "within noise"], not_comparable: ["warn", "not comparable"]};
-  var NAMES = {goal: "Goal metric", p50_ms: "p50", burst_p95_ms: "Burst p95", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Saved threshold"};
+  var NAMES = {goal: "Goal metric", p50_ms: "p50", burst_p95_ms: "Burst p95", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Suggested threshold", live_requests_per_min: "Live requests per minute"};
   // `run`, `device`: whose value it is (a burst nobody answered has no p95, but was sent).
   function valueText(metric, v, run, device) {
     if (!BC.has(v)) {
@@ -161,18 +164,18 @@
     PB.getJSON("/v1/benchmark/history/compare?model=" + encodeURIComponent(st.model) + "&a=" + encodeURIComponent(earlier.run_id) + "&b=" + encodeURIComponent(later.run_id), ticket.init).then(function (j) {
       if (!ticket.wins(j)) return; // A, B or the model changed since
       if (!j.success) { sum.textContent = (j.message || j.error || "Not compared.") + " Reload the page."; return; }
-      var ch = j.changes, flip = later !== ea;
+      var ch = j.changes, from = "Earlier (" + (earlier === ea ? "A" : "B") + ")", to = "Later (" + (later === ea ? "A" : "B") + ")";
       // One line: the server's summary, or why the two runs do not compare.
       sum.textContent = ch.comparable ? (ch.summary || "") : "Not comparable with the earlier run: " + ((ch.reasons || []).join("; ") || "no reason recorded") + ".";
-      var head = el("tr", {}, ["What", "Device", "A", "B", "Change", "Why"].map(function (h, i) { return el("th", {scope: "col", class: i >= 2 && i <= 4 ? "num" : null, text: h}); }));
+      var head = el("tr", {}, ["What", "Device", from, to, "Change", "Why"].map(function (h, i) { return el("th", {scope: "col", class: i >= 2 && i <= 4 ? "num" : null, text: h}); }));
       var rows = (ch.metrics || []).map(function (m) {
-        var av = flip ? m.before : m.after, bv = flip ? m.after : m.before, d = BC.has(av) && BC.has(bv) ? av - bv : null;
-        var v = VERDICT[m.verdict] || ["same", m.verdict];
-        if (flip && m.verdict === "better") v = VERDICT.worse; else if (flip && m.verdict === "worse") v = VERDICT.better;
+        var d = BC.has(m.before) && BC.has(m.after) ? m.after - m.before : null;
+        // The live load is no result, and "same" says nothing where a run has no value.
+        var v = m.metric === "live_requests_per_min" || (d === null && m.verdict === "same") ? null : VERDICT[m.verdict] || ["same", m.verdict];
         var dtext = d === null ? "-" : /_ms$/.test(m.metric) ? (d > 0 ? "+" : d < 0 ? "−" : "±") + fmt.ms(Math.abs(d)) : fmt.signed(d);
         return el("tr", {}, [el("td", {class: "bn-lead rc-title", "data-label": "What", text: NAMES[m.metric] || m.metric}), el("td", {"data-label": "Device"}, [m.device ? el("code", {text: m.device}) : "model"]),
-          el("td", {class: "num", "data-label": "A", text: valueText(m.metric, av, ea, m.device)}), el("td", {class: "num", "data-label": "B", text: valueText(m.metric, bv, eb, m.device)}),
-          el("td", {class: "num", "data-label": "Change"}, [dtext + " ", el("span", {class: "chip " + v[0], text: v[1]})]), el("td", {class: "small", "data-label": "Why", text: m.why || "-"})]);
+          el("td", {class: "num", "data-label": from, text: valueText(m.metric, m.before, earlier, m.device)}), el("td", {class: "num", "data-label": to, text: valueText(m.metric, m.after, later, m.device)}),
+          el("td", {class: "num", "data-label": "Change"}, v ? [dtext + " ", el("span", {class: "chip " + v[0], text: v[1]})] : [dtext]), el("td", {class: "small", "data-label": "Why", text: m.why || "-"})]);
       });
       // Nothing measured in both runs: the sentence above says why, and no empty table (or its
       // frame) shows.
@@ -187,12 +190,12 @@
   function renderTrend() {
     var kind = $("h-metric").value, box = $("h-trend"), list = st.entries.slice().reverse();
     var pts = list.map(function (e, i) {
-      var d = (e.devices || []).filter(function (x) { return BC.sameDevice(x.device, st.device); })[0], c = comparable(e);
-      var y = null, lo = null, hi = null;
+      var d = devOf(e), c = comparable(e), y = null, lo = null, hi = null;
+      var other = kind === "goal" ? otherGoal(e) : null, no = !c.comparable ? "not comparable" : other ? "another goal: " + other : "";
       if (kind === "goal" && d && d.goal) { y = d.goal.value; lo = d.goal.low; hi = d.goal.high; }
       else if (kind === "p95" && d) y = d.total_p95_ms;
-      else if (kind === "conf" && e.threshold) y = e.threshold.configured;
-      return {x: i, y: BC.has(y) ? y : null, low: lo, high: hi, hollow: !c.comparable, label: when(e.timestamp) + ": " + (kind === "p95" ? fmt.ms(y) : fmt.n2(y)) + (c.comparable ? "" : " (not comparable)"), ts: e.timestamp};
+      else if (kind === "conf" && e.threshold && BC.sameDevice(e.threshold.device, st.device)) y = e.threshold.configured;
+      return {x: i, y: BC.has(y) ? y : null, low: lo, high: hi, hollow: !!no, no: no, label: when(e.timestamp) + ": " + (kind === "p95" ? fmt.ms(y) : fmt.n2(y)) + (no ? " (" + no + ")" : ""), ts: e.timestamp};
     });
     var have = pts.filter(function (p) { return BC.has(p.y); });
     if (!have.length) {
@@ -205,16 +208,16 @@
     var ys = []; have.forEach(function (p) { ys.push(p.y); if (BC.has(p.low)) ys.push(p.low); if (BC.has(p.high)) ys.push(p.high); });
     var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), pad = (hi - lo) * 0.15 || (kind === "p95" ? hi * 0.2 || 10 : 0.05);
     var y0 = kind === "p95" ? Math.max(0, lo - pad) : Math.max(0, lo - pad), y1 = kind === "p95" ? hi + pad : Math.min(1, hi + pad);
-    var name = kind === "goal" ? "Goal metric" : kind === "p95" ? "p95" : "Saved threshold";
+    var name = kind === "goal" ? "Goal metric" : kind === "p95" ? "p95" : "Saved threshold", width = Math.min(1000, Math.max(300, box.clientWidth || 560));
     var svg = C.lineChart([{id: "t", label: name, cls: "ser-1", points: pts.filter(function (p) { return !p.hollow; })}, {id: "o", label: name + " (not comparable)", cls: "ser-1", noLine: true, points: pts.filter(function (p) { return p.hollow; })}], {
       title: name + " of " + st.model + " on " + st.device + " over its runs", desc: "One point per run, oldest left; bars are 95% intervals; hollow points do not compare with the newest run. The table below lists the values.",
-      xMin: -0.4, xMax: Math.max(0.6, pts.length - 0.6), xTicks: pts.map(function (p) { return p.x; }), xTickText: function (v) { var p = pts[Math.round(v)]; return p ? day(p.ts).slice(5) : ""; },
+      xMin: -0.4, xMax: Math.max(0.6, pts.length - 0.6), xTicks: BC.trendTicks(pts.length, Math.floor((width - 74) / 44)), xTickText: function (v) { var p = pts[Math.round(v)]; return p ? day(p.ts).slice(5) : ""; },
       yMin: y0, yMax: y1, yTicks: C.niceTicks(y0, y1, 4), yFmt: kind === "p95" ? function (v) { return fmt.ms(v); } : function (v) { return v.toFixed(2); },
       pointDots: true, bars: true, hover: "xy", xName: "run", yName: name, xHover: function (v) { var p = pts[Math.round(v)]; return p ? when(p.ts) : ""; }, yHover: kind === "p95" ? fmt.ms : fmt.n2,
-      height: 220, avail: box.clientWidth, left: 58, width: Math.min(1000, Math.max(300, box.clientWidth || 560))
+      height: 220, avail: box.clientWidth, left: 58, width: width
     });
     box.replaceChildren(svg);
-    var rows = pts.map(function (p) { return el("tr", {}, [el("td", {"data-label": "Run", text: when(p.ts)}), el("td", {class: "num", "data-label": name, text: kind === "p95" ? fmt.ms(p.y) : fmt.n2(p.y)}), el("td", {class: "num", "data-label": "95% interval", text: BC.has(p.low) ? fmt.n2(p.low) + "–" + fmt.n2(p.high) : "-"}), el("td", {"data-label": "Compares with the newest", text: p.hollow ? "no" : "yes"})]); });
+    var rows = pts.map(function (p) { return el("tr", {}, [el("td", {"data-label": "Run", text: when(p.ts)}), el("td", {class: "num", "data-label": name, text: kind === "p95" ? fmt.ms(p.y) : fmt.n2(p.y)}), el("td", {class: "num", "data-label": "95% interval", text: BC.has(p.low) ? fmt.n2(p.low) + "–" + fmt.n2(p.high) : "-"}), el("td", {"data-label": "Compares with the newest", text: p.no ? "no (" + p.no + ")" : "yes"})]); });
     $("h-trend-table").replaceChildren(el("table", {class: "bn-table rcards"}, [el("thead", {}, [el("tr", {}, ["Run", name, "95% interval", "Compares with the newest"].map(function (h, i) { return el("th", {scope: "col", class: i === 1 || i === 2 ? "num" : null, text: h}); }))]), el("tbody", {}, rows)]));
   }
   $("h-metric").addEventListener("change", renderTrend);

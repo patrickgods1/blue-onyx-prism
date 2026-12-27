@@ -7,7 +7,7 @@
 //! created on `StartCause::Init`, as tray-icon requires on macOS; on macOS the app has no Dock
 //! icon (accessory activation policy).
 
-use super::config::{cli_path, exe_dir, read_service_listen, service_addr, web_ui_url};
+use super::config::{Finder, cli_path, exe_dir, read_service_listen, web_ui_url};
 use super::elevate::{self, Outcome};
 use super::icon::{ICON_SIZE, icon_rgba};
 use super::model::{self, Display, IconColor, Inputs};
@@ -33,7 +33,11 @@ const ERROR_SHOWN_FOR: Duration = Duration::from_secs(30);
 #[derive(Debug)]
 struct Poll {
     service: Option<ServiceState>,
+    /// The address `http` is from.
+    addr: SocketAddr,
     http: HttpStatus,
+    /// No status answer for too long ([`Schedule::silent_too_long`]).
+    silent: bool,
 }
 
 #[derive(Debug)]
@@ -133,13 +137,14 @@ fn icon(color: IconColor) -> anyhow::Result<Icon> {
 
 /// Everything the event loop tracks besides the widgets.
 struct State {
-    /// What "Open web UI" opens ([`web_ui_url`]).
-    ui_url: String,
+    /// `--https-port`.
+    https_port: Option<u16>,
     cli: PathBuf,
     last: Option<Poll>,
     busy: Option<Action>,
     error: Option<(String, Instant)>,
-    poke: mpsc::Sender<()>,
+    /// Tells the poll thread that an action ended: it asks everything at once.
+    poke: mpsc::Sender<Outcome>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -157,7 +162,15 @@ impl State {
             http: self.last.as_ref().map(|p| &p.http),
             busy: self.busy,
             error: self.error.as_ref().map(|(m, _)| m.as_str()),
+            silent_at: self.last.as_ref().filter(|p| p.silent).map(|p| p.addr),
         })
+    }
+
+    /// Opens the web UI of the server that answered last ([`web_ui_url`]).
+    fn open_ui(&self) {
+        if let Some(p) = &self.last {
+            elevate::open_url(&web_ui_url(p.addr, self.https_port));
+        }
     }
 
     fn start_action(&mut self, action: Action) {
@@ -177,18 +190,18 @@ impl State {
 
     fn finish_action(&mut self, action: Action, outcome: Outcome) {
         self.busy = None;
-        match outcome {
+        match &outcome {
             Outcome::Done => tracing::info!("service {} done", action.verb()),
             Outcome::Cancelled => {
                 tracing::info!("service {}: cancelled by the user", action.verb())
             }
             Outcome::Failed(m) => {
                 tracing::warn!("service {} failed: {m}", action.verb());
-                elevate::show_error(&m);
-                self.error = Some((m, Instant::now()));
+                elevate::show_error(m);
+                self.error = Some((m.clone(), Instant::now()));
             }
         }
-        let _ = self.poke.send(());
+        let _ = self.poke.send(outcome);
     }
 }
 
@@ -207,27 +220,33 @@ fn query_service() -> Option<ServiceState> {
     }
 }
 
-fn poll_loop(addr: SocketAddr, proxy: EventLoopProxy<UserEvent>, poke: mpsc::Receiver<()>) {
+fn poll_loop(mut finder: Finder, proxy: EventLoopProxy<UserEvent>, poke: mpsc::Receiver<Outcome>) {
     let mut schedule = Schedule::default();
     // The first round counts as poked: everything is asked.
     let mut poked = true;
     loop {
-        let http = probe::probe(addr, PROBE_TIMEOUT);
+        let (addr, http) = finder.ask(|a| probe::probe(a, PROBE_TIMEOUT), read_service_listen);
         if schedule.query_service(Instant::now(), poked, &http) {
             let state = query_service();
             schedule.queried(Instant::now(), state);
         }
+        let silent = schedule.silent_too_long(Instant::now(), &http);
         let wait = schedule.next_wait(Instant::now(), poked, &http);
         let poll = Poll {
             service: schedule.service(),
+            addr,
             http,
+            silent,
         };
         if proxy.send_event(UserEvent::Status(poll)).is_err() {
             return;
         }
         poked = match poke.recv_timeout(wait) {
-            Ok(()) => {
-                while poke.try_recv().is_ok() {}
+            Ok(outcome) => {
+                schedule.action_ended(&outcome);
+                while let Ok(outcome) = poke.try_recv() {
+                    schedule.action_ended(&outcome);
+                }
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,
@@ -258,12 +277,11 @@ pub(super) fn run(args: TrayArgs) -> ExitCode {
             None
         }
     };
-    let listen = read_service_listen();
-    let addr = service_addr(args.port, listen);
-    let ui_url = web_ui_url(addr, args.https_port, listen);
+    let finder = Finder::new(args.port, read_service_listen().unwrap_or_default());
     let cli = cli_path(args.cli.as_deref(), exe_dir().as_deref());
     tracing::info!(
-        "service at http://{addr}/, web UI {ui_url}, controlled through {}",
+        "service at http://{}/, controlled through {}",
+        finder.known(),
         cli.display()
     );
 
@@ -283,14 +301,14 @@ pub(super) fn run(args: TrayArgs) -> ExitCode {
     let poll_proxy = proxy.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("tray-poll".into())
-        .spawn(move || poll_loop(addr, poll_proxy, poke_rx))
+        .spawn(move || poll_loop(finder, poll_proxy, poke_rx))
     {
         tracing::error!("could not start the poll thread: {e}");
         return ExitCode::FAILURE;
     }
 
     let mut state = State {
-        ui_url,
+        https_port: args.https_port,
         cli,
         last: None,
         busy: None,
@@ -319,7 +337,7 @@ pub(super) fn run(args: TrayArgs) -> ExitCode {
                     *flow = ControlFlow::Exit;
                     return;
                 } else if e.id == *u.open_ui.id() {
-                    elevate::open_url(&state.ui_url);
+                    state.open_ui();
                 } else if e.id == *u.start.id() {
                     state.start_action(Action::Start);
                 } else if e.id == *u.stop.id() {

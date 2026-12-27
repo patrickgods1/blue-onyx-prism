@@ -12,8 +12,9 @@
 //!   ([`super::unjudged_reject`]) are replaced on accept ([`Live::replaces`]), so
 //!   `hard_negatives.json` never calls the real object a false positive.
 //! - **tighten**: a closer box (`bbox`) for a training box (`target`) no reviewer drew or moved.
-//! - **relabel**: another class (`label`) for a training box no reviewer drew or relabelled; never
-//!   between two vehicle classes ([`same_object`]), which name one object.
+//! - **relabel**: another class (`label`) for a training box no reviewer drew or relabelled
+//!   ([`LabelBox::relabelled_from`]: another spelling of its class is no relabel); never between two
+//!   vehicle classes ([`same_object`]), which name one object.
 //! - **verify**: a training box no model found; accepting keeps the label ([`Answer::Kept`]).
 //!
 //! The target of `tighten`, `relabel` and `verify` is never an ignore region
@@ -272,7 +273,7 @@ fn place(
         Kind::Relabel => {
             let to = class_of(s.label.as_deref()?, wanted)?;
             target_box(f, s, |b| {
-                b.model_label.is_none() && !one_object(&box_class(b, wanted), &to)
+                b.relabelled_from().is_none() && !one_object(&box_class(b, wanted), &to)
             })
             .map(|t| (Some(t), vec![]))
         }

@@ -40,6 +40,14 @@ fn only_frames_with_nothing_but_parked_boxes_are_listed() {
     let mut renamed = parked([1.0, 1.0, 9.0, 9.0]);
     renamed.model_label = Some("truck".into());
     assert!(frame(vec![renamed], false).parked_spots().is_empty());
+    // Another spelling of the class is no rename.
+    let mut respelled = parked([11.0, 11.0, 50.0, 50.0]);
+    respelled.label = "motorcycle".into();
+    respelled.model_label = Some("motorbike".into());
+    assert_eq!(
+        frame(vec![respelled], false).parked_spots(),
+        ["cam/200x100/motorcycle/10,10,50,50"]
+    );
     // A rejected box is no training box, and an empty frame has no spot.
     let side = lb("car", [20.0, 20.0, 60.0, 60.0], BoxState::Rejected);
     assert_eq!(

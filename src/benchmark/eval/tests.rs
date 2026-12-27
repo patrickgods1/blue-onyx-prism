@@ -20,6 +20,7 @@ use std::collections::{BTreeSet, HashMap};
 
 const BOX: [f32; 4] = [10.0, 10.0, 110.0, 110.0];
 const OTHER: [f32; 4] = [300.0, 300.0, 400.0, 400.0];
+const CAR: [f32; 4] = [450.0, 450.0, 600.0, 600.0];
 
 /// (class index, confidence, box, window).
 type Pred = (u32, f32, [f32; 4], Option<Window>);
@@ -207,6 +208,129 @@ pub(crate) fn fixture(groups: usize, per: usize) -> (BenchmarkResults, StoredPre
             runs,
         },
     )
+}
+
+/// Two models that know different classes, on frames with a person and a car each: `ipcam-general`
+/// knows both and scores its cars low (its own best threshold is below them), `dfine-s` knows
+/// persons only, so Compare counts persons alone.
+pub(crate) fn two_label_spaces() -> (BenchmarkResults, StoredPreds) {
+    let (mut r, mut p) = fixture(10, 10);
+    for i in &mut r.image_sets[0].images {
+        i.objects.as_mut().unwrap().push(GtBox {
+            label: "car".into(),
+            bbox: CAR,
+            ignore: false,
+            crowd: false,
+        });
+    }
+    for run in &mut p.runs {
+        if run.model == "dfine-s" {
+            run.classes = vec!["person".into()];
+            continue;
+        }
+        for img in &mut run.images {
+            img.preds.push(StoredPred {
+                class: 1,
+                confidence: 0.2,
+                bbox: CAR,
+                window: None,
+            });
+        }
+    }
+    (r, p)
+}
+
+/// P3: a pick is the combo's Tune view in short: its suggestion, and the figures at the saved and
+/// the suggested value from the same grid; a saved value off the grid has no figures.
+#[test]
+fn a_pick_is_its_tune_view() {
+    let (r, p) = two_label_spaces();
+    let goal = Goal::default();
+    let view = |saved| {
+        tune::build(
+            &r,
+            &p,
+            tune::Request {
+                model: "ipcam-general",
+                device: Some("ort:coreml"),
+                set: Some("own"),
+                goal: &goal,
+                weights: Weights::default(),
+                saved,
+            },
+        )
+        .unwrap()
+    };
+    let v = view(Some((0.5, "global")));
+    let pick = tune::Pick::of(&v);
+    let s = v.suggested.as_ref().unwrap();
+    assert!(s.threshold <= 0.2, "the cars count: {s:?}");
+    assert_eq!(pick.threshold, Some(s.threshold));
+    assert_eq!(pick.plateau, Some(s.plateau));
+    assert_eq!(pick.saved, Some(0.5));
+    let at = |t: f32| {
+        v.grid
+            .iter()
+            .find(|g| (g.threshold - t).abs() < 1e-6)
+            .unwrap()
+    };
+    let (a, b) = (pick.at_saved.unwrap(), pick.at_suggested.unwrap());
+    assert_eq!((a.value, a.fa100), (at(0.5).f1, at(0.5).fa100));
+    assert_eq!(
+        (b.value, b.fa100),
+        (at(s.threshold).f1, at(s.threshold).fa100)
+    );
+    assert!(b.value > a.value);
+    for off in [0.0, 0.03] {
+        let pick = tune::Pick::of(&view(Some((off, "global"))));
+        assert_eq!((pick.saved, pick.at_saved), (Some(off), None));
+    }
+    let none = tune::Pick::of(&view(None));
+    assert_eq!((none.saved, none.at_saved), (None, None));
+}
+
+/// The pick of a goal that only ranks is the pick of its tuning objective: Compare's `picks` ask for
+/// the latter, without the ranking's intervals.
+#[test]
+fn a_ranking_goal_picks_like_its_tuning_objective() {
+    let (r, p) = two_label_spaces();
+    let pick = |optimize_for, tune_for, model| {
+        let goal = Goal {
+            optimize_for,
+            tune_for,
+            speed_budget_ms: Some(1.0),
+            ..Goal::default()
+        };
+        let view = tune::build(
+            &r,
+            &p,
+            tune::Request {
+                model,
+                device: Some("ort:coreml"),
+                set: Some("own"),
+                goal: &goal,
+                weights: Weights::default(),
+                saved: Some((0.5, "global")),
+            },
+        );
+        tune::Pick::of(&view.unwrap())
+    };
+    for model in ["ipcam-general", "dfine-s"] {
+        for tune_for in [Objective::F1, Objective::F2, Objective::Precision(0.9)] {
+            let tuned = pick(Optimize::Threshold(tune_for), tune_for, model);
+            let target = matches!(tune_for, Objective::Precision(_));
+            assert!(target || tuned.threshold.is_some(), "{model} {tune_for:?}");
+            for ranks in [
+                Optimize::Ap50,
+                Optimize::Ap5095,
+                Optimize::RocAuc,
+                Optimize::Grade,
+            ] {
+                let ranked = pick(ranks, tune_for, model);
+                assert_eq!(ranked, tuned, "{model} {ranks:?} {tune_for:?}");
+            }
+        }
+    }
 }
 
 struct World {
@@ -988,7 +1112,14 @@ fn a_fold_that_borrows_the_all_frames_pick_is_low_confidence() {
         .low_confidence
         .as_deref()
         .expect("low confidence");
-    assert!(lc.contains("in-sample"), "{lc}");
+    assert!(
+        lc.starts_with(
+            "low confidence: in 1 of the 5 folds the other folds had no labelled object of the \
+             counted classes to pick a confidence on, so those folds are counted at the pick on \
+             every frame: the figures are partly in-sample."
+        ),
+        "{lc}"
+    );
     let t = tune::build(
         &w.results,
         &w.preds,
@@ -1078,8 +1209,7 @@ impl World {
         w
     }
 
-    /// The frames of a held-out or exported set: folded image by image, their camera day in the
-    /// tags only.
+    /// The frames of a held-out or exported set: their camera day is in the tags only.
     fn held_out(mut self) -> Self {
         for i in &mut self.results.image_sets[0].images {
             i.group = None;
@@ -1249,51 +1379,80 @@ fn one_public_image_and_a_best_combo_alone() {
     );
 }
 
-/// Held-out and exported sets are folded image by image, but their frames name their camera and
-/// date: the "at least 2 camera days with labelled objects" rule counts those, in Compare, Tune
-/// and the history alike. Without a date, or with the trainer's `unknown` for one, an image counts
-/// for itself; an unknown camera's days count.
+/// The frames of a held-out or exported set name their camera and date, so its groups are camera
+/// days as on Your cameras, in Compare, Tune and the history alike: frames of one day are near
+/// copies. Without a date or a camera, or with the trainer's `unknown` for one, an image is its own
+/// group. Under 4 groups nothing is cross-validated; objects on one day give no interval.
 #[test]
 fn a_held_out_set_counts_camera_days() {
-    for (what, w, one_day) in [
-        ("one day", World::new(1, 80).held_out(), true),
+    let (days, images) = ("camera days", "images");
+    for (what, w, groups, unit, one_day) in [
+        ("one day", World::new(1, 80).held_out(), 1, days, true),
         (
             "objects on one of three days",
             World::new(3, 80).objects_on(1).held_out(),
+            3,
+            days,
             true,
         ),
-        ("two days", World::new(2, 40).held_out(), false),
-        ("no date", World::new(1, 80).without_days(), false),
+        ("two days", World::new(2, 40).held_out(), 2, days, false),
+        ("five days", World::new(5, 20).held_out(), 5, days, false),
+        (
+            "no date",
+            World::new(1, 80).without_days(),
+            80,
+            images,
+            false,
+        ),
         (
             "unknown camera and date",
             World::new(1, 80).tagged(&["camera:unknown", "date:unknown"]),
+            80,
+            images,
             false,
         ),
         (
             "unknown date",
             World::new(1, 80).tagged(&["camera:a", "date:unknown"]),
+            80,
+            images,
             false,
         ),
         (
             "unknown camera, one day",
             World::new(1, 80).tagged(&["camera:unknown", "date:2026-11-01"]),
-            true,
+            80,
+            images,
+            false,
         ),
     ] {
         let v = w.compare(&Goal::default(), None);
+        let set = v.set.as_ref().unwrap();
+        assert_eq!(
+            (set.groups, set.group_unit.as_str()),
+            (groups, unit),
+            "{what}"
+        );
         let good = row(&v, "ipcam-general", "ort:coreml");
         let poor = row(&v, "dfine-s", "ort:coreml");
-        assert_eq!(good.folds, 5, "{what}: still folded image by image");
+        let folds = if groups < 4 { 0 } else { 5 };
+        assert_eq!(good.folds, folds, "{what}");
+        let said = format!("Figures are cross-validated over {unit}:");
+        assert_eq!(
+            v.notes.iter().any(|n| n.starts_with(&said)),
+            folds > 0,
+            "{what}: {:?}",
+            v.notes
+        );
         assert_eq!(good.metric.unwrap().low.is_none(), one_day, "{what}");
         let low = &good.flags.low_confidence;
-        assert_eq!(low.is_some(), one_day, "{what}: {low:?}");
+        assert_eq!(low.is_some(), folds == 0, "{what}: {low:?}");
         assert_eq!(poor.rank == good.rank, one_day, "{what}");
         let j = serde_json::to_value(&v).unwrap();
         let too_few = v
             .headline
             .contains("; too few camera days with labelled objects");
         assert_eq!(too_few, one_day, "{what}: {}", v.headline);
-        // No fold saw its own frames: one camera day does not make the figures in-sample.
         assert_eq!(j["rows"][0]["partlyInSample"], false, "{what}");
         let t = tune::build(
             &w.results,
@@ -1310,11 +1469,198 @@ fn a_held_out_set_counts_camera_days() {
         .unwrap();
         let s = t.suggested.as_ref().unwrap();
         assert_eq!(s.metric.unwrap().low.is_none(), one_day, "{what}");
-        assert_eq!(t.confirm, one_day, "{what}");
+        assert_eq!((t.groups, t.group_unit.as_str()), (groups, unit), "{what}");
+        assert_eq!((t.folds, t.confirm), (folds, folds == 0), "{what}");
         let j = serde_json::to_value(&t).unwrap();
         assert_eq!(j["partlyInSample"], false, "{what}");
         let snap = snapshot(&w);
         assert_eq!(snap["low"].is_null(), one_day, "{what}");
+        // The three read the same groups: the same out-of-fold figure.
+        let value = good.metric.unwrap().value;
+        assert_eq!(s.metric.unwrap().value, value, "{what}");
+        assert_eq!(snap["value"], value, "{what}");
+    }
+}
+
+/// A held-out set with a frame of an unknown day: its groups are camera days and single images.
+#[test]
+fn a_set_with_days_and_loose_frames_names_both() {
+    let mut w = World::new(5, 20).held_out();
+    w.results.image_sets[0].images[0].tags.clear();
+    let v = w.compare(&Goal::default(), None);
+    let set = v.set.as_ref().unwrap();
+    assert_eq!(
+        (set.groups, set.group_unit.as_str()),
+        (6, "camera days and single images")
+    );
+    assert!(
+        v.notes
+            .iter()
+            .any(|n| n
+                .starts_with("Figures are cross-validated over camera days and single images: ")),
+        "{:?}",
+        v.notes
+    );
+}
+
+/// Two sets that hold frames of one camera day are one group of it; an image without a known day
+/// stays apart from the same file name in another set.
+#[test]
+fn one_camera_day_is_one_group_across_sets() {
+    let image = |tags: &[&str]| ImageInfo {
+        tags: tags.iter().map(|t| (*t).to_string()).collect(),
+        group: None,
+        ..info(&frames(1, 1)[0])
+    };
+    let day = image(&["camera:a", "date:2026-11-01"]);
+    assert_eq!(day.group_key("dir:x"), "a/2026-11-01");
+    assert_eq!(day.group_key("dir:x"), day.group_key("dir:y"));
+    for tags in [
+        &["camera:unknown", "date:2026-11-01"][..],
+        &["camera:a", "date:unknown"],
+        &["camera:a"],
+        &[],
+    ] {
+        let i = image(tags);
+        assert_eq!(i.camera_day(), None, "{tags:?}");
+        assert_eq!(i.group_key("dir:x"), "dir:x/a_1_0.jpg", "{tags:?}");
+        assert_ne!(i.group_key("dir:x"), i.group_key("dir:y"), "{tags:?}");
+    }
+}
+
+/// N57: the ROC AUC and Youden's J rest on the frames without an object as much as on those with
+/// one. All of them from one camera day give no interval, whatever days the objects are on; a goal
+/// that does not need them keeps its interval.
+#[test]
+fn empty_frames_on_one_camera_day_give_no_roc_interval() {
+    let mut w = World::new(6, 20);
+    for i in &mut w.results.image_sets[0].images {
+        let empty = i.objects.as_ref().is_some_and(Vec::is_empty);
+        if empty && i.group.as_deref() != Some("a/2026-11-01") {
+            i.objects = None;
+        }
+    }
+    for goal in ["roc_auc", "youden"] {
+        let v = w.compare(&goal_of(goal), None);
+        for r in &v.rows {
+            let m = r.metric.unwrap();
+            assert_eq!((m.low, m.high), (None, None), "{goal}");
+            let low = r.flags.low_confidence.as_deref().unwrap();
+            // Youden's J needs such frames for its pick too: the fold with that day borrows one.
+            let borrowed = if goal == "youden" {
+                " in 1 of the 5 folds the other folds had no frame without an object of the \
+                 counted classes to pick a confidence on, so those folds are counted at the pick \
+                 on every frame: the figures are partly in-sample."
+            } else {
+                ""
+            };
+            assert_eq!(
+                low,
+                format!(
+                    "low confidence:{borrowed} Fewer than 2 camera days have a frame without an \
+                     object of the counted classes, so there is no interval: the figures may not \
+                     hold on other days, and no model can be called clearly better or worse."
+                ),
+                "{goal}"
+            );
+        }
+        assert!(
+            v.headline
+                .contains(" so far; too few camera days with empty frames to tell it"),
+            "{goal}: {}",
+            v.headline
+        );
+    }
+    let v = w.compare(&goal_of("f1"), None);
+    assert!(v.rows.iter().all(|r| r.metric.unwrap().low.is_some()));
+    assert!(v.rows.iter().all(|r| r.flags.low_confidence.is_none()));
+    // Tune picks for F1 here: the pick rests on enough, whatever the ROC AUC lacks.
+    let t = tune::build(
+        &w.results,
+        &w.preds,
+        tune::Request {
+            model: "ipcam-general",
+            device: Some("ort:coreml"),
+            set: None,
+            goal: &goal_of("roc_auc"),
+            weights: Weights::default(),
+            saved: None,
+        },
+    )
+    .unwrap();
+    assert_eq!((t.low_confidence, t.confirm), (None, false));
+}
+
+/// N63: without a labelled object a grade is the speed's alone: no figure and no rank for the
+/// grade goal, and the headline says why.
+#[test]
+fn a_grade_without_labelled_objects_ranks_nothing() {
+    let v = World::new(10, 10)
+        .objects_on(0)
+        .compare(&goal_of("grade"), None);
+    assert!(v.rows.iter().all(|r| r.metric.is_none()));
+    assert!(v.rows.iter().all(|r| r.block == Block::Unfair));
+    assert!(v.headline_parts.is_none());
+    assert!(
+        v.headline
+            .contains("no labelled object of the counted classes on these frames"),
+        "{}",
+        v.headline
+    );
+}
+
+/// W4: Compare and Tune count other classes for one combo, so each says which and why.
+#[test]
+fn both_views_say_which_classes_they_count() {
+    let mut w = World::new(6, 10);
+    for r in &mut w.preds.runs {
+        r.classes = vec!["person".into(), "car".into(), "truck".into()];
+    }
+    let named = Goal {
+        classes: vec!["car".into()],
+        ..Goal::default()
+    };
+    let person = Goal {
+        classes: vec!["person".into()],
+        ..Goal::default()
+    };
+    for (goal, compared, tuned) in [
+        (
+            Goal::default(),
+            "Counted: person, vehicle: the classes every model here has. Car, truck and bus count \
+             as one vehicle.",
+            "Counted: person, car, truck: this model's own classes. Compare counts car, truck and \
+             bus as one vehicle.",
+        ),
+        (
+            named,
+            "Counted: vehicle: the classes every model here has, limited to the goal's. Car, \
+             truck and bus count as one vehicle.",
+            "Counted: car: this model's own classes, limited to the goal's. Compare counts car, \
+             truck and bus as one vehicle.",
+        ),
+        (
+            person,
+            "Counted: person: the classes every model here has, limited to the goal's.",
+            "Counted: person: this model's own classes, limited to the goal's.",
+        ),
+    ] {
+        let v = w.compare(&goal, None);
+        assert!(v.notes.iter().any(|n| n == compared), "{:?}", v.notes);
+        let t = tune::build(
+            &w.results,
+            &w.preds,
+            tune::Request {
+                model: "ipcam-general",
+                device: None,
+                set: None,
+                goal: &goal,
+                weights: Weights::default(),
+                saved: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.classes_note, tuned);
     }
 }
 
@@ -1590,7 +1936,8 @@ fn the_headline_in_all_its_forms() {
         speed_budget_ms: Some(1000.0),
         ..Goal::default()
     };
-    let (days, images) = (Some("camera days"), Some("images"));
+    let few = |unit, empty| Some(super::assess::TooFew { unit, empty });
+    let (days, images) = (few("camera days", false), few("images", false));
     let mut wrong = Vec::new();
     for (rows, goal, too_few, want) in [
         // Every row meets the goal.
@@ -1641,6 +1988,19 @@ fn the_headline_in_all_its_forms() {
             days,
             "a on cpu has the best F1 (low confidence: too few camera days with labelled \
              objects).",
+        ),
+        (
+            low(rows(&[Ok])),
+            &no,
+            few("camera days", true),
+            "a on cpu has the best F1 (low confidence: too few camera days with empty frames).",
+        ),
+        (
+            low(rows(&[Ok; 2])),
+            &no,
+            few("images", true),
+            "a on cpu has the best F1 so far; too few images without an object to tell it from \
+             the others (low confidence).",
         ),
         (
             low(rows(&[Ok])),
