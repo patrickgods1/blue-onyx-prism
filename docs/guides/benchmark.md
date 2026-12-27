@@ -752,12 +752,11 @@ When the labels changed between two runs, a better score can come from the label
 accuracy, goal metric and suggested threshold, but does not judge them:
 
 - The run has the chip *other labels*, the reason stands beside its figures, and its goal metric is a hollow point
-  on the trend. Speed is still judged.
+  on the trend. Speed is still judged when both runs have the same number of images.
 - What counts as a change: a corrected label, an image added, removed or renamed, and, for Your cameras, other
   classes (`collect.classes`) or a size floor (`collect.size_floor`) that now leaves out other objects. Another
   picture under the same name is not noticed.
-- Runs of another number of images do not compare at all, not even in speed: after you reviewed new frames of Your
-  cameras, for example.
+- With another number of images (you reviewed new frames of Your cameras, for example) nothing is judged.
 - To compare again, benchmark once after a round of corrections: later runs are judged against that one until the
   labels change again. If an older run is pinned as the baseline, pin the new one instead. Re-score does not help
   here: it updates the saved results, not the runs already in History.
