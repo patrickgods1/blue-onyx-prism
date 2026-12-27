@@ -265,7 +265,7 @@ pub(in crate::benchmark::cli) fn print_frame_roc(swept: &[ModelResult]) {
     );
 }
 
-/// What a save writes for each combo ([`crate::benchmark::eval::tune::suggestions`]): the one value to
+/// What a save writes for each combo ([`crate::benchmark::eval::tune::to_save`]): the one value to
 /// type into a config, unlike the curves' own best ones. `kept`: whether a save still has them.
 pub(in crate::benchmark::cli) fn print_saves(
     suggested: &[Suggested],
@@ -482,6 +482,9 @@ pub(in crate::benchmark::cli) fn cv_pick_line(
     let mut extra = Vec::new();
     if let Some(l) = &t.low_confidence {
         extra.push(l.clone());
+    }
+    if let Some(why) = &t.trained_on {
+        extra.push(why.clone());
     }
     if let Some(tg) = &t.target {
         extra.push(tg.text.clone());

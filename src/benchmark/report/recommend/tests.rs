@@ -626,17 +626,68 @@ fn a_kept_configured_device_names_the_one_passed_over() {
     );
 }
 
-/// The measured `auto` order goes by speed and accuracy alone: a refused burst does not move a
-/// device in it.
+/// N60: in the measured `auto` order a device that refused too many burst requests comes after the
+/// ones as accurate that kept up, and stays in it. Without a refusal, or with nothing but refusals,
+/// the order is by speed.
 #[test]
-fn a_refused_burst_does_not_change_the_auto_order() {
+fn a_device_that_refuses_a_burst_comes_later_in_the_auto_order() {
+    let specs = [
+        "ort:directml:0",
+        "openvino:gpu.0",
+        "ort:directml:1",
+        "openvino:cpu",
+    ];
+    // Each device's sent and refused burst requests, the fastest device first.
+    let sweep = |bursts: [(usize, usize); 4]| {
+        let devices = specs.iter().zip(bursts).zip([10.0, 20.0, 30.0, 40.0]);
+        let devices = devices
+            .map(|((spec, (sent, refused)), p50)| {
+                bursted(graded(spec, p50, Some(0.9)), sent, refused)
+            })
+            .collect();
+        model(devices, None)
+    };
+    // Both groups by speed, not by the refused share (the slower of the two refused less).
+    let m = sweep([(144, 126), (144, 20), (144, 0), (144, 7)]);
+    let order = speed_order(&m.devices);
+    assert_eq!(
+        order,
+        [
+            "ort:directml:1",
+            "openvino:cpu",
+            "ort:directml:0",
+            "openvino:gpu.0"
+        ]
+    );
+    assert_eq!(m.recommended.as_deref(), Some(order[0]));
+    // One that sent no burst request was not tested: it counts as one that kept up.
+    let m = sweep([(144, 126), (0, 0), (144, 0), (144, 0)]);
+    let order = speed_order(&m.devices);
+    assert_eq!(
+        order,
+        [
+            "openvino:gpu.0",
+            "ort:directml:1",
+            "openvino:cpu",
+            "ort:directml:0"
+        ]
+    );
+    assert_eq!(m.recommended.as_deref(), Some(order[0]));
+    // Nobody tested, everybody kept up (exactly 5% passes), everybody refused: by speed.
+    for bursts in [
+        [(0, 0); 4],
+        [(100, 5), (100, 0), (100, 0), (100, 0)],
+        [(144, 126), (144, 90), (144, 40), (144, 20)],
+    ] {
+        assert_eq!(speed_order(&sweep(bursts).devices), specs, "{bursts:?}");
+    }
+    // A less accurate device that kept up does not join the order for it.
     let m = model(
         vec![
             bursted(graded("ort:directml:0", 10.0, Some(0.9)), 144, 126),
-            bursted(graded("openvino:cpu", 20.0, Some(0.9)), 144, 0),
+            bursted(graded("openvino:cpu", 20.0, Some(0.5)), 144, 0),
         ],
         None,
     );
-    assert_eq!(m.recommended.as_deref(), Some("openvino:cpu"));
-    assert_eq!(speed_order(&m.devices), ["ort:directml:0", "openvino:cpu"]);
+    assert_eq!(speed_order(&m.devices), ["ort:directml:0"]);
 }

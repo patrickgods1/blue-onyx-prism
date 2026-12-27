@@ -5,6 +5,7 @@ use super::apply::{Done, Found, asked, is_plain, named_device};
 use super::plan::{typed_dir, typed_path, weights_of};
 use super::print::{class_aucs, cv_pick_line, pct1, print_search_detail, print_search_summary};
 use super::{BLUE_IRIS_NOTE, BenchArgs, goal_of};
+use crate::benchmark::combos::Parts;
 use crate::benchmark::eval::stats::Estimate;
 use crate::benchmark::eval::tune::TuneView;
 use crate::benchmark::export::saves::Kept;
@@ -81,6 +82,9 @@ pub(super) struct CvPick {
     partly_in_sample: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     low_confidence: Option<String>,
+    /// Why it may not fit new images ([`TuneView::trained_on`]): `--apply-threshold` leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trained_on: Option<String>,
     /// Why it must not be saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     not_savable: Option<String>,
@@ -102,6 +106,7 @@ impl CvPick {
             folds: v.map(|v| v.folds),
             partly_in_sample: v.map(|v| v.partly_in_sample),
             low_confidence: v.and_then(|v| v.low_confidence.clone()),
+            trained_on: v.and_then(|v| v.trained_on.clone()),
             not_savable: v.and_then(|v| v.not_savable.clone()),
             error: view.as_ref().err().map(|e| format!("{e:#}")),
         }
@@ -226,11 +231,12 @@ pub(super) fn threshold_search(
         optimize_for: crate::benchmark::eval::Optimize::Threshold(req.objective),
         ..goal_of(args, config)?
     };
+    let parts = Parts::of(results, config);
     let picks: Vec<Result<TuneView>> = out
         .results
         .iter()
         .map(|r| {
-            crate::benchmark::eval::tune::build(
+            crate::benchmark::eval::tune::build_for(
                 results,
                 preds,
                 crate::benchmark::eval::tune::Request {
@@ -241,6 +247,7 @@ pub(super) fn threshold_search(
                     weights: weights_of(args, config),
                     saved: None,
                 },
+                &parts,
             )
         })
         .collect();

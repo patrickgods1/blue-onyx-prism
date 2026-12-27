@@ -1,11 +1,12 @@
 //! The report's "Confidence threshold to save": per model and device the value that Tune on the
-//! Benchmark page saves ([`crate::benchmark::eval::tune::suggestions`]), or why there is none, and
+//! Benchmark page saves ([`crate::benchmark::eval::tune::to_save`]), or why there is none, and
 //! how to save it ([`Kept::how`]; [`how_to_save`]: `--apply-threshold` picks by the same rule, from the stored results
 //! with `--threshold-search`, else from a new run).
 
 use super::{Numbers, Section, Table, pct};
+use crate::benchmark::combos::Parts;
 use crate::benchmark::eval::Goal;
-use crate::benchmark::eval::tune::{Suggested, suggestions};
+use crate::benchmark::eval::tune::{Suggested, to_save};
 use crate::benchmark::grade::Weights;
 use crate::benchmark::report::{BenchmarkResults, ModelResult};
 use crate::benchmark::search::StoredPreds;
@@ -117,7 +118,7 @@ impl<'a> Saves<'a> {
     ) -> Self {
         Self {
             suggested: preds
-                .map(|p| suggestions(r, p, goal, weights, None))
+                .map(|p| to_save(r, p, goal, weights, None, &Parts::of(r, config)))
                 .unwrap_or_default(),
             unreadable: None,
             kept: Kept::Stored,

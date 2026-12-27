@@ -278,14 +278,15 @@ so it is saved per model and device in `device_thresholds`.
 - a slider with the numbers and the frames it would miss and alert on (one counts line: missed
   objects and the frames they are in, wrong boxes and their frames, empty frames alerting);
 - Save in a bar that stays at the window's foot and says what it replaces and where the model runs
-  (a low-confidence pick asks first; a pick that cannot be saved says why; a model that is not
-  enabled is said so, with a link to its Config row);
+  (a low-confidence pick asks first, and so does a suggestion picked on images the model was trained on; a
+  pick that cannot be saved says why; a model that is not enabled is said so, with a link to its Config row);
 - *All models and devices* shows the suggestion of every model on every device and saves them at once
   (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo. What it leaves
   out is named with the reason, for example an *As served* row: its threshold is saved on the model itself.
 
 On the Config page, choosing another device in a model's dropdown shows that device's saved
-profile, or pre-fills its benchmark best (Save keeps it). `/v1/status` shows each model's
+profile, or pre-fills its benchmark best (Save keeps it). That is the curve's best on all frames, not Tune's
+suggestion, and it may come from images the model was trained on. `/v1/status` shows each model's
 `threshold` and `thresholdSource` (e.g. `profile for ort:coreml`). The key:
 [`device_thresholds`](../reference/config.md#model-entries).
 
@@ -318,7 +319,8 @@ none. `--apply`, `--apply-threshold` and `--report` then use the stored results 
   update.
 - Options that say how to run (`--model`, `--repeat`, `--burst`, ...) do nothing, and a warning names them.
 - `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
-  `cross_validated` (the search's pick per model and device). After a run the search is under `search`. What
+  `cross_validated` (the search's pick per model and device, with `trained_on` when it was picked on images the
+  model was trained on, or that cannot be told). After a run the search is under `search`. What
   failed is in `errors`, beside the results.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
@@ -581,7 +583,8 @@ Without a CPU device in the run (the default: each model on the device it runs o
 - A device that refused more than 5% of its burst test's requests is passed over while another one that is
   as accurate did not. When all of those did, the one that refused the smallest share is recommended, and
   speed decides between equal shares. The recommendation names each device passed over and what it refused.
-  Without a burst test nothing changes. The measured `auto` order goes by speed and accuracy alone.
+  Without a burst test nothing changes. The measured [`auto` order](devices.md#benchmark-order) puts such a
+  device after the ones that kept up; when all of them refused too many, it goes by speed.
 - Within 5% of the best p50 the configured device is kept, unless it did worse in the burst test: it refused
   more than 5% and the best one did not, or refused a smaller share.
 - The page and the report also rank the models ("best model for this machine").
@@ -795,6 +798,13 @@ labelled set with the most frames) and the saved goal; on the command line `--go
   alone and named.
 - A low-confidence one is asked about on the page (*Save all* asks once for all of them), needs `confirm=1` in
   the API and is written and marked by the CLI.
+- One that was picked on images the model was trained on may be too high or too low for new images. *Save all*,
+  the API's `all=1` (also with `confirm=1`) and the CLI leave it alone and name it. So they do on *Your cameras*
+  when the record of the model's training cannot be read. To save it all the same, choose the model on Tune and
+  press Save, which asks first, or give the value yourself: on the slider, or with `threshold=` or `profile=` in
+  the API. This does not happen with frames the benchmark left out because the model had seen them, nor with a
+  model that has no training record now and had none when it ran. *Use as default* does not look at it and shows
+  the share of such frames instead ([Trained-on share](../training/trained-models.md#trained-on-share)).
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
   With `--threshold-search` it writes the values of the stored results, without a run.
@@ -804,7 +814,8 @@ labelled set with the most frames) and the saved goal; on the command line `--go
   save") and the image set it was picked on: choose that set in Tune to save the same value. For results that are
   not stored (`--no-save`) they say so instead. The run's own
   `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
-  readers; it is marked as that and never saved.
+  readers. It is marked as that, and none of the saves above takes it; the Config page fills it in when you
+  choose another device there ([Save the device and the threshold](#save-the-device-and-the-threshold)).
 
 ## Reference
 

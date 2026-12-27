@@ -399,8 +399,8 @@ impl Selection {
         }
     }
 
-    /// Reorder `auto` by measured speed. `measured` is fastest first (a model's benchmark speed
-    /// order, see `benchmark::speed_order`); its entries that are runnable options here come
+    /// Reorder `auto` by measured speed. `measured` is best first (a model's benchmark
+    /// speed order, see `benchmark::speed_order`); its entries that are runnable options here come
     /// first, CPU options excepted, then the rest of the static ranking in its order, so the CPU
     /// stays last. Entries that are not runnable options now (a device that is gone, or results
     /// of another ONNX Runtime flavor) are skipped; when none is left `auto` is unchanged.

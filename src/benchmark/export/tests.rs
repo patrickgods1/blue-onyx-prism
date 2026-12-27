@@ -642,6 +642,16 @@ fn the_report_names_the_threshold_a_save_writes() {
             "{s}"
         );
     }
+    // P17: picked on images the model trained on: no save of several takes it, and the row says why.
+    let mut own = r.clone();
+    own.models[0].trained_on_share = Some(0.4);
+    let s = section(&report(&own, Some(&preds), &goal, &["ipcam-general"]));
+    let why = crate::benchmark::combos::PICK_TRAINED;
+    let row = s.lines().find(|l| l.contains("| ort:coreml |")).unwrap();
+    assert!(
+        row.starts_with("| ipcam-general | ort:coreml | \\- |") && row.contains(why),
+        "{s}"
+    );
     // Too few camera days: the value, and that it rests on little.
     let (few, preds) = crate::benchmark::eval::tests::fixture(3, 10);
     let s = section(&report(&few, Some(&preds), &goal, &["ipcam-general"]));

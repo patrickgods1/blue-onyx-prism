@@ -1260,8 +1260,9 @@ The device spec is the `device` value in the config or a model entry, and `--dev
 - The `auto` ranking: discrete GPUs by VRAM, then integrated, CoreML, CPU last; CUDA is skipped for a GPU the
   build has no kernels for. The full order: [Hardware and device
   selection](guides/devices.md#hardware-and-device-selection).
-- A model with results in `benchmark.json` orders its `auto` devices by measured speed
-  (`Selection::apply_measured_order`).
+- A model with results in `benchmark.json` orders its `auto` devices by measured speed, those that refused
+  too many burst requests after the others and the CPU still last (`benchmark::speed_order`,
+  `Selection::apply_measured_order`). The order is computed at each start, not saved.
 - NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
 - `ort:cuda:N` counts as the CUDA driver does (`select::cuda_ordinals`): when `CUDA_VISIBLE_DEVICES` hides some
@@ -3204,7 +3205,7 @@ The benchmark grades models x devices on image sets and keeps the results in `be
 the config. A run comes from the CLI (`benchmark`) or the service (the Benchmark pages, or a training
 run's `Hooks`); both save through one commit path, so a result is merged, stamped and regraded the same
 way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored results into the Compare,
-Tune and History pages and the threshold suggestions every save uses. The user view is
+Tune and History pages and the threshold suggestions that Tune and the saves of several use. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
 Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's
@@ -3289,13 +3290,23 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
-- The Tune view's suggestion is the one rule every save uses. `tune::suggestions` gives it to `all=1` and
+- The Benchmark's saves of a suggested threshold all take the Tune view's. `tune::to_save` gives it to `all=1` and
   `--apply-threshold`, for the saved goal (the command line's `--goal` options choose another) and each
   model's own default set, and to the report (`export/saves.rs`) and the command line after a run, which print it
   with that set as the value Tune saves there; `--apply-threshold` runs first and saves what that run picks, or
   with `--threshold-search` takes the stored results. `saves::Kept::how` is the one text on this: of results or
   predictions that were not stored it names no way to save, because the stored ones are another run's. The
-  sweep's own best (`ThresholdAdvice`) is shown as the curve's only.
+  sweep's own best (`ThresholdAdvice`) is shown as the curve's only. The Config page is apart: it fills that one
+  in when a person chooses another device (`BenchFacts::best_on`), without a look at what the model trained on.
+- A pick on images its model trained on, or on Your cameras may have (its record cannot be read, or could not when
+  the model ran and is gone since, and the run left nothing out), is left out of the Benchmark's saves of several
+  and named: *Save all*, `all=1` with or without `confirm=1`, `--apply-threshold`, and so the report
+  (`tune::to_save`); `--threshold-search` shows the reason. The single Save on Tune asks first
+  (`TuneView::trained_on`), and only for the suggestion: a value of the slider or in the form is a person's
+  choice. The rule is Compare's, on the frames of the pick (`Parts::pick_caution`, `combos::Training`), with two
+  differences: Compare does not look at a record that is gone, and it leaves out a model whose record cannot be
+  read now also when its run could read it and left those frames out.
+  `tune::suggestions` itself does not look at it: *Use as default* saves the threshold of a trained model.
 - The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
   those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
   compared model has, so another model in the table would change it.
@@ -3306,7 +3317,9 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   `src/server/benchmark/eval.rs`).
 - The recommended device (`report/recommend.rs`) passes over one that refused too many burst requests while
   an as accurate one did not; when all did, the lowest refused share wins. The measured `auto` order
-  (`speed_order`) does not look at the burst.
+  (`speed_order`) follows the same rule (`burst::refused_too_many`): among as accurate devices those that
+  kept up come first, then those that refused, each group by speed. None is dropped (it stays a fallback), and
+  when all refused the order is by speed.
 - `--apply`, `--apply-threshold` and `--report` go through `Found::apply_and_report`
   (`benchmark/cli/apply.rs`), for the results of a sweep and for the stored ones `--threshold-search` reads
   without a run. Each model that was not changed is named with its reason; "already" needs every model to have
@@ -4104,9 +4117,9 @@ one ONNX Runtime library; another flavor needs a restart. No `api-NN` feature, s
 ### `auto` ranks devices by hardware, measured speed reorders them, and NPU is never ranked
 
 **Decision.** `auto` ranks discrete GPUs by VRAM, then integrated GPUs, CoreML, the CPU last; `benchmark.json`
-results reorder a model's devices by measured speed, the CPU still last. NPU is selectable and never ranked
-by hardware: only a model's benchmark results can put it in its order. TensorRT follows CUDA only when its
-libraries load.
+results reorder a model's devices by measured speed (one that refused too many burst requests after the
+others), the CPU still last. NPU is selectable and never ranked by hardware: only a model's benchmark results
+can put it in its order. TensorRT follows CUDA only when its libraries load.
 
 **Why.** NPU support for these models varies; TensorRT's first engine build takes minutes, so it is a fallback
 for a CUDA failure.

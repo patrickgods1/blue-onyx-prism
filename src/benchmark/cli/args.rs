@@ -46,7 +46,8 @@ pub struct BenchArgs {
     /// model on every device it ran on (the one Tune on the Benchmark page suggests for --goal, not
     /// the curve's best) into its confidence profiles
     /// (`device_thresholds` in the config file: the threshold used when the model runs on that
-    /// device) and print one line per device. The model's `confidence_threshold` (used on
+    /// device) and print one line per device. One that was picked on images the model was trained
+    /// on is not saved, and its line says so. The model's `confidence_threshold` (used on
     /// devices without a profile) is left alone; a running server applies the profiles without
     /// a restart. Independent of --apply (devices); both may be given. With --threshold-search and
     /// stored predictions: picked on those, without a run.

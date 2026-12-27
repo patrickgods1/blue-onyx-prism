@@ -698,7 +698,7 @@ pub struct Runtimes {
     hw: HardwareInfo,
     /// What each runtime offers, captured at construction.
     probe: RuntimeProbe,
-    /// Measured `auto` order per model path (benchmark speed order, fastest first), see
+    /// Measured `auto` order per model path (`benchmark::speed_order`), see
     /// [`Self::set_measured_orders`].
     measured: HashMap<PathBuf, Vec<Device>>,
     /// Test runtime: every plan is one `openvino:cpu` candidate compiled by this script.
@@ -858,7 +858,7 @@ impl Runtimes {
     }
 
     /// Per-model measured `auto` orders (model path as passed to [`Self::plan`] -> devices,
-    /// fastest first; from `benchmark.json`, see `benchmark::auto_orders`). Replaces any earlier
+    /// best first; from `benchmark.json`, see `benchmark::auto_orders`). Replaces any earlier
     /// orders; explicit device specs are unaffected.
     pub fn set_measured_orders(&mut self, orders: HashMap<PathBuf, Vec<Device>>) {
         self.measured = orders;

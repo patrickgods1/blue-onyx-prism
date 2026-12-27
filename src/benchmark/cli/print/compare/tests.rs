@@ -143,7 +143,8 @@ fn the_plus_minus_is_the_larger_side() {
     assert_eq!(estimate_text(Some(&e(0.8, 0.8))), "0.800 ± 0.000");
 }
 
-/// N58: the line of a pick says on which frames its figure was counted.
+/// N58, P17: the line of a pick says on which frames its figure was counted, and when its model was
+/// trained on them.
 #[test]
 fn the_pick_says_where_it_was_checked() {
     use crate::benchmark::cli::print::cv_pick_line;
@@ -176,6 +177,10 @@ fn the_pick_says_where_it_was_checked() {
         !line.contains("0 folds") && !line.contains("out of fold"),
         "{line}"
     );
+    let why = crate::benchmark::combos::PICK_TRAINED;
+    assert!(!line.contains(why), "{line}");
+    t.trained_on = Some(why.into());
+    assert_eq!(cv_pick_line(&t).matches(why).count(), 1);
 }
 
 /// W4, N56: the terminal says which classes are counted and what the folds are made of, as the page does.
