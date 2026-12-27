@@ -56,7 +56,7 @@
   {% for g in comparisons %}
   <details class="tr-compare"{% if g.open %} open{% endif %}>
     <summary>{{ g.group }} <span class="muted small">({{ g.rows.len() }} rows)</span>{% if !g.comparable %} <span class="chip warn">not comparable</span>{% endif %}</summary>
-    {% if !g.comparable %}<p class="warn small">Not comparable: the held-out frames differ.</p>{% endif %}
+    {% if !g.comparable %}<p class="warn small">Not comparable: the held-out frames or their labels differ.</p>{% endif %}
     {% if !g.warnings.is_empty() %}<ul class="warn-list small">{% for w in g.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
     <div class="scroll tr-wide" tabindex="0" aria-label="Comparison of {{ g.group }}, scrolls sideways">
     <table class="tr-ctable sticky-first" data-sort="compare" data-sort-default="best" data-sort-cols="run,scene,day,night,ir,all,in_scope,{% if g.random %}random,{% endif %}p50_ms,person_r,vehicle_r,false_alerts,person_fa,epochs">

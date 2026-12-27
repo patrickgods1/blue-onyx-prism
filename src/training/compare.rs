@@ -288,7 +288,7 @@ pub struct Comparison {
     /// One summary per set of two or more runs of the same model and scene that differ only by
     /// training seed. Never counted for `best_per_column`.
     pub seed_summaries: Vec<SeedSummary>,
-    /// False when the runs were not benchmarked on the same held-out frames.
+    /// False when the runs were not benchmarked on the same held-out frames and labels.
     pub comparable: bool,
     /// Whether the `random` column is shown: every benchmarked run has at least
     /// [`MIN_RANDOM_HELDOUT`] held-out random picks. Without it the column is neither shown nor
@@ -465,8 +465,8 @@ pub fn compare(runs: &[CompareRun]) -> Comparison {
     c
 }
 
-/// Whether the runs were benchmarked on the same held-out frames, and the warning when not (or
-/// when some recorded no fingerprint).
+/// Whether the runs were benchmarked on the same held-out frames and labels, and the warning when not
+/// (or when some recorded no fingerprint of the frames).
 fn fingerprint_warnings(runs: &[CompareRun]) -> (bool, Vec<String>) {
     let prints: Vec<(&str, Option<&str>)> = runs
         .iter()
@@ -483,6 +483,25 @@ fn fingerprint_warnings(runs: &[CompareRun]) -> (bool, Vec<String>) {
             vec![
                 "the runs were benchmarked on different held-out frames (the exports changed \
                  between them), so their AP is not comparable; queue the comparison again"
+                    .into(),
+            ],
+        );
+    }
+    // Of runs with the same classes only: others are scored on other labels by their settings.
+    let labels = |r: &CompareRun| r.bench.as_ref().and_then(|b| b.heldout_labels.clone());
+    let relabelled = runs.iter().enumerate().any(|(i, a)| {
+        runs.iter().skip(i + 1).any(|b| {
+            let known = labels(a).zip(labels(b));
+            a.classes == b.classes && a.rename == b.rename && known.is_some_and(|(x, y)| x != y)
+        })
+    });
+    if relabelled {
+        return (
+            false,
+            vec![
+                "the runs were not all scored on the same held-out images and labels (labels were \
+                 changed between them, or a run was scored on fewer images), so their AP is not \
+                 comparable; queue the comparison again"
                     .into(),
             ],
         );

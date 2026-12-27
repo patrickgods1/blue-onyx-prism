@@ -526,6 +526,40 @@ fn the_random_picks_column_needs_enough_frames_in_every_run() {
     assert!(!c.seed_summaries[0].columns.contains_key("random"));
 }
 
+/// N155: the same held-out frames scored on other labels (or on fewer images) do not compare. A run that
+/// recorded none (an older version) says nothing, nor do runs of other classes.
+#[test]
+fn other_heldout_labels_do_not_compare() {
+    let on = |name: &str, labels: Option<&str>| {
+        let mut r = run(name, SceneFilter::DAY, 0.6, 0.2, 0.1, 10.0);
+        r.bench.as_mut().unwrap().heldout_labels = labels.map(str::to_string);
+        r
+    };
+    let (a, b, old) = (on("a", Some("l1")), on("b", Some("l2")), on("old", None));
+    for runs in [
+        &[a.clone(), b.clone()][..],
+        &[a.clone(), old.clone(), b][..],
+    ] {
+        let c = compare(runs);
+        assert!(!c.comparable);
+        assert_eq!(
+            c.warnings,
+            [
+                "the runs were not all scored on the same held-out images and labels (labels were \
+                 changed between them, or a run was scored on fewer images), so their AP is not \
+                 comparable; queue the comparison again"
+            ]
+        );
+    }
+    for other in [on("b", Some("l1")), old] {
+        let c = compare(&[a.clone(), other]);
+        assert!(c.comparable && c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+    let mut car = on("car", Some("l2"));
+    car.classes = vec!["car".into()];
+    assert!(compare(&[a, car]).comparable);
+}
+
 #[test]
 fn differing_random_pick_counts_warn() {
     let a = picked(run("day-a", SceneFilter::DAY, 0.6, 0.2, 0.1, 10.0), 60, 0.3);
