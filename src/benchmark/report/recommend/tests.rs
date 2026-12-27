@@ -647,8 +647,8 @@ fn a_device_that_refuses_a_burst_comes_later_in_the_auto_order() {
             .collect();
         model(devices, None)
     };
-    // Both groups by speed, not by the refused share (the second refused more than the first).
-    let m = sweep([(144, 20), (144, 126), (144, 0), (144, 7)]);
+    // Both groups by speed, not by the refused share (the slower of the two refused less).
+    let m = sweep([(144, 126), (144, 20), (144, 0), (144, 7)]);
     let order = speed_order(&m.devices);
     assert_eq!(
         order,
