@@ -149,9 +149,10 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
 
 /// What a ranking (`rows` as [`BenchmarkResults::ranking`] orders them, the results `models`) says of
 /// its first row: the best one only when the ranked models ran on the same images with the same labels
-/// (as far as both recorded them, [`ModelResult::label_prints`]) and trained on none of them; else their figures do not compare, and it says where they do. None is the best
-/// where no accuracy score is above that of a model that finds nothing
-/// ([`AccuracyMetric::above_nothing`]), nor where none was scored: only the speed is known then.
+/// (as far as both recorded them, [`ModelResult::label_prints`]) and trained on none of them; else
+/// their figures do not compare, and it says where they do. None is the best where no accuracy score
+/// is above that of a model that finds nothing ([`AccuracyMetric::above_nothing`]), nor where none was
+/// scored: only the speed is known then.
 /// Nor is a first row that finds nothing itself: it leads for its speed.
 ///
 /// [`BenchmarkResults::ranking`]: super::BenchmarkResults::ranking
