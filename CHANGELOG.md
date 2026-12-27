@@ -375,8 +375,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **History no longer calls a model more accurate because its labels were corrected.** When the images or their
   labels changed between two runs, their accuracy shows without a verdict, with the reason. Speed is still judged
   when both runs have the same number of images; runs of another number never compared, and still do not.
-  The Trained models tab says when the runs of a group were scored on other labels. Runs saved before 0.3.1 did not
-  record their labels, so History judges them as before.
+  The report names no best model when the labels changed between its models. The Trained models tab says when the
+  runs of a group were not scored on the same images and labels, and its Comparison does not compare them. Runs
+  saved before 0.3.1 did not record their labels and are judged as before.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that

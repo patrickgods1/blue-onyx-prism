@@ -49,9 +49,10 @@ benchmark, their trained classes and their class merges
 
 - Each group starts with a header row, e.g. "4 runs scored on the same held-out frames (set 3f2a1c…)". When
   two groups share a held-out set, their headers name their classes and merges.
-- The group does not depend on the labels of those frames. When they were changed between the runs, or some of the
-  runs did not record them (older versions), the header adds that the order may not be right. When none of the runs
-  recorded them, it says nothing.
+- The group does not depend on the labels of those frames, nor on how many of them were scored
+  (`benchmark.max_images_per_dataset`; one benchmark scores at most 2000 images). When the runs differ in either,
+  or some did not record it (older versions), the header adds that the order may not be right. When none of the
+  runs recorded it, it says nothing.
 - A run without a held-out benchmark is its own group, "No held-out score yet"; its Details say
   *no held-out score*.
 - A run of an older version, without a fingerprint, is its own group too: "Scored before held-out sets were
@@ -294,7 +295,8 @@ Every option: [`blue-onyx-prism train run`](../reference/cli.md#blue-onyx-prism-
 The held-out set is chosen before the scene filter, so every run of the group is benchmarked on the same
 frames, all scenes included. The fingerprint in each run's benchmark summary proves it. If the fingerprints
 differ (an export was edited between queuing and running), the comparison shows a warning instead of
-comparing.
+comparing. The same goes for runs of the same classes when their labels were changed in between, or one was
+scored on fewer of these frames.
 
 Runs trained with different shares of empty frames (`training.negative_share`) or different static caps
 (`training.static_cap`) are flagged with a warning; runs from before these were recorded say nothing.

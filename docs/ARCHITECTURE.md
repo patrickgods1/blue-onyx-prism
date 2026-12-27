@@ -2654,9 +2654,10 @@ The Models tab shows one row per run:
 
 - A `CurrentDefault` line above the rows names a disabled default and, for a default with no
   `benchmark.json` result, its earlier runs in History (`HISTORY_RUNS`, counted by History's loader).
-- Runs share a group by their held-out frames, classes and merges. The key does not hold the labels: when they
-  differ in a group, or are known of some runs only, its head says so (`labels_note`, from
-  `BenchSummary::heldout_labels`).
+- Runs share a group by their held-out frames, classes and merges. The key names the whole held-out set, not its
+  labels nor how many of its images an image limit left: `BenchSummary::heldout_labels` differs for both, and when
+  it does in a group, or is known of some runs only, the head says so (`labels_note`). The Comparison card does
+  not compare such runs (`training::compare`).
 - The rows are a fixed-layout table while its box is at least 40rem wide (container query
   `tr-results`), cards below.
 - It never scrolls sideways, so an open Details row is never cut.
@@ -3309,7 +3310,8 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   (`compare::none_scores`: above 0, for the ROC AUC above 0.5; a Grade counts speed too, so it also needs an
   AP50 above 0). Then nothing on the page calls a row the best. The ranking of the command line and the report
   is by grade, not by the goal: it names no best model where no accuracy score, or not that of its first
-  row, is above that (`report::best_text`), so the two can differ.
+  row, is above that, nor of models scored on different images or labels (`report::best_text`), so the two can
+  differ.
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
