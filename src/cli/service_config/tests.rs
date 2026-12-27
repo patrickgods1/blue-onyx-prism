@@ -30,7 +30,6 @@ fn a_service_start_with_nothing_to_move_takes_no_lock() {
         "not written"
     );
     drop(held);
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
 /// S2b: a config of an older format holding the old `max_image_pixels` default is written in
@@ -113,7 +112,6 @@ fn service_config_in_the_exe_dir_keeps_relative_defaults() {
     let saved = Config::load(&path).unwrap();
     assert_eq!(saved.download_dir, None);
     assert_eq!(saved.cache_dir, d.cache_dir);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A service config created outside the exe dir (`--config`, MSI data folder) keeps its
@@ -155,5 +153,4 @@ fn service_config_outside_the_exe_dir_keeps_data_next_to_it() {
     // An existing file is loaded as is (no seeding of paths).
     let c2 = for_service_at_in(&path, &data).unwrap();
     assert_eq!(c2.download_dir, c.download_dir);
-    let _ = std::fs::remove_dir_all(&root);
 }

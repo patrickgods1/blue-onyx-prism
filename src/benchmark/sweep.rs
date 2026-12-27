@@ -18,17 +18,10 @@ pub struct SweepOptions {
     pub threshold_objective: threshold::Objective,
 }
 
-/// The per-image details of a device run that [`ModelResult::summary`] drops.
-type RunDetails = (
-    Vec<ImageRun>,
-    Vec<Vec<PredBox>>,
-    Option<threshold::ThresholdSweep>,
-);
-
 /// The partial result of a sweep over the filled `slots`, finished ([`ModelResult::finish`] on
 /// the full runs) and returned in its [`ModelResult::summary`] form, without cloning any
-/// per-image data (BM-11): the runs move into `result` for `finish`, their details are moved
-/// aside while the summary is cloned, then everything moves back into `slots`.
+/// per-image data (BM-11): the runs move into `result` for `finish` and
+/// [`ModelResult::summary_in_place`], then back into `slots`.
 pub(super) fn partial_summary(
     result: &mut ModelResult,
     slots: &mut [Option<DeviceResult>],
@@ -38,29 +31,7 @@ pub(super) fn partial_summary(
         .collect();
     result.devices = slots.iter_mut().filter_map(Option::take).collect();
     result.finish();
-    let details: Vec<Option<RunDetails>> = result
-        .devices
-        .iter_mut()
-        .map(|d| {
-            d.run.as_mut().map(|r| {
-                (
-                    std::mem::take(&mut r.per_image),
-                    std::mem::take(&mut r.eval_preds),
-                    r.accuracy.as_mut().and_then(|a| a.sweep.take()),
-                )
-            })
-        })
-        .collect();
-    let summary = result.clone();
-    for (d, det) in result.devices.iter_mut().zip(details) {
-        if let (Some(r), Some((per_image, eval_preds, sweep))) = (d.run.as_mut(), det) {
-            r.per_image = per_image;
-            r.eval_preds = eval_preds;
-            if let Some(a) = r.accuracy.as_mut() {
-                a.sweep = sweep;
-            }
-        }
-    }
+    let summary = result.summary_in_place();
     for (i, d) in filled.into_iter().zip(result.devices.drain(..)) {
         if let Some(slot) = slots.get_mut(i) {
             *slot = Some(d);

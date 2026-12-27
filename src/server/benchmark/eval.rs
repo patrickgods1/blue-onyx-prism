@@ -4,7 +4,8 @@
 //! - `GET /v1/benchmark/compare?set=&scene=&goal=&tune_for=&classes=&budget=`: every combo on
 //!   one image set judged for the goal ([`crate::benchmark::eval::compare`]); `goal=` etc. try a
 //!   goal without saving it; `picks=1` adds `picks`, per row its Tune view's suggestion on that set
-//!   for that goal ([`tune::Pick`]: the Tune page's table);
+//!   for that goal ([`tune::Pick`]: the Tune page's table), and `picksNote`, a sentence, when the
+//!   results are of other hardware;
 //! - `GET /v1/benchmark/tune?model=&device=&set=&goal=&tune_for=&classes=`: one combo's 0.01
 //!   grid, suggested pick, interval, targets and the saved value
 //!   ([`crate::benchmark::eval::tune`]);
@@ -24,6 +25,7 @@
 use crate::benchmark::combos::{Inputs, Parts};
 use crate::benchmark::current::ModelNow;
 use crate::benchmark::eval::{Goal, Optimize, compare, tune};
+use crate::benchmark::report::HardwareSummary;
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::search::{CACHE_IDLE, IdleCache, StoredPreds, preds_path};
 use crate::benchmark::service::{RunRequest, parse_accuracy_weight};
@@ -94,18 +96,15 @@ pub(super) fn load(
     cfg: Config,
     now: HashMap<String, ModelNow>,
 ) -> Result<Loaded, Refused> {
-    let mut results = BenchmarkResults::load(&results_path(&state.config_path))
-        .map_err(|e| super::not_loaded(super::RESULTS, &e))?
+    let (mut results, preds) = super::load_saved(state)
+        .map_err(|(what, e)| super::not_loaded(what, &e))?
         .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
-    let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| super::not_loaded(super::PREDICTIONS, &e))?
-        .filter(|p| !p.runs.is_empty())
-        .ok_or_else(|| {
-            Refused::new(
-                StatusCode::NOT_FOUND,
-                "no stored predictions: run a benchmark first",
-            )
-        })?;
+    let preds = preds.filter(|p| !p.runs.is_empty()).ok_or_else(|| {
+        Refused::new(
+            StatusCode::NOT_FOUND,
+            "no stored predictions: run a benchmark first",
+        )
+    })?;
     crate::benchmark::current::rebase(&mut results, Some(&preds), &now);
     crate::benchmark::trained_on::backfill(&mut results, &cfg);
     let parts = Parts::of(&results, &cfg);
@@ -300,6 +299,11 @@ fn compare_blocking(
         let mut answer = serde_json::json!({ "success": true, "compare": view });
         if picks && let Some(o) = answer.as_object_mut() {
             o.insert("picks".into(), serde_json::json!(l.picks(&view, &goal)));
+            let here = HardwareSummary::current();
+            if let Some(d) = l.results.hardware.difference(&here) {
+                let note = format!("Note: {}.", HardwareSummary::picked_elsewhere(&d));
+                o.insert("picksNote".into(), note.into());
+            }
         }
         Ok(answer)
     })

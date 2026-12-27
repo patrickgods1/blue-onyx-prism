@@ -294,8 +294,7 @@ fn cancel_right_after_start_is_not_lost() {
 
 #[test]
 fn run_records_unknown_and_missing_models() {
-    let dir = std::env::temp_dir().join(format!("bop-bsvc-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("bsvc");
     let config = Config {
         models: vec![crate::config::ModelConfig {
             name: Some("gone".into()),
@@ -358,14 +357,12 @@ fn run_records_unknown_and_missing_models() {
         !super::super::history::history_path(&dir.join("benchmark.json")).exists(),
         "failed models make no history"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A breadcrumb is claimed only with no run alive, logged once, handed out once.
 #[test]
 fn a_left_breadcrumb_waits_for_the_run_to_end_and_is_handed_out_once() {
-    let dir = std::env::temp_dir().join(format!("bop-claim-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("claim");
     let file = dir.join(breadcrumb::BREADCRUMB_FILE);
     let svc = BenchmarkService::new();
     assert_eq!(svc.take_interrupted(&dir), None);
@@ -400,15 +397,13 @@ fn a_left_breadcrumb_waits_for_the_run_to_end_and_is_handed_out_once() {
     assert!(note.contains("ort:cuda:0"), "{note}");
     assert!(!file.exists());
     assert_eq!(svc.take_interrupted(&dir), None);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Audit 2026-11 phase 1: a planned stop of a run that ends in time leaves no breadcrumb; one
 /// still busy keeps it, marked as stopped by the service.
 #[test]
 fn a_stop_clears_the_breadcrumb_of_a_run_that_ends_and_marks_one_that_does_not() {
-    let dir = std::env::temp_dir().join(format!("bop-stop-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("stop");
     let file = dir.join(breadcrumb::BREADCRUMB_FILE);
     let svc = BenchmarkService::new();
     assert!(svc.stop_for_exit(Instant::now()), "nothing running");
@@ -416,7 +411,7 @@ fn a_stop_clears_the_breadcrumb_of_a_run_that_ends_and_marks_one_that_does_not()
     req.low_priority = false;
 
     // Honours the cancel.
-    let root = dir.clone();
+    let root = dir.to_path_buf();
     svc.start_job(req.clone(), move |h| {
         let trail = h.trail(&root);
         trail.note("openvino:gpu.0", "m");
@@ -436,7 +431,7 @@ fn a_stop_clears_the_breadcrumb_of_a_run_that_ends_and_marks_one_that_does_not()
 
     // Stuck in a compile: the stop gives up, and the breadcrumb says why it is there.
     let release = Arc::new(AtomicBool::new(false));
-    let (root, free) = (dir.clone(), release.clone());
+    let (root, free) = (dir.to_path_buf(), release.clone());
     svc.start_job(req, move |h| {
         let trail = h.trail(&root);
         trail.note("openvino:gpu.0", "rtdetr");
@@ -458,7 +453,6 @@ fn a_stop_clears_the_breadcrumb_of_a_run_that_ends_and_marks_one_that_does_not()
     release.store(true, Ordering::SeqCst);
     assert!(svc.wait_idle(Duration::from_secs(10)));
     assert!(!file.exists());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

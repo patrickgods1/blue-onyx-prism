@@ -190,12 +190,12 @@
   function renderTrend() {
     var kind = $("h-metric").value, box = $("h-trend"), list = st.entries.slice().reverse();
     var pts = list.map(function (e, i) {
-      var d = devOf(e), c = comparable(e), y = null, lo = null, hi = null;
+      var d = devOf(e), c = comparable(e), y = null, lo = null, hi = null, grade = kind === "goal" && !!d && !!d.goal && d.goal.optimize_for === "grade";
       var other = kind === "goal" ? otherGoal(e) : null, no = !c.comparable ? "not comparable" : other ? "another goal: " + other : "";
       if (kind === "goal" && d && d.goal) { y = d.goal.value; lo = d.goal.low; hi = d.goal.high; }
       else if (kind === "p95" && d) y = d.total_p95_ms;
       else if (kind === "conf" && e.threshold && BC.sameDevice(e.threshold.device, st.device)) y = e.threshold.configured;
-      return {x: i, y: BC.has(y) ? y : null, low: lo, high: hi, hollow: !!no, no: no, label: when(e.timestamp) + ": " + (kind === "p95" ? fmt.ms(y) : fmt.n2(y)) + (no ? " (" + no + ")" : ""), ts: e.timestamp};
+      return {x: i, y: BC.has(y) ? y : null, low: lo, high: hi, grade: grade, hollow: !!no, no: no, label: when(e.timestamp) + ": " + (kind === "p95" ? fmt.ms(y) : fmt.n2(y)) + (no ? " (" + no + ")" : ""), ts: e.timestamp};
     });
     var have = pts.filter(function (p) { return BC.has(p.y); });
     if (!have.length) {
@@ -207,7 +207,10 @@
     }
     var ys = []; have.forEach(function (p) { ys.push(p.y); if (BC.has(p.low)) ys.push(p.low); if (BC.has(p.high)) ys.push(p.high); });
     var lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys), pad = (hi - lo) * 0.15 || (kind === "p95" ? hi * 0.2 || 10 : 0.05);
-    var y0 = kind === "p95" ? Math.max(0, lo - pad) : Math.max(0, lo - pad), y1 = kind === "p95" ? hi + pad : Math.min(1, hi + pad);
+    // The axis ends where the figures can: a Grade runs from 0 to 4 points (another run's point can
+    // be of another goal), Youden's J from -1, the rest from 0 to 1.
+    var most = kind === "p95" ? Infinity : have.some(function (p) { return p.grade; }) ? 4 : 1;
+    var y0 = Math.max(lo < 0 ? -1 : 0, lo - pad), y1 = Math.min(most, hi + pad);
     var name = kind === "goal" ? "Goal metric" : kind === "p95" ? "p95" : "Saved threshold", width = Math.min(1000, Math.max(300, box.clientWidth || 560));
     var svg = C.lineChart([{id: "t", label: name, cls: "ser-1", points: pts.filter(function (p) { return !p.hollow; })}, {id: "o", label: name + " (not comparable)", cls: "ser-1", noLine: true, points: pts.filter(function (p) { return p.hollow; })}], {
       title: name + " of " + st.model + " on " + st.device + " over its runs", desc: "One point per run, oldest left; bars are 95% intervals; hollow points do not compare with the newest run. The table below lists the values.",

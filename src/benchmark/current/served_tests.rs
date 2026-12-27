@@ -70,8 +70,7 @@ fn served_and_bare_results_are_kept_apart() {
 /// own day threshold did (what the sweep varies); a bare result never carries the flag.
 #[test]
 fn a_changed_serving_rule_marks_the_served_result_stale() {
-    let dir = std::env::temp_dir().join(format!("bop-stale-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("stale");
     let config = cfg(&dir);
     let fp = served_fingerprint(&config, &config.models[0]);
     let saved = {
@@ -126,5 +125,4 @@ fn a_changed_serving_rule_marks_the_served_result_stale() {
             .unwrap()
             .contains("stale_rules")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

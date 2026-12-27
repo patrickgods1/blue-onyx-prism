@@ -1314,8 +1314,7 @@ fn disabled_models_and_builds_without_ort() {
 #[test]
 fn detect_installed_reads_the_layout() {
     use blue_onyx_prism::resources::resolve::detect_installed;
-    let root = std::env::temp_dir().join(format!("bop-resources-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::common::temp_dir("resources");
     std::fs::create_dir_all(root.join("openvino")).unwrap();
     std::fs::write(
         root.join("openvino/VERSION"),
@@ -1342,7 +1341,6 @@ fn detect_installed_reads_the_layout() {
     if std::env::var_os("ORT_DYLIB_PATH").is_none() {
         assert_eq!(inst.active_ort, None);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1420,8 +1418,7 @@ fn fetch_jobs_follow_the_resolver() {
 fn detect_installed_reads_manifests() {
     use blue_onyx_prism::resources::manager::{MANIFEST_FILE, Manifest};
     use blue_onyx_prism::resources::resolve::detect_installed;
-    let root = std::env::temp_dir().join(format!("bop-manifest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::common::temp_dir("manifest");
     let write = |dir: &str, id: &str| {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         let m = Manifest {
@@ -1456,7 +1453,6 @@ fn detect_installed_reads_manifests() {
     assert_eq!(inst.installed_version("onnxruntime-cpu"), None);
     let dml = catalog::onnxruntime("windows", "x86_64", Flavor::DirectMl).unwrap();
     assert!(inst.outdated(dml));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2120,7 +2116,7 @@ fn rfdetr_large_is_an_export_now() {
 
     // The old onnx-community download on disk: its manifest is another version, so it does not
     // count as installed and the plan says it is outdated.
-    let root = std::env::temp_dir().join(format!("bop-rfdetr-old-{}", std::process::id()));
+    let root = crate::common::temp_dir("rfdetr-old");
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();
     std::fs::write(models.join("rfdetr-large.onnx"), b"old v1 model").unwrap();
@@ -2130,7 +2126,7 @@ fn rfdetr_large_is_an_export_now() {
     )
     .unwrap();
     let cfg = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..config(vec![model("models/rfdetr-large.onnx")])
     };
     let inst = blue_onyx_prism::resources::resolve::detect_installed(&cfg, &root, None);
@@ -2147,7 +2143,6 @@ fn rfdetr_large_is_an_export_now() {
     assert!(!blue_onyx_prism::resources::export::is_exported(
         res, &models
     ));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

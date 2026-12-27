@@ -686,7 +686,12 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     };
     if !x.same_goal(y) {
         c.verdict = Verdict::NotComparable;
-        c.why = format!("another goal ({} -> {})", name(x), name(y));
+        let (before, after) = (x.name_beside(y), y.name_beside(x));
+        c.why = if before == after {
+            format!("another goal ({before})")
+        } else {
+            format!("another goal ({before} -> {after})")
+        };
         return Some(c);
     }
     let delta = y.value - x.value;

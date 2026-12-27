@@ -62,6 +62,9 @@ pub(in crate::benchmark::cli) struct Report {
     pub(in crate::benchmark::cli) datasets: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::benchmark::cli) warnings: Vec<String>,
+    /// Those of [`Self::warnings`] that the log has put on the terminal ([`Self::logged`]).
+    #[serde(skip)]
+    logged: Vec<String>,
     /// `--all-devices`: models ranked on their recommended devices.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::benchmark::cli) ranking: Vec<crate::benchmark::report::RankRow>,
@@ -121,9 +124,17 @@ pub(in crate::benchmark::cli) fn print_header(
 }
 
 impl Report {
-    /// The warnings and errors so far, as the lines for stderr.
+    /// Take in warnings that are logged, and so on the terminal already.
+    pub(in crate::benchmark::cli) fn logged(&mut self, warnings: Vec<String>) {
+        self.logged.extend(warnings.iter().cloned());
+        self.warnings.extend(warnings);
+    }
+
+    /// The warnings and errors so far that the terminal does not have from the log, as the lines for
+    /// stderr.
     pub(in crate::benchmark::cli) fn problems(&self) -> Vec<String> {
-        let warnings = self.warnings.iter().map(|w| format!("warning: {w}"));
+        let warnings = self.warnings.iter().filter(|w| !self.logged.contains(w));
+        let warnings = warnings.map(|w| format!("warning: {w}"));
         let errors = self.errors.iter().map(|e| format!("error: {e}"));
         warnings.chain(errors).collect()
     }
@@ -146,6 +157,7 @@ impl Report {
             applied_thresholds: Vec::new(),
             datasets: sets.iter().map(|s| s.id.clone()).collect(),
             warnings,
+            logged: Vec::new(),
             ranking: Vec::new(),
             compare: None,
             suggested: Vec::new(),

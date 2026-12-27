@@ -41,7 +41,8 @@ pub struct ModelNow {
 }
 
 impl ModelNow {
-    /// No profiles: every device uses `threshold`.
+    /// No profiles: every device uses `threshold` (tests).
+    #[cfg(test)]
     pub fn new(threshold: f32, running: Option<f32>, device: Option<String>) -> Self {
         Self {
             threshold,
@@ -52,7 +53,8 @@ impl ModelNow {
         }
     }
 
-    /// With the confidence profiles `map` ([`ModelConfig::device_thresholds`]).
+    /// With the confidence profiles `map` ([`ModelConfig::device_thresholds`]; tests).
+    #[cfg(test)]
     #[must_use]
     pub fn with_profiles(mut self, map: BTreeMap<String, f32>) -> Self {
         self.device_thresholds = map;

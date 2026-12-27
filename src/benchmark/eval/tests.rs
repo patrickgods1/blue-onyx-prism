@@ -790,6 +790,47 @@ fn a_flat_curve_is_not_informative_and_not_savable() {
     assert!(v.notes.iter().any(|n| n.contains("says nothing")));
 }
 
+/// Models that find nothing: no row is called the best (nor compared with one), whatever the goal,
+/// and the flat curve's note names that first.
+#[test]
+fn no_combo_is_the_best_when_none_finds_anything() {
+    let mut w = World::new(10, 10);
+    for img in w.preds.runs.iter_mut().flat_map(|r| &mut r.images) {
+        img.preds.clear();
+    }
+    for (goal, what) in [
+        ("f1", "scores above 0.00 for F1"),
+        ("f2", "scores above 0.00 for F2"),
+        ("recall_at_fa:5", "scores above 0.00 for Recall"),
+        ("youden", "scores above 0.00 for Youden's J"),
+        ("ap50", "scores above 0.00 for AP50"),
+        ("ap50_95", "scores above 0.00 for AP50-95"),
+        ("grade", "scores above 0.00 for AP50"),
+        ("roc_auc", "does better than guessing"),
+    ] {
+        let v = w.compare(
+            &Goal {
+                optimize_for: goal.parse().unwrap(),
+                ..Goal::default()
+            },
+            None,
+        );
+        let h = &v.headline;
+        if goal == "recall_at_fa:5" {
+            // Too few empty frames to show the target: nothing meets the goal.
+            assert!(h.starts_with("Nothing meets the goal"), "{goal}: {h}");
+        } else {
+            assert!(h.starts_with(&format!("No combo {what}")), "{goal}: {h}");
+            assert!(v.rows.iter().all(|r| r.vs_best.is_none()), "{goal}");
+        }
+        assert!(v.headline_parts.is_none(), "{goal}: {h}");
+    }
+    let v = w.compare(&Goal::default(), None);
+    let note = v.notes.iter().find(|n| n.contains("says nothing")).unwrap();
+    let at = |part: &str| note.find(part).unwrap_or_else(|| panic!("{part}: {note}"));
+    assert!(at("none or almost none of the labelled objects") < at("night model"));
+}
+
 #[test]
 fn the_run_snapshot_carries_the_goal_metric() {
     let w = World::new(6, 10);
@@ -1677,6 +1718,34 @@ fn snapshot(w: &World) -> serde_json::Value {
     serde_json::to_value(s.unwrap()).unwrap()
 }
 
+/// The history's snapshot stores the accuracy share a grade was weighted with, and none for a goal
+/// that has no weights.
+#[test]
+fn the_run_snapshot_says_how_a_grade_was_weighted() {
+    let w = World::new(10, 10);
+    let run = w.results.models[0].devices[0].run.as_ref().unwrap();
+    for (goal, want) in [("grade", Some(0.75)), ("f1", None), ("ap50", None)] {
+        let s = tune::run_snapshot(
+            &w.results.image_sets,
+            &w.preds.runs[0],
+            &run.per_image,
+            &Goal {
+                optimize_for: goal.parse().unwrap(),
+                ..Goal::default()
+            },
+            // Weights are shares of their sum.
+            Weights {
+                accuracy: 0.9,
+                speed: 0.3,
+            },
+        )
+        .unwrap();
+        let near = |w: f64| (w - want.unwrap_or(-1.0)).abs() < 1e-9;
+        assert_eq!(s.accuracy_weight.is_some(), want.is_some(), "{goal}");
+        assert!(s.accuracy_weight.is_none_or(near), "{goal}: {s:?}");
+    }
+}
+
 /// The history's snapshot stores on how many camera days (else images) its labelled objects are:
 /// with it an interval without width is a real one. On fewer than 2 of them there is no interval.
 #[test]
@@ -1931,9 +2000,33 @@ fn the_headline_in_all_its_forms() {
         v[0].flags.low_confidence = Some("low confidence: why".into());
         v
     };
+    // Goal metric and AP50 of each row.
+    let scores = |mut v: Vec<compare::Row>, of: &[(f64, f64)]| {
+        for (r, &(value, ap50)) in v.iter_mut().zip(of) {
+            r.metric = Some(super::stats::Estimate {
+                value,
+                low: None,
+                high: None,
+            });
+            r.ap50 = Some(ap50);
+        }
+        v
+    };
     let no = Goal::default();
     let budget = Goal {
         speed_budget_ms: Some(1000.0),
+        ..Goal::default()
+    };
+    let grade = Goal {
+        optimize_for: Optimize::Grade,
+        ..Goal::default()
+    };
+    let youden = Goal {
+        optimize_for: Optimize::Threshold(Objective::Youden),
+        ..Goal::default()
+    };
+    let roc = Goal {
+        optimize_for: Optimize::RocAuc,
         ..Goal::default()
     };
     let few = |unit, empty| Some(super::assess::TooFew { unit, empty });
@@ -2086,6 +2179,90 @@ fn the_headline_in_all_its_forms() {
             None,
             "a on cpu has the best F1; every other combo is clearly worse. 2 of 3 combos were not \
              burst-tested (timed one image at a time only), the best one among them.",
+        ),
+        // None scores above 0: none is the best, and the burst's sentence names none either.
+        (
+            scores(ties(rows(&[Ok; 3]), &[1, 2]), &[(0.0, 0.0); 3]),
+            &no,
+            None,
+            "No combo scores above 0.00 for F1 on these frames, so none is the best.",
+        ),
+        (
+            burst_on(scores(rows(&[Ok; 3]), &[(0.0, 0.0); 3]), &[1, 2]),
+            &no,
+            None,
+            "No combo scores above 0.00 for F1 on these frames, so none is the best. 1 of 3 combos \
+             was not burst-tested (timed one image at a time only).",
+        ),
+        (
+            low(scores(rows(&[Ok; 2]), &[(0.0, 0.0); 2])),
+            &no,
+            days,
+            "No combo scores above 0.00 for F1 on these frames, so none is the best (low \
+             confidence: too few camera days with labelled objects).",
+        ),
+        (
+            scores(
+                rows(&[Ok, Ok, TooSlow]),
+                &[(0.0, 0.0), (0.0, 0.0), (0.8, 0.8)],
+            ),
+            &budget,
+            None,
+            "None of the combos that are within budget scores above 0.00 for F1 on these frames, so \
+             none is the best.",
+        ),
+        (
+            scores(rows(&[Ok; 2]), &[(0.0, 0.5), (-0.2, 0.4)]),
+            &youden,
+            None,
+            "No combo scores above 0.00 for Youden's J on these frames, so none is the best.",
+        ),
+        // One half is a ROC AUC of nothing found.
+        (
+            scores(rows(&[Ok; 2]), &[(0.5, 0.0), (0.45, 0.1)]),
+            &roc,
+            None,
+            "No combo does better than guessing on these frames (a ROC AUC above 0.50), so none is \
+             the best.",
+        ),
+        (
+            scores(rows(&[Ok, TooSlow]), &[(0.5, 0.0), (0.9, 0.8)]),
+            &roc,
+            None,
+            "None of the combos that are not too slow does better than guessing on these frames (a \
+             ROC AUC above 0.50), so none is the best.",
+        ),
+        (
+            scores(rows(&[Ok; 2]), &[(0.51, 0.0), (0.5, 0.0)]),
+            &roc,
+            None,
+            "a on cpu has the best ROC AUC; every other combo is clearly worse.",
+        ),
+        // Little is not nothing.
+        (
+            scores(rows(&[Ok; 2]), &[(0.004, 0.0), (0.0, 0.0)]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse.",
+        ),
+        // A Grade counts speed too: it is the speed's alone where nothing is found.
+        (
+            scores(rows(&[Ok; 2]), &[(1.6, 0.0), (0.4, 0.0)]),
+            &grade,
+            None,
+            "No combo scores above 0.00 for AP50 on these frames, so none is the best.",
+        ),
+        (
+            scores(rows(&[Ok; 2]), &[(1.6, 0.0), (1.2, 0.6)]),
+            &grade,
+            None,
+            "a on cpu has the best Grade; every other combo is clearly worse.",
+        ),
+        (
+            scores(rows(&[Ok; 2]), &[(0.0, 0.2), (0.0, 0.1)]),
+            &grade,
+            None,
+            "No combo has a Grade above F on these frames, so none is the best.",
         ),
         // Nothing meets the goal: every row counts once.
         (rows(&[]), &no, None, "No combo is scored on these frames."),

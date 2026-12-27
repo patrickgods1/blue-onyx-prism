@@ -178,14 +178,12 @@ fn reports_render_and_escape() {
     let h = html_of(&r);
     assert!(h.contains("&lt;b&gt;m&lt;/b&gt;") && !h.contains("<b>m</b>"));
     assert!(h.contains("prefers-color-scheme"));
-    let dir = std::env::temp_dir().join(format!("bop-rep-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("rep");
     let (goal, config) = (Goal::default(), Config::default());
     let saves = Saves::of(&r, None, &goal, Default::default(), &config);
     write(&r, &saves, &dir.join("r.md")).unwrap();
     write(&r, &saves, &dir.join("r.HTML")).unwrap();
     assert!(write(&r, &saves, &dir.join("r.txt")).is_err());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The HTML report's tables sort opened from disk: the sorter is inlined, every table has
@@ -308,6 +306,64 @@ fn best_is_said_only_of_models_on_the_same_images() {
     m.trained_on_share = Some(0.2);
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
     assert_eq!(best_text(&r.models, &r.ranking()), fair);
+}
+
+/// None is the best where no model finds anything (one that was not scored changes nothing), nor
+/// where none was scored; one model alone has no order.
+#[test]
+fn the_fastest_model_is_not_called_the_best() {
+    use super::super::report::best_text;
+    use super::super::report::test_support::{graded, graded_auc, model};
+    use crate::benchmark::grade::AccuracyMetric::{self, Ap50, RocAuc};
+    let nothing = "No model here has an accuracy above 0, so none is the best.";
+    let guessing =
+        "No model here does better than guessing (a ROC AUC above 50.0), so none is the best.";
+    let unscored = "No model here was scored for accuracy, so none is the best: their order is by \
+                    speed alone.";
+    let alone = "a on openvino:cpu was not scored for accuracy, only for speed.";
+    let best = "Best: a on openvino:cpu.";
+    let fast = "a on openvino:cpu is first for its speed alone (its accuracy is 0), so it is not \
+                called the best.";
+    let fast_auc = "a on openvino:cpu is first for its speed alone (it does no better than \
+                    guessing), so it is not called the best.";
+    let cases: [(AccuracyMetric, &[Option<f64>], &str); 13] = [
+        (Ap50, &[Some(0.0), Some(0.0)], nothing),
+        (Ap50, &[Some(0.0), Some(0.0), None], nothing),
+        (Ap50, &[Some(0.0)], nothing),
+        (Ap50, &[None, None], unscored),
+        (Ap50, &[None], alone),
+        (Ap50, &[Some(0.8), Some(0.0), None], best),
+        (Ap50, &[Some(0.0), Some(0.1)], fast),
+        (RocAuc, &[Some(0.5), Some(0.55)], fast_auc),
+        (RocAuc, &[Some(0.5), Some(0.5)], guessing),
+        (RocAuc, &[Some(0.5), Some(0.3), None], guessing),
+        (RocAuc, &[None, None], unscored),
+        (RocAuc, &[Some(0.97), Some(0.5)], best),
+        (RocAuc, &[Some(0.97)], best),
+    ];
+    for (metric, scores, want) in cases {
+        let models: Vec<ModelResult> = scores
+            .iter()
+            // b is slower by two speed grades: a leads it by grade where neither accuracy counts.
+            .zip([("a", 10.0), ("b", 140.0), ("c", 20.0)])
+            .map(|(&score, (name, p50))| {
+                let d = match metric {
+                    Ap50 => graded("openvino:cpu", p50, score),
+                    RocAuc => graded_auc("openvino:cpu", p50, score),
+                };
+                let mut m = model(vec![d], None);
+                m.model = name.into();
+                m
+            })
+            .collect();
+        let r = BenchmarkResults::new(Default::default(), Default::default(), models);
+        assert_eq!(
+            best_text(&r.models, &r.ranking()),
+            want,
+            "{metric} {scores:?}"
+        );
+        assert!(md_of(&r).contains(want), "the report says it: {want}");
+    }
 }
 
 /// N60: the device table says which device refused the burst, beside "fastest".

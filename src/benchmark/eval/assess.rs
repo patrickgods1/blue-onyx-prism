@@ -31,8 +31,10 @@
 //! - **No accuracy, no grade metric**: without a labelled object the grade is the speed's alone,
 //!   which says nothing about finding objects: the goal metric is None then.
 //! - **Flat curve**: every grid value scores within the plateau of the best
-//!   ([`super::pick::GridPick::flat`], e.g. every scored frame is answered by the night model or
-//!   held at a fixed night threshold): [`Assessment::pick_informative`] is false.
+//!   ([`super::pick::GridPick::flat`]: the model finds next to nothing, so every score is about 0,
+//!   or every scored frame is answered by the night model or held at a fixed night threshold):
+//!   [`Assessment::pick_informative`] is false. Detections of high confidence do not make one: the
+//!   grid ends at 1.00, which only a confidence of 1 passes.
 
 use super::cv::{Cv, Groups, cross_validate};
 use super::goal::{Goal, Optimize};
@@ -58,8 +60,9 @@ pub const MIN_INTERVAL_DAYS: usize = 2;
 
 /// Why a pick on a flat curve says nothing.
 pub const FLAT_NOTE: &str = "Every threshold from 0.05 to 1.00 scores within 0.002 of the best \
-     on these frames (for example every scored frame is answered by the night model or held at a \
-     fixed night threshold): the pick says nothing about the threshold to use.";
+     on these frames (for example the model finds none or almost none of the labelled objects, or \
+     every scored frame is answered by the night model or held at a fixed night threshold): the \
+     pick says nothing about the threshold to use.";
 
 /// What too few camera days hold for an interval ([`Assessment::too_few`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

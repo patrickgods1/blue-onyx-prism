@@ -233,7 +233,6 @@ async fn settings_add_folder_only_inside_the_browsable_folders() {
         assert!(m.contains("outside the browsable folders"), "{m}");
         assert!(!st.benchmark.is_running());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Save `datasets` as the config's benchmark datasets (a test seed, not under test).
@@ -324,7 +323,6 @@ async fn remove_dataset_drops_the_only_saved_folder() {
     let html = page_html(&st).await;
     assert!(!html.contains("bo_only_folder_marker"), "{html}");
     assert!(!html.contains("data-remove-folder"), "{html}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

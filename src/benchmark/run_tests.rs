@@ -8,25 +8,8 @@ use crate::backend::fake::{FakeScript, InferFn, yolo26_output};
 use crate::benchmark::images::{ImageTransform, SetImage, SetKind};
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
-use std::path::PathBuf;
+use crate::test_dirs::TempDir;
 use std::sync::Arc;
-
-/// A temp folder removed on drop.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        let d = std::env::temp_dir().join(format!("bop-read-ahead-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        Self(d)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Model input of the fake.
 const INPUT: (u32, u32) = (64, 48);
@@ -209,9 +192,9 @@ fn run(
 
 #[test]
 fn read_ahead_matches_the_serial_loop_bit_for_bit() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let files: Vec<String> = sets
         .iter()
         .flat_map(|s| s.images.iter().map(|i| i.file.clone()))
@@ -265,9 +248,9 @@ fn benchmarks_do_not_read_ahead_on_cpu() {
         assert_eq!(ReadAhead::ExceptCpu.applies(device), applies, "{device}");
         assert!(ReadAhead::Always.applies(device) && !ReadAhead::Off.applies(device));
     }
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let (default, _) = run(
         &sets,
         &job,
@@ -283,9 +266,9 @@ fn benchmarks_do_not_read_ahead_on_cpu() {
 
 #[test]
 fn read_ahead_stops_at_a_cancel_with_the_finished_images() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     for read_ahead in [ReadAhead::Off, ReadAhead::Always] {
         let (r, seen) = run(&sets, &job, read_ahead, 2, Some(3));
         let e = r.unwrap_err();
@@ -296,11 +279,11 @@ fn read_ahead_stops_at_a_cancel_with_the_finished_images() {
 
 #[test]
 fn read_ahead_fails_like_the_serial_loop() {
-    let dir = Dir::new();
-    let mut sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let mut sets = sets(&dir);
+    let job = job(&dir);
     // A file that is not an image (decode error) in the middle of the first set.
-    let bad = dir.0.join("bad.jpg");
+    let bad = dir.join("bad.jpg");
     std::fs::write(&bad, b"\xFF\xD8 not a jpeg").unwrap();
     let mut broken = sets.clone();
     broken[0].images.insert(
@@ -323,7 +306,7 @@ fn read_ahead_fails_like_the_serial_loop() {
     assert_eq!(ahead_seen, serial_seen);
 
     // A file that cannot be read.
-    sets[1].images[0].path = Some(dir.0.join("missing.jpg"));
+    sets[1].images[0].path = Some(dir.join("missing.jpg"));
     let (serial, serial_seen) = run(&sets, &job, ReadAhead::Off, 1, None);
     let (ahead, ahead_seen) = run(&sets, &job, ReadAhead::Always, 1, None);
     let (serial, ahead) = (serial.unwrap_err(), ahead.unwrap_err());
@@ -363,9 +346,9 @@ fn colour(x: u32, y: u32) -> [u8; 3] {
 #[test]
 fn decode_computes_the_services_scene() {
     use crate::image_stats::Scene;
-    let dir = Dir::new();
-    let day = write_png(&dir.0, "day.png", 320, 240, colour);
-    let night = write_png(&dir.0, "night.png", 320, 240, |x, y| {
+    let dir = TempDir::new("read-ahead");
+    let day = write_png(&dir, "day.png", 320, 240, colour);
+    let night = write_png(&dir, "night.png", 320, 240, |x, y| {
         colour(x, y).map(|v| v / 8)
     });
     let bytes = |i: &SetImage| std::fs::read(i.path.as_ref().unwrap()).unwrap();
@@ -383,7 +366,7 @@ fn decode_computes_the_services_scene() {
         set("a", vec![day.clone(), night.clone(), tagged_day], None),
         set("nir", vec![day], Some(ImageTransform::Grayscale)),
     ];
-    let job = job(&dir.0);
+    let job = job(&dir);
     let (r, _) = run(&sets, &job, ReadAhead::Off, 1, None);
     let r = r.unwrap();
     let scenes: Vec<_> = r.per_image.iter().map(|i| i.scene).collect();
@@ -416,9 +399,9 @@ fn decode_computes_the_services_scene() {
 /// loaded on: the model's profile for that device, else its own threshold, else the global one.
 #[test]
 fn predictions_use_the_served_threshold() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let mut job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let mut job = job(&dir);
     let min_conf = |r: &RunResult| {
         r.per_image
             .iter()
@@ -474,8 +457,8 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
     use crate::backend::spec::Target;
     use crate::config::{Config, ModelConfig};
     use crate::profile::{DeviceTuning, Facts, PerfHint, PerformanceHint, classify};
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
     let hw = crate::backend::HardwareInfo::new("linux", "x86_64", vec![]);
     let profile = classify(&Facts::from_hardware(16, Some(32.0), &hw));
     let cpu = Device::new(Runtime::OpenVino, Target::Cpu, None).unwrap();
@@ -486,7 +469,7 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
         (gpu, Some(PerformanceHint::Throughput), PerfHint::Throughput),
     ] {
         let m = ModelConfig {
-            path: dir.0.join("fake.onnx"),
+            path: dir.join("fake.onnx"),
             performance_hint: hint,
             ..ModelConfig::default()
         };
@@ -494,7 +477,7 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
             models: vec![m.clone()],
             ..Config::default()
         };
-        let mut job = job(&dir.0);
+        let mut job = job(&dir);
         let c = crate::worker::Concurrency::for_model(profile.clone(), &config, &m);
         job.concurrency = Some(c.clone());
         let mut script = FakeScript::new(1, INPUT);
@@ -520,7 +503,7 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
     script.infer_fn = Some(infer_fn());
     let rt = Mutex::new(Runtimes::fake(script.clone()));
     let bench = Bench::new(&sets, 0, 1, PARAMS);
-    bench.run_exact(&rt, &job(&dir.0), cpu).unwrap();
+    bench.run_exact(&rt, &job(&dir), cpu).unwrap();
     assert_eq!(
         script.compiles(),
         vec![(cpu.to_string(), DeviceTuning::SERIAL)]
@@ -531,9 +514,9 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
 /// watchdog); a CPU, and the device once it answers, run.
 #[test]
 fn a_device_that_hangs_is_not_benchmarked() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let gpu = *crate::backend::spec::parse("ort:cuda:0")
         .unwrap()
         .device()
@@ -578,8 +561,8 @@ fn a_device_that_hangs_is_not_benchmarked() {
 /// device, and so what to run again; the CPU's row is measured as ever.
 #[test]
 fn the_row_of_a_hung_device_says_what_saving_does() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
     let reapers = crate::worker::Reapers::leaked();
     let (call, now) = (Arc::new(()), Instant::now());
     let alive = Arc::downgrade(&call);
@@ -591,7 +574,7 @@ fn the_row_of_a_hung_device_says_what_saving_does() {
     bench.warmup_rule = WarmupRule::COUNT_ONLY;
     bench.reapers = reapers;
     let opts = SweepOptions::default();
-    let r = sweep(&bench, &rt, &job(&dir.0), &opts, &mut |_| {}).unwrap();
+    let r = sweep(&bench, &rt, &job(&dir), &opts, &mut |_| {}).unwrap();
     let row = |device: &str| r.devices.iter().find(|d| d.device == device).unwrap();
     assert!(row("openvino:cpu").ok());
     let why = row("openvino:gpu").error.as_deref().unwrap();
@@ -610,9 +593,9 @@ fn the_row_of_a_hung_device_says_what_saving_does() {
 /// evaluation post-process (the benchmark's own untimed work) does not lower req/s.
 #[test]
 fn throughput_leaves_out_the_evaluation() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let delay = Duration::from_millis(60);
     for read_ahead in [ReadAhead::Off, ReadAhead::Always] {
         let rt = runtimes();
@@ -636,9 +619,9 @@ fn throughput_leaves_out_the_evaluation() {
 /// transform: a slow disk does not lower req/s (the service gets the bytes with the request).
 #[test]
 fn serial_throughput_leaves_out_the_file_read() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let pause = Duration::from_millis(60);
     let rt = runtimes();
     let mut bench = Bench::new(&sets, 0, 1, PARAMS);
@@ -703,9 +686,9 @@ fn the_warmup_rule() {
 /// the minimum time, and is recorded.
 #[test]
 fn the_warmup_cycles_over_the_first_images() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let seen: Arc<Mutex<Vec<u64>>> = Arc::default();
     let mut script = FakeScript::new(1, INPUT);
     let inner = infer_fn();
@@ -742,9 +725,9 @@ fn the_warmup_cycles_over_the_first_images() {
 /// metrics); outside the service nothing is; off Windows there is no video-decode reading.
 #[test]
 fn live_load_during_the_timed_runs_is_recorded() {
-    let dir = Dir::new();
-    let sets = sets(&dir.0);
-    let job = job(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let sets = sets(&dir);
+    let job = job(&dir);
     let served = std::sync::atomic::AtomicU64::new(100);
     let live = || served.fetch_add(15, Ordering::Relaxed);
     let mut bench = Bench::new(&sets, 0, 1, PARAMS);
@@ -846,9 +829,9 @@ fn labels_of(i: &ImageRun) -> Vec<String> {
 /// of the sweep.
 #[test]
 fn as_served_routes_night_frames_to_the_night_model() {
-    let dir = Dir::new();
-    let config = served_config(&dir.0, |m| m.night_model = Some("night".into()));
-    let sets = scene_sets(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let config = served_config(&dir, |m| m.night_model = Some("night".into()));
+    let sets = scene_sets(&dir);
     let (r, rt) = run_served(&config, &sets, true);
     let night_labels = ["cat", "bird", "horse"];
     let day_labels = ["person", "car", "dog"];
@@ -901,9 +884,9 @@ fn as_served_routes_night_frames_to_the_night_model() {
 /// frames are what the bare model returns.
 #[test]
 fn as_served_night_threshold_applies_to_night_frames_only() {
-    let dir = Dir::new();
-    let config = served_config(&dir.0, |m| m.night_threshold = Some(0.8));
-    let sets = scene_sets(&dir.0);
+    let dir = TempDir::new("read-ahead");
+    let config = served_config(&dir, |m| m.night_threshold = Some(0.8));
+    let sets = scene_sets(&dir);
     let (served, _) = run_served(&config, &sets, true);
     let (bare, _) = run_served(&config, &sets, false);
     let mut day_seen = false;
@@ -944,15 +927,15 @@ fn as_served_night_threshold_applies_to_night_frames_only() {
 /// night / IR frames on the model, as the service's fallback does, and the run says why.
 #[test]
 fn as_served_falls_back_when_the_night_model_is_missing() {
-    let dir = Dir::new();
-    let sets = scene_sets(&dir.0);
-    let (bare, _) = run_served(&served_config(&dir.0, |_| {}), &sets, false);
+    let dir = TempDir::new("read-ahead");
+    let sets = scene_sets(&dir);
+    let (bare, _) = run_served(&served_config(&dir, |_| {}), &sets, false);
     for (night, why) in [
         ("nope", "not a configured model"),
         ("fake", "it is the model itself"),
         ("night-off", "it is disabled"),
     ] {
-        let mut config = served_config(&dir.0, |m| m.night_model = Some(night.into()));
+        let mut config = served_config(&dir, |m| m.night_model = Some(night.into()));
         config.models.push(crate::config::ModelConfig {
             name: Some("night-off".into()),
             enabled: false,

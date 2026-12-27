@@ -58,13 +58,7 @@ fn other_goals(e: &HistoryEntry, newest_first: &[&HistoryEntry]) -> HashMap<Stri
             if g.same_goal(newest) {
                 return None;
             }
-            let (mine, theirs) = (g.metric_name(), newest.metric_name());
-            let name = if mine == theirs {
-                format!("{mine} over other classes")
-            } else {
-                mine
-            };
-            Some((d.device.clone(), name))
+            Some((d.device.clone(), g.name_beside(newest)))
         })
         .collect()
 }

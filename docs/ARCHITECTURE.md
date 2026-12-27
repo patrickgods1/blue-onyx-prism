@@ -3259,8 +3259,10 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   everything else goes to stderr. A step that fails after the measuring (saving, `--apply`, `--report`, the
   search) does not take it away: the error is in its `errors` and on stderr, and the exit code is 1. A run
   that is refused before it measures, or cancelled, prints none.
-- `--apply` leaves the devices of stored results of other hardware (`HardwareSummary::difference`) as they
-  are: a device named there can be another one here.
+- `--apply` and `POST /v1/benchmark/apply` with `all=1` (409) leave the devices of stored results of other
+  hardware (`HardwareSummary::difference`) as they are: a device named there can be another one here.
+  Suggested thresholds of such results are saved, and the answer says so (`picked_elsewhere`; for Tune's
+  saves the `picksNote` of `compare?picks=1`). An explicit `model` + `device` is a person's choice.
 - A folder in the data folder that is typed on the command line as a relative path keeps its short set id,
   `dir:pics` (`plan::typed_dir`), so the config's set, a run of the service and earlier results are one set.
   An absolute path stays the id of its set.
@@ -3290,12 +3292,18 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   `templates/benchmark/`, `assets/bench-*.js`); pure logic is in `bench-core.js`, node-tested in
   `tests/it/js_bench.rs`.
 - Compare's headline is `eval::compare::headline` on the page and in the CLI. With ties the page words
-  its own from `headline_parts` (`BenchCore.headlineText`); both name the same ties.
+  its own from `headline_parts` (`BenchCore.headlineText`); both name the same ties. Without `headline_parts`
+  no combo is the best: none meets the goal, or none scores above a model that finds nothing
+  (`compare::none_scores`: above 0, for the ROC AUC above 0.5; a Grade counts speed too, so it also needs an
+  AP50 above 0). Then nothing on the page calls a row the best. The ranking of the command line and the report
+  is by grade, not by the goal: it names no best model where no accuracy score, or not that of its first
+  row, is above that (`report::best_text`), so the two can differ.
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
 - History shows a goal metric of another goal with that goal's name and compares it with nothing
-  (`GoalSnap::same_goal`; `otherGoal` in the answer).
+  (`GoalSnap::same_goal`; `otherGoal` in the answer). A Grade with another accuracy weight is another goal;
+  an entry before 0.3.1 has no weight and counts as the same.
 - History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
 - History's A/B opens on `pairs` (`history::default_pair`): the newest run against the pinned baseline
   when they compare, else the newest comparable pair.

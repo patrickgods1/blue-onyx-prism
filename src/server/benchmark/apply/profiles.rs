@@ -2,8 +2,8 @@
 //! per-model devices in one save, with the form pairs that undo it.
 
 use super::{
-    BLUE_IRIS_THRESHOLD_NOTE, device_outcome, form_models, kept_note, nothing_to_apply,
-    previous_profile, skipped_note, suggested,
+    BLUE_IRIS_THRESHOLD_NOTE, Beside, device_outcome, form_models, kept_note, nothing_to_apply,
+    previous_profile, suggested,
 };
 use crate::config_form::{
     DeviceChange, ProfileChange, apply_device_thresholds, apply_model_devices,
@@ -25,7 +25,7 @@ use tracing::{info, warn};
 /// - `all=1` (optionally limited by repeated `model`): every measured device's suggested
 ///   confidence of every configured model of the saved results (the Tune view's
 ///   cross-validated pick for the saved goal; not savable picks are left out and named, and
-///   low-confidence ones too unless `confirm=1`);
+///   low-confidence ones too unless `confirm=1`; results of other hardware are said);
 /// - `use=<device>|<model>`: set the model's device (`global` = follow the global device);
 /// - `profile=<device>|<0.xx|none>|<model>`: one profile (`none` removes it); split on the first
 ///   two `|`, so the model name may contain `|`.
@@ -52,8 +52,8 @@ pub(in crate::server) async fn apply_profiles(
 struct ProfileForm {
     uses: Vec<(String, Option<String>)>,
     profiles: Vec<(String, String, Option<f32>)>,
-    /// What `all=1` left alone, in words (`model on device (why)`).
-    skipped: Vec<String>,
+    /// What `all=1` says beside what it saves.
+    beside: Beside,
 }
 
 /// Parse an apply-profiles form (see [`apply_profiles`]); `all=1` reads the saved results.
@@ -108,15 +108,15 @@ fn profile_form(state: &AppState, form: &[(String, String)]) -> Result<ProfileFo
         let models = form_models(form);
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
-        let (ok, skipped) = suggested(state, only, confirm)?;
+        let (ok, beside) = suggested(state, only, confirm)?;
         let all: Vec<(String, String, Option<f32>)> = ok
             .into_iter()
             .map(|s| (s.model, s.device, s.threshold))
             .collect();
-        out.skipped = skipped;
+        out.beside = beside;
         if all.is_empty() && out.uses.is_empty() && out.profiles.is_empty() {
             return Err(nothing_to_apply(
-                &out.skipped,
+                &out.beside.skipped,
                 "the saved results have no per-device suggested confidence for these models",
             ));
         }
@@ -195,7 +195,7 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
         );
         message.push_str(BLUE_IRIS_THRESHOLD_NOTE);
     }
-    message.push_str(&skipped_note(&asked.skipped));
+    message.push_str(&asked.beside.note());
     info!("benchmark apply-profiles: {message}");
     Json(serde_json::json!({
         "success": true,

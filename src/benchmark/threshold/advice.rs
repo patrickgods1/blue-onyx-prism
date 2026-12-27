@@ -152,12 +152,14 @@ pub struct NowThreshold {
     pub source: NowSource,
 }
 
+#[cfg(test)]
 fn pct(v: Option<f64>) -> String {
     v.map_or("-".into(), |v| format!("{:.1}%", v * 100.0))
 }
 
-/// "P 82.1% R 74.0% F1 78.0%".
-pub fn prf(p: &ThresholdPoint) -> String {
+/// "P 82.1% R 74.0% F1 78.0%" (tests).
+#[cfg(test)]
+fn prf(p: &ThresholdPoint) -> String {
     format!(
         "P {} R {} F1 {}",
         pct(p.precision),
@@ -167,14 +169,16 @@ pub fn prf(p: &ThresholdPoint) -> String {
 }
 
 /// "frame TPR 91.0% FPR 6.2%" (empty without frame rates), one sample per frame
-/// ([`ThresholdPoint::alert_rates`]).
-pub fn frame_rates(p: &ThresholdPoint) -> String {
+/// ([`ThresholdPoint::alert_rates`]; tests).
+#[cfg(test)]
+pub(crate) fn frame_rates(p: &ThresholdPoint) -> String {
     p.alert_rates().map_or(String::new(), |f| {
         format!("frame TPR {} FPR {}", pct(f.tpr), pct(f.fpr))
     })
 }
 
-/// [`prf`] followed by [`frame_rates`] when there are frame rates.
+/// [`prf`] followed by [`frame_rates`] when there are frame rates (tests).
+#[cfg(test)]
 fn prf_frame(p: &ThresholdPoint) -> String {
     match frame_rates(p) {
         f if f.is_empty() => prf(p),
@@ -226,7 +230,8 @@ impl ThresholdAdvice {
     /// The curve's best in a sentence, as versions before 0.3.1 wrote it at the end of a
     /// recommendation (`ModelResult::recommendation_text` leaves it out): "P/R at the best confidence
     /// threshold 0.35 (F1): P 82.1% R 74.0% F1 78.0% vs P .. at the configured 0.50", compared with
-    /// the threshold configured now ([`ThresholdAdvice::now`]) when filled.
+    /// the threshold configured now ([`ThresholdAdvice::now`]) when filled (tests).
+    #[cfg(test)]
     pub fn summary(&self) -> Option<String> {
         let b = self.best.as_ref()?;
         let mut s = format!(

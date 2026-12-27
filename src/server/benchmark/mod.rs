@@ -98,6 +98,22 @@ fn not_loaded(what: &str, e: &anyhow::Error) -> Refused {
     Refused::new(StatusCode::INTERNAL_SERVER_ERROR, why_not_loaded(what, e))
 }
 
+/// What [`load_saved`] reads.
+type SavedRuns = (BenchmarkResults, Option<Arc<StoredPreds>>);
+
+/// The saved results, and the stored predictions when there are any; None without results (the
+/// predictions are not read then). Err: which file did not load ([`RESULTS`], [`PREDICTIONS`]) and why.
+fn load_saved(state: &AppState) -> Result<Option<SavedRuns>, (&'static str, anyhow::Error)> {
+    let Some(results) =
+        BenchmarkResults::load(&results_path(&state.config_path)).map_err(|e| (RESULTS, e))?
+    else {
+        return Ok(None);
+    };
+    let preds = StoredPreds::load_cached(&crate::benchmark::search::preds_path(&state.config_path))
+        .map_err(|e| (PREDICTIONS, e))?;
+    Ok(Some((results, preds)))
+}
+
 /// The log line of a file that did not load for an answer that is polled or asked for per image. A
 /// damaged file is read once (its answer is kept); one that cannot be read is tried again each time,
 /// so it is no warning each time.

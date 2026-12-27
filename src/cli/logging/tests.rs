@@ -63,7 +63,6 @@ fn the_log_follows_the_newest_config() {
     let zone = crate::clock::set(zone_before);
     assert_eq!(log.level(), LogLevel::Debug);
     assert_eq!(zone, store.read().timezone);
-    let _ = std::fs::remove_file(&path);
 }
 
 /// CO-11: an unusable log directory is an error of the appender only; the caller falls
@@ -83,6 +82,4 @@ fn unusable_log_dir_is_reported_not_panicking() {
     let ok = temp_cfg().with_file_name("logs");
     assert!(file_appender(&ok, LogFormat::Text).is_ok());
     assert!(ok.is_dir());
-    let _ = std::fs::remove_dir_all(ok.parent().unwrap());
-    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }

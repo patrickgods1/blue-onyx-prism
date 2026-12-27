@@ -104,8 +104,7 @@ fn verify_variants_parse_and_resolve() {
     assert!(parse_variant("verify:").is_err());
     assert!(parse_variant("verify:a+verify:b").is_err());
 
-    let dir = std::env::temp_dir().join(format!("bop-variant-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("variant");
     for f in ["a.onnx", "b.onnx"] {
         std::fs::write(dir.join(f), b"x").unwrap();
     }
@@ -154,7 +153,6 @@ fn verify_variants_parse_and_resolve() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("not a configured model"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn named(name: &str) -> ModelConfig {

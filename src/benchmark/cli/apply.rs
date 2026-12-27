@@ -10,6 +10,7 @@ use super::{BLUE_IRIS_NOTE, BenchArgs};
 use crate::backend::spec::DeviceSpec;
 use crate::benchmark::eval::tune::{Suggested, suggestions};
 use crate::benchmark::export::saves::Kept;
+use crate::benchmark::report::HardwareSummary;
 use crate::benchmark::search::{StoredPreds, preds_path};
 use crate::benchmark::{BenchmarkResults, ModelResult, current, export, find_model};
 use crate::config::{Config, ModelConfig};
@@ -456,9 +457,8 @@ impl Found<'_> {
             done.warn(
                 args.json,
                 format!(
-                    "--apply-threshold: the stored results were measured on other hardware ({d}), so \
-                     the confidences were picked for the devices of that machine; benchmark on this \
-                     machine to pick them for its own"
+                    "--apply-threshold: {}",
+                    HardwareSummary::picked_elsewhere(d)
                 ),
             );
         }

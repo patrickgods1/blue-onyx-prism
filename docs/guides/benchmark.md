@@ -263,8 +263,8 @@ every device on one image set for the goal.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
 rank the models ("best model for this machine"); the report names a best one only when all of them ran on
-the same images and trained on none of those. How the ranks, grades and the device
-recommendation are computed: [How results are computed](#how-results-are-computed).
+the same images, trained on none of those, and at least one of them finds something.
+How the ranks, grades and the device recommendation are computed: [How results are computed](#how-results-are-computed).
 
 ## Confidence profiles
 
@@ -706,7 +706,8 @@ one rank: they cannot be told apart.
 
 The headline names the best combo and exactly the combos not clearly worse than it (`vsBest`). Without
 an interval it names only the best and why it cannot be told from the others. When nothing meets the
-goal it says why.
+goal it says why. When no combo scores above 0 (for ROC AUC above 0.5, which is guessing) it names no best
+one; for the goal Grade, which counts speed too, that is when none has an AP50 above 0 or every Grade is 0 points.
 
 #### Low confidence
 
@@ -720,8 +721,9 @@ goal it says why.
 - A fold whose other folds hold nothing to pick on (no counted object or, for `youden` and the `fpr` and
   `recall_at_fa` targets, no frame without one) is counted at the pick on every frame: the figures are
   partly in-sample and flagged the same way. The reason names what was missing.
-- A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
-  the night model, or a fixed night threshold) gives `pickInformative: false` and the pick is not
+- A curve on which every grid value scores within 0.002 of the best (the model finds none or almost none
+  of the labelled objects, or every scored frame is answered by the night model or held at a fixed night
+  threshold) gives `pickInformative: false` and the pick is not
   savable.
 
 #### Breakdowns
@@ -751,9 +753,10 @@ more than 5% of the requests is worse than one that did not; when both did, ther
 is there one against a run saved before 0.3.1, which did not record the refused requests: both values
 show, with the reason. A burst without an answer shows "no answer".
 
-The page shows one device at a time. A run that was made for another goal (another metric, target or other
-classes) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
+The page shows one device at a time. A run that was made for another goal (another metric or target, other
+classes, or a Grade with another accuracy weight) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
 comparison of two runs has the earlier one first, and each change is the later run against the earlier one.
+Runs saved before 0.3.1 do not say the weight of their Grade; they are compared as if it was the same.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
 combo's cross-validated pick and interval. A `-` instead of a rank means that the row is not ranked, with the
@@ -768,9 +771,10 @@ knows, so it does not depend on which other models you compare it with; Compare'
 picked on the classes all of them have and can differ.
 
 The page saves what it shows: the image set you chose there and, while you try a goal without saving it, that
-goal; the page then says so. The API's `all=1` and the command line take each model's own default set (*Your
-cameras* where the model ran on them, else the labelled set with the most frames) and the saved goal; on the
-command line `--goal`, `--tune-for`, `--threshold-objective` and `--goal-classes` choose another.
+goal; the page then says so, and also when the results were measured on other hardware. The API's `all=1` and
+the command line take each model's own default set (*Your cameras* where the model ran on them, else the
+labelled set with the most frames) and the saved goal; on the command line `--goal`, `--tune-for`,
+`--threshold-objective` and `--goal-classes` choose another.
 `apply-threshold` is for scripts: the pages use `apply-profiles`.
 
 - A pick that must not be saved (another model's detections, a target not met, a flat curve) is left

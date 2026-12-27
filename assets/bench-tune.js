@@ -26,7 +26,7 @@
   if (!S || !C || !F) return;
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
-  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, picks: [], tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
+  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, picks: [], picksNote: "", tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
   // One Compare and one tune request at a time, the latest choice wins (PrismPoll.latest).
   var compareLoads = PrismPoll.latest(), tuneLoads = PrismPoll.latest();
   var bodyEl = $("tune-body"), emptyEl = $("tune-empty");
@@ -79,7 +79,7 @@
       if (j._status === 404) { bodyEl.hidden = true; emptyEl.hidden = false; return false; }
       if (!j.success) { showError((j.message || "The results did not load.") + " Reload the page to try again.", "compare"); return false; }
       if (st.err === "compare") showError("");
-      st.compare = j.compare; st.picks = j.picks || [];
+      st.compare = j.compare; st.picks = j.picks || []; st.picksNote = j.picksNote || "";
       if (!st.set && j.compare.set) st.set = j.compare.set.id;
       S.setGoal(j.compare.goal);
       return true;
@@ -158,6 +158,8 @@
     var t = st.tune, box = $("t-chart"), o = objectiveOf(t);
     var faMax = C.niceMax(Math.max(5, Math.max.apply(null, t.grid.map(function (r) { return r.fa100 || 0; }))));
     var name = t.objectiveName || "Goal";
+    // The left axis runs from 0, or from under it where Youden's J is below 0 (more alerts on empty frames).
+    var least = Math.min.apply(null, t.grid.map(function (r) { return valueAt(r, o) || 0; }).concat([0])), yMin = Math.floor(least * 4) / 4;
     var series = [
       {id: "goal", label: name, cls: "c-f", points: t.grid.map(function (r) { return {x: r.threshold, y: valueAt(r, o)}; })},
       {id: "recall", label: "Recall", cls: "c-r", points: t.grid.map(function (r) { return {x: r.threshold, y: r.recall}; })},
@@ -174,9 +176,9 @@
     var first = t.grid.length ? t.grid[0].threshold : 0.05, last = t.grid.length ? t.grid[t.grid.length - 1].threshold : 1;
     chartSvg = C.lineChart(series, {
       title: name + ", recall, precision and false alerts against the threshold for " + t.model + " on " + t.device,
-      desc: "Left axis 0 to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
+      desc: "Left axis " + yMin + " to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
       xMin: first, xMax: last, xTicks: [0.05, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= first - 1e-9 && v <= last + 1e-9; }), xFmt: function (v) { return v.toFixed(2); },
-      yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
+      yMin: yMin, yTicks: [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= yMin; }), yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
       right: {max: faMax, label: "FA/100", fmt: function (v) { return String(Math.round(v)); }, hover: fmt.n1},
       bands: sug && sug.plateau ? [{x1: sug.plateau[0], x2: sug.plateau[1]}] : [], marks: marks, hlines: hl, top: 30,
       cursor: {x: st.t}, xLabel: "threshold →", avail: box.clientWidth,
@@ -346,8 +348,9 @@
         r.addEventListener("click", function () { confirmRestart(box, r); });
         extra.push(r);
       }
-      var set = j.changes && j.changes.profiles, tried = suggested && set && set.length ? S.triedGoal() : null;
-      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : ""), "ok", extra);
+      // A suggestion that changed something: for which goal, and that it is of another machine's results.
+      var set = j.changes && j.changes.profiles, picked = suggested && set && set.length, tried = picked ? S.triedGoal() : null;
+      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : "") + (picked && st.picksNote ? " " + st.picksNote : ""), "ok", extra);
       afterSave(pairs);
       return j;
     });

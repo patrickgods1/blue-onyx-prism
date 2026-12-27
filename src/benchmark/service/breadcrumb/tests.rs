@@ -2,11 +2,10 @@
 //! was busy at a stop, and a second run beside the first.
 
 use super::*;
+use crate::test_dirs::TempDir;
 
-fn tmp() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-crumb-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp() -> TempDir {
+    TempDir::new("crumb")
 }
 
 #[test]
@@ -25,7 +24,6 @@ fn a_run_that_ends_leaves_nothing() {
     assert!(chrono::DateTime::parse_from_rfc3339(&crumb.time).is_ok());
     drop(trail);
     assert!(!path_in(&root).exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// What a hard hang leaves: the file, unlocked once the process is gone (here: forgotten
@@ -58,7 +56,6 @@ fn a_run_that_never_ended_is_left_behind_and_a_live_one_is_not() {
     clear(&root);
     assert_eq!(left_behind(&root), None);
     assert!(!path_in(&root).exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A run the service gave up on at a planned stop keeps its breadcrumb, which then says the
@@ -109,7 +106,6 @@ fn a_run_left_busy_at_a_stop_is_reported_as_such() {
     trail.mark_stopped();
     drop(trail);
     assert!(!path_in(&root).exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// While a run saves its results it is on no device: a stop then must not call the last one hung,
@@ -151,7 +147,6 @@ fn a_second_run_stays_off_the_file_of_the_first() {
     assert!(path_in(&root).exists(), "the second one removes nothing");
     drop(first);
     assert!(!path_in(&root).exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -163,7 +158,6 @@ fn a_file_nobody_can_read_is_dropped_and_a_missing_folder_is_no_error() {
     let trail = Trail::new(&root.join("gone"));
     trail.note("ort:cpu", "m");
     drop(trail);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A probe (a page load's `clear` / `left_behind`) holding the lock for a moment while a run
@@ -189,7 +183,6 @@ fn a_run_starting_during_a_probe_still_writes() {
     });
     assert_eq!(trail.recorded().device, "ort:cpu");
     drop(trail);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A probe removed the file between the run's open and its lock: the run must not keep
@@ -217,7 +210,6 @@ fn a_path_removed_between_open_and_lock_is_opened_again() {
         Some(&b"written by the run"[..]),
         "the run holds a file the path no longer names"
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// `clear` removes the file under its lock: after it, a run can open a fresh one.
@@ -236,5 +228,4 @@ fn clear_and_left_behind_remove_what_they_report() {
     trail.note("ort:cpu", "m");
     assert_eq!(trail.recorded().model, "m");
     drop(trail);
-    std::fs::remove_dir_all(&root).ok();
 }

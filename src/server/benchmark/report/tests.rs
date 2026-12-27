@@ -92,7 +92,6 @@ async fn saves_the_report_into_an_allowed_folder() {
         v["message"].as_str().unwrap().contains("not a folder"),
         "{v}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// B4: the values to save are picked for the config's goal, as the page's are.
@@ -161,7 +160,7 @@ async fn no_report_from_files_that_do_not_load() {
 /// holding the data root stays fine.
 #[tokio::test]
 async fn report_into_a_protected_folder_is_refused() {
-    let (st, dir) = rooted();
+    let (st, _) = rooted();
     let outer = crate::test_dirs::TempDir::new("report-protected");
     let root = outer.join("data");
     for d in ["tools/x", "openvino"] {
@@ -188,14 +187,13 @@ async fn report_into_a_protected_folder_is_refused() {
     let body = format!("dir={}", enc(&outer));
     let (s, v) = call(&st, post("/v1/benchmark/report", &body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Outside every browsable root: refused. (Unix only: on Windows every drive is a root.)
 #[cfg(unix)]
 #[tokio::test]
 async fn refuses_a_folder_outside_the_roots() {
-    let (st, dir) = rooted();
+    let (st, _) = rooted();
     let (results, _) = crate::benchmark::search::tests::fixture();
     results.save(&results_path(&st.config_path)).unwrap();
     let outside = crate::test_dirs::TempDir::new("bench-out");
@@ -211,5 +209,4 @@ async fn refuses_a_folder_outside_the_roots() {
         "{m}"
     );
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }

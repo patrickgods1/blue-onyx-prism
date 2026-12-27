@@ -628,7 +628,8 @@
   // Compare's headline when combos tie with the best, from the server's parts (headlineParts: the
   // best ok combo, exactly the combos not clearly different from it, the goal metric's range over
   // them, the device they share): {text, list}, `list` naming the ties when there are two or more
-  // (shown under "Which ones"). null without ties: the server's `headline` says all there is.
+  // (shown under "Which ones"). null without ties, or without parts (no combo is the best): the
+  // server's `headline` says all there is.
   // `among`: whom the best is the best of, when rows are left out of the ranking.
   // `notBurstTested`: the server's second sentence when only some rows had a burst test.
   function headlineText(p) {

@@ -352,6 +352,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   no such difference better or worse, also for older runs that were saved with a ± of 0.
 - **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
   while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
+- **Compare no longer calls a model the best when none found anything.** With a score of 0.00 for every model it
+  still named one, and for ROC AUC with 0.50, which is guessing. Now it says that none is the best, and so do the
+  report and the command line; without any accuracy score they say that the order is by speed, and a fast model
+  that found nothing is no longer their best either. The note on a flat curve names this as its first reason; it spoke
+  only of the night model.
 - **Compare no longer calls a model fast that refuses requests in the burst test.** Its time covered the
   answered requests only, and with no answer at all Compare showed the time of one image at a time
   instead. Now more than 5% refused requests is "too slow", with or without a speed budget, the chip says
@@ -639,6 +644,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   goal.** An F1 and a recall at a target looked like one series, and the saved threshold's line mixed the devices it
   was recorded for (a run that does not say for which shows "-"). The comparison of two runs has the earlier run first,
   and a missing value is no longer called "within noise".
+- **History no longer compares Grades with different accuracy weights.** After a change of the weight, a run could look
+  better or worse with the same detections. Such a Grade now shows with its weight, as one of another goal. Runs saved
+  before this version do not say their weight and are compared as before.
 - **Compare says why a model has no result on these images** instead of "not run": its last run may have failed, or
   kept no predictions. p95, p50 and p99 say whether they are the time of the burst test or of one image at a time.
 - **A benchmark report is no longer written from half the results.** When the results or the stored predictions cannot
@@ -660,6 +668,12 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   said that the config already had the recommended devices or confidences also when there was nothing they
   could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
   by itself.
+- **History's trend chart shows a Grade inside the chart.** Its scale ended at 1, but a Grade goes up to 4, so the
+  points were drawn above the chart. A Youden's J below 0 was drawn below it, on Tune too.
+- **`POST /v1/benchmark/apply` with `all=1` no longer saves devices that were measured on other hardware.** The same
+  name can mean another device on this machine. It is refused with the reason, as `--apply` does; a `model` with a
+  `device` is saved as before. Thresholds from such results are still saved, and the answer and the Tune page say where
+  they come from.
 - **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
   them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
   after the run, the document is still printed, with the error in it.
@@ -679,6 +693,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A command's error is shown once**, not a second time as a log line. When it names another command
   (`blue-onyx-prism setup-code`), a line below says how to type it on your system. So do the log lines about
   signing in and the API token.
+- **A problem while `benchmark` saves its results is shown once in the terminal**, not as a log line and again
+  as a warning.
 - **`list-resources` no longer says that everything is installed when something is missing that it cannot
   download.** It says that there is nothing to download, and the list above it has the reason.
 

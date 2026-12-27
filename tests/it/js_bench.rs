@@ -1241,6 +1241,36 @@ fn compare_latest_set_wins_and_a_failed_load_says_so() {
     );
 }
 
+/// Compare without a best combo (no `headlineParts`: none scores above 0): the server's sentence
+/// shows, no row is marked as the top one, and the first row's model is not called worth enabling.
+#[test]
+fn compare_marks_no_row_when_no_combo_is_the_best() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const row = (model, value, position) => ({model, device: 'ort:cpu', block: 'ok', rank: 1, position, metric: {value, low: value, high: value}, speed: {p95Ms: 100}, flags: {}});
+  const view = (value, parts) => ({goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'the server says', headlineParts: parts, notes: [], missing: [],
+    sets: [{id: 'a', title: 'A', frames: 10}], set: {id: 'a', scenes: []}, rows: [row('m1', value, 1), row('m2', value, 2)]});
+  const page = async v => {
+    const W = benchPage({path: '/benchmark/compare', step: 'compare', route: () => ({json: {success: true, compare: v}})}, []);
+    W.load('bench-compare.js');
+    await flush();
+    W.configFns.forEach(f => f({models: [{name: 'm1', key: 'm1', enabled: false}, {name: 'm2', key: 'm2', enabled: true}]}));
+    await flush();
+    return {top: W.$('c-table').all().filter(e => e.tagName === 'TR' && /\btop\b/.test(e.className)).length, off: !W.$('c-off').hidden, says: W.$('c-headline').textContent};
+  };
+  same(await page(view(0, null)), {top: 0, off: false, says: 'the server says'});
+  const best = {best: {model: 'm1', device: 'ort:cpu'}, ties: [], metric: 'F1', among: ''};
+  same(await page(view(0.8, best)), {top: 2, off: true, says: 'the server says'});
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// Compare's column heads name glossary keys (`PB.term`, which shows any other text as itself):
 /// with every optional column on, each head's term is a glossary entry, so a misspelt key cannot
 /// pass as its own one-word tooltip.
@@ -1411,6 +1441,83 @@ const HISTORY: &str = r##"
 })().catch(e => { console.error(e); process.exit(1); });
 "##;
 
+/// The History trend's axis holds every point and interval: a Grade runs from 0 to 4 points, also
+/// beside a point of another goal, and Youden's J can be below 0. The other figures end at 1.
+#[test]
+fn the_history_trend_holds_every_point() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const run = (i, optimize_for, value) => ({threshold: {device: 'openvino:cpu', configured: 0.98}, run_id: 'r' + i, timestamp: '2026-11-0' + (9 - i) + 'T10:00:00Z', settings: {datasets: ['coco'], images: 10},
+    devices: [{device: 'openvino:cpu', total_p95_ms: 900, goal: {optimize_for, value, low: value - 0.1, high: Math.min(optimize_for === 'grade' ? 4 : 1, value + 0.1)}}]});
+  let last = null;
+  const trend = async (kind, goals) => {
+    const runs = goals.map((g, i) => run(i, g[0], g[1]));
+    const W = benchPage({path: '/benchmark/history', search: '?model=A&device=openvino:cpu', step: 'history', route: req => /history\/compare/.test(req.url) ? {json: {success: true, changes: {summary: 's', comparable: true, metrics: []}}}
+      : {json: {success: true, models: {A: runs}, comparability: {A: runs.map(r => ({run_id: r.run_id, comparable: true, reasons: [], otherGoal: {}}))}}}}, []);
+    W.$('h-metric').value = kind;
+    W.ctx.PrismBench.charts.lineChart = (series, o) => { last = {series, o}; return new W.El('svg'); };
+    W.load('bench-history.js');
+    await flush();
+    const ys = last.series.flatMap(s => s.points).flatMap(p => [p.y, p.low, p.high]).filter(v => v !== null);
+    assert.ok(ys.length >= goals.length, kind);
+    assert.ok(ys.every(v => v >= last.o.yMin && v <= last.o.yMax), kind + ' ' + JSON.stringify([goals, last.o.yMin, last.o.yMax]));
+    return last.o;
+  };
+  assert.ok((await trend('goal', [['grade', 2.8], ['grade', 3.2]])).yMax < 4);
+  same((await trend('goal', [['grade', 4], ['grade', 3.2]])).yMax, 4);
+  await trend('goal', [['f1', 0.8], ['grade', 2.4]]);
+  same((await trend('goal', [['f1', 0.95], ['f1', 0.9]])).yMax, 1);
+  assert.ok((await trend('goal', [['youden', -0.05], ['youden', 0.1]])).yMin >= -1);
+  same((await trend('conf', [['grade', 2.8]])).yMax, 1, 'a threshold ends at 1');
+  assert.ok((await trend('p95', [['grade', 2.8]])).yMax > 900);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
+/// Tune's chart: the left axis is 0 to 1, and goes below 0 where Youden's J does.
+#[test]
+fn the_tune_chart_holds_a_negative_youden() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const goal = {metric: "Youden's J", optimizeFor: 'youden', summary: 'J'};
+  let o = null, series = null;
+  const draw = async (objective, fpr) => {
+    const grid = [0.1, 0.33, 0.5].map(t => ({threshold: t, f1: 0.5, recall: 0.5, precision: 0.5, tpr: 0.4, fpr: fpr * (1 - t), fa100: 1, tp: 1, fp: 1, fn: 1}));
+    const W = benchPage({path: '/benchmark/tune', step: 'tune', route: req => {
+      if (/tune\/images/.test(req.url)) return {json: {success: true, images: {total: 0, frames: []}}};
+      if (/benchmark\/tune\?/.test(req.url)) return {json: {success: true, tune: {model: 'm1', device: 'ort:cpu', set: 'a', sets: ['a'], devices: ['ort:cpu'], grid, suggested: {threshold: 0.5}, saved: null, savable: true, objective, objectiveName: 'J', goal}}};
+      if (/benchmark\/compare/.test(req.url)) return {json: {success: true, compare: {goal, sets: [{id: 'a', title: 'a', frames: 5}], set: {id: 'a'}, rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', position: 1, confidence: 0.5, flags: {}}]}, picks: []}};
+      return {json: {success: true}};
+    }}, ['bench-frames.js']);
+    W.ctx.PrismBench.charts.lineChart = (s, opts) => { series = s; o = opts; const e = new W.El('svg'); e.setCursor = () => {}; return e; };
+    W.load('bench-tune.js');
+    await flush();
+    return o;
+  };
+  await draw('youden', 0.9);
+  const low = Math.min(...series[0].points.map(p => p.y));
+  assert.ok(low < -0.4 && low >= o.yMin, low + ' ' + o.yMin);
+  same([o.yMin, o.yTicks[0], o.yTicks.length], [-0.5, -0.5, 7]);
+  await draw('youden', 0.1);
+  same([o.yMin, o.yTicks], [0, [0, 0.25, 0.5, 0.75, 1]]);
+  await draw('f1', 0.9);
+  same([o.yMin, o.yTicks.length], [0, 5]);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// F5, F7 on Tune & save: a slower Compare answer of the set before never replaces the table, so
 /// Save all posts the shown set's values; Save all waits while a set's table loads; a tune answer
 /// of the set before does not pull the page back; a failed load leaves no skeleton.
@@ -1531,7 +1638,7 @@ async function open(o) {
   const W = benchPage({path: '/benchmark/tune', step: 'tune', qs: ticked, search: (o && o.search) || '', route: req => {
     if (/tune\/images/.test(req.url)) return {json: {success: true, images: {total: 0, frames: []}}};
     if (/apply-profiles/.test(req.url)) return o && o.hold ? {hold: true} : {json: (o && o.answer) || {success: true, message: 'Saved.', undo: []}};
-    if (/\/compare/.test(req.url)) return {json: o && o.two ? two[q(req, 'set') || 'a'] : cmp};
+    if (/\/compare/.test(req.url)) return {json: o && o.two ? two[q(req, 'set') || 'a'] : Object.assign({picksNote: o && o.picksNote}, cmp)};
     if (/\/tune\?/.test(req.url)) return {json: tune(q(req, 'model') || 'm1', q(req, 'device') || 'openvino:gpu', Object.assign({set: q(req, 'set') || 'a'}, o && o.tune))};
     return {hold: true};
   }}, ['bench-frames.js', 'bench-tune.js']);
@@ -1699,6 +1806,18 @@ async function open(o) {
     const N = await open({search: '?goal=f2', answer: {success: true, message: 'Nothing changed.', undo: [], changes: {profiles: [], devices: []}}});
     N.$('t-save-btns').firstChild.click(); await flush();
     assert.ok(/Nothing changed\./.test(N.$('t-save-bar').textContent) && !/trying/.test(N.$('t-save-bar').textContent), N.$('t-save-bar').textContent);
+  }
+  { // Suggestions of results of another machine: the save says so, that of a value of my own does not.
+    const changes = {profiles: [{model: 'm1', device: 'openvino:gpu', from: 0.5, to: 0.42}], devices: []};
+    const NOTE = 'Note: the stored results were measured on other hardware (x).';
+    const W = await open({picksNote: NOTE, answer: {success: true, message: 'Saved.', undo: [], changes}});
+    W.$('t-save-conf').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    assert.ok(W.$('t-result').textContent.includes('Saved. ' + NOTE), W.$('t-result').textContent);
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(W.$('t-save-bar').textContent.includes(NOTE), W.$('t-save-bar').textContent);
+    W.$('t-slider').value = '10'; W.$('t-slider').dispatch('input'); await flush();
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(/Saved\./.test(W.$('t-save-bar').textContent) && !W.$('t-save-bar').textContent.includes(NOTE), W.$('t-save-bar').textContent);
   }
   { // W4: the classes the pick counts, and a saved value the grid does not hold is still saved.
     const W = await open({tune: {saved: {threshold: 0.03, source: 'model'}, classesNote: "Counted: person, car: this model's own classes."}});

@@ -89,7 +89,7 @@ async fn apply_one_and_all() {
         m
     };
     let results = BenchmarkResults::new(
-        Default::default(),
+        HardwareSummary::current(),
         Default::default(),
         vec![
             mk("ipcam-general", Some("openvino:cpu")),
@@ -138,6 +138,72 @@ async fn apply_one_and_all() {
         html.contains("benchmark: ort:coreml (configured; restart to use)"),
         "{html}"
     );
+}
+
+/// Results of another machine: `all=1` saves no device (the rule of `--apply`) and says why, a
+/// device a person names is saved, and suggested thresholds are saved with a note.
+#[tokio::test]
+async fn devices_of_other_hardware_are_not_applied() {
+    let st = state();
+    let cfg_path = st.config_path.clone();
+    st.config.update("test", |_| Ok(())).unwrap();
+    let before = std::fs::read(&cfg_path).unwrap();
+    let (mut results, preds) = crate::benchmark::eval::tests::fixture(10, 10);
+    for m in &mut results.models {
+        m.recommended = Some("openvino:cpu".into());
+    }
+    preds
+        .save(&crate::benchmark::search::preds_path(&cfg_path))
+        .unwrap();
+    let here = HardwareSummary::current();
+    let mut elsewhere = here.clone();
+    elsewhere.gpus.push("#9 Old card (NVIDIA, discrete)".into());
+    results.hardware = elsewhere;
+    results.save(&results_path(&cfg_path)).unwrap();
+
+    for body in ["all=1&restart=1", "all=1&model=dfine-s"] {
+        let (s, v) = call(&st, post("/v1/benchmark/apply", body)).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{body}: {v}");
+        let why = v["message"].as_str().unwrap();
+        assert!(
+            why.contains("measured on other hardware (the GPUs changed")
+                && why.contains("#9 Old card"),
+            "{why}"
+        );
+    }
+    assert_eq!(std::fs::read(&cfg_path).unwrap(), before);
+    assert!(!st.restart.is_cancelled());
+    let (s, v) = call(
+        &st,
+        post("/v1/benchmark/apply", "model=dfine-s&device=openvino%3Acpu"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let urls = [
+        "/v1/benchmark/apply-threshold",
+        "/v1/benchmark/apply-profiles",
+    ];
+    let note = "Note: the stored results were measured on other hardware (the GPUs changed";
+    for url in urls {
+        let (s, v) = call(&st, post(url, "all=1&confirm=1")).await;
+        assert_eq!(s, StatusCode::OK, "{url}: {v}");
+        assert!(v["message"].as_str().unwrap().contains(note), "{url}: {v}");
+    }
+    // A value a person types is not of these results.
+    let typed = "model=dfine-s&threshold=0.4";
+    let (_, v) = call(&st, post(urls[0], typed)).await;
+    assert!(!v["message"].as_str().unwrap().contains("hardware"), "{v}");
+
+    // Results of this machine: the devices are saved and nothing is said.
+    results.hardware = here;
+    results.save(&results_path(&cfg_path)).unwrap();
+    let (s, v) = call(&st, post("/v1/benchmark/apply", "all=1")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for url in urls {
+        let (_, v) = call(&st, post(url, "all=1&confirm=1")).await;
+        assert!(!v["message"].as_str().unwrap().contains("hardware"), "{v}");
+    }
 }
 
 #[tokio::test]

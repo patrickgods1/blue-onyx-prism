@@ -17,7 +17,7 @@ fn device(runtime: Runtime, actual: &str, spec: &str) -> crate::backend::device:
 /// runtime without a cache says so.
 #[test]
 fn cache_status_watches_the_compiles_own_folder() {
-    let root = std::env::temp_dir().join(format!("bop-cache-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("cache");
     let cpu = crate::backend::device::ov_cache_dir(&root, "CPU", "f32");
     let gpu = crate::backend::device::ov_cache_dir(&root, "GPU.1", "f16");
     std::fs::create_dir_all(&cpu).unwrap();
@@ -100,5 +100,4 @@ fn cache_status_watches_the_compiles_own_folder() {
         let d = device(Runtime::Ort, "x", spec);
         assert_eq!(cache_status(&before, &after, &d), "none", "{spec}");
     }
-    std::fs::remove_dir_all(&root).unwrap();
 }

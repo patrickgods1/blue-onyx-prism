@@ -187,6 +187,21 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
     p.save(&preds_path(&st.config_path)).unwrap();
     let (_, plain) = call(&st, get("/v1/benchmark/compare?set=own")).await;
     assert!(plain.get("picks").is_none(), "only for who asks");
+    // The fixture names no hardware, so it is another machine's: said beside the picks.
+    assert!(plain.get("picksNote").is_none(), "only for who asks");
+    let picks_note = async || {
+        let uri = "/v1/benchmark/compare?set=own&picks=1";
+        call(&st, get(uri)).await.1["picksNote"].clone()
+    };
+    let note = picks_note().await;
+    let said = note.as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("Note: the stored results were measured on other hardware ("),
+        "{note}"
+    );
+    r.hardware = crate::benchmark::report::HardwareSummary::current();
+    r.save(&results_path(&st.config_path)).unwrap();
+    assert!(picks_note().await.is_null(), "results of this machine");
     let mut differs = false;
     let mut figures = Vec::new();
     for goal in ["f1", "f2", "ap50&tune_for=f2"] {

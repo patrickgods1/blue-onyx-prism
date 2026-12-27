@@ -675,8 +675,7 @@ mod served_tests {
     /// left out with a note (fail-open, as the service), a model without rules says so.
     #[test]
     fn served_variants_follow_the_live_settings() {
-        let dir = std::env::temp_dir().join(format!("bop-served-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dirs::TempDir::new("served");
         std::fs::write(dir.join("a.onnx"), b"x").unwrap();
         let a = ModelConfig {
             name: Some("a".into()),
@@ -717,6 +716,5 @@ mod served_tests {
         assert!(text.contains("unverified (fail-open"), "{text}");
         assert_eq!(s.fingerprint, served_fingerprint(&config, &m));
         assert_eq!(s.fingerprint.len(), 16);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

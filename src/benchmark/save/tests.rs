@@ -81,6 +81,36 @@ fn recorded(path: &Path, name: &str) -> Vec<String> {
     h.entries(name).iter().map(|e| e.run_id.clone()).collect()
 }
 
+/// Each warning that a save returns is one line in the log: the command line shows its log and prints
+/// them no second time.
+#[test]
+fn the_warnings_of_a_save_are_each_logged_once() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    // A damaged history and damaged predictions.
+    let run = || {
+        let (_dir, path) = folder("save-warnings");
+        std::fs::write(history_path(&path), "{nope").unwrap();
+        let preds = path.with_file_name(crate::benchmark::search::PREDS_FILE);
+        std::fs::write(preds, "{nope").unwrap();
+        let saved = save_run(&path, with("2026.0", vec![ran("a", NOW)])).unwrap();
+        assert!(saved.merge_warning.is_none());
+        saved.warnings
+    };
+    // As in `config_store`'s test of the log: met here first, and with two subscribers.
+    run();
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let logged = crate::logbuf::LogBuffer::new(100);
+    let _here =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    let warnings = run();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    let entries = logged.since(0, None, 100).entries;
+    for w in &warnings {
+        let lines = entries.iter().filter(|e| e.message == *w).count();
+        assert_eq!(lines, 1, "{w}: {entries:?}");
+    }
+}
+
 /// After an update of the runtimes a run drops every earlier result. A failed model alone was
 /// then the end of all of them, when they came from a version without a history.
 #[test]
