@@ -724,6 +724,13 @@ def self_test_redactor() -> None:
     assert site_fields(info, r) == {"title": "v", "uploader": None, "channel": None, "license": None, "duration": 3,
                                     "webpage_url": "https://cdn.example.com/a/v.mp4", "extractor": "generic",
                                     "upload_date": None, "id": "v"}
+    # The other extractors that make the ID from the URL, also from a piece of the query after a `/`.
+    for name in ("html5", "HTML5", "generic:quoted-html", "wordpress:playlist", "CamtasiaEmbed", "", None):
+        for page in (url, "https://cdn.example.com/watch.php?token=a/SECRETvalue"):
+            info = {"extractor": name, "webpage_url": page, "id": generic_id(page) + "-1", "title": "v"}
+            got = site_fields(info, Redactor(page, page.split("?")[0]))
+            assert not any(x in str(got) for x in ("AbC", "SECRET", "?")), (name, got)
+    assert r("[html5] en.AbC+9-1: failed") == "[html5] failed"
     # A known site keeps its page URL and ID, and messages name them.
     page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     r = Redactor(page + "&si=sharetoken1", page)
@@ -977,8 +984,8 @@ class ConnectGuard:
 
 URL_TEXT = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]*)""")
 QUERY_TEXT = re.compile(r"""\?[^\s"'<>?]*=[^\s"'<>]*""")
-# The generic extractor's messages start with its ID, which can be any piece of a query.
-GENERIC_ID_TEXT = re.compile(r"\[generic\] \S+: ")
+# The messages of the extractors that make the ID from the URL start with it: it can be any piece of a query.
+GENERIC_ID_TEXT = re.compile(r"\[(generic[^\]\s]*|html5)\] \S+: ")
 
 
 def generic_id(url: str) -> str:
@@ -1023,7 +1030,7 @@ class Redactor:
         pieces = []
         for piece in str(text).split(self.url):
             piece = self.secrets.sub("...", piece)
-            piece = GENERIC_ID_TEXT.sub("[generic] ", piece)
+            piece = GENERIC_ID_TEXT.sub(r"[\1] ", piece)
             pieces.append(QUERY_TEXT.sub("", URL_TEXT.sub(self.bare, piece)))
         return self.shown.join(pieces)
 
@@ -1083,17 +1090,25 @@ def download_one(ydl, url: str, download_error=Exception, redact: Redactor | Non
 SITE_FIELDS = ("title", "uploader", "channel", "webpage_url", "extractor", "license", "duration", "upload_date", "id")
 
 
+def no_site(extractor: str | None) -> bool:
+    """Whether yt-dlp's `extractor` belongs to no site: it reads any page (`generic`, `generic:quoted-html`,
+    `html5`, `wordpress:...`, `...Embed`) and makes the ID from the URL or a file name. `is_site` in
+    `src/training/import/repeats.rs` is the same rule."""
+    e = (extractor or "").strip().lower()
+    return not e or e == "html5" or e.startswith(("generic", "wordpress:")) or e.endswith("embed")
+
+
 def site_fields(info: dict, redact: Redactor) -> dict:
     """What the site reports, for the provenance. A site yt-dlp knows keeps its page URL (without the
     fragment) and video ID as they are: they say which video the licence belongs to. Many sites
     report no page of their own, and yt-dlp then gives the URL that was asked for: that one becomes
-    `shown`. The generic extractor takes both, and the title, from the URL, so there they lose its query."""
+    `shown`. Without a site (`no_site`) both, and the title, come from the URL, so there they lose its query."""
     keep = {k: info.get(k) for k in SITE_FIELDS}
     page = keep["webpage_url"]
     if isinstance(page, str):
         page = page.split("#", 1)[0]
         keep["webpage_url"] = redact.shown if page == redact.url.split("#", 1)[0] else page
-    if (keep["extractor"] or "generic").lower() == "generic":
+    if no_site(keep["extractor"]):
         keep = {k: redact(v) if isinstance(v, str) else v for k, v in keep.items()}
         page = URL_TEXT.sub(Redactor.bare, info.get("webpage_url") or redact.url)
         keep.update(webpage_url=page, id=generic_id(page))

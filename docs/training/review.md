@@ -75,7 +75,7 @@ Other subfolders (an export's `images/`, `refine/`, `spots/`) are not looked in,
 and a folder that cannot be listed is counted as unreadable. So is an `index.jsonl` or the `review-queue.jsonl`
 that cannot be read: the `.jpg` files whose line may be in it are then not called strays or unlisted. The answer
 names up to five strays (sorted), the page the count and the first. **Import** is how outside images enter the layout; it
-never reads the folder under review, so copy the strays to a folder outside it first.
+never reads the frame folders of the folder under review, so copy the strays to a folder outside it first.
 
 **Unlisted frames.** A `<stem>.jpg` with its `<stem>.json` sidecar beside it and no line is not a stray but an
 **unlisted frame**: the collector wrote it whole, and a copy or restore of the folder left its index line

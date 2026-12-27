@@ -8,6 +8,8 @@ use crate::test_dirs::TempDir;
 /// pictures only, in the plan and in the job; the two folders themselves are refused.
 #[test]
 fn an_import_of_the_folder_that_holds_the_dataset_leaves_the_dataset_out() {
+    // The second import knows the pictures again by their time.
+    let _zone = ZoneSet::new("utc");
     let t = TempDir::new("import-holds-dataset");
     std::fs::create_dir_all(t.join("snaps")).unwrap();
     for i in 0..2 {
@@ -25,8 +27,7 @@ fn an_import_of_the_folder_that_holds_the_dataset_leaves_the_dataset_out() {
     assert_eq!(records(&t.join("dataset")).len(), 2);
     assert!(
         warnings(&rep).contains(
-            &"the dataset folder and the training folder in it are left out, so that no picture \
-              comes in twice"
+            &"left out, so that no picture comes in twice: the dataset folder, the training folder"
                 .to_string()
         ),
         "{rep}"
@@ -124,12 +125,19 @@ fn a_video_imported_before_is_skipped_under_any_name_date_and_camera() {
             out.summary
         );
         assert!(
-            out.summary
-                .contains(" again, first delete the frames it left: the files with _imp-"),
+            out.summary.contains(
+                " again, first delete the frames it left, the .jpg and the .json of each: "
+            ),
             "{}",
             out.summary
         );
-        assert!(log.contains(&format!("line {same}: skipped")), "{log:#?}");
+        let line = log
+            .iter()
+            .find(|l| l.starts_with(&format!("line {same}: skipped. ")));
+        assert!(
+            line.is_some_and(|l| l.contains("the files with _imp-")),
+            "{log:#?}"
+        );
         assert_eq!(out.result["frames"], 0);
         assert_eq!(out.result["skipped_videos"], serde_json::json!([same]));
         assert_eq!(extracted(&fake), (0, false), "no program ran");
@@ -147,10 +155,14 @@ fn of_two_copies_in_one_import_one_comes_in() {
     for (day, bytes) in [(15, "a"), (16, "a"), (17, "new")] {
         clip(&clips, &format!("Yard.202403{day}_083012.mp4"), bytes);
     }
-    // Nothing to know an empty file by: the extraction says what is wrong with it.
-    clip(&clips, "Yard.20240318_083012.mp4", "");
-    clip(&clips, "Yard.20240319_083012.mp4", "");
-    let fake = ImportFake::new(2, 0);
+    // Nothing to know an empty file by, so it is no copy: the extraction says what is wrong with it.
+    clip(&clips, "Yard.20240321_083012.mp4", "");
+    clip(&clips, "Yard.20240322_083012.mp4", "");
+    let fake = || ImportFake {
+        fail_on: Some("Yard.2024032"),
+        ..ImportFake::new(2, 0)
+    };
+    let (again, fake) = (fake(), fake());
     let (out, _) = import(&t, &clips, None, &fake);
     let same =
         "Yard.20240316_083012.mp4 is the same video as Yard.20240315_083012.mp4 in this import";
@@ -167,29 +179,44 @@ fn of_two_copies_in_one_import_one_comes_in() {
     assert_eq!(out.result["videos"], 4);
     assert_eq!(extracted(&fake).0, 4);
     let dir = t.join("dataset");
-    assert_eq!(records(&dir).len(), 8);
+    assert_eq!(records(&dir).len(), 4);
     assert!(records(&dir).iter().all(|r| !r.id.starts_with("20240316")));
     let names: Vec<String> = write::read_imports(&dir)[0]
         .videos
         .iter()
         .map(|v| v.name.clone())
         .collect();
-    assert_eq!(names.len(), 4, "{names:?}");
-    // Everything skipped is an import that is done, not an error.
-    for f in ["Yard.20240318_083012.mp4", "Yard.20240319_083012.mp4"] {
-        std::fs::remove_file(clips.join(f)).unwrap();
-    }
-    let (out, _) = import(&t, &clips, None, &ImportFake::new(2, 0));
+    assert_eq!(
+        names,
+        ["Yard.20240315_083012.mp4", "Yard.20240317_083012.mp4"]
+    );
+    // Again: all is in but the two that cannot be read. Done, not an error, and it names them.
+    let (out, _) = import(&t, &clips, None, &again);
+    assert_eq!(extracted(&again).0, 2);
     assert!(
-        out.summary.starts_with(
-            "nothing new to import: 3 videos skipped, so their frames are not used for both training \
-             and testing: Yard.20240315_083012.mp4 was imported on "
-        ),
+        out.summary
+            .starts_with("nothing new to import: Yard.20240321_083012.mp4: not read (")
+            && out
+                .summary
+                .contains("; Yard.20240322_083012.mp4: not read (")
+            && out.summary.contains(
+                "; 3 videos skipped, so their frames are not used for both training and testing: \
+                 Yard.20240315_083012.mp4 was imported on "
+            ),
         "{}",
         out.summary
     );
+    let said = warnings(&out.result);
+    assert_eq!(
+        said.iter().filter(|w| w.contains(": not read (")).count(),
+        2,
+        "{said:?}"
+    );
     assert_eq!(out.result["skipped_videos"].as_array().unwrap().len(), 3);
     // A picture is new.
+    for f in ["Yard.20240321_083012.mp4", "Yard.20240322_083012.mp4"] {
+        std::fs::remove_file(clips.join(f)).unwrap();
+    }
     std::fs::write(clips.join("Yard.20240320_120000.jpg"), jpeg(5, false)).unwrap();
     let fake = ImportFake::new(2, 0);
     let (out, _) = import(&t, &clips, None, &fake);
@@ -287,6 +314,60 @@ fn a_video_an_import_did_not_finish_can_be_imported_again() {
         out.summary
     );
     assert_eq!(records(&dir).len(), 16);
+    // The record has all eight, also the two the stopped import had written, but counts what it wrote.
+    let lines = write::read_imports(&dir);
+    let (last, second) = (&lines[1], &lines[1].videos[0]);
+    assert_eq!((last.frames, second.frames.len()), (6, 8));
+    let other = |fake: &ImportFake| import(&t, &clips, Some("other"), fake).0;
+    let id = format!("_imp-{}-", last.id.rsplit('-').next().unwrap());
+    let wrote: Vec<&String> = second.frames.iter().filter(|r| r.contains(&id)).collect();
+    assert_eq!(wrote.len(), 6);
+    for rel in wrote {
+        for ext in ["jpg", "json"] {
+            std::fs::remove_file(dir.join(rel).with_extension(ext)).unwrap();
+        }
+    }
+    assert_eq!(
+        other(&ImportFake::new(8, 0)).result["frames"],
+        0,
+        "two frames of the second video are still there"
+    );
+    // Without the list (or from before 0.3.1) the frames are known by their time, and the videos are
+    // recorded then: a line that counts no frame.
+    std::fs::remove_file(dir.join(write::IMPORTS_FILE)).unwrap();
+    let out = run(&job(), &ImportFake::new(8, 0)).0.unwrap();
+    assert_eq!(
+        out.result["frames"], 6,
+        "those deleted above: {}",
+        out.summary
+    );
+    std::fs::remove_file(dir.join(write::IMPORTS_FILE)).unwrap();
+    let out = run(&job(), &ImportFake::new(8, 0)).0.unwrap();
+    assert_eq!(out.result["frames"], 0, "{}", out.summary);
+    let line = &write::read_imports(&dir)[0];
+    let held: Vec<usize> = line.videos.iter().map(|v| v.frames.len()).collect();
+    assert_eq!((line.frames, held), (0, vec![8, 8]));
+    assert_eq!(other(&ImportFake::new(8, 0)).result["frames"], 0);
+}
+
+/// A video of which a kept frame was not found again at full resolution is not finished: importing it
+/// again brings the frame that lacks.
+#[test]
+fn a_video_that_lacks_a_frame_can_be_imported_again() {
+    let t = TempDir::new("import-lacks");
+    let path = clip(&t, "a/clip.mp4", "the yard");
+    let broken = ImportFake {
+        missing: vec!["f_000001.jpg"],
+        ..ImportFake::new(3, 0)
+    };
+    assert_eq!(import(&t, &path, None, &broken).0.result["frames"], 2);
+    let dir = t.join("dataset");
+    assert!(write::read_imports(&dir)[0].videos.is_empty());
+    let (out, _) = import(&t, &path, None, &ImportFake::new(3, 0));
+    assert_eq!(out.result["frames"], 1, "{}", out.summary);
+    assert_eq!(write::read_imports(&dir)[1].videos[0].frames.len(), 3);
+    let (out, _) = import(&t, &path, None, &ImportFake::new(3, 0));
+    assert!(out.summary.starts_with("nothing new"), "{}", out.summary);
 }
 
 /// The way to import a video again, as the sentence says it: delete the frames it left. Then the newer
@@ -320,6 +401,11 @@ fn a_video_whose_frames_were_deleted_can_be_imported_again() {
         "{said:?}"
     );
     assert_eq!(std::fs::read_to_string(&list).unwrap(), text, "left alone");
+    // Not said of an import without a video.
+    std::fs::create_dir_all(t.join("snaps")).unwrap();
+    std::fs::write(t.join("snaps/s.jpg"), jpeg(5, false)).unwrap();
+    let (out, _) = import(&t, &t.join("snaps"), None, &ImportFake::new(0, 0));
+    assert_eq!(warnings(&out.result), Vec::<String>::new());
 }
 
 /// The parts of a recording all carry its start time: a part that is skipped still counts for where the

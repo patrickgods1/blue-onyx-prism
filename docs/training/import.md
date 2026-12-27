@@ -62,9 +62,9 @@ A video URL is downloaded under these rules:
   not shown or stored: titles, logs, `imports.jsonl` and the provenance have the URL without it. The video ID
   of YouTube, Facebook and Dailymotion links stays. For a site yt-dlp knows, the provenance also keeps
   the site's name, the video's ID and the page URL as the site reports it, because the licence belongs to
-  that page. A token in the path of a URL is not recognised, nor is
-  a very short value of the query once a site repeats it in a message, and a URL typed after `--url` is in your
-  shell's history.
+  that page. From a page that belongs to no such site it keeps only what the URL without its query shows. A token
+  in the path of a URL is not recognised, nor is a very short value of the query once a site repeats it in a
+  message, and a URL typed after `--url` is in your shell's history.
 - No playlists and no live streams.
 - A video-only format up to 1080 p, so no streams have to be merged; at most 2 GB.
 - yt-dlp downloads it alone: plugins are not loaded and no other program is started, also when ffmpeg or a
@@ -73,29 +73,44 @@ A video URL is downloaded under these rules:
 - What the site reports (title, uploader, page URL, licence) goes into the provenance next to your
   confirmation. A site licence that differs from yours is a warning.
 
-**Our own folders are never read.** The dataset folder, the folder under review, the folder in *Save frames to* and
-the training folder are left out when the folder you import holds them (a whole drive, for example), and an import
-of one of them, or of something in it, is refused. Their pictures are in use already: a second copy could be used
-for training and for testing. To add an image you put into the dataset folder yourself, copy it to a folder outside it
-and import that.
+**Our own pictures are never read.** They are in use already: a second copy could be used for training
+and for testing. When the folder you import holds one of these (a whole drive, for example), it is left out, and an
+import of one of them, or of something in it, is refused:
+
+- the dataset folder and the training folder;
+- the `day`, `night` and `ir` folders of the folder under review and of the folder in *Save frames to*. Clips
+  beside them are read, so you can save the frames into the folder that holds the clips.
+
+To add an image you put into the dataset folder yourself, copy it to a folder outside it and import that.
 
 **A video comes in once.** An import skips a video that an earlier import into the same folder brought in, also
-under another name, date or camera, and the second copy of a video in the import itself. Its frames could
-otherwise be used for training and for testing, and the test result would look better than it is. The job's log
-and result name the skipped videos and the date of the import they came in with. An import that finds nothing else
-is done, with 0 frames. How a video is recognised:
+under another name, date or camera. Its frames could otherwise be used for training and for testing, and the test
+result would look better than it is. Of copies in one import it reads one: the first whose name gives the
+recording time, else the first. The job's log and result name the skipped videos and the date of the import they
+came in with. An import that finds nothing else is done, with 0 frames, and names the videos it could not read.
+How a video is recognised:
 
 - by its size and the SHA-256 of its first and last MiB, before anything is extracted. A video URL is downloaded
-  first; a video of a site yt-dlp knows (YouTube, for example) is also recognised by the site's own ID;
-- only when the earlier import finished the video and kept a frame of it that is still in the folder.
+  first; a video of a site yt-dlp knows (YouTube, for example) is also recognised by the site's own ID, even when
+  the site now sends another file of it. A video tag on an ordinary page has no such ID;
+- only when all frames the earlier import kept of it came in, and at least one is still in the folder. A video
+  whose import failed, was cancelled or lost a frame at full resolution can be imported again; the frames that
+  are there already are not written twice.
 
 Not recognised: videos imported before 0.3.1, a re-encoded or cut copy, and pictures (those have
-[a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as usual.
+[a check of their own](#frame-names-and-times)). A video that cannot be read for the comparison is imported as
+usual.
 
-To import a skipped video again, for example to keep more frames of it, first delete the frames it left. The
-message names the files (`_imp-<id>-<from>` to `_imp-<id>-<to>` in their names, `.jpg`, `.json` and
-`.labels.json`) and their folders. What you marked on those frames goes with them. Frames that
-[retention](#retention) removed count as deleted too.
+To import a skipped video again, for example to keep more frames of it, first delete the frames it left:
+
+1. Take the folders and the names from the message (`_imp-<id>-<from>` to `_imp-<id>-<to>`). The job's log has them
+   for every skipped video, the summary for the first.
+2. Delete those files in your file manager, the `.jpg` and the `.json` of each frame, and its `.labels.json` if it
+   has one. When only the `.jpg` is gone, the video comes in, but its frames at the same time and camera still count
+   as imported before.
+3. Import the video.
+
+What you marked on those frames goes with them. Frames that [retention](#retention) removed count as deleted too.
 
 The full MEVA corpus (328 h, 516 GB, `s3://mevadata-public-01/drops-123-r13/`) is not pinned; more clips can
 be added to the catalog the same way as the sample.

@@ -5,6 +5,7 @@
 //! the per-import licence confirmation, and [`blue_iris_time`] (wall time in the configured zone) /
 //! [`camera_of`] read Blue Iris file names (`Driveway.20240315_083012.mp4`).
 
+use crate::collect::layout::SCENES;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -70,9 +71,77 @@ pub fn is_image(p: &Path) -> bool {
 /// could be used for training and for testing ([`super::own_folders`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Own {
-    /// What a person knows it as (`dataset folder`).
-    pub what: &'static str,
+    pub kind: OwnKind,
     pub dir: PathBuf,
+}
+
+/// Which folder an [`Own`] is, and with it what of the folder is ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnKind {
+    /// All of it.
+    Dataset,
+    /// Its scene folders ([`SCENES`]): a person's clips can be beside them.
+    Review,
+    /// Like [`Self::Review`].
+    SavedTo,
+    /// All of it.
+    Training,
+}
+
+impl OwnKind {
+    /// What the walk leaves out of it.
+    fn left_out(self) -> &'static str {
+        match self {
+            Self::Dataset => "the dataset folder",
+            Self::Review => "the frames in the folder under review",
+            Self::SavedTo => "the frames in the folder they are saved to",
+            Self::Training => "the training folder",
+        }
+    }
+}
+
+impl Own {
+    /// The folders of it that are ours.
+    fn dirs(&self) -> Vec<PathBuf> {
+        match self.kind {
+            OwnKind::Dataset | OwnKind::Training => vec![self.dir.clone()],
+            OwnKind::Review | OwnKind::SavedTo => SCENES.iter().map(|s| self.dir.join(s)).collect(),
+        }
+    }
+
+    /// Why `path` is not imported, which is `ours` (one of [`Self::dirs`]) or in it, and what to do.
+    fn refusal(&self, path: &Path, ours: &Path, same: bool) -> String {
+        let whole = |name: &str, why: &str| {
+            let place = if same {
+                format!("the {name}")
+            } else {
+                format!("in the {name} ({})", self.dir.display())
+            };
+            format!("is {place}, {why}: choose a video or folder outside it")
+        };
+        let ours = ours.display();
+        let why = match self.kind {
+            OwnKind::Dataset => whole("dataset folder", "whose pictures are in use already"),
+            OwnKind::Training => whole(
+                "training folder",
+                "which holds copies of pictures that are in use already",
+            ),
+            OwnKind::Review => format!(
+                "is where the frames of the folder under review ({}) are, which are in use already: \
+                 choose a video or folder outside {ours}",
+                self.dir.display()
+            ),
+            OwnKind::SavedTo => format!(
+                "is where the frames of imports into {} are saved: choose a video or folder outside \
+                 {ours}, or save the frames to another folder",
+                self.dir.display()
+            ),
+        };
+        format!(
+            "{} {why}, so that no picture comes in twice",
+            path.display()
+        )
+    }
 }
 
 /// Why a listing stopped before the end of the walk.
@@ -158,7 +227,7 @@ pub struct Discovered {
     /// Folders that could not be listed, or not to their end, and entries that could not be looked
     /// at. One count without names: a whole drive always has system folders nobody may read.
     pub unreadable: usize,
-    /// Our own folders that were left out ([`Own::what`]).
+    /// What of our own folders was left out ([`OwnKind::left_out`]).
     pub own: Vec<&'static str>,
 }
 
@@ -182,9 +251,8 @@ impl Discovered {
         }
         if !self.own.is_empty() {
             w.push(format!(
-                "the {} in it {} left out, so that no picture comes in twice",
-                self.own.join(" and the "),
-                if self.own.len() == 1 { "is" } else { "are" }
+                "left out, so that no picture comes in twice: {}",
+                self.own.join(", ")
             ));
         }
         match self.stopped {
@@ -277,29 +345,22 @@ pub fn discover_with(path: &Path, budget: &Budget<'_>) -> Result<Discovered> {
     Ok(d)
 }
 
-/// Which of `own` are below `path`, as the walk of `path` meets them, with what they are. An error when
-/// `path` is one of them or in one. Links are resolved on both sides; the walk itself follows none.
+/// Which folders of `own` are below `path`, as the walk of `path` meets them, with what they are. An error
+/// when `path` is one of them or in one. Links are resolved on both sides; the walk itself follows none.
 fn own_in(path: &Path, own: &[Own]) -> Result<Vec<(PathBuf, &'static str)>> {
     // As written where there is no canonical path: a folder that is not there yet, some drives.
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let root = real(path);
     let mut below = Vec::new();
     for o in own {
-        let dir = real(&o.dir);
-        if root.starts_with(&dir) {
-            let place = if root == dir {
-                format!("the {}", o.what)
-            } else {
-                format!("in the {} ({})", o.what, o.dir.display())
-            };
-            bail!(
-                "{} is {place}, whose pictures are in use already: choose a video or folder outside \
-                 it, so that no picture comes in twice",
-                path.display()
-            );
-        }
-        if let Ok(rel) = dir.strip_prefix(&root) {
-            below.push((path.join(rel), o.what));
+        for ours in o.dirs() {
+            let dir = real(&ours);
+            if root.starts_with(&dir) {
+                bail!("{}", o.refusal(path, &ours, root == dir));
+            }
+            if let Ok(rel) = dir.strip_prefix(&root) {
+                below.push((path.join(rel), o.kind.left_out()));
+            }
         }
     }
     Ok(below)
@@ -476,6 +537,11 @@ pub fn blue_iris_time(
         }
     }
     None
+}
+
+/// Whether the file name `name` gives the recording time ([`blue_iris_time`], [`meva_time`]).
+pub fn names_time(name: &str) -> bool {
+    blue_iris_time(name, crate::clock::Zone::Utc).is_some() || meva_time(name).is_some()
 }
 
 /// The part of a Blue Iris recording exported in segments (`Back.20261010_160000_3.mp4`: every

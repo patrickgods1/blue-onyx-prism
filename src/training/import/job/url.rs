@@ -51,7 +51,8 @@ impl Drop for UrlFile {
 }
 
 /// The provenance's site metadata of yt-dlp's `fetched` event `ev` (the event without its
-/// `event` and `file`; the page URL and ID without the query unless yt-dlp knows the site, whose
+/// `event` and `file`; the page URL and ID without the query unless yt-dlp knows the site
+/// ([`repeats::is_site`]), whose
 /// page and ID say what the licence belongs to; a page that is the URL `asked` for loses it
 /// always, as `import_footage.py` has done already), and a warning when the licence it reports is neither the confirmed
 /// `license` nor contains it (or is contained in it), case aside.
@@ -68,7 +69,7 @@ fn site_info(
         let known = o
             .get("extractor")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|e| !e.is_empty() && !e.eq_ignore_ascii_case("generic"));
+            .is_some_and(repeats::is_site);
         if let Some(serde_json::Value::String(u)) = o.get_mut("webpage_url") {
             *u = if !known || bare(u) == bare(asked) {
                 source::redact_url(u)
@@ -76,8 +77,16 @@ fn site_info(
                 bare(u)
             };
         }
-        if !known && let Some(serde_json::Value::String(id)) = o.get_mut("id") {
+        // Made from the URL: kept only when the page without its query shows it too.
+        if !known && let Some(serde_json::Value::String(mut id)) = o.remove("id") {
             id.truncate(id.find(['?', '#']).unwrap_or(id.len()));
+            let page = o.get("webpage_url").and_then(serde_json::Value::as_str);
+            if !id.is_empty()
+                && (source::redact_url(asked).contains(&id)
+                    || page.is_some_and(|p| p.contains(&id)))
+            {
+                o.insert("id".into(), id.into());
+            }
         }
     }
     let warning = site

@@ -54,8 +54,18 @@ fn only_a_site_yt_dlp_knows_gives_an_id() {
         serde_json::json!({"extractor": "youtube", "id": ""}),
         serde_json::json!({"extractor": "youtube"}),
         serde_json::json!({"id": "v"}),
+        // An ordinary page with a <video> tag: `view.php?id=1` and `?id=2` both give this.
+        serde_json::json!({"extractor": "html5", "id": "view-1"}),
+        serde_json::json!({"extractor": "HTML5", "id": "view-1"}),
+        serde_json::json!({"extractor": "generic:quoted-html", "id": "view"}),
+        serde_json::json!({"extractor": "wordpress:playlist", "id": "clip"}),
+        serde_json::json!({"extractor": "CamtasiaEmbed", "id": "clip"}),
+        // A piece of a query.
+        serde_json::json!({"extractor": "known", "id": "watch?token=SECRET"}),
+        serde_json::json!({"extractor": "known", "id": "a&b"}),
+        serde_json::json!({"extractor": "known", "id": "t=1"}),
     ] {
-        assert_eq!(key(v), None);
+        assert_eq!(key(v.clone()), None, "{v}");
     }
 }
 
@@ -140,7 +150,7 @@ fn a_video_of_an_earlier_import_counts_while_a_frame_of_it_is_there() {
         format!(
             "clip2.mp4 is the same video as clip.mp4, imported on 2026-12-20: skipped, so its \
              frames are not used for both training and testing. To import clip2.mp4 again, first \
-             delete the frames it left: the files with _imp-ab12-00003 to _imp-ab12-00007 in their \
+             delete the frames it left, the .jpg and the .json of each: the files with _imp-ab12-00003 to _imp-ab12-00007 in their \
              names, in day/yard/2024-03-15, day/yard/2024-03-16 under {}",
             t.display()
         )
@@ -162,6 +172,89 @@ fn a_video_of_an_earlier_import_counts_while_a_frame_of_it_is_there() {
     assert!(known().find(&look("c.mp4", "yard", "9-aa")).is_some());
     std::fs::remove_file(t.join(&frames[1]).with_extension("json")).unwrap();
     assert!(known().find(&look("c.mp4", "yard", "9-aa")).is_none());
+}
+
+/// The files to delete are those that are still there, and all their folders: following the message once
+/// is enough. Two imports that wrote parts of one video have a range each.
+#[test]
+fn the_message_names_what_is_left_in_every_folder() {
+    let t = TempDir::new("import-left");
+    let mut frames: Vec<String> = (1..=6)
+        .map(|k| rel(&format!("2024-03-{:02}", 10 + k), &format!("ab12-0000{k}")))
+        .collect();
+    frames.push(rel("2024-03-16", "cd34-00002"));
+    imported(
+        &t,
+        "2026-12-20T00:00:00Z",
+        vec![video("clip.mp4", "9-aa", &frames)],
+    );
+    let left = || {
+        let mut k = Known::read(&t, Zone::Utc);
+        k.find(&look("clip.mp4", "yard", "9-aa"))
+            .and_then(|s| s.frames)
+    };
+    let under = t.display().to_string();
+    assert_eq!(
+        left().unwrap(),
+        format!(
+            "the files with _imp-ab12-00001 to _imp-ab12-00006 or _imp-cd34-00002 in their names, in \
+             day/yard/2024-03-11, day/yard/2024-03-12, day/yard/2024-03-13, day/yard/2024-03-14, \
+             day/yard/2024-03-15, day/yard/2024-03-16 under {under}"
+        )
+    );
+    // Two of them emptied, one of these by its image alone.
+    std::fs::remove_dir_all(t.join("day/yard/2024-03-11")).unwrap();
+    std::fs::remove_file(t.join(&frames[1])).unwrap();
+    assert_eq!(
+        left().unwrap(),
+        format!(
+            "the files with _imp-ab12-00003 to _imp-ab12-00006 or _imp-cd34-00002 in their names, in \
+             day/yard/2024-03-13, day/yard/2024-03-14, day/yard/2024-03-15, day/yard/2024-03-16 under \
+             {under}"
+        )
+    );
+    for f in &frames[2..] {
+        std::fs::remove_file(t.join(f)).unwrap();
+    }
+    assert_eq!(left(), None);
+}
+
+/// The copy whose name gives the recording time is read, wherever it is in the list.
+#[test]
+fn of_copies_the_one_with_a_time_in_its_name_is_read() {
+    let looks = [
+        look("a copy.mp4", "yard", "9-aa"),
+        look("other.mp4", "yard", "9-bb"),
+        look("Yard.20240315_083012.mp4", "yard", "9-aa"),
+        look("Yard.20240316_083012.mp4", "yard", "9-aa"),
+        look("z.mp4", "yard", "9-bb"),
+    ];
+    let (kept, skipped) = split(&mut Known::default(), &looks);
+    assert_eq!(kept, [1, 2]);
+    let said: Vec<(usize, Option<usize>, &str)> = skipped
+        .iter()
+        .map(|(i, s)| (*i, s.of, s.text.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                0,
+                Some(1),
+                "a copy.mp4 is the same video as Yard.20240315_083012.mp4 in this import"
+            ),
+            (
+                3,
+                Some(1),
+                "Yard.20240316_083012.mp4 is the same video as Yard.20240315_083012.mp4 in this import"
+            ),
+            (
+                4,
+                Some(0),
+                "z.mp4 is the same video as other.mp4 in this import"
+            ),
+        ]
+    );
 }
 
 #[test]

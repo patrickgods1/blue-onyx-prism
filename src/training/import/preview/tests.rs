@@ -178,7 +178,9 @@ fn a_preview_leaves_out_the_videos_that_are_in_already() {
     let one = clips.join("Drive.20240101_010101.mp4");
     let p = preview_with(&one, None, 0, &budget, Some(&dataset)).unwrap();
     assert_eq!(p.summary, "nothing new to import; 1 copy skipped");
-    assert!(p.warnings[0].contains("again, first delete the frames it left: "));
+    assert!(
+        p.warnings[0].contains("again, first delete the frames it left, the .jpg and the .json ")
+    );
 }
 
 /// One walk at a time: a newer request stops the running walk (which answers busy) and runs

@@ -3,19 +3,20 @@
 //!
 //! A video is known by its print ([`print_of`]: size and SHA-256 of its first and last MiB) and, when a
 //! site yt-dlp knows sent it, by the site's own id ([`site_key`]: two downloads of one video need not be
-//! the same bytes). Each import records the videos it finished and the frames it wrote of each
-//! ([`ImportedVideo`], in `imports.jsonl`). A recorded video counts only while one of those frames is
-//! still there ([`layout::frame_gone`]), so nobody is locked out: delete them, by hand or by age, and the
-//! video can be imported again.
+//! the same bytes, so there the id alone is enough). Each import records the videos it finished and the
+//! frames of each that are in the dataset ([`ImportedVideo`], in `imports.jsonl`). A recorded video counts
+//! only while one of those frames is still there ([`layout::frame_gone`]), so nobody is locked out: delete
+//! them, by hand or by age, and the video can be imported again.
 //!
-//! [`Known`] holds the videos of the earlier imports and of the import at hand, for the job and the
-//! preview; [`note`] says what was skipped and how to import it again.
+//! [`Known`] holds the videos of the earlier imports and of the import at hand; [`split`] parts the videos
+//! of an import, for the job and the preview; [`note`] says what was skipped and how to import it again.
 
+use super::source;
 use super::write::{IMPORTS_FILE, ImportLine, ImportedVideo};
 use crate::clock::Zone;
 use crate::collect::layout;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 const END: u64 = 1 << 20;
 /// How much is read between two looks at `stop`.
 const CHUNK: usize = 1 << 16;
-/// Most videos and folders a sentence names.
+/// Most videos a sentence names.
 const NAMED: usize = 3;
 
 /// The print of the video `path`: `<size>-<SHA-256 of its first and last MiB>`, of all of it when it is
@@ -63,20 +64,34 @@ fn hash_next(hash: &mut Sha256, file: &mut File, n: u64, stop: &dyn Fn() -> bool
     Some(())
 }
 
-/// The id a site gives a video (`youtube:<id>`), from the provenance's site metadata `site`. None from
-/// yt-dlp's generic extractor, whose id is a part of the URL that several videos can share.
+/// Whether yt-dlp's `extractor` belongs to a site, which gives its videos ids of their own. The others read
+/// any page (`generic`, `generic:quoted-html`, `html5`, `wordpress:...`, `...Embed`: all that yt-dlp 2026.08
+/// has without a URL of their own) and make the id from the URL or a file name: several videos can share it,
+/// and it can hold a token of the query. `no_site` in `scripts/import_footage.py` is the same rule.
+pub fn is_site(extractor: &str) -> bool {
+    let e = extractor.trim().to_ascii_lowercase();
+    !(e.is_empty()
+        || e == "html5"
+        || e.starts_with("generic")
+        || e.starts_with("wordpress:")
+        || e.ends_with("embed"))
+}
+
+/// The id a site gives a video (`youtube:<id>`), from the provenance's site metadata `site`. None when no
+/// site gave it ([`is_site`]) and for an id with any character but those of an id (a `?`, `=` or `&` is a
+/// piece of a query).
 pub fn site_key(site: &serde_json::Value) -> Option<String> {
     let text = |k: &str| {
         site.get(k)
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
     };
-    let extractor = text("extractor").filter(|e| !e.eq_ignore_ascii_case("generic"))?;
-    Some(format!(
-        "{}:{}",
-        extractor.to_ascii_lowercase(),
-        text("id")?
-    ))
+    let extractor = text("extractor").filter(|e| is_site(e))?;
+    let id = text("id").filter(|id| {
+        id.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
+    })?;
+    Some(format!("{}:{id}", extractor.to_ascii_lowercase()))
 }
 
 /// A video of the import at hand.
@@ -102,8 +117,27 @@ pub struct Same {
     pub frames: Option<String>,
     /// The length of the copy of an earlier import, in seconds.
     pub seconds: Option<f64>,
-    /// The place of the copy among the videos of this import.
+    /// The place of the copy among the videos of this import that are read.
     pub of: Option<usize>,
+}
+
+impl Same {
+    /// The line of the log: that it is skipped and how to import it again.
+    pub fn line(&self) -> String {
+        match self.again() {
+            Some(again) => format!("{}: skipped. {again}", self.text),
+            None => format!("{}: skipped", self.text),
+        }
+    }
+
+    /// How to import it again; None when the copy is in this import. No full stop at the end.
+    fn again(&self) -> Option<String> {
+        let frames = self.frames.as_ref()?;
+        Some(format!(
+            "To import {} again, first delete the frames it left, the .jpg and the .json of each: {frames}",
+            self.name
+        ))
+    }
 }
 
 /// Where a video with some print or id is.
@@ -156,7 +190,9 @@ impl Known {
     pub fn problem(&self) -> Option<String> {
         (self.unread > 0).then(|| {
             format!(
-                "{} could not be read in full, so a video that was imported before may come in again",
+                "{} could not be read in full, so a video that was imported before may come in again. Its \
+                 frames could then be used for both training and testing, and a test would look better \
+                 than it is",
                 self.dir.join(IMPORTS_FILE).display()
             )
         })
@@ -250,29 +286,78 @@ impl Known {
     }
 }
 
-/// Which files `frames` of one video are, for a person who wants to delete them: `the files with
-/// _imp-ab12-00010 to _imp-ab12-00021 in their names, in day/yard/2024-03-15 under <dir>`. An import
-/// numbers its frames video by video, so no frame of another video is between the two.
+/// Which files those of `frames` of one video are that are still there, for a person who wants to delete
+/// them: `the files with _imp-ab12-00010 to _imp-ab12-00021 in their names, in day/yard/2024-03-15 under
+/// <dir>`. An import numbers its frames video by video, so no frame of another video is between the two.
+/// (Frames of an import that was stopped and of the one that wrote the rest have two ids.) Every folder is
+/// named: a file that is left keeps the video from coming in.
 fn frames_text(dir: &Path, frames: &[String]) -> String {
-    let rels: Vec<layout::Rel> = frames.iter().filter_map(|r| layout::parse_rel(r)).collect();
-    let numbers: BTreeSet<&str> = rels
+    let rels: Vec<layout::Rel> = frames
         .iter()
-        .filter_map(|r| Some(r.stem.split_once("_imp-")?.1))
+        .filter(|r| !layout::frame_gone(dir, r))
+        .filter_map(|r| layout::parse_rel(r))
         .collect();
-    let range = match (numbers.first(), numbers.last()) {
-        (Some(a), Some(b)) if a != b => format!(" with _imp-{a} to _imp-{b} in their names"),
-        (Some(a), _) => format!(" with _imp-{a} in their names"),
-        _ => String::new(),
+    let mut numbers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for r in &rels {
+        if let Some((_, name)) = r.stem.split_once("_imp-") {
+            let id = name.rsplit_once('-').map_or(name, |(id, _)| id);
+            numbers.entry(id).or_default().insert(name);
+        }
+    }
+    let ranges: Vec<String> = numbers
+        .values()
+        .filter_map(|n| {
+            let (a, b) = (n.first()?, n.last()?);
+            Some(if a == b {
+                format!("_imp-{a}")
+            } else {
+                format!("_imp-{a} to _imp-{b}")
+            })
+        })
+        .collect();
+    let named = if ranges.is_empty() {
+        String::new()
+    } else {
+        format!(" with {} in their names", ranges.join(" or "))
     };
     let folders: BTreeSet<String> = rels
         .iter()
         .map(|r| format!("{}/{}/{}", r.scene, r.camera, r.date))
         .collect();
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
     format!(
-        "the files{range}, in {} under {}",
-        some_of(folders.iter().map(String::as_str), ", "),
+        "the files{named}, in {} under {}",
+        folders.join(", "),
         dir.display()
     )
+}
+
+/// Part the `videos` of an import: the places of those it reads, in their order, and of those it skips, each
+/// with the copy that is in ([`Known::find`]). Of copies in the import the first one whose name gives the
+/// recording time ([`source::names_time`]) is read, else the first: the others would give their frames the
+/// time of the file.
+pub fn split(known: &mut Known, videos: &[Look<'_>]) -> (Vec<usize>, Vec<(usize, Same)>) {
+    let (timed, rest): (Vec<usize>, Vec<usize>) =
+        (0..videos.len()).partition(|i| videos.get(*i).is_some_and(|v| source::names_time(v.name)));
+    let (mut kept, mut skipped) = (Vec::new(), Vec::new());
+    for i in timed.into_iter().chain(rest) {
+        let Some(v) = videos.get(i) else { continue };
+        match known.find(v) {
+            Some(same) => skipped.push((i, same)),
+            None => kept.push(i),
+        }
+    }
+    // `of` counts the videos as they were looked at; in the answer they are in the import's order.
+    let looked = kept.clone();
+    kept.sort_unstable();
+    for (_, same) in &mut skipped {
+        same.of = same
+            .of
+            .and_then(|k| looked.get(k))
+            .and_then(|i| kept.binary_search(i).ok());
+    }
+    skipped.sort_by_key(|(i, _)| *i);
+    (kept, skipped)
 }
 
 /// The first [`NAMED`] of `all` joined by `sep`, and how many more there are.
@@ -302,13 +387,9 @@ pub fn note(skipped: &[Same]) -> Option<String> {
             some_of(skipped.iter().map(|x| x.text.as_str()), "; ")
         )
     };
-    if let Some((name, frames)) = skipped
-        .iter()
-        .find_map(|x| Some((&x.name, x.frames.as_ref()?)))
-    {
-        s.push_str(&format!(
-            ". To import {name} again, first delete the frames it left: {frames}"
-        ));
+    if let Some(again) = skipped.iter().find_map(Same::again) {
+        s.push_str(". ");
+        s.push_str(&again);
     }
     Some(s)
 }

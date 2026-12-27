@@ -87,7 +87,8 @@ pub struct ImportedVideo {
     /// ([`super::source::segment_offsets`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
-    /// Its frames (`<scene>/<camera>/<date>/<stem>.jpg`).
+    /// Its frames in the dataset (`<scene>/<camera>/<date>/<stem>.jpg`), also those an earlier import had
+    /// written: [`ImportLine::frames`] does not count them.
     pub frames: Vec<String>,
 }
 
@@ -189,16 +190,14 @@ fn list_imported(day: &Path) -> HashMap<DateTime<Utc>, Vec<PathBuf>> {
 }
 
 impl Imported {
-    /// Whether the camera folder `camera_dir` already holds an imported frame
-    /// (`<stamp>_imp-*.json`) of the millisecond `ts` (a frame stamp) with the dHash `hash`: the
+    /// The sidecar of the imported frame (`<stamp>_imp-*.json`) the camera folder `camera_dir` already
+    /// holds of the millisecond `ts` (a frame stamp) with the dHash `hash`: the
     /// same footage imported again. Stamps are compared as instants, so a frame imported before
     /// the `timezone` key (UTC names) or in another zone is found: it looks in the day folder of
     /// `ts` in `zone`, then in the UTC day and the days either side of it (every zone's date is
     /// one of those three).
-    fn contains(&mut self, camera_dir: &Path, zone: Zone, ts: &str, hash: u64) -> bool {
-        let Some(at) = crate::clock::parse_frame_stamp(ts) else {
-            return false;
-        };
+    fn find(&mut self, camera_dir: &Path, zone: Zone, ts: &str, hash: u64) -> Option<PathBuf> {
+        let at = crate::clock::parse_frame_stamp(ts)?;
         let utc = at.date_naive();
         let mut days = vec![zone.day(at)];
         for d in [utc.pred_opt(), Some(utc), utc.succ_opt()]
@@ -210,20 +209,19 @@ impl Imported {
             }
         }
         let want = crate::collect::dhash::hex(hash);
-        days.iter().any(|day| {
+        days.iter().find_map(|day| {
             let folder = camera_dir.join(day.format("%Y-%m-%d").to_string());
             let listed = self
                 .days
                 .entry(folder)
                 .or_insert_with_key(|f| list_imported(f));
-            listed.get(&at).is_some_and(|paths| {
-                paths.iter().any(|p| {
-                    std::fs::read(p)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
-                        .is_some_and(|r| r.dhash == want)
-                })
-            })
+            let same = |p: &&PathBuf| {
+                std::fs::read(p)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
+                    .is_some_and(|r| r.dhash == want)
+            };
+            listed.get(&at)?.iter().find(same).cloned()
         })
     }
 
@@ -259,12 +257,14 @@ pub fn write_frames(dir: &Path, import_id: &str, frames: &[Frame]) -> Result<(Ve
 }
 
 /// What [`write_frames_with`] tells its caller around each frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// Frame `n` is next; an error stops the write before it.
     Before(usize),
     /// Frame `n` is in the dataset (its image, sidecar and index line).
     Written(usize),
+    /// Frame `n` is skipped: an import wrote it before, as this image path relative to the dataset.
+    Already(usize, String),
     /// The image of frame `n` cannot be read or decoded: Ok goes on without the frame, an error stops
     /// the write with the reason of the image.
     Unreadable(usize),
@@ -274,7 +274,7 @@ pub enum Step {
 fn stop_at_unreadable(step: Step) -> Result<()> {
     match step {
         Step::Unreadable(n) => anyhow::bail!("the image of frame {n} cannot be read"),
-        Step::Before(_) | Step::Written(_) => Ok(()),
+        Step::Before(_) | Step::Written(_) | Step::Already(..) => Ok(()),
     }
 }
 
@@ -331,8 +331,20 @@ fn write_into(
         let scene = f.stats.scene().as_str().to_string();
         let date = layout::day_folder(zone, f.time);
         let ts = stamp(zone, f.time);
-        if imported.contains(&dir.join(&scene).join(&f.camera), zone, &ts, f.dhash) {
+        let camera_dir = dir.join(&scene).join(&f.camera);
+        if let Some(side) = imported.find(&camera_dir, zone, &ts, f.dhash) {
             *skipped += 1;
+            let name = |p: Option<&std::ffi::OsStr>| {
+                p.map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let there = Rel {
+                scene,
+                camera: f.camera.clone(),
+                date: name(side.parent().and_then(Path::file_name)),
+                stem: name(side.file_stem()),
+            };
+            hook(Step::Already(n, there.jpg()))?;
             continue;
         }
         let mut k = n;

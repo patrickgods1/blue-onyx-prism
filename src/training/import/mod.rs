@@ -430,18 +430,20 @@ pub(crate) fn plan_import_with(
 }
 
 /// The folders an import that writes into `dataset_dir` never reads: their pictures are in use already
-/// ([`source::Own`]).
+/// ([`source::Own`]). Of the folder under review and the one it writes to only the frames: they may be a
+/// folder of the person's own, with clips in it.
 pub fn own_folders(config: &Config, dataset_dir: &Path) -> Vec<source::Own> {
-    let own = |what, dir| source::Own { what, dir };
+    use source::OwnKind;
+    let own = |kind, dir| source::Own { kind, dir };
     let review = config.collect.resolved_review_dir(&config.data_root());
     vec![
         own(
-            "dataset folder",
+            OwnKind::Dataset,
             crate::collect::CollectSettings::for_config(config).dir,
         ),
-        own("folder under review", review),
-        own("folder the frames are saved to", dataset_dir.to_path_buf()),
-        own("training folder", super::training_dir(config)),
+        own(OwnKind::Review, review),
+        own(OwnKind::SavedTo, dataset_dir.to_path_buf()),
+        own(OwnKind::Training, super::training_dir(config)),
     ]
 }
 

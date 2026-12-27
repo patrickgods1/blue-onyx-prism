@@ -3000,19 +3000,30 @@ Key files: `training/import/`, `training/autolabel/` (`request.rs`, `plan.rs`, `
 Assembly holds whole camera days out for testing, so a second copy of a picture under another day or camera could be
 trained on and tested on.
 
-- An import never reads our own folders (`source::Own`, `import::own_folders`: the dataset folder, the folder under
-  review, the folder it writes to, the training folder). The walk leaves them out and says so; a source that is one
-  of them or lies in one is refused. Links are resolved on both sides.
+- An import never reads our own pictures (`source::Own`, `import::own_folders`): the dataset folder and the training
+  folder whole; of the folder under review and the folder it writes to only the scene folders, because those can be
+  a person's own folder with clips in it. The walk leaves them out and says so; a source that is one of them or
+  lies in one is refused. Links are resolved on both sides.
 - A video that is in already is skipped before its extraction (`import::repeats`, owner's decision). It is known by
   its print (size, SHA-256 of the first and last MiB) or by the id of a site yt-dlp knows, among the videos of
-  earlier imports into the same dataset folder and those of the import itself.
-- `imports.jsonl` records the videos an import finished, each with the frames written of it (`finished_videos`). A
-  video of a failed or cancelled import counts only when the write got past its last frame.
+  earlier imports into the same dataset folder and those of the import itself. The id alone is enough: a site
+  sends the same video in other bytes.
+- Extractors that read any page (`generic...`, `html5`, `wordpress:...`, `...Embed`) make the id from the URL, so it can
+  be shared and can hold a token. `repeats::is_site`, with its twin `no_site` in `scripts/import_footage.py`, decides
+  for the record and for the provenance. An id with a character of a query is no id either.
+- Of copies in one import the first whose name gives the recording time is read, else the first (`repeats::split`,
+  for the job and the preview).
+- `imports.jsonl` records the videos an import finished (`finished_videos`): those of which every kept frame is in the
+  dataset. Frames that were there already count (`write::Step::Already`) and are recorded with the video, but the
+  line's `frames` counts only what this import wrote. A stopped write or a frame that was not found again at full
+  resolution leaves a video unfinished.
 - Nobody is locked out: a recorded video counts only while one of its frames is certainly or possibly there
-  (`layout::frame_gone`). Deleting them, which the message explains, is the one way to import it again.
+  (`layout::frame_gone`). Deleting them is the one way to import it again; the message names those that are still
+  there and all their folders.
 - A video that cannot be read, or an unreadable line of the list, never makes a video count as imported. The
-  line is said in a warning.
-- An import that finds only such videos ends as done (`ImportJob::nothing_new`) and lists nothing.
+  line is said in a warning when the import has videos.
+- An import that finds only such videos, and maybe some that cannot be read, ends as done
+  (`ImportJob::nothing_new`) and lists nothing.
 - The preview leaves the same videos out of its counts. It opens only files whose size matches another one, and
   says how many it had no time for.
 - A skipped part of a segmented Blue Iris recording still counts for the start time of the later parts.

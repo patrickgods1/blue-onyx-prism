@@ -55,9 +55,24 @@ fn the_site_info_keeps_a_known_sites_page_and_drops_other_queries() {
         let site = site_info(&ev(Some("archive.org")), &asked, "CC0").0;
         assert_eq!(site["webpage_url"], "https://archive.example/details/x");
     }
-    for other in [Some("generic"), Some("Generic"), Some(""), None] {
+    for other in [
+        Some("generic"),
+        Some("Generic"),
+        Some("html5"),
+        Some("generic:quoted-html"),
+        Some(""),
+        None,
+    ] {
         let site = site_info(&ev(other), "https://other.example/x", "CC0").0;
         assert_eq!(site["id"], "x");
         assert_eq!(site["webpage_url"], "https://archive.example/details/x");
     }
+    // An ID that is a piece of the query without the `?`: the page does not show it, so it goes.
+    let ev = serde_json::json!({"extractor": "html5", "id": "SECRET-1",
+        "webpage_url": "https://cam.example/watch.php?token=a/SECRET"});
+    let site = site_info(&ev, "https://cam.example/watch.php?token=a/SECRET", "CC0").0;
+    assert_eq!(
+        site,
+        serde_json::json!({"extractor": "html5", "webpage_url": "https://cam.example/watch.php"})
+    );
 }

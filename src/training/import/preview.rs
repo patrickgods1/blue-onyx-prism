@@ -203,32 +203,38 @@ fn leave_out(
         *times.entry(*s).or_default() += 1;
     }
     let earlier = known.sizes();
-    let (mut kept, mut skipped, mut late) = (Vec::new(), Vec::new(), 0);
-    for (i, ((video, camera), size)) in videos.iter().zip(cams).zip(&sizes).enumerate() {
-        let Some(size) = *size else {
-            late += 1;
-            kept.push(i);
-            continue;
-        };
+    let mut late = 0;
+    // The name and the print of each.
+    let mut signs: Vec<(String, Option<String>)> = Vec::with_capacity(videos.len());
+    for (video, size) in videos.iter().zip(&sizes) {
         // A video of a size of its own is no copy: it is not opened.
-        let may_be = earlier.contains(&size) || times.get(&size).is_some_and(|n| *n > 1);
+        let may_be =
+            size.is_none_or(|s| earlier.contains(&s) || times.get(&s).is_some_and(|n| *n > 1));
         let print = may_be.then(|| repeats::print_of(video, &stop)).flatten();
         late += usize::from(may_be && print.is_none() && stop());
         let name = video
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match known.find(&Look {
-            path: video,
-            name: &name,
+        signs.push((name, print));
+    }
+    let looks: Vec<Look<'_>> = videos
+        .iter()
+        .zip(cams)
+        .zip(&signs)
+        .map(|((path, camera), (name, print))| Look {
+            path,
+            name,
             camera,
             print: print.as_deref(),
             site: None,
-        }) {
-            Some(same) => skipped.push((same, size)),
-            None => kept.push(i),
-        }
-    }
+        })
+        .collect();
+    let (kept, copies) = repeats::split(&mut known, &looks);
+    let skipped = copies
+        .into_iter()
+        .map(|(i, same)| (same, sizes.get(i).copied().flatten().unwrap_or(0)))
+        .collect();
     (kept, skipped, late)
 }
 
