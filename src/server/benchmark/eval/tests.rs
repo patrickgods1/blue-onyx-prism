@@ -183,6 +183,8 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
             p.runs.push(run);
         }
     }
+    // P17: a model that trained on these images can be saved alone, and says why Save all leaves it.
+    r.models[1].trained_on_share = Some(0.4);
     r.save(&results_path(&st.config_path)).unwrap();
     p.save(&preds_path(&st.config_path)).unwrap();
     let (_, plain) = call(&st, get("/v1/benchmark/compare?set=own")).await;
@@ -231,6 +233,9 @@ async fn the_picks_are_the_tune_views_and_only_for_configured_models() {
             assert_eq!(pick["plateau"], t["suggested"]["plateau"], "{goal} {m}");
             assert_eq!(pick["notSavable"], t["notSavable"], "{goal} {m}");
             assert_eq!(pick["lowConfidence"], t["lowConfidence"], "{goal} {m}");
+            assert_eq!(pick["trainedOn"], t["trainedOn"], "{goal} {m}");
+            let trained = (m == "dfine-s").then_some(crate::benchmark::combos::PICK_TRAINED);
+            assert_eq!(pick["trainedOn"].as_str(), trained, "{goal} {m}");
             // The figures are the tried goal's too: the same pick can suit two goals.
             let row_at = |x: &serde_json::Value| {
                 let x = x.as_f64().unwrap();

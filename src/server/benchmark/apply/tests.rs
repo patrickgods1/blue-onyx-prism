@@ -574,6 +574,61 @@ async fn picks_on_pseudo_labels_are_refused_by_apply() {
     assert!(!v["message"].as_str().unwrap().contains("Not applied"));
 }
 
+/// P17: `all=1` leaves out a threshold picked on images its model trained on and names it with the
+/// reason, `confirm=1` or not; a value a person gives is saved.
+#[tokio::test]
+async fn picks_on_trained_images_are_left_out_by_apply() {
+    use crate::benchmark::combos::PICK_TRAINED;
+    let st = state();
+    let cfg_path = st.config_path.clone();
+    let urls = [
+        "/v1/benchmark/apply-profiles",
+        "/v1/benchmark/apply-threshold",
+    ];
+    // 3 camera days: every pick is low confidence too, which is not the reason given.
+    for groups in [10, 3] {
+        let (mut results, preds) = crate::benchmark::eval::tests::fixture(groups, 10);
+        results.models[1].trained_on_share = Some(0.4);
+        results.save(&results_path(&cfg_path)).unwrap();
+        preds
+            .save(&crate::benchmark::search::preds_path(&cfg_path))
+            .unwrap();
+        for url in urls {
+            let (s, v) = call(&st, post(url, "all=1&confirm=1")).await;
+            assert_eq!(s, StatusCode::OK, "{url}: {v}");
+            let m = v["message"].as_str().unwrap();
+            let named = format!("Not applied: dfine-s on ort:coreml ({PICK_TRAINED}).");
+            assert!(m.contains(&named), "{url}: {m}");
+            // Alone: nothing to save, with the reason.
+            let (s, v) = call(&st, post(url, "all=1&confirm=1&model=dfine-s")).await;
+            assert_eq!(s, StatusCode::CONFLICT, "{url}: {v}");
+            let m = v["message"].as_str().unwrap();
+            assert!(
+                m.contains(PICK_TRAINED) && !m.contains("confirm=1"),
+                "{url}: {m}"
+            );
+        }
+        let saved = Config::load(&cfg_path).unwrap();
+        assert_eq!(saved.models[0].device_thresholds.len(), 2);
+        assert!(saved.models[0].confidence_threshold.is_some());
+        assert!(saved.models[1].device_thresholds.is_empty());
+        assert_eq!(saved.models[1].confidence_threshold, None);
+    }
+    for (url, body) in [
+        (urls[0], "profile=ort%3Acoreml%7C0.42%7Cdfine-s"),
+        (urls[1], "model=dfine-s&threshold=0.42"),
+    ] {
+        let (s, v) = call(&st, post(url, body)).await;
+        assert_eq!(s, StatusCode::OK, "{url}: {v}");
+    }
+    let saved = Config::load(&cfg_path).unwrap();
+    assert_eq!(saved.models[1].confidence_threshold, Some(0.42));
+    assert_eq!(
+        saved.models[1].device_thresholds,
+        [("ort:coreml".to_string(), 0.42)].into()
+    );
+}
+
 #[tokio::test]
 async fn apply_profiles_all_use_and_undo() {
     let st = state();

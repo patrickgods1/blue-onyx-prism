@@ -278,8 +278,8 @@ so it is saved per model and device in `device_thresholds`.
 - a slider with the numbers and the frames it would miss and alert on (one counts line: missed
   objects and the frames they are in, wrong boxes and their frames, empty frames alerting);
 - Save in a bar that stays at the window's foot and says what it replaces and where the model runs
-  (a low-confidence pick asks first; a pick that cannot be saved says why; a model that is not
-  enabled is said so, with a link to its Config row);
+  (a low-confidence pick asks first, and so does a suggestion picked on images the model was trained on; a
+  pick that cannot be saved says why; a model that is not enabled is said so, with a link to its Config row);
 - *All models and devices* shows the suggestion of every model on every device and saves them at once
   (*Save all suggested and use chosen devices* or *Save thresholds only*), each save with Undo. What it leaves
   out is named with the reason, for example an *As served* row: its threshold is saved on the model itself.
@@ -796,6 +796,13 @@ labelled set with the most frames) and the saved goal; on the command line `--go
   alone and named.
 - A low-confidence one is asked about on the page (*Save all* asks once for all of them), needs `confirm=1` in
   the API and is written and marked by the CLI.
+- One that was picked on images the model was trained on may be too high or too low for new images. *Save all*,
+  the API's `all=1` (also with `confirm=1`) and the CLI leave it alone and name it. So they do on *Your cameras*
+  when the record of the model's training cannot be read. To save it all the same, choose the model on Tune and
+  press Save, which asks first, or give the value yourself: on the slider, or with `threshold=` or `profile=` in
+  the API. This does not happen with frames the benchmark left out because the model had seen them, nor with a
+  model that has no training record. *Use as default* does not look at it and shows the share of such frames instead
+  ([Trained-on share](../training/trained-models.md#trained-on-share)).
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
   With `--threshold-search` it writes the values of the stored results, without a run.

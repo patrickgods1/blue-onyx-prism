@@ -1668,11 +1668,12 @@ fn tune_posts_only_chosen_devices_and_its_own_suggestions() {
 const goal = {metric: 'F1', optimizeFor: 'f1', summary: 'Balanced (F1)', classes: []};
 const NO = "not savable: this is a result of m1 (As served); save the threshold on m1 itself";
 const GONE = 'not savable: this model is no longer in the config';
+const TRAINED = 'the model was trained on images this threshold was picked on, so it may not fit new ones';
 // Compare's own `confidence` is 0.77 everywhere: nothing on this page may show or save it.
 const row = (model, device, flags) => ({model, device, block: 'ok', position: 1, confidence: 0.77, plateau: [0.7, 0.8], servedThreshold: 0.66, flags: flags || {}, atSaved: {value: 0.11, fa100: 99}, atSuggested: {value: 0.12, fa100: 98}});
 const pick = (model, device, threshold, more) => Object.assign({model, device, threshold, plateau: [threshold - 0.02, threshold + 0.02], notSavable: null, lowConfidence: null, saved: 0.5, atSaved: {value: 0.6, fa100: 4}, atSuggested: {value: 0.7, fa100: 3}}, more || {});
-const ROWS = [row('m1+served', 'ort:cpu'), row('m1', 'openvino:gpu'), row('m1', 'ort:cpu'), row('gone', 'ort:cpu'), row('m2', 'ort:cpu', {trainedHere: true}), row('m3', 'ort:cpu'), row('m4', 'ort:cpu')];
-const PICKS = [pick('m1+served', 'ort:cpu', 0.41, {notSavable: NO}), pick('m1', 'openvino:gpu', 0.42), pick('m1', 'ort:cpu', 0.43), pick('gone', 'ort:cpu', 0.44, {notSavable: GONE, saved: null, atSaved: null}), pick('m2', 'ort:cpu', 0.45), pick('m3', 'ort:cpu', 0.46, {lowConfidence: 'only 12 objects'})];
+const ROWS = [row('m1+served', 'ort:cpu'), row('m1', 'openvino:gpu'), row('m1', 'ort:cpu'), row('gone', 'ort:cpu'), row('m2', 'ort:cpu', {trainedHere: true, trainedOnShare: 0.4}), row('m3', 'ort:cpu'), row('m4', 'ort:cpu')];
+const PICKS = [pick('m1+served', 'ort:cpu', 0.41, {notSavable: NO}), pick('m1', 'openvino:gpu', 0.42), pick('m1', 'ort:cpu', 0.43), pick('gone', 'ort:cpu', 0.44, {notSavable: GONE, saved: null, atSaved: null}), pick('m2', 'ort:cpu', 0.45, {trainedOn: TRAINED}), pick('m3', 'ort:cpu', 0.46, {lowConfidence: 'only 12 objects'})];
 const compare = (set, rows, picks) => ({success: true, compare: {goal, sets: [{id: 'a', title: 'A', frames: 5}, {id: 'b', title: 'B', frames: 5}], set: {id: set}, rows}, picks});
 const cmp = compare('a', ROWS, PICKS);
 // Two models on two sets; b has no result of m1 on ort:cpu, and one suggestion per set is low.
@@ -1707,7 +1708,10 @@ async function open(o) {
     assert.ok(!W.$('t-all').textContent.includes('0.77') && !W.$('t-all').textContent.includes('0.66'), W.$('t-all').textContent);
     assert.ok(/0\.42 \(0\.40–0\.44\)/.test(rows[1].text) && /0\.60 → 0\.70/.test(rows[1].text) && /4\.0 → 3\.0/.test(rows[1].text), rows[1].text);
     // Why a row is not saved is behind its label: as text in the cell it pushed the other columns out of view.
-    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', null, null, 'This model is no longer in the config', 'Trained on these frames', null, 'No suggestion']);
+    same(rows.map(r => r.why), ['This is a result of m1 (As served); save the threshold on m1 itself', null, null, 'This model is no longer in the config', null, null, 'No suggestion']);
+    // m2 can be saved, but not by Save all: its label says that, not "not savable".
+    same(rows.map(r => r.text.includes('not in Save all')), [false, false, false, false, true, false, false]);
+    assert.ok(/trained here/.test(rows[4].text), rows[4].text);
     assert.ok(!rows[0].text.includes('this is a result of') && rows[6].text.includes('not savable'), rows[0].text + rows[6].text);
     // No Run on for a result that is no configured model; else the device the model is set to.
     same(rows.map(r => r.radio && r.radio.checked), [null, true, false, null, true, true, true]);
@@ -1716,7 +1720,7 @@ async function open(o) {
     W.$('t-all-yes').click(); await flush();
     same([...W.last()], [['profile', 'openvino:gpu|0.42|m1'], ['profile', 'ort:cpu|0.43|m1'], ['profile', 'ort:cpu|0.46|m3']]);
     const said = W.$('t-result').textContent;
-    ['m1+served on ort:cpu', 'gone on ort:cpu', 'm2 on ort:cpu (not savable: trained on these frames)', 'm4 on ort:cpu'].forEach(t => assert.ok(said.includes(t), t + ' in: ' + said));
+    ['m1+served on ort:cpu', 'gone on ort:cpu', 'm2 on ort:cpu (' + TRAINED + ')', 'm4 on ort:cpu'].forEach(t => assert.ok(said.includes(t), t + ' in: ' + said));
     assert.ok(!/trying/.test(said), said);
     assert.strictEqual(W.polls, 1, 'the config is read again');
   }
@@ -1836,6 +1840,29 @@ async function open(o) {
     same(set(), ['ort:cpu'], 'then shows it');
     W.$('t-save-btns').firstChild.click(); await flush(); button('Save anyway').click(); await flush();
     same([...W.last()], [['profile', 'openvino:gpu|0.42|m1']]);
+  }
+  { // P17: a suggestion on images the model trained on asks first; a value of the slider does not,
+    // and with too little data beside it one question gives both reasons.
+    const W = await open({tune: {trainedOn: TRAINED}}), conf = W.$('t-save-confirm');
+    const save = async () => { W.$('t-save-btns').firstChild.click(); await flush(); };
+    const answer = async t => { conf.all().filter(e => e.tagName === 'BUTTON' && e.textContent === t)[0].click(); await flush(); };
+    assert.ok(/The model was trained on images/.test(W.$('t-side').textContent), W.$('t-side').textContent);
+    assert.ok(!/ow confidence/.test(W.$('t-save').textContent), W.$('t-save').textContent);
+    await save();
+    assert.ok(!conf.hidden, 'asks');
+    assert.strictEqual(conf.all().filter(e => e.tagName === 'P')[0].textContent, 'The model was trained on images this threshold was picked on, so it may not fit new ones. Save 0.42 anyway?');
+    assert.strictEqual(W.posts().length, 0, 'nothing posted yet');
+    await answer('Cancel');
+    assert.ok(conf.hidden && W.posts().length === 0);
+    await save(); await answer('Save anyway');
+    same([...W.last()], [['profile', 'openvino:gpu|0.42|m1']]);
+    W.$('t-slider').value = '10'; W.$('t-slider').dispatch('input'); await flush();
+    await save();
+    assert.ok(conf.hidden, 'a value of my own');
+    same([...W.last()], [['profile', 'openvino:gpu|0.10|m1']]);
+    const L = await open({tune: {trainedOn: TRAINED, confirm: true, lowConfidence: 'low confidence: few objects.'}});
+    L.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(/^Low confidence: few objects\. The model was trained on .* new ones\. Save 0\.42 anyway\?/.test(L.$('t-save-confirm').textContent), L.$('t-save-confirm').textContent);
   }
   { // A tried goal: every request is for it; the answer names it only for a suggestion that
     // changed something.

@@ -289,6 +289,11 @@ mod tests {
         assert_eq!(Some(s.threshold), on_cpu.threshold);
         assert_eq!(s.device.as_deref(), Some("openvino:cpu"));
         assert!(!s.confirm);
+        // P17 is a rule of the benchmark's saves: a new default gets its threshold all the same.
+        results.models[0].trained_on_share = Some(0.4);
+        results.save(&results_path(&state.config_path)).unwrap();
+        let trained = suggestion_for(&state, &cfg, &m).unwrap();
+        assert_eq!((trained.threshold, trained.confirm), (s.threshold, false));
         // Too little data: the same pick, with the confirmation.
         let (mut small, preds) = crate::benchmark::eval::tests::fixture(3, 10);
         small.models[0].datasets = vec!["heldout-ipcam-general".into()];

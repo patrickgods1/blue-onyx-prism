@@ -289,6 +289,95 @@ fn a_pick_is_its_tune_view() {
     assert_eq!((none.saved, none.at_saved), (None, None));
 }
 
+/// P17: a threshold picked on images its model trained on, or may have, can be saved alone, and a save
+/// of several leaves it out with the reason that is true of it. Frames that the run left out are none
+/// of these, and *Use as default* ([`tune::suggestions`]) does not ask.
+#[test]
+fn a_pick_on_trained_images_is_left_out_of_a_save_of_several() {
+    use crate::benchmark::cameras::{ID, seen::Seen};
+    use crate::benchmark::combos::{PICK_TRAINED, PICK_UNKNOWN, Parts};
+    use crate::benchmark::report::LeftOut;
+    let (mut r, mut p) = fixture(10, 10);
+    // File names that say which frame an image is.
+    let named = |file: &str| format!("day.a.2026-11-01.{file}");
+    for i in &mut r.image_sets[0].images {
+        i.file = named(&i.file);
+    }
+    for i in p.runs.iter_mut().flat_map(|run| &mut run.images) {
+        i.file = named(&i.file);
+    }
+    let goal = Goal::default();
+    // The reason of dfine-s; ipcam-general never has one.
+    let refusal = |r: &BenchmarkResults, p: &StoredPreds, parts: &Parts| {
+        for s in tune::suggestions(r, p, &goal, Weights::default(), None) {
+            assert_eq!(s.refusal, None, "{}", s.model);
+        }
+        let all = tune::to_save(r, p, &goal, Weights::default(), None, parts);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|s| s.threshold.is_some()));
+        assert!(all[..2].iter().all(|s| s.refusal.is_none()));
+        all[2].refusal.clone()
+    };
+    let listed = |file: &str| {
+        let frame = crate::training::autolabel::frame_of_file(&named(file)).unwrap();
+        let mut parts = Parts::default();
+        parts.trained.insert("dfine-s".into(), [frame].into());
+        parts
+    };
+    // No training record; a run's list with one of the images; a list with others only.
+    assert_eq!(refusal(&r, &p, &Parts::default()), None);
+    let one = refusal(&r, &p, &listed("a_1_0.jpg"));
+    assert_eq!(one.as_deref(), Some(PICK_TRAINED));
+    assert_eq!(refusal(&r, &p, &listed("elsewhere.jpg")), None);
+    // Without the list the share of the run counts, with it the list does.
+    r.models[1].trained_on_share = Some(0.4);
+    let share = refusal(&r, &p, &Parts::default());
+    assert_eq!(share.as_deref(), Some(PICK_TRAINED));
+    assert_eq!(refusal(&r, &p, &listed("elsewhere.jpg")), None);
+    // The view: savable, with the reason; without the records nothing is said.
+    let req = tune::Request {
+        model: "dfine-s",
+        device: None,
+        set: None,
+        goal: &goal,
+        weights: Weights::default(),
+        saved: None,
+    };
+    let v = tune::build_for(&r, &p, req, &Parts::default()).unwrap();
+    assert!(v.savable && !v.confirm);
+    assert_eq!(v.trained_on.as_deref(), Some(PICK_TRAINED));
+    assert_eq!(tune::Pick::of(&v).trained_on, v.trained_on);
+    assert_eq!(tune::build(&r, &p, req).unwrap().trained_on, None);
+
+    // A record that cannot be read says nothing about other sets than Your cameras.
+    r.models[1].trained_on_share = None;
+    let mut blind = Parts::default();
+    let why = Seen::Unknown("its lists do not read".into());
+    blind.seen.insert("dfine-s".into(), why);
+    assert_eq!(refusal(&r, &p, &blind), None);
+    r.image_sets[0].id = ID.into();
+    for i in p.runs.iter_mut().flat_map(|run| &mut run.images) {
+        i.set = ID.into();
+    }
+    let unknown = refusal(&r, &p, &blind);
+    assert_eq!(unknown.as_deref(), Some(PICK_UNKNOWN));
+    // The run knew what the model saw and left it out: these frames are new to the model.
+    let left_out = |unknown: Option<&str>| LeftOut {
+        set: ID.into(),
+        frames: 3,
+        trained: 3,
+        validated: 0,
+        unknown: unknown.map(str::to_string),
+    };
+    r.models[1].trained_on_share = Some(0.4);
+    r.models[1].left_out = Some(left_out(None));
+    assert_eq!(refusal(&r, &p, &blind), None);
+    assert_eq!(refusal(&r, &p, &Parts::default()), None);
+    r.models[1].left_out = Some(left_out(Some("its lists do not read")));
+    let unknown = refusal(&r, &p, &blind);
+    assert_eq!(unknown.as_deref(), Some(PICK_UNKNOWN));
+}
+
 /// The pick of a goal that only ranks is the pick of its tuning objective: Compare's `picks` ask for
 /// the latter, without the ranking's intervals.
 #[test]

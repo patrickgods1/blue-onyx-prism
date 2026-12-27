@@ -267,8 +267,8 @@ pub(super) const BLUE_IRIS_THRESHOLD_NOTE: &str = "Blue Iris may send its own mi
 ///   model's own threshold is left alone (`device=` empty or `global`: the model's threshold);
 /// - `all=1` (optionally limited by repeated `model`): every model's suggested confidence on its
 ///   recommended device (the Tune view's cross-validated pick for the saved goal; not savable
-///   picks are left out and named, and low-confidence ones too unless `confirm=1`; results of
-///   other hardware are said).
+///   picks and those on images the model trained on are left out and named, and low-confidence
+///   ones too unless `confirm=1`; results of other hardware are said).
 ///
 /// Thresholds and profiles apply live (no restart; `restart=1` is accepted and ignored,
 /// `restarting` and `needsRestart` are always false). Answers JSON with the changes,
@@ -480,11 +480,12 @@ fn nothing_to_apply(skipped: &[String], none: &str) -> Refused {
     )
 }
 
-/// The suggested confidences an "apply all" writes ([`crate::benchmark::eval::tune::suggestions`],
+/// The suggested confidences an "apply all" writes ([`crate::benchmark::eval::tune::to_save`],
 /// the Tune view's cross-validated pick with targets on their 95% bound, for the saved goal), of
 /// the configured models (limited to `only`): the applicable ones and what to say beside them, the
-/// ones left alone (not savable; low confidence without `confirm`) and whether the results are of
-/// other hardware.
+/// ones left alone (not savable; picked on images the model trained on, or may have, whatever
+/// `confirm` says, as the page's Save all and the command line do; low confidence without
+/// `confirm`) and whether the results are of other hardware.
 fn suggested(
     state: &AppState,
     only: Option<&[String]>,
@@ -505,12 +506,13 @@ fn suggested(
     let cfg = state.config_read().clone();
     let mut ok = Vec::new();
     let mut skipped = Vec::new();
-    for s in crate::benchmark::eval::tune::suggestions(
+    for s in crate::benchmark::eval::tune::to_save(
         &results,
         &preds,
         &cfg.benchmark.goal,
         cfg.benchmark.weights,
         only,
+        &crate::benchmark::combos::Parts::of(&results, &cfg),
     ) {
         if cfg.model(&s.model).is_none() {
             continue;
@@ -543,10 +545,10 @@ struct ThresholdPick {
 
 /// The picks of an apply-threshold form: `all=1` takes, per configured model (limited to the
 /// form's models, if any), the Tune view's cross-validated suggestion for the saved goal
-/// ([`suggested`], [`crate::benchmark::eval::tune::suggestions`]: its recommended device's, else
+/// ([`suggested`], [`crate::benchmark::eval::tune::to_save`]: its recommended device's, else
 /// its first device's), written as the model's own threshold; unsavable suggestions (pseudo
-/// labels, a target not met on its 95% bound, a flat curve, no pick) are skipped, and
-/// low-confidence ones too unless `confirm=1`. Else the `model` / `threshold` pairs
+/// labels, a target not met on its 95% bound, a flat curve, no pick) and those on images the model
+/// trained on are skipped, and low-confidence ones too unless `confirm=1`. Else the `model` / `threshold` pairs
 /// (`threshold=global`: None, the model's own threshold is cleared), each optionally followed by
 /// a `device` (a profile for that device; `global` / `none` removes it). Also returns what `all=1`
 /// says beside them (an explicit `threshold` is always written, and nothing is said of it).

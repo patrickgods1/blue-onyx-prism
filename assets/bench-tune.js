@@ -8,7 +8,8 @@
 // from GET /v1/benchmark/tune/images, debounced, the previous request aborted). Save writes the
 // slider's value: POST /v1/benchmark/apply-profiles `profile=<device>|<value>|<model>` (and
 // `use=<device>|<model>` when Run on names another device); a low-confidence pick asks first, in
-// the page; a pick on another model's detections (relative) or on a flat curve, or a target not
+// the page, and so does a suggestion on images its model trained on, or may have (the server's
+// `trainedOn`; not a value of the slider), which Save all leaves out and names; a pick on another model's detections (relative) or on a flat curve, or a target not
 // met, cannot be saved (the server's `notSavable`). Save sits in a bar under the strips that stays
 // at the window's foot while they scroll (BenchCore.saveLine: what it replaces, where the model
 // runs); the side card's counts line is the grid's (BenchCore.countsLine, the strips' totals); a
@@ -244,6 +245,7 @@
     } else kids.push(el("h3", {text: "No suggestion"}));
     if (t.classesNote) kids.push(el("p", {class: "small muted", text: t.classesNote}));
     if (t.lowConfidence) kids.push(el("p", {class: "warn small", text: cap(t.lowConfidence)}));
+    if (t.trainedOn && t.savable) kids.push(el("p", {class: "warn small", text: cap(t.trainedOn) + "."}));
     if (t.flatNote) kids.push(el("p", {class: "warn small", text: t.flatNote}));
     if (t.target) kids.push(el("p", {class: (t.target.met ? "notice" : "warn") + " small", text: "Target " + t.target.text + (t.target.met ? BC.targetMetOn(t) : ". Saving is off.")}));
     if (t.relative) kids.push(el("p", {class: "warn small", text: "These images have no labels: the curve is against another model's detections, so it cannot be saved."}));
@@ -390,6 +392,7 @@
     $("t-save-bar").hidden = false;
     noteDisabled();
     if (t.confirm && t.savable) kids.push(el("p", {class: "small muted", text: "Low confidence: saving asks you to confirm first."}));
+    else if (t.trainedOn && t.savable) kids.push(el("p", {class: "small muted", text: "Saving the suggested value asks you to confirm first."}));
     var devs = t.devices || [t.device], on = chosenDevice(t.model), serving = servesOn(t.model);
     var radios = el("div", {role: "radiogroup", "aria-label": "Run " + t.model + " on"});
     devs.forEach(function (d) {
@@ -406,9 +409,11 @@
       var pairs = [["profile", t.device + "|" + st.t.toFixed(2) + "|" + t.model]];
       var to = newDevice(t.model), sug = !!t.suggested && t.suggested.threshold.toFixed(2) === st.t.toFixed(2);
       if (to) pairs.push(["use", to + "|" + t.model]);
-      if (t.confirm) {
+      var why = t.confirm ? [cap(t.lowConfidence || "This pick rests on little data.")] : [];
+      if (sug && t.trainedOn) why.push(cap(t.trainedOn) + ".");
+      if (why.length) {
         conf.hidden = false;
-        conf.replaceChildren(el("p", {text: cap(t.lowConfidence || "This pick rests on little data.") + " Save " + fmt.n2(st.t) + " anyway?"}));
+        conf.replaceChildren(el("p", {text: why.join(" ") + " Save " + fmt.n2(st.t) + " anyway?"}));
         var yes = el("button", {type: "button", text: "Save anyway"}), no = el("button", {type: "button", class: "secondary", text: "Cancel"});
         yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, btn, sug).then(cardAnswered); });
         no.addEventListener("click", function () { conf.hidden = true; cardAnswered(); $("t-save-btns").firstChild.focus(); });
@@ -438,7 +443,7 @@
     // Removed since the results were read: one such name would make the server refuse the whole save.
     if (st.cfg && !configModel(r.model)) return "not savable: this model is no longer in the config";
     if (!p || !BC.has(p.threshold)) return "not savable: no suggestion";
-    return r.flags && r.flags.trainedHere ? "not savable: trained on these frames" : null;
+    return p.trainedOn || null; // the card can save it, after a question
   }
   function renderAllTable() {
     $("t-all-confirm").hidden = true; // it asks about the table before
@@ -447,11 +452,11 @@
       var c = el("th", {scope: "col", class: h[2] ? "num" : null, text: h[0], "data-sort-col": h[1]}); if (h[1] === "-") c.setAttribute("data-sort-off", ""); return c;
     }));
     var body = el("tbody", {}, rows.map(function (r) {
-      var p = pickOf(r) || {}, a = p.atSaved || {}, b = p.atSuggested || {}, no = notSavable(r), f = r.flags || {};
+      var p = pickOf(r) || {}, a = p.atSaved || {}, b = p.atSuggested || {}, no = notSavable(r), alone = no && no === p.trainedOn, f = r.flags || {};
       var name = el("span", {}, [el("button", {type: "button", class: "link-like", text: r.model})]);
       name.firstChild.addEventListener("click", function () { st.model = r.model; st.device = r.device; loadTune(); window.scrollTo({top: 0, behavior: window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"}); });
       // What the row's Suggested cell does not say: where it trained, why it is not saved, and too little data for its own pick.
-      BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, notSavable: no, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
+      BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, notSavable: alone ? null : no, savedAlone: alone ? no : null, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
       var radio = el("input", {type: "radio", name: "use-" + r.model, value: r.device, "aria-label": "Run " + r.model + " on " + r.device});
       var on = chosenDevice(r.model); radio.checked = !!on && BC.sameDevice(on, r.device);
       radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; $("t-all-confirm").hidden = true; if (st.tune && st.tune.model === r.model) renderSave(); } });

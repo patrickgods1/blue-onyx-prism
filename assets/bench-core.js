@@ -14,7 +14,7 @@
 //   `tune_for`, `classes`, `budget` query of a goal tried without saving (the views and the
 //   Goal POST read the same fields); withTry(href, params) keeps them on a link.
 // - rowChips(row): the chips of a Compare / Tune row (default, trained here, too slow, target not
-//   met, served, stale rules, low confidence, relative, flat), each {cls, text, tip}.
+//   met, served, stale rules, not savable, not in Save all, low confidence, relative, flat), each {cls, text, tip}.
 // - COLUMNS, columnsOf(stored): the Compare table's optional columns and their stored choice
 //   (localStorage `prism.bench.columns`, via store); burstFacts(b): the texts of a
 //   row's burst test (load, request p50 · p95 · p99, last answer, refused, queue);
@@ -175,6 +175,7 @@
     if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
     // The server's reason is a sentence: in a table's cell it would push the other columns out of view.
     if (f.notSavable) { var why = f.notSavable.replace(/^not savable: /, ""); out.push({cls: "chip warn", text: "not savable", tip: why.charAt(0).toUpperCase() + why.slice(1)}); }
+    if (f.savedAlone) out.push({cls: "chip warn", text: "not in Save all", tip: f.savedAlone.charAt(0).toUpperCase() + f.savedAlone.slice(1) + ". To save it all the same, choose this row's model and press Save above."});
     if (f.lowConfidence) out.push({cls: "chip warn", text: "low confidence", tip: f.lowConfidence});
     if (f.relative) out.push({cls: "chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its threshold cannot be saved."});
     if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every threshold scores about the same here: the pick says nothing about the threshold to use."});
