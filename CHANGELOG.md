@@ -402,6 +402,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   cannot be read, they say that instead, on Your cameras. Frames that the benchmark left out because the model
   had seen them do not count. Not changed: a value you choose yourself, the threshold that is saved when a
   trained model becomes the default, and the value the Config page fills in when you choose another device.
+- **Undo on Tune is no longer lost.** An Undo that failed took its own button away, and *Save thresholds only* pressed
+  while *Save all* was still at work replaced the Undo of the first.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
   trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
   cameras' frames.

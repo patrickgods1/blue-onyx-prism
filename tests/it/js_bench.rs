@@ -1778,6 +1778,21 @@ async function open(o) {
     W.config(config('ort:cpu')); await flush(); // set elsewhere: the page has no wish of its own
     same(await all(), []);
   }
+  { // One Save all at a time: the answer of a second would take the Undo of the first away. An Undo
+    // that failed can be pressed again.
+    const W = await open({hold: true});
+    const sent = () => W.reqs.filter(r => /apply-profiles/.test(r.url)), undo = () => W.$('t-result').all().filter(e => e.tagName === 'BUTTON' && e.textContent === 'Undo')[0];
+    W.$('t-save-all').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    assert.ok(sent().length === 1 && W.$('t-save-all').disabled && W.$('t-save-conf').disabled, 'both rest');
+    sent()[0].respond({success: true, message: 'Saved.', undo: [['use', 'openvino:gpu|m1']]}); await flush();
+    assert.ok(!W.$('t-save-all').disabled && !W.$('t-save-conf').disabled);
+    undo().click(); await flush();
+    sent()[1].respond({success: false, message: 'Busy.'}); await flush();
+    assert.ok(/Busy\. Try again\./.test(W.$('t-result').textContent) && !undo().disabled, W.$('t-result').textContent);
+    undo().click(); await flush();
+    sent()[2].respond({success: true, undo: []}); await flush();
+    assert.ok(/Undone/.test(W.$('t-result').textContent) && !undo(), W.$('t-result').textContent);
+  }
   { // Chosen again while the save was under way: that one is still a choice.
     const W = await open({hold: true, two: true});
     W.pick('t-all', 'ort:cpu', 'use-m1'); await flush();
@@ -1868,6 +1883,16 @@ async function open(o) {
     O.$('t-save-btns').firstChild.click(); await flush();
     same([...O.last()], [['profile', 'openvino:gpu|0.10|m1']]);
     assert.ok(O.$('t-save-confirm').hidden, 'the old question is gone');
+    // The answer of an earlier save does not close a question it was not about.
+    const H = await open({hold: true, tune: {trainedOn: TRAINED}});
+    const sent = () => H.reqs.filter(r => /apply-profiles/.test(r.url)), press = async () => { H.$('t-save-btns').firstChild.click(); await flush(); };
+    H.$('t-slider').value = '10'; H.$('t-slider').dispatch('input'); await press();
+    H.config(config('ort:cpu')); await flush();
+    H.$('t-slider').value = '42'; H.$('t-slider').dispatch('input'); await press();
+    H.config(config('openvino:gpu')); await flush();
+    assert.ok(!H.$('t-save-confirm').hidden && sent().length === 1, 'asks while the first save is under way');
+    sent()[0].respond({success: true, message: 'Saved.', undo: []}); await flush();
+    assert.ok(!H.$('t-save-confirm').hidden, 'still asks');
     const L = await open({tune: {trainedOn: TRAINED, confirm: true, lowConfidence: 'low confidence: few objects.'}});
     L.$('t-save-btns').firstChild.click(); await flush();
     assert.ok(/^Low confidence: few objects\. The model was trained on .* new ones\. Save 0\.42 anyway\?/.test(L.$('t-save-confirm').textContent), L.$('t-save-confirm').textContent);

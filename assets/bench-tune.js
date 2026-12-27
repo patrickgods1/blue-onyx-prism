@@ -325,13 +325,14 @@
   }
   // The single save's answer: one node, kept through the card's re-renders.
   var resultBox = el("div", {class: "bn-result", role: "status", "aria-live": "polite"});
-  // `suggested`: the thresholds among `pairs` are suggestions, not values of the slider.
-  function post(pairs, label, box, button, suggested) {
+  // `suggested`: the thresholds among `pairs` are suggestions, not values of the slider. `buttons` rest
+  // until the answer: a second save into the same `box` would take the Undo of the first away.
+  function post(pairs, label, box, buttons, suggested) {
     var b = new URLSearchParams(); pairs.forEach(function (p) { b.append(p[0], p[1]); });
-    if (button) button.disabled = true;
+    buttons.forEach(function (x) { x.disabled = true; });
     box.replaceChildren(el("p", {class: "muted small", text: "Saving…"}));
     return PB.post("/v1/benchmark/apply-profiles", b).then(function (j) {
-      if (button) button.disabled = false;
+      buttons.forEach(function (x) { x.disabled = false; });
       if (!j.success) { say(box, (j.message || "Nothing was saved.") + " Nothing changed.", "error"); return j; }
       var extra = [];
       if (j.undo && j.undo.length) {
@@ -339,7 +340,8 @@
         u.addEventListener("click", function () {
           u.disabled = true;
           PB.post("/v1/benchmark/apply-profiles", new URLSearchParams(j.undo.map(function (p) { return [p[0], p[1]]; }))).then(function (k) {
-            say(box, k.success ? "Undone: the previous values are back." : (k.message || "Not undone.") + " Try again.", k.success ? "ok" : "error");
+            u.disabled = false;
+            say(box, k.success ? "Undone: the previous values are back." : (k.message || "Not undone.") + " Try again.", k.success ? "ok" : "error", k.success ? [] : [u]);
             if (k.success) afterSave(j.undo);
           });
         });
@@ -377,7 +379,7 @@
   // unread), then once it is answered.
   var cardWaits = false;
   function redrawCard() { if ($("t-save-confirm").hidden) renderSave(); else cardWaits = true; }
-  function cardAnswered() { if (cardWaits) renderSave(); }
+  function cardAnswered() { if (cardWaits) redrawCard(); }
   // The card holds what is saved now and where the model runs; the bar under the strips (sticky
   // while they scroll) holds Save, one line on what it replaces, and its confirmation.
   function renderSave() {
@@ -415,13 +417,13 @@
         conf.hidden = false;
         conf.replaceChildren(el("p", {text: why.join(" ") + " Save " + fmt.n2(st.t) + " anyway?"}));
         var yes = el("button", {type: "button", text: "Save anyway"}), no = el("button", {type: "button", class: "secondary", text: "Cancel"});
-        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, btn, sug).then(cardAnswered); });
+        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, [btn], sug).then(cardAnswered); });
         no.addEventListener("click", function () { conf.hidden = true; cardAnswered(); $("t-save-btns").firstChild.focus(); });
         conf.appendChild(el("div", {class: "actions"}, [yes, no])); yes.focus();
         return;
       }
       conf.hidden = true; // a question about the value before is over
-      post(pairs, "Saved.", resultBox, btn, sug).then(cardAnswered);
+      post(pairs, "Saved.", resultBox, [btn], sug).then(cardAnswered);
     });
   }
 
@@ -500,7 +502,7 @@
     var go = function (p) {
       conf.hidden = true;
       if (!p.pairs.length) { say(box, "Nothing to save: " + (p.skipped.join("; ") || "no suggestion") + ".", "error"); return; }
-      post(p.pairs, "Saved.", box, button, true).then(function (j) {
+      post(p.pairs, "Saved.", box, [$("t-save-all"), $("t-save-conf")], true).then(function (j) {
         if (j && j.success && p.skipped.length) box.firstChild.appendChild(el("span", {class: "small", text: " Not saved: " + p.skipped.join("; ") + "."}));
       });
     };
