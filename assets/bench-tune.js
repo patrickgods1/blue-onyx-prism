@@ -420,7 +420,8 @@
         conf.appendChild(el("div", {class: "actions"}, [yes, no])); yes.focus();
         return;
       }
-      post(pairs, "Saved.", resultBox, btn, sug);
+      conf.hidden = true; // a question about the value before is over
+      post(pairs, "Saved.", resultBox, btn, sug).then(cardAnswered);
     });
   }
 

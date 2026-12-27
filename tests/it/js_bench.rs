@@ -1860,6 +1860,14 @@ async function open(o) {
     await save();
     assert.ok(conf.hidden, 'a value of my own');
     same([...W.last()], [['profile', 'openvino:gpu|0.10|m1']]);
+    // A question left open is over once another value is saved: its button would save the old one.
+    const O = await open({tune: {trainedOn: TRAINED}});
+    O.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(!O.$('t-save-confirm').hidden, 'asks');
+    O.$('t-slider').value = '10'; O.$('t-slider').dispatch('input'); await flush();
+    O.$('t-save-btns').firstChild.click(); await flush();
+    same([...O.last()], [['profile', 'openvino:gpu|0.10|m1']]);
+    assert.ok(O.$('t-save-confirm').hidden, 'the old question is gone');
     const L = await open({tune: {trainedOn: TRAINED, confirm: true, lowConfidence: 'low confidence: few objects.'}});
     L.$('t-save-btns').firstChild.click(); await flush();
     assert.ok(/^Low confidence: few objects\. The model was trained on .* new ones\. Save 0\.42 anyway\?/.test(L.$('t-save-confirm').textContent), L.$('t-save-confirm').textContent);

@@ -3261,8 +3261,9 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   and named: *Save all*, `all=1` with or without `confirm=1`, `--apply-threshold`, and so the report
   (`tune::to_save`); `--threshold-search` shows the reason. The single Save on Tune asks first
   (`TuneView::trained_on`), and only for the suggestion: a value of the slider or in the form is a person's
-  choice. The rule is Compare's, on the frames of the pick (`Parts::pick_caution`, `combos::Training`), except
-  that Compare does not look at a record that is gone.
+  choice. The rule is Compare's, on the frames of the pick (`Parts::pick_caution`, `combos::Training`), with two
+  differences: Compare does not look at a record that is gone, and it leaves out a model whose record cannot be
+  read now also when its run could read it and left those frames out.
   `tune::suggestions` itself does not look at it: *Use as default* saves the threshold of a trained model.
 - The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
   those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every

@@ -803,8 +803,8 @@ labelled set with the most frames) and the saved goal; on the command line `--go
   when the record of the model's training cannot be read. To save it all the same, choose the model on Tune and
   press Save, which asks first, or give the value yourself: on the slider, or with `threshold=` or `profile=` in
   the API. This does not happen with frames the benchmark left out because the model had seen them, nor with a
-  model that has no training record. *Use as default* does not look at it and shows the share of such frames instead
-  ([Trained-on share](../training/trained-models.md#trained-on-share)).
+  model that has no training record now and had none when it ran. *Use as default* does not look at it and shows
+  the share of such frames instead ([Trained-on share](../training/trained-models.md#trained-on-share)).
 - `--apply-threshold` benchmarks again, on the config's datasets unless `--dataset` names others
   (`--max-images` counts too), and writes what that run picks. That can differ from the values shown before.
   With `--threshold-search` it writes the values of the stored results, without a run.
