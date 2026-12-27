@@ -1482,6 +1482,21 @@ fn grades_with_other_weights_do_not_compare() {
         c.why,
         "another goal (Grade with accuracy weight 0.60 -> Grade with accuracy weight 0.80)"
     );
+    // Two decimals do not tell these apart.
+    for (a, b, want) in [
+        (0.667, 0.67, "0.667 -> Grade with accuracy weight 0.670"),
+        (
+            0.600002,
+            0.6,
+            "0.600002 -> Grade with accuracy weight 0.600000",
+        ),
+    ] {
+        let c = goal_change("d", &with(2.0, Some(a)), &with(3.0, Some(b))).unwrap();
+        assert_eq!(
+            c.why,
+            format!("another goal (Grade with accuracy weight {want})")
+        );
+    }
     // 0.6 of 1, and 0.3 / (0.3 + 0.2): the same share.
     let same = 0.3 / (0.3 + 0.2);
     for (a, b) in [

@@ -986,7 +986,8 @@ impl GoalSnap {
     }
 
     /// The goal in words beside `other`, which is another one ([`Self::same_goal`]): the metric's
-    /// name, and when both have that, what else is different.
+    /// name, and when both have that, what else is different. Two weights are told apart: with two
+    /// decimals, and more only where those are the same.
     pub fn name_beside(&self, other: &Self) -> String {
         let name = self.metric_name();
         if name != other.metric_name() {
@@ -994,7 +995,12 @@ impl GoalSnap {
         }
         match self.accuracy_weight {
             Some(w) if self.classes == other.classes => {
-                format!("{name} with accuracy weight {w:.2}")
+                let text = |w: f64, digits: usize| format!("{w:.digits$}");
+                let theirs = other.accuracy_weight.unwrap_or(w);
+                let digits = (2..=7)
+                    .find(|&d| text(w, d) != text(theirs, d))
+                    .unwrap_or(2);
+                format!("{name} with accuracy weight {}", text(w, digits))
             }
             _ => format!("{name} over other classes"),
         }
