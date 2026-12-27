@@ -326,7 +326,8 @@
   // The single save's answer: one node, kept through the card's re-renders.
   var resultBox = el("div", {class: "bn-result", role: "status", "aria-live": "polite"});
   // `suggested`: the thresholds among `pairs` are suggestions, not values of the slider. `buttons` rest
-  // until the answer: a second save into the same `box` would take the Undo of the first away.
+  // until the answer, and while an Undo runs: a second save into the same `box` would take the Undo of the
+  // first away. (A card drawn again meanwhile has a new Save, which does not rest.)
   function post(pairs, label, box, buttons, suggested) {
     var b = new URLSearchParams(); pairs.forEach(function (p) { b.append(p[0], p[1]); });
     buttons.forEach(function (x) { x.disabled = true; });
@@ -338,9 +339,9 @@
       if (j.undo && j.undo.length) {
         var u = el("button", {type: "button", class: "small secondary", text: "Undo"});
         u.addEventListener("click", function () {
-          u.disabled = true;
+          var rest = buttons.concat(u); rest.forEach(function (x) { x.disabled = true; });
           PB.post("/v1/benchmark/apply-profiles", new URLSearchParams(j.undo.map(function (p) { return [p[0], p[1]]; }))).then(function (k) {
-            u.disabled = false;
+            rest.forEach(function (x) { x.disabled = false; });
             say(box, k.success ? "Undone: the previous values are back." : (k.message || "Not undone.") + " Try again.", k.success ? "ok" : "error", k.success ? [] : [u]);
             if (k.success) afterSave(j.undo);
           });

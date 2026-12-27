@@ -1787,11 +1787,12 @@ async function open(o) {
     sent()[0].respond({success: true, message: 'Saved.', undo: [['use', 'openvino:gpu|m1']]}); await flush();
     assert.ok(!W.$('t-save-all').disabled && !W.$('t-save-conf').disabled);
     undo().click(); await flush();
+    assert.ok(W.$('t-save-all').disabled && W.$('t-save-conf').disabled, 'both rest while the Undo runs');
     sent()[1].respond({success: false, message: 'Busy.'}); await flush();
     assert.ok(/Busy\. Try again\./.test(W.$('t-result').textContent) && !undo().disabled, W.$('t-result').textContent);
     undo().click(); await flush();
     sent()[2].respond({success: true, undo: []}); await flush();
-    assert.ok(/Undone/.test(W.$('t-result').textContent) && !undo(), W.$('t-result').textContent);
+    assert.ok(/Undone/.test(W.$('t-result').textContent) && !undo() && !W.$('t-save-all').disabled, W.$('t-result').textContent);
   }
   { // Chosen again while the save was under way: that one is still a choice.
     const W = await open({hold: true, two: true});
