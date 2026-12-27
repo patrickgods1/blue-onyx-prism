@@ -730,7 +730,8 @@ def self_test_redactor() -> None:
             info = {"extractor": name, "webpage_url": page, "id": generic_id(page) + "-1", "title": "v"}
             got = site_fields(info, Redactor(page, page.split("?")[0]))
             assert not any(x in str(got) for x in ("AbC", "SECRET", "?")), (name, got)
-    assert r("[html5] en.AbC+9-1: failed") == "[html5] failed"
+    for name in ("html5", "generic:quoted-html", "wordpress:playlist", "CamtasiaEmbed"):
+        assert no_site(name) and r(f"[{name}] en.AbC+9-1: failed") == f"[{name}] failed", name
     # A known site keeps its page URL and ID, and messages name them.
     page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     r = Redactor(page + "&si=sharetoken1", page)
@@ -984,8 +985,8 @@ class ConnectGuard:
 
 URL_TEXT = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]*)""")
 QUERY_TEXT = re.compile(r"""\?[^\s"'<>?]*=[^\s"'<>]*""")
-# The messages of the extractors that make the ID from the URL start with it: it can be any piece of a query.
-GENERIC_ID_TEXT = re.compile(r"\[(generic[^\]\s]*|html5)\] \S+: ")
+# The messages of the extractors without a site (`no_site`) start with their ID, which can be any piece of a query.
+GENERIC_ID_TEXT = re.compile(r"\[(generic[^\]\s]*|html5|wordpress:[^\]\s]*|[^\]\s]*embed)\] \S+: ", re.IGNORECASE)
 
 
 def generic_id(url: str) -> str:

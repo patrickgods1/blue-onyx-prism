@@ -66,8 +66,9 @@ fn hash_next(hash: &mut Sha256, file: &mut File, n: u64, stop: &dyn Fn() -> bool
 
 /// Whether yt-dlp's `extractor` belongs to a site, which gives its videos ids of their own. The others read
 /// any page (`generic`, `generic:quoted-html`, `html5`, `wordpress:...`, `...Embed`: all that yt-dlp 2026.08
-/// has without a URL of their own) and make the id from the URL or a file name: several videos can share it,
-/// and it can hold a token of the query. `no_site` in `scripts/import_footage.py` is the same rule.
+/// has without a URL of their own but `Viously`, a site whose player other pages show) and mostly make the
+/// id from the URL or a file name: several videos can share it, and it can hold a token of the query.
+/// `no_site` in `scripts/import_footage.py` is the same rule.
 pub fn is_site(extractor: &str) -> bool {
     let e = extractor.trim().to_ascii_lowercase();
     !(e.is_empty()
