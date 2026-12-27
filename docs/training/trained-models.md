@@ -70,9 +70,9 @@ A click on a column header sorts the runs inside each group (`data-sort-group` i
 across groups.
 **Best first** goes back to the order above.
 
-The Comparison card's runs start in the same best-first order (runs that do not compare: as queued), its routed and seed rows at the bottom (a seed
-row reads *mean (min–max)*). A table wider than the card scrolls sideways with its Run column kept and a
-shadow at the edge that has more. Its columns: [The table](#the-table).
+The Comparison card's runs start in the same best-first order (runs that do not compare: as queued), its routed and
+seed rows at the bottom (a seed row reads *mean (min–max)*). A table wider than the card scrolls sideways with its Run
+column kept and a shadow at the edge that has more. Its columns: [The table](#the-table).
 
 ### A run's row
 
