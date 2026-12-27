@@ -1408,6 +1408,7 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
         frames: 500,
         objects: 400,
         classes: Vec::new(),
+        accuracy_weight: None,
     };
     let with = |goal: Option<GoalSnap>, live: Option<f64>| DeviceSnap {
         goal,
@@ -1456,6 +1457,45 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
     let m = model(vec![d], None);
     let e = HistoryEntry::from(&m);
     assert_eq!(e.devices[0].live_requests_per_min, Some(3.5));
+}
+
+/// Two grades weighted differently are figures of two goals: they are not compared, and the reason
+/// says the weights. An entry of an older version, which does not say its weight, compares as before.
+#[test]
+fn grades_with_other_weights_do_not_compare() {
+    let with = |value: f64, weight: Option<f64>| {
+        let mut goal = serde_json::json!({
+            "optimize_for": "grade", "tuning": "f1", "value": value, "low": value - 0.1,
+            "high": value + 0.1, "object_days": 6, "frames": 500, "objects": 400
+        });
+        if let Some(w) = weight {
+            goal["accuracy_weight"] = w.into();
+        }
+        DeviceSnap {
+            goal: Some(serde_json::from_value(goal).unwrap()),
+            ..snap("ort:cpu", 20.0, Some(0.8), 400)
+        }
+    };
+    let c = goal_change("d", &with(2.0, Some(0.6)), &with(3.0, Some(0.8))).unwrap();
+    assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+    assert_eq!(
+        c.why,
+        "another goal (Grade with accuracy weight 0.60 -> Grade with accuracy weight 0.80)"
+    );
+    // 0.6 of 1, and 0.3 / (0.3 + 0.2): the same share.
+    let same = 0.3 / (0.3 + 0.2);
+    for (a, b) in [
+        (Some(0.6), Some(same)),
+        (None, Some(0.8)),
+        (Some(0.6), None),
+        (None, None),
+    ] {
+        let c = goal_change("d", &with(2.0, a), &with(3.0, b)).unwrap();
+        assert_eq!(c.verdict, Verdict::Better, "{a:?} {b:?}: {}", c.why);
+    }
+    // Nothing is written for an entry that has none.
+    let text = serde_json::to_string(&with(2.0, None)).unwrap();
+    assert!(!text.contains("accuracy_weight"), "{text}");
 }
 
 /// The burst p95 is recorded from a run's burst test (none without one, or when it measured
@@ -1535,6 +1575,7 @@ fn an_old_one_day_interval_is_no_interval() {
             frames: 50,
             objects: 40,
             classes: Vec::new(),
+            accuracy_weight: None,
         }),
         ..snap("ort:cpu", 20.0, Some(0.8), 400)
     };
@@ -1788,6 +1829,7 @@ fn an_old_entry_on_a_held_out_set_is_not_judged() {
             frames: 500,
             objects: 400,
             classes: Vec::new(),
+            accuracy_weight: None,
         };
         let mut e = entry(
             id,

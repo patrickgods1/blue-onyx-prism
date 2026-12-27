@@ -1717,6 +1717,34 @@ fn snapshot(w: &World) -> serde_json::Value {
     serde_json::to_value(s.unwrap()).unwrap()
 }
 
+/// The history's snapshot stores the accuracy share a grade was weighted with, and none for a goal
+/// that has no weights.
+#[test]
+fn the_run_snapshot_says_how_a_grade_was_weighted() {
+    let w = World::new(10, 10);
+    let run = w.results.models[0].devices[0].run.as_ref().unwrap();
+    for (goal, want) in [("grade", Some(0.75)), ("f1", None), ("ap50", None)] {
+        let s = tune::run_snapshot(
+            &w.results.image_sets,
+            &w.preds.runs[0],
+            &run.per_image,
+            &Goal {
+                optimize_for: goal.parse().unwrap(),
+                ..Goal::default()
+            },
+            // Weights are shares of their sum.
+            Weights {
+                accuracy: 0.9,
+                speed: 0.3,
+            },
+        )
+        .unwrap();
+        let near = |w: f64| (w - want.unwrap_or(-1.0)).abs() < 1e-9;
+        assert_eq!(s.accuracy_weight.is_some(), want.is_some(), "{goal}");
+        assert!(s.accuracy_weight.is_none_or(near), "{goal}: {s:?}");
+    }
+}
+
 /// The history's snapshot stores on how many camera days (else images) its labelled objects are:
 /// with it an interval without width is a real one. On fewer than 2 of them there is no interval.
 #[test]

@@ -3298,7 +3298,8 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).
 - History shows a goal metric of another goal with that goal's name and compares it with nothing
-  (`GoalSnap::same_goal`; `otherGoal` in the answer).
+  (`GoalSnap::same_goal`; `otherGoal` in the answer). A Grade with another accuracy weight is another goal;
+  an entry before 0.3.1 has no weight and counts as the same.
 - History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
 - History's A/B opens on `pairs` (`history::default_pair`): the newest run against the pinned baseline
   when they compare, else the newest comparable pair.

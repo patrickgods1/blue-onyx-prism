@@ -642,6 +642,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   goal.** An F1 and a recall at a target looked like one series, and the saved threshold's line mixed the devices it
   was recorded for (a run that does not say for which shows "-"). The comparison of two runs has the earlier run first,
   and a missing value is no longer called "within noise".
+- **History no longer compares Grades with different accuracy weights.** After a change of the weight, a run could look
+  better or worse with the same detections. Such a Grade now shows with its weight, as one of another goal. Runs saved
+  before this version do not say their weight and are compared as before.
 - **Compare says why a model has no result on these images** instead of "not run": its last run may have failed, or
   kept no predictions. p95, p50 and p99 say whether they are the time of the burst test or of one image at a time.
 - **A benchmark report is no longer written from half the results.** When the results or the stored predictions cannot

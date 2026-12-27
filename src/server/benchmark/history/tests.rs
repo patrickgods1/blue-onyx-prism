@@ -302,6 +302,36 @@ async fn a_goal_metric_of_another_goal_is_named() {
     );
 }
 
+/// A Grade with another accuracy weight than the newest run's is another goal, named by its weight.
+#[tokio::test]
+async fn a_grade_with_another_weight_is_named() {
+    let st = state();
+    let hist = history_path(&results_path(&st.config_path));
+    let mut h = History::seeded(Some(&results_with(T1, 40.0)));
+    let list = h.models.get_mut("ipcam-general").unwrap();
+    let mut e = list.remove(0);
+    // Oldest first; the first run is of a version that did not store the weight.
+    for (k, weight) in [None, Some(0.6), Some(0.8)].into_iter().enumerate() {
+        let mut goal = serde_json::json!({"optimize_for": "grade", "value": 2.4});
+        if let Some(w) = weight {
+            goal["accuracy_weight"] = w.into();
+        }
+        e.run_id = format!("r{k}");
+        e.devices[0].goal = Some(serde_json::from_value(goal).unwrap());
+        list.push(e.clone());
+    }
+    h.save(&hist).unwrap();
+    let (s, v) = call(&st, get("/v1/benchmark/history")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let of = |k: usize| v["comparability"]["ipcam-general"][k]["otherGoal"].clone();
+    assert_eq!(of(0), serde_json::json!({}));
+    assert_eq!(
+        of(1),
+        serde_json::json!({"openvino:cpu": "Grade with accuracy weight 0.60"})
+    );
+    assert_eq!(of(2), serde_json::json!({}));
+}
+
 #[tokio::test]
 async fn history_routes_refuse_remote_peers() {
     let st = state();

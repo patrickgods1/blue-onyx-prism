@@ -753,9 +753,10 @@ more than 5% of the requests is worse than one that did not; when both did, ther
 is there one against a run saved before 0.3.1, which did not record the refused requests: both values
 show, with the reason. A burst without an answer shows "no answer".
 
-The page shows one device at a time. A run that was made for another goal (another metric, target or other
-classes) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
+The page shows one device at a time. A run that was made for another goal (another metric or target, other
+classes, or a Grade with another accuracy weight) shows its figure with that goal's name, and a hollow point on the trend: the two do not compare. The
 comparison of two runs has the earlier one first, and each change is the later run against the earlier one.
+Runs saved before 0.3.1 do not say the weight of their Grade; they are compared as if it was the same.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
 combo's cross-validated pick and interval. A `-` instead of a rank means that the row is not ranked, with the

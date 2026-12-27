@@ -966,13 +966,38 @@ pub struct GoalSnap {
     /// The classes counted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// The accuracy share a grade was weighted with ([`crate::benchmark::grade::Weights`], 0 to
+    /// 1); None for another metric, and in entries of versions before 0.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_weight: Option<f64>,
 }
 
 impl GoalSnap {
-    /// Whether `other` is the metric of the same goal: the same metric over the same classes.
-    /// Figures of two goals do not compare.
+    /// Whether `other` is the metric of the same goal: the same metric over the same classes, a
+    /// grade with the same accuracy weight. An entry that does not say its weight counts as the
+    /// same. Figures of two goals do not compare.
     pub fn same_goal(&self, other: &Self) -> bool {
-        self.optimize_for == other.optimize_for && self.classes == other.classes
+        // The shares are quotients read back from text: equal but for the last digits.
+        let same_weight = self
+            .accuracy_weight
+            .zip(other.accuracy_weight)
+            .is_none_or(|(a, b)| (a - b).abs() < 1e-6);
+        self.optimize_for == other.optimize_for && self.classes == other.classes && same_weight
+    }
+
+    /// The goal in words beside `other`, which is another one ([`Self::same_goal`]): the metric's
+    /// name, and when both have that, what else is different.
+    pub fn name_beside(&self, other: &Self) -> String {
+        let name = self.metric_name();
+        if name != other.metric_name() {
+            return name;
+        }
+        match self.accuracy_weight {
+            Some(w) if self.classes == other.classes => {
+                format!("{name} with accuracy weight {w:.2}")
+            }
+            _ => format!("{name} over other classes"),
+        }
     }
 
     /// The goal metric's short name ("F1"); as stored when this version does not know it.
@@ -1063,5 +1088,7 @@ pub fn run_snapshot(
         frames: scored.len(),
         objects: a.objects,
         classes,
+        accuracy_weight: (goal.optimize_for == super::goal::Optimize::Grade)
+            .then(|| weights.accuracy_share()),
     })
 }
