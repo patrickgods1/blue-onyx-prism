@@ -30,7 +30,7 @@ pub struct CompareRun {
     /// Model label (`yolo26n`, `rfdetr-nano`).
     pub model: String,
     pub scene: SceneFilter,
-    /// The run's classes (head order).
+    /// The run's classes (head order); empty = not known yet (it asked for none and has no dataset).
     pub classes: Vec<String>,
     /// Its class merges (`TrainRequest.rename`; an empty target drops the label).
     pub rename: BTreeMap<String, String>,
@@ -488,12 +488,10 @@ fn fingerprint_warnings(runs: &[CompareRun]) -> (bool, Vec<String>) {
         );
     }
     // Of runs with the same classes only: others are scored on other labels by their settings.
-    let labels = |r: &CompareRun| r.bench.as_ref().and_then(|b| b.heldout_labels.clone());
-    let relabelled = runs.iter().enumerate().any(|(i, a)| {
-        runs.iter().skip(i + 1).any(|b| {
-            let known = labels(a).zip(labels(b));
-            a.classes == b.classes && a.rename == b.rename && known.is_some_and(|(x, y)| x != y)
-        })
+    let mut labels: BTreeMap<_, &String> = BTreeMap::new();
+    let relabelled = runs.iter().any(|r| {
+        let print = r.bench.as_ref().and_then(|b| b.heldout_labels.as_ref());
+        print.is_some_and(|p| *labels.entry((&r.classes, &r.rename)).or_insert(p) != p)
     });
     if relabelled {
         return (
@@ -533,7 +531,8 @@ fn setting_warnings(runs: &[CompareRun]) -> Vec<String> {
     let Some(first) = runs.first() else {
         return w;
     };
-    if runs.iter().any(|r| r.classes != first.classes) {
+    let known = runs.iter().map(|r| &r.classes).filter(|c| !c.is_empty());
+    if distinct(known).len() > 1 {
         w.push("the runs train different classes: AP is averaged over different classes".into());
     }
     if runs.iter().any(|r| r.rename != first.rename) {

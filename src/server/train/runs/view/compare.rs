@@ -196,7 +196,11 @@ fn compare_run(r: &RunRecord) -> CompareRun {
         name: r.name.clone(),
         model: r.request.recipe.label(),
         scene: r.request.scene,
-        classes: r.request.classes.clone().unwrap_or_default(),
+        // A run that asked for no classes trained those of its exports.
+        classes: r.dataset.as_ref().map_or_else(
+            || r.request.classes.clone().unwrap_or_default(),
+            |d| d.classes.clone(),
+        ),
         rename: r.request.rename.clone(),
         excluded: r.request.excluded,
         ignore: p

@@ -74,6 +74,42 @@ fn a_group_scored_on_other_labels_says_so() {
     assert_eq!(head(&[a, None]), format!("{same}{unknown}"));
 }
 
+/// The Comparison card knows the classes of runs that asked for none: runs whose exports had other
+/// classes were scored on other labels for that reason, and are not told that labels were changed.
+/// A queued run, whose classes are not known yet, differs from nothing.
+#[test]
+fn runs_of_other_export_classes_are_not_told_of_changed_labels() {
+    use crate::server::train::runs::tests::record;
+    let run = |id: &str, class: &str, labels: &str| {
+        let ap = Some((0.5, 0.4, 0.3));
+        let mut r = record(id, SceneFilter::DAY, Some("g"), RunState::Done, ap);
+        r.request.classes = None;
+        r.benchmark.as_mut().unwrap().heldout_labels = Some(labels.into());
+        r.dataset = Some(
+            serde_json::from_value(serde_json::json!({
+                "classes": [class], "train_images": 1, "valid_images": 1, "heldout_images": 1,
+                "heldout_dir": null, "warnings": [],
+            }))
+            .unwrap(),
+        );
+        r
+    };
+    let mut queued = record("q", SceneFilter::DAY, Some("g"), RunState::Queued, None);
+    queued.request.classes = None;
+    let card = |runs: &[RunRecord]| {
+        let cards = compare_cards(runs);
+        (cards[0].comparable, cards[0].warnings.join("; "))
+    };
+    let (ok, said) = card(&[run("a", "person", "l1"), run("b", "car", "l2")]);
+    assert!(ok, "{said}");
+    assert!(said.contains("train different classes"), "{said}");
+    assert!(!said.contains("labels were changed"), "{said}");
+    let (ok, said) = card(&[run("a", "person", "l1"), run("b", "person", "l2")]);
+    assert!(!ok && said.contains("labels were changed"), "{said}");
+    let (ok, said) = card(&[run("a", "person", "l1"), queued]);
+    assert!(ok && !said.contains("different classes"), "{said}");
+}
+
 pub(super) fn mac() -> Capability {
     capability(
         &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
