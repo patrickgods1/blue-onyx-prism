@@ -135,7 +135,7 @@ fn the_comparison_best_order_leaves_routed_rows_out() {
     ];
     let c = compare(&runs);
     assert!(c.rows[3].routed);
-    assert_eq!(best_order(&c.rows), [1, 0, 2]);
+    assert_eq!(best_order(&c), [1, 0, 2]);
 }
 
 #[test]
@@ -558,6 +558,37 @@ fn other_heldout_labels_do_not_compare() {
     let mut car = on("car", Some("l2"));
     car.classes = vec!["car".into()];
     assert!(compare(&[a, car]).comparable);
+}
+
+/// Runs on other held-out frames, or on other labels of them, have no best: no order, and no mark but
+/// that of the time, which does not rest on them.
+#[test]
+fn runs_that_do_not_compare_have_no_best() {
+    let on = |name: &str, frames: &str, labels: &str, ap: f64, ms: f64| {
+        let r = run(name, SceneFilter::DAY, ap, 0.2, 0.1, ms);
+        let mut r = picked(alerting(r, ap, ap, 1), 60, ap);
+        let b = r.bench.as_mut().unwrap();
+        b.heldout_fingerprint = Some(frames.into());
+        b.heldout_labels = Some(labels.into());
+        r
+    };
+    let a = on("a", "f1", "l1", 0.3, 10.0);
+    let c = compare(&[a.clone(), on("b", "f1", "l1", 0.6, 11.0)]);
+    assert_eq!(best_order(&c), [1, 0]);
+    assert!(c.render_text().contains("0.600*"), "{}", c.render_text());
+    for (frames, labels) in [("f2", "l1"), ("f1", "l2")] {
+        let c = compare(&[a.clone(), on("b", frames, labels, 0.6, 11.0)]);
+        assert!(!c.comparable);
+        let marked: Vec<_> = c.best_per_column.iter().collect();
+        assert_eq!(marked, [(&"ms_p50".to_string(), &0)]);
+        assert!(best_order(&c).is_empty());
+        let t = c.render_text();
+        let (_, table) = t.split_once('\n').unwrap();
+        assert!(
+            table.contains("10.0*") && table.matches('*').count() == 1,
+            "{t}"
+        );
+    }
 }
 
 #[test]

@@ -70,7 +70,7 @@ A click on a column header sorts the runs inside each group (`data-sort-group` i
 across groups.
 **Best first** goes back to the order above.
 
-The Comparison card's runs start in the same best-first order, its routed and seed rows at the bottom (a seed
+The Comparison card's runs start in the same best-first order (runs that do not compare: as queued), its routed and seed rows at the bottom (a seed
 row reads *mean (min–max)*). A table wider than the card scrolls sideways with its Run column kept and a
 shadow at the edge that has more. Its columns: [The table](#the-table).
 
@@ -296,7 +296,8 @@ The held-out set is chosen before the scene filter, so every run of the group is
 frames, all scenes included. The fingerprint in each run's benchmark summary proves it. If the fingerprints
 differ (an export was edited between queuing and running), the comparison shows a warning instead of
 comparing. The same goes for runs of the same classes when their labels were changed in between, or one was
-scored on fewer of these frames.
+scored on fewer of these frames. The card then marks a best value for the time alone, and the runs keep the order
+they were queued in.
 
 Runs trained with different shares of empty frames (`training.negative_share`) or different static caps
 (`training.static_cap`) are flagged with a warning; runs from before these were recorded say nothing.
@@ -324,7 +325,7 @@ camera that always sees a parked car has no empty frame, so its false person ale
 **Person FA**.
 
 - The best value of each column is marked (`*` in the CLI): highest AP and recall, lowest time and false-alert
-  rates.
+  rates. Of runs that do not compare, only the time is ([Same held-out frames](#same-held-out-frames)).
 - Runs of older versions show a dash in the new columns.
 - Runs that differ in classes, class merges, excluded mode or threshold get a warning.
 - So do runs whose AP averages different classes: AP50 and AP50-95 average only the classes with at least 20

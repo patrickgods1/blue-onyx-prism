@@ -110,6 +110,43 @@ fn runs_of_other_export_classes_are_not_told_of_changed_labels() {
     assert!(ok && !said.contains("different classes"), "{said}");
 }
 
+/// The Comparison card of runs on other held-out frames, or on other labels of them: the time alone has
+/// a best value, and the runs stand as they were queued, also after a sort is reset.
+#[test]
+fn a_card_that_does_not_compare_marks_no_best_run() {
+    use crate::server::train::runs::tests::record;
+    let table = |frames: &str, labels: &str| {
+        let runs = [("a", 0.3, "f1", "l1"), ("b", 0.6, frames, labels)].map(|(id, ap, f, l)| {
+            let ap = Some((ap, ap, ap));
+            let mut r = record(id, SceneFilter::DAY, Some("g"), RunState::Done, ap);
+            let b = r.benchmark.as_mut().unwrap();
+            b.heldout_fingerprint = Some(f.into());
+            b.heldout_labels = Some(l.into());
+            r
+        });
+        let (page, _) = pages_with_sizes(&runs, &SizeCache::new(), Duration::MAX);
+        let (_, card) = page.split_once("id=\"compare\"").unwrap();
+        card.split_once("</table>").unwrap().0.to_string()
+    };
+    let t = table("f1", "l1");
+    assert!(t.contains("data-sort-default=\"best\""), "{t}");
+    assert!(
+        t.contains("data-best=\"1\"") && t.contains("data-best=\"2\""),
+        "{t}"
+    );
+    assert!(t.matches("best-val").count() > 1, "{t}");
+    for (frames, labels) in [("f2", "l1"), ("f1", "l2")] {
+        let t = table(frames, labels);
+        assert!(t.contains("Not comparable: "), "{t}");
+        assert!(!t.contains("data-best"), "{t}");
+        assert!(!t.contains("data-sort-default"), "{t}");
+        assert_eq!(t.matches("best-val").count(), 1, "the time: {t}");
+        assert!(t.contains("best-val\">10.3</td>"), "{t}");
+        let at = |run: &str| t.find(&format!("-yolo26n-{run}</code>")).unwrap();
+        assert!(at("a") < at("b"), "{t}");
+    }
+}
+
 pub(super) fn mac() -> Capability {
     capability(
         &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),

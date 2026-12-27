@@ -2657,7 +2657,8 @@ The Models tab shows one row per run:
 - Runs share a group by their held-out frames, classes and merges. The key names the whole held-out set, not its
   labels nor how many of its images an image limit left: `BenchSummary::heldout_labels` differs for both, and when
   it does in a group, or is known of some runs only, the head says so (`labels_note`). The Comparison card does
-  not compare such runs (`training::compare`).
+  not compare such runs, nor runs on other held-out frames: only the time keeps a best mark, and the runs stay in
+  queue order (`Comparison::comparable`).
 - The rows are a fixed-layout table while its box is at least 40rem wide (container query
   `tr-results`), cards below.
 - It never scrolls sideways, so an open Details row is never cut.

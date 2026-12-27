@@ -378,6 +378,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   The report names no best model when the labels changed between its models. The Trained models tab says when the
   runs of a group were not scored on the same images and labels, and its Comparison does not compare them. Runs
   saved before 0.3.1 did not record their labels and are judged as before.
+- **A Comparison of training runs that says *not comparable* no longer marks the best values.** Only the time
+  still has one, and the runs are in the order they were queued instead of best first.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
   refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
   names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
