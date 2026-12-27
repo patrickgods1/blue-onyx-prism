@@ -328,6 +328,45 @@ fn best_is_said_only_of_models_on_the_same_images() {
     };
     assert_eq!(both(None), fair);
     assert!(!both(Some("train.txt does not read")).contains("Best:"));
+    // A trained model beside one without a record: both ran on every frame, unless its lists do not read.
+    let beside = |frames: usize, unknown: Option<&str>| {
+        text(&|m| {
+            m.left_out = Some(super::super::report::LeftOut {
+                set: "cameras".into(),
+                frames,
+                trained: frames,
+                validated: 0,
+                unknown: unknown.map(str::to_string),
+            });
+        })
+    };
+    assert_eq!(beside(0, None), fair);
+    assert!(!beside(0, Some("train.txt does not read")).contains("Best:"));
+    // Two trained models that left the same frames out, split otherwise into training and validation: the
+    // same images, which only their recorded labels can tell.
+    let split = |prints: [Option<&str>; 2]| {
+        let models = [("a", 10.0, 6), ("b", 40.0, 7)].into_iter().zip(prints);
+        let models = models.map(|((name, p50, trained), print)| {
+            let mut m = named(name, p50);
+            m.left_out = Some(super::super::report::LeftOut {
+                set: "cameras".into(),
+                frames: 8,
+                trained,
+                validated: 8 - trained,
+                unknown: None,
+            });
+            if let Some(p) = print {
+                m.label_prints.insert("cameras".into(), p.into());
+            }
+            m
+        });
+        let r = BenchmarkResults::new(Default::default(), Default::default(), models.collect());
+        best_text(&r.models, &r.ranking())
+    };
+    assert_eq!(split([Some("l1"), Some("l1")]), fair);
+    for prints in [[Some("l1"), Some("l2")], [Some("l1"), None], [None, None]] {
+        assert!(!split(prints).contains("Best:"), "{prints:?}");
+    }
     // One model alone has nothing to be compared with.
     let mut m = named("a", 10.0);
     m.trained_on_share = Some(0.2);

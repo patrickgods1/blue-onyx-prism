@@ -174,8 +174,12 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
         .iter()
         .flat_map(|m| &m.label_prints)
         .any(|(set, print)| *prints.entry(set).or_insert(print) != print);
+    // A trained model that saw none of the frames ran on them all, like one without a record. Where both
+    // have a print of the set, it says more than the counts of the frames left out: `relabelled` asks it.
+    let left = |m: &ModelResult| m.left_out.clone().filter(|l| l.frames > 0);
+    let printed = |m: &ModelResult| m.label_prints.contains_key(super::super::cameras::ID);
     let same = ran.windows(2).all(|w| match w {
-        [a, b] => on(a) == on(b) && a.left_out == b.left_out,
+        [a, b] => on(a) == on(b) && (left(a) == left(b) || (printed(a) && printed(b))),
         _ => true,
     });
     let trained = ran.iter().any(|m| {

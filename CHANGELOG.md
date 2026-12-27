@@ -392,7 +392,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
-  trained on none of them.
+  trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
+  cameras' frames.
 - **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
   served* and a night threshold, a weak detection on a night frame ranked above every other frame.
 - **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the
