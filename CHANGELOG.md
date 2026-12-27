@@ -666,6 +666,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   said that the config already had the recommended devices or confidences also when there was nothing they
   could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
   by itself.
+- **`POST /v1/benchmark/apply` with `all=1` no longer saves devices that were measured on other hardware.** The same
+  name can mean another device on this machine. It is refused with the reason, as `--apply` does; a `model` with a
+  `device` is saved as before. Thresholds from such results are still saved, and the answer and the Tune page say where
+  they come from.
 - **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
   them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
   after the run, the document is still printed, with the error in it.

@@ -9,6 +9,7 @@
 //! suggestions, the words of an answer); the per-device profiles are in `profiles`, the threshold
 //! search in `search`.
 
+use crate::benchmark::report::HardwareSummary;
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
 use crate::config_form::{
@@ -41,7 +42,7 @@ pub(in crate::server) use search::{search_options, threshold_search};
 /// restarts the server when a change could not be applied that way. Answers JSON with the
 /// changes, `previous` (model -> its device before, a spec or `global`: what Undo posts
 /// back as `device`), `restarting` and `needsRestart` (a change waits for a restart); 400 on
-/// bad input, 404 when `all` finds no recommendation.
+/// bad input, 404 when `all` finds no recommendation, 409 when it finds results of other hardware.
 pub(in crate::server) async fn apply(
     State(state): State<Arc<AppState>>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
@@ -120,6 +121,9 @@ fn form_models(form: &[(String, String)]) -> Vec<String> {
 
 /// The (model, device) pairs of an apply form: `all=1` takes the saved recommendations of
 /// the configured models (limited to the form's models, if any), else one `model` + `device`.
+/// Refused for results of other hardware ([`HardwareSummary::difference`], as `--apply` on the
+/// command line does): a device named there can be another one here, or none. A device a person
+/// names is theirs to choose.
 fn device_picks(
     state: &AppState,
     form: &[(String, String)],
@@ -141,6 +145,16 @@ fn device_picks(
         return Err(Refused::new(
             StatusCode::NOT_FOUND,
             "the saved results recommend no device for these models",
+        ));
+    }
+    if let Some(d) = results.hardware.difference(&HardwareSummary::current()) {
+        return Err(Refused::new(
+            StatusCode::CONFLICT,
+            format!(
+                "not applied: the saved results were measured on other hardware ({d}), where the \
+                 same name can mean another device. Benchmark on this machine first, or give \
+                 `model` and `device`"
+            ),
         ));
     }
     // Results may name models that were removed from the config since: skip those.
@@ -253,7 +267,8 @@ pub(super) const BLUE_IRIS_THRESHOLD_NOTE: &str = "Blue Iris may send its own mi
 ///   model's own threshold is left alone (`device=` empty or `global`: the model's threshold);
 /// - `all=1` (optionally limited by repeated `model`): every model's suggested confidence on its
 ///   recommended device (the Tune view's cross-validated pick for the saved goal; not savable
-///   picks are left out and named, and low-confidence ones too unless `confirm=1`).
+///   picks are left out and named, and low-confidence ones too unless `confirm=1`; results of
+///   other hardware are said).
 ///
 /// Thresholds and profiles apply live (no restart; `restart=1` is accepted and ignored,
 /// `restarting` and `needsRestart` are always false). Answers JSON with the changes,
@@ -275,7 +290,7 @@ pub(in crate::server) async fn apply_threshold(
 /// [`apply_threshold`] off the runtime threads: it parses the results and writes the config
 /// (SV-06).
 fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Response {
-    let (picks, skipped) = match threshold_picks(state, form) {
+    let (picks, beside) = match threshold_picks(state, form) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
@@ -336,7 +351,7 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
     if !described.is_empty() {
         message.push_str(" Applied now: the next detections use it.");
     }
-    message.push_str(&skipped_note(&skipped));
+    message.push_str(&beside.note());
     message.push(' ');
     message.push_str(BLUE_IRIS_THRESHOLD_NOTE);
     info!("benchmark threshold apply: {message}");
@@ -423,15 +438,31 @@ fn clear_model_thresholds(
     Ok(changes)
 }
 
-/// " Not applied: m on ort:cpu (not savable: ...)." (empty without `skipped` picks).
-fn skipped_note(skipped: &[String]) -> String {
-    if skipped.is_empty() {
-        return String::new();
+/// What an "apply all" of suggestions says beside what it saved.
+#[derive(Debug, Default, PartialEq)]
+struct Beside {
+    /// The suggestions it left alone, in words (`model on device (why)`).
+    skipped: Vec<String>,
+    /// How the machine the results were measured on differs from this one, if it does.
+    elsewhere: Option<String>,
+}
+
+impl Beside {
+    /// " Not applied: m on ort:cpu (not savable: ...)." and that the results are of other hardware
+    /// (empty with neither).
+    fn note(&self) -> String {
+        let mut note = String::new();
+        if !self.skipped.is_empty() {
+            note = format!(
+                " Not applied: {}. Save those on the Benchmark's Tune step, or type a value.",
+                self.skipped.join("; ")
+            );
+        }
+        if let Some(d) = &self.elsewhere {
+            note.push_str(&format!(" Note: {}.", HardwareSummary::picked_elsewhere(d)));
+        }
+        note
     }
-    format!(
-        " Not applied: {}. Save those on the Benchmark's Tune step, or type a value.",
-        skipped.join("; ")
-    )
 }
 
 /// The refusal of an "apply all" that found nothing to apply because every suggestion of
@@ -451,13 +482,14 @@ fn nothing_to_apply(skipped: &[String], none: &str) -> Refused {
 
 /// The suggested confidences an "apply all" writes ([`crate::benchmark::eval::tune::suggestions`],
 /// the Tune view's cross-validated pick with targets on their 95% bound, for the saved goal), of
-/// the configured models (limited to `only`): the applicable ones and, in words, the ones left
-/// alone (not savable; low confidence without `confirm`).
+/// the configured models (limited to `only`): the applicable ones and what to say beside them, the
+/// ones left alone (not savable; low confidence without `confirm`) and whether the results are of
+/// other hardware.
 fn suggested(
     state: &AppState,
     only: Option<&[String]>,
     confirm: bool,
-) -> Result<(Vec<crate::benchmark::eval::tune::Suggested>, Vec<String>), Refused> {
+) -> Result<(Vec<crate::benchmark::eval::tune::Suggested>, Beside), Refused> {
     let results = results_for_apply(state)?;
     let preds = crate::benchmark::search::StoredPreds::load_cached(
         &crate::benchmark::search::preds_path(&state.config_path),
@@ -496,7 +528,8 @@ fn suggested(
             None => ok.push(s),
         }
     }
-    Ok((ok, skipped))
+    let elsewhere = results.hardware.difference(&HardwareSummary::current());
+    Ok((ok, Beside { skipped, elsewhere }))
 }
 
 /// One pick of an apply-threshold form: `threshold` None clears the model's own threshold, or
@@ -515,17 +548,17 @@ struct ThresholdPick {
 /// labels, a target not met on its 95% bound, a flat curve, no pick) are skipped, and
 /// low-confidence ones too unless `confirm=1`. Else the `model` / `threshold` pairs
 /// (`threshold=global`: None, the model's own threshold is cleared), each optionally followed by
-/// a `device` (a profile for that device; `global` / `none` removes it). Also returns, in words,
-/// the models `all=1` left alone and why (an explicit `threshold` is always written).
+/// a `device` (a profile for that device; `global` / `none` removes it). Also returns what `all=1`
+/// says beside them (an explicit `threshold` is always written, and nothing is said of it).
 fn threshold_picks(
     state: &AppState,
     form: &[(String, String)],
-) -> Result<(Vec<ThresholdPick>, Vec<String>), Refused> {
+) -> Result<(Vec<ThresholdPick>, Beside), Refused> {
     let models = form_models(form);
     if checked(form, "all") {
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
-        let (ok, skipped) = suggested(state, only, confirm)?;
+        let (ok, beside) = suggested(state, only, confirm)?;
         // Per model the suggestion of its recommended device, else of its first one.
         let mut picks: Vec<ThresholdPick> = Vec::new();
         for s in &ok {
@@ -550,11 +583,11 @@ fn threshold_picks(
         }
         if picks.is_empty() {
             return Err(nothing_to_apply(
-                &skipped,
+                &beside.skipped,
                 "the saved results have no suggested confidence for these models",
             ));
         }
-        return Ok((picks, skipped));
+        return Ok((picks, beside));
     }
     let usage = || {
         Refused::new(
@@ -595,7 +628,7 @@ fn threshold_picks(
                 })
             })
             .collect::<Result<Vec<_>, Refused>>()
-            .map(|p| (p, Vec::new()));
+            .map(|p| (p, Beside::default()));
     }
     // With profiles: each `model` starts a pick; its `threshold` and optional `device` follow.
     let mut groups: Vec<(String, Option<&str>, Option<&str>)> = Vec::new();
@@ -632,7 +665,7 @@ fn threshold_picks(
             })
         })
         .collect::<Result<Vec<_>, Refused>>()
-        .map(|p| (p, Vec::new()))
+        .map(|p| (p, Beside::default()))
 }
 
 #[cfg(test)]

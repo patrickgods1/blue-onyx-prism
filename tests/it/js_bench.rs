@@ -1561,7 +1561,7 @@ async function open(o) {
   const W = benchPage({path: '/benchmark/tune', step: 'tune', qs: ticked, search: (o && o.search) || '', route: req => {
     if (/tune\/images/.test(req.url)) return {json: {success: true, images: {total: 0, frames: []}}};
     if (/apply-profiles/.test(req.url)) return o && o.hold ? {hold: true} : {json: (o && o.answer) || {success: true, message: 'Saved.', undo: []}};
-    if (/\/compare/.test(req.url)) return {json: o && o.two ? two[q(req, 'set') || 'a'] : cmp};
+    if (/\/compare/.test(req.url)) return {json: o && o.two ? two[q(req, 'set') || 'a'] : Object.assign({picksNote: o && o.picksNote}, cmp)};
     if (/\/tune\?/.test(req.url)) return {json: tune(q(req, 'model') || 'm1', q(req, 'device') || 'openvino:gpu', Object.assign({set: q(req, 'set') || 'a'}, o && o.tune))};
     return {hold: true};
   }}, ['bench-frames.js', 'bench-tune.js']);
@@ -1729,6 +1729,18 @@ async function open(o) {
     const N = await open({search: '?goal=f2', answer: {success: true, message: 'Nothing changed.', undo: [], changes: {profiles: [], devices: []}}});
     N.$('t-save-btns').firstChild.click(); await flush();
     assert.ok(/Nothing changed\./.test(N.$('t-save-bar').textContent) && !/trying/.test(N.$('t-save-bar').textContent), N.$('t-save-bar').textContent);
+  }
+  { // Suggestions of results of another machine: the save says so, that of a value of my own does not.
+    const changes = {profiles: [{model: 'm1', device: 'openvino:gpu', from: 0.5, to: 0.42}], devices: []};
+    const NOTE = 'Note: the stored results were measured on other hardware (x).';
+    const W = await open({picksNote: NOTE, answer: {success: true, message: 'Saved.', undo: [], changes}});
+    W.$('t-save-conf').click(); await flush(); W.$('t-all-skip').click(); await flush();
+    assert.ok(W.$('t-result').textContent.includes('Saved. ' + NOTE), W.$('t-result').textContent);
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(W.$('t-save-bar').textContent.includes(NOTE), W.$('t-save-bar').textContent);
+    W.$('t-slider').value = '10'; W.$('t-slider').dispatch('input'); await flush();
+    W.$('t-save-btns').firstChild.click(); await flush();
+    assert.ok(/Saved\./.test(W.$('t-save-bar').textContent) && !W.$('t-save-bar').textContent.includes(NOTE), W.$('t-save-bar').textContent);
   }
   { // W4: the classes the pick counts, and a saved value the grid does not hold is still saved.
     const W = await open({tune: {saved: {threshold: 0.03, source: 'model'}, classesNote: "Counted: person, car: this model's own classes."}});

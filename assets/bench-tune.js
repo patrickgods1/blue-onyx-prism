@@ -26,7 +26,7 @@
   if (!S || !C || !F) return;
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
-  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, picks: [], tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
+  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, picks: [], picksNote: "", tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
   // One Compare and one tune request at a time, the latest choice wins (PrismPoll.latest).
   var compareLoads = PrismPoll.latest(), tuneLoads = PrismPoll.latest();
   var bodyEl = $("tune-body"), emptyEl = $("tune-empty");
@@ -79,7 +79,7 @@
       if (j._status === 404) { bodyEl.hidden = true; emptyEl.hidden = false; return false; }
       if (!j.success) { showError((j.message || "The results did not load.") + " Reload the page to try again.", "compare"); return false; }
       if (st.err === "compare") showError("");
-      st.compare = j.compare; st.picks = j.picks || [];
+      st.compare = j.compare; st.picks = j.picks || []; st.picksNote = j.picksNote || "";
       if (!st.set && j.compare.set) st.set = j.compare.set.id;
       S.setGoal(j.compare.goal);
       return true;
@@ -346,8 +346,9 @@
         r.addEventListener("click", function () { confirmRestart(box, r); });
         extra.push(r);
       }
-      var set = j.changes && j.changes.profiles, tried = suggested && set && set.length ? S.triedGoal() : null;
-      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : ""), "ok", extra);
+      // A suggestion that changed something: for which goal, and that it is of another machine's results.
+      var set = j.changes && j.changes.profiles, picked = suggested && set && set.length, tried = picked ? S.triedGoal() : null;
+      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : "") + (picked && st.picksNote ? " " + st.picksNote : ""), "ok", extra);
       afterSave(pairs);
       return j;
     });

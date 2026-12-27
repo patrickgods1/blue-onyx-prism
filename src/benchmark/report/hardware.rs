@@ -68,6 +68,16 @@ impl HardwareSummary {
         None
     }
 
+    /// What a [`Self::difference`] means for the confidences picked on results of that other
+    /// machine: saved all the same, and said wherever all of them are saved at once.
+    pub fn picked_elsewhere(difference: &str) -> String {
+        format!(
+            "the stored results were measured on other hardware ({difference}), so the confidences \
+             were picked for the devices of that machine; benchmark on this machine to pick them \
+             for its own"
+        )
+    }
+
     pub fn current() -> Self {
         let hw = crate::backend::detect::hardware();
         Self {

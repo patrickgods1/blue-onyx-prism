@@ -3259,8 +3259,10 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
   everything else goes to stderr. A step that fails after the measuring (saving, `--apply`, `--report`, the
   search) does not take it away: the error is in its `errors` and on stderr, and the exit code is 1. A run
   that is refused before it measures, or cancelled, prints none.
-- `--apply` leaves the devices of stored results of other hardware (`HardwareSummary::difference`) as they
-  are: a device named there can be another one here.
+- `--apply` and `POST /v1/benchmark/apply` with `all=1` (409) leave the devices of stored results of other
+  hardware (`HardwareSummary::difference`) as they are: a device named there can be another one here.
+  Suggested thresholds of such results are saved, and the answer says so (`picked_elsewhere`; for Tune's
+  saves the `picksNote` of `compare?picks=1`). An explicit `model` + `device` is a person's choice.
 - A folder in the data folder that is typed on the command line as a relative path keeps its short set id,
   `dir:pics` (`plan::typed_dir`), so the config's set, a run of the service and earlier results are one set.
   An absolute path stays the id of its set.
