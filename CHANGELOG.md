@@ -353,8 +353,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
   while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
 - **Compare no longer calls a model the best when none found anything.** With a score of 0.00 for every model it
-  still named one. Now it says that none scores above 0.00, and so do the report and the command line. The note on
-  a flat curve names this as its first reason; it spoke only of the night model.
+  still named one, and for ROC AUC with 0.50, which is guessing. Now it says that none is the best, and so do the
+  report and the command line. The note on a flat curve names this as its first reason; it spoke only of the night
+  model.
 - **Compare no longer calls a model fast that refuses requests in the burst test.** Its time covered the
   answered requests only, and with no answer at all Compare showed the time of one image at a time
   instead. Now more than 5% refused requests is "too slow", with or without a speed budget, the chip says

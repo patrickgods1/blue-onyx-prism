@@ -64,6 +64,17 @@ impl AccuracyMetric {
         }
     }
 
+    /// Whether `score` is above what a model gets that finds nothing: 0 for AP50; 0.5 for the ROC
+    /// AUC, where every frame then has the same score and each tie counts one half (as for one
+    /// that guesses). A mean of such halves may miss 0.5 in its last digit.
+    pub fn above_nothing(self, score: f64) -> bool {
+        let nothing = match self {
+            AccuracyMetric::Ap50 => 0.0,
+            AccuracyMetric::RocAuc => 0.5,
+        };
+        score > nothing + 1e-9
+    }
+
     /// Scores this close to a model's best count as equally accurate when picking its device
     /// (numeric noise between devices that agree): 0.015 AP50, 0.01 AUC (the AUC's useful range,
     /// 0.5 .. 1, is half as wide).

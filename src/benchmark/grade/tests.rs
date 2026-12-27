@@ -140,3 +140,19 @@ fn ranking() {
     v.sort_by(Grades::rank_cmp);
     assert!(v[0].accuracy.is_some() && v[1].accuracy.is_none());
 }
+
+/// A model that finds nothing scores 0 by AP50 and 0.5 by ROC AUC, give or take the last digit.
+#[test]
+fn nothing_found_is_half_an_auc() {
+    use AccuracyMetric::{Ap50, RocAuc};
+    for (metric, score, above) in [
+        (Ap50, 0.0, false),
+        (Ap50, 0.001, true),
+        (RocAuc, 0.3, false),
+        (RocAuc, 0.5, false),
+        (RocAuc, 0.5 + 1e-15, false),
+        (RocAuc, 0.501, true),
+    ] {
+        assert_eq!(metric.above_nothing(score), above, "{metric} {score}");
+    }
+}

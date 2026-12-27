@@ -73,7 +73,7 @@
     columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(columnLabel(c, words), "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
     var det = el("th", {scope: "col", "data-sort-off": ""}); det.appendChild(el("span", {class: "sr-only", text: "Details"})); head.appendChild(det);
     var tbody = el("tbody");
-    // Without `headlineParts` no combo is the best (none meets the goal, or none scores above 0).
+    // Without `headlineParts` no combo is the best (none meets the goal, or none finds anything).
     rows.forEach(function (r) {
       var k = keyOf(r), open = !!state.open[k], s = r.speed || {}, ok = r.block === "ok";
       var tr = el("tr", {class: [r.rank === 1 && ok && v.headlineParts ? "top" : "", r.flags && r.flags.tooSlow ? "slow" : "", r.block === "unfair" ? "lineup-out" : ""].join(" ").trim() || null, "data-best": String(r.position || 0), "data-key": k});

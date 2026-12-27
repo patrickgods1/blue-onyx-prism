@@ -37,7 +37,7 @@ use crate::benchmark::burst::{refused_text, refused_too_many};
 use crate::benchmark::cameras::MIN_OBJECTS;
 use crate::benchmark::combos::sets::{CompareSet, compare_sets, default_set};
 use crate::benchmark::combos::{Combo, ComboSet, Inputs, Missing, RunHint, combos_on, score};
-use crate::benchmark::grade::Weights;
+use crate::benchmark::grade::{AccuracyMetric, Weights};
 use crate::benchmark::images::in_split;
 use crate::benchmark::metrics::{ClassMap, EvalImage, SweepScope, sweep_counts};
 use crate::benchmark::report::ImageInfo;
@@ -1173,37 +1173,41 @@ fn refused_rows(rows: &[Row]) -> usize {
         .count()
 }
 
-/// Why none of the ok rows is the best although they meet the goal: none scores above 0, so there
-/// is nothing to be best at, and their order says nothing. The words come after "No combo" (None:
-/// the first ok row is the best, or no row is ok).
+/// Why none of the ok rows is the best although they meet the goal: none scores above what a model
+/// gets that finds nothing ([`AccuracyMetric::above_nothing`]), so there is nothing to be best at,
+/// and their order says nothing. The words come after "No combo" (None: the first ok row is the
+/// best, or no row is ok).
 ///
-/// No goal has a 0 that is a good result. An F-score, AP50, AP50-95, precision, recall or the
-/// alert rate of frames with an object is 0 when nothing is found. Youden's J is 0 (or below) when
-/// the alerts are as frequent on empty frames, and ROC AUC is 0 when every empty frame scores above
-/// every frame with an object. A Grade counts speed too, so above 0 it can be the speed's alone:
-/// where no combo has an AP50 above 0 the fastest one would be called the best at finding nothing
-/// (as without a labelled object, [`super::assess`]). Where one does find something, its Grade is
-/// what the goal asks for, the speed in it included.
+/// That is 0 for every goal but one. An F-score, AP50, AP50-95, precision, recall or the alert rate
+/// of frames with an object is 0 when nothing is found, and Youden's J is 0 (or below) when the
+/// alerts are as frequent on empty frames. The ROC AUC is 0.5 then. A Grade counts speed too, so
+/// above 0 it can be the speed's alone: where no combo has an AP50 above 0 the fastest one would be
+/// called the best at finding nothing (as without a labelled object, [`super::assess`]). Where one
+/// does find something, its Grade is what the goal asks for, the speed in it included.
 fn none_scores(rows: &[Row], goal: &Goal) -> Option<String> {
-    let above_0 = |v: Option<f64>| v.is_some_and(|v| v > 0.0);
+    let scale = match goal.optimize_for {
+        Optimize::RocAuc => AccuracyMetric::RocAuc,
+        _ => AccuracyMetric::Ap50,
+    };
+    let above = |v: Option<f64>| v.is_some_and(|v| scale.above_nothing(v));
     let mut ok = rows.iter().filter(|r| r.block == Block::Ok).peekable();
     ok.peek()?;
     let grade = goal.optimize_for == Optimize::Grade;
-    if grade && !ok.clone().any(|r| above_0(r.ap50)) {
-        return Some(
-            "scores above 0.00 for AP50 on these frames, so their Grades count the speed alone \
-             and none is the best"
-                .to_string(),
-        );
+    if grade && !ok.clone().any(|r| above(r.ap50)) {
+        return Some("scores above 0.00 for AP50 on these frames, so none is the best".to_string());
     }
-    if ok.any(|r| above_0(r.metric.map(|m| m.value))) {
+    if ok.any(|r| above(r.metric.map(|m| m.value))) {
         return None;
     }
-    Some(if grade {
-        "has a Grade above F on these frames, so none is the best".to_string()
-    } else {
-        let metric = goal.optimize_for.short();
-        format!("scores above 0.00 for {metric} on these frames, so none is the best")
+    Some(match goal.optimize_for {
+        Optimize::Grade => "has a Grade above F on these frames, so none is the best".to_string(),
+        Optimize::RocAuc => "does better than guessing on these frames (a ROC AUC above 0.50), so \
+                             none is the best"
+            .to_string(),
+        other => format!(
+            "scores above 0.00 for {} on these frames, so none is the best",
+            other.short()
+        ),
     })
 }
 
@@ -1256,7 +1260,7 @@ fn among(rows: &[Row], goal: &Goal) -> String {
 }
 
 /// [`HeadlineParts`] of `rows` (best first); None when the first row does not meet the goal, or no
-/// row that does scores above 0 ([`none_scores`]).
+/// row that does scores above a model that finds nothing ([`none_scores`]).
 /// `too_few`: [`super::assess::Assessment::too_few`] of their frames.
 pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Option<HeadlineParts> {
     let best = rows.first().filter(|r| r.block == Block::Ok)?;
@@ -1297,7 +1301,7 @@ pub fn headline_parts(rows: &[Row], goal: &Goal, too_few: Option<TooFew>) -> Opt
 }
 
 /// The best combo and the ok rows not clearly different from it ([`Row::vs_best`]), or that too
-/// few camera days tell them apart, or that none scores above 0 ([`none_scores`]), or why nothing
+/// few camera days tell them apart, or that none is the best ([`none_scores`]), or why nothing
 /// meets the goal; then, when only some rows had a burst test, a second sentence saying so. The CLI
 /// prints it and the page shows it, but for one with ties, which the page words from
 /// [`HeadlineParts`] (`BenchCore.headlineText`: twin).

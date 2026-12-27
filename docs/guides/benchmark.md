@@ -706,8 +706,8 @@ one rank: they cannot be told apart.
 
 The headline names the best combo and exactly the combos not clearly worse than it (`vsBest`). Without
 an interval it names only the best and why it cannot be told from the others. When nothing meets the
-goal it says why. When no combo scores above 0 it names no best one; for the goal Grade, which counts speed
-too, that is when none has an AP50 above 0.
+goal it says why. When no combo scores above 0 (for ROC AUC above 0.5, which is guessing) it names no best
+one; for the goal Grade, which counts speed too, that is when none has an AP50 above 0 or every Grade is 0 points.
 
 #### Low confidence
 

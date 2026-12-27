@@ -806,6 +806,7 @@ fn no_combo_is_the_best_when_none_finds_anything() {
         ("ap50", "scores above 0.00 for AP50"),
         ("ap50_95", "scores above 0.00 for AP50-95"),
         ("grade", "scores above 0.00 for AP50"),
+        ("roc_auc", "does better than guessing"),
     ] {
         let v = w.compare(
             &Goal {
@@ -2024,6 +2025,10 @@ fn the_headline_in_all_its_forms() {
         optimize_for: Optimize::Threshold(Objective::Youden),
         ..Goal::default()
     };
+    let roc = Goal {
+        optimize_for: Optimize::RocAuc,
+        ..Goal::default()
+    };
     let few = |unit, empty| Some(super::assess::TooFew { unit, empty });
     let (days, images) = (few("camera days", false), few("images", false));
     let mut wrong = Vec::new();
@@ -2212,6 +2217,27 @@ fn the_headline_in_all_its_forms() {
             None,
             "No combo scores above 0.00 for Youden's J on these frames, so none is the best.",
         ),
+        // One half is a ROC AUC of nothing found.
+        (
+            scores(rows(&[Ok; 2]), &[(0.5, 0.0), (0.45, 0.1)]),
+            &roc,
+            None,
+            "No combo does better than guessing on these frames (a ROC AUC above 0.50), so none is \
+             the best.",
+        ),
+        (
+            scores(rows(&[Ok, TooSlow]), &[(0.5, 0.0), (0.9, 0.8)]),
+            &roc,
+            None,
+            "None of the combos that are not too slow does better than guessing on these frames (a \
+             ROC AUC above 0.50), so none is the best.",
+        ),
+        (
+            scores(rows(&[Ok; 2]), &[(0.51, 0.0), (0.5, 0.0)]),
+            &roc,
+            None,
+            "a on cpu has the best ROC AUC; every other combo is clearly worse.",
+        ),
         // Little is not nothing.
         (
             scores(rows(&[Ok; 2]), &[(0.004, 0.0), (0.0, 0.0)]),
@@ -2224,8 +2250,7 @@ fn the_headline_in_all_its_forms() {
             scores(rows(&[Ok; 2]), &[(1.6, 0.0), (0.4, 0.0)]),
             &grade,
             None,
-            "No combo scores above 0.00 for AP50 on these frames, so their Grades count the speed \
-             alone and none is the best.",
+            "No combo scores above 0.00 for AP50 on these frames, so none is the best.",
         ),
         (
             scores(rows(&[Ok; 2]), &[(1.6, 0.0), (1.2, 0.6)]),
