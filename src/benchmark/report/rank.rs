@@ -146,10 +146,13 @@ pub fn follow_order(rows: Vec<RankRow>, order: &[(String, String)]) -> Vec<RankR
         .collect()
 }
 
-/// What a ranking (`rows`, the results `models`) says of its first row: the best one only when the
-/// ranked models ran on the same images and trained on none of them; else their figures do not
-/// compare, and it says where they do. None is the best where no accuracy score is above 0: the
-/// order is the speed's alone then.
+/// What a ranking (`rows` as [`BenchmarkResults::ranking`] orders them, the results `models`) says of
+/// its first row: the best one only when the ranked models ran on the same images and trained on
+/// none of them; else their figures do not compare, and it says where they do. None is the best
+/// where no accuracy score is above that of a model that finds nothing
+/// ([`AccuracyMetric::above_nothing`]), nor where none was scored: only the speed is known then.
+///
+/// [`BenchmarkResults::ranking`]: super::BenchmarkResults::ranking
 pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
     let Some(best) = rows.first() else {
         return String::new();
@@ -171,16 +174,35 @@ pub fn best_text(models: &[ModelResult], rows: &[RankRow]) -> String {
         m.trained_on_share.is_some_and(|s| s > 0.0)
             || m.left_out.as_ref().is_some_and(|l| l.unknown.is_some())
     });
+    let mut scored = rows
+        .iter()
+        .filter_map(|r| Some((r.metric, r.accuracy_score?)))
+        .peekable();
+    let Some(&(metric, _)) = scored.peek() else {
+        return match rows {
+            [_] => format!(
+                "{} on {} was not scored for accuracy, only for speed.",
+                best.model, best.device
+            ),
+            _ => "No model here was scored for accuracy, so none is the best: their order is by \
+                  speed alone."
+                .to_string(),
+        };
+    };
+    if !scored.any(|(metric, score)| metric.above_nothing(score)) {
+        // The ROC AUC as the tables beside this print it, in percent.
+        return match metric {
+            AccuracyMetric::Ap50 => "No model here has an accuracy above 0, so none is the best.",
+            AccuracyMetric::RocAuc => {
+                "No model here does better than guessing (a ROC AUC above 50.0), so none is the best."
+            }
+        }
+        .to_string();
+    }
     if rows.len() > 1 && (!same || trained) {
         "These models were scored on different images or on frames they trained on, so their order \
          here does not say which is best; Compare on the Benchmark page judges them on the same \
          frames."
-            .to_string()
-    } else if rows
-        .iter()
-        .all(|r| r.accuracy_score.is_some_and(|s| s <= 0.0))
-    {
-        "No model here has an accuracy above 0, so none is the best: their order is by speed alone."
             .to_string()
     } else {
         format!("Best: {} on {}.", best.model, best.device)

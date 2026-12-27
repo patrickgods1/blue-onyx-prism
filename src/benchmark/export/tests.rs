@@ -306,18 +306,57 @@ fn best_is_said_only_of_models_on_the_same_images() {
     m.trained_on_share = Some(0.2);
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
     assert_eq!(best_text(&r.models, &r.ranking()), fair);
-    // None is the best when no model has an accuracy: the fastest is only that.
-    let scored = |b: f64| {
-        let models = [("a", 10.0, 0.0), ("b", 40.0, b)].map(|(name, p50, score)| {
-            let mut m = model(vec![graded("openvino:cpu", p50, Some(score))], None);
-            m.model = name.into();
-            m
-        });
-        let r = BenchmarkResults::new(Default::default(), Default::default(), Vec::from(models));
-        best_text(&r.models, &r.ranking())
-    };
-    assert!(scored(0.0).starts_with("No model here has an accuracy above 0, so none is the best"));
-    assert!(scored(0.4).starts_with("Best: "));
+}
+
+/// None is the best where no model finds anything (one that was not scored changes nothing), nor
+/// where none was scored; one model alone has no order.
+#[test]
+fn the_fastest_model_is_not_called_the_best() {
+    use super::super::report::best_text;
+    use super::super::report::test_support::{graded, graded_auc, model};
+    use crate::benchmark::grade::AccuracyMetric::{self, Ap50, RocAuc};
+    let nothing = "No model here has an accuracy above 0, so none is the best.";
+    let guessing =
+        "No model here does better than guessing (a ROC AUC above 50.0), so none is the best.";
+    let unscored = "No model here was scored for accuracy, so none is the best: their order is by \
+                    speed alone.";
+    let alone = "a on openvino:cpu was not scored for accuracy, only for speed.";
+    let best = "Best: a on openvino:cpu.";
+    let cases: [(AccuracyMetric, &[Option<f64>], &str); 11] = [
+        (Ap50, &[Some(0.0), Some(0.0)], nothing),
+        (Ap50, &[Some(0.0), Some(0.0), None], nothing),
+        (Ap50, &[Some(0.0)], nothing),
+        (Ap50, &[None, None], unscored),
+        (Ap50, &[None], alone),
+        (Ap50, &[Some(0.8), Some(0.0), None], best),
+        (RocAuc, &[Some(0.5), Some(0.5)], guessing),
+        (RocAuc, &[Some(0.5), Some(0.3), None], guessing),
+        (RocAuc, &[None, None], unscored),
+        (RocAuc, &[Some(0.97), Some(0.5)], best),
+        (RocAuc, &[Some(0.97)], best),
+    ];
+    for (metric, scores, want) in cases {
+        let models: Vec<ModelResult> = scores
+            .iter()
+            .zip([("a", 10.0), ("b", 40.0), ("c", 20.0)])
+            .map(|(&score, (name, p50))| {
+                let d = match metric {
+                    Ap50 => graded("openvino:cpu", p50, score),
+                    RocAuc => graded_auc("openvino:cpu", p50, score),
+                };
+                let mut m = model(vec![d], None);
+                m.model = name.into();
+                m
+            })
+            .collect();
+        let r = BenchmarkResults::new(Default::default(), Default::default(), models);
+        assert_eq!(
+            best_text(&r.models, &r.ranking()),
+            want,
+            "{metric} {scores:?}"
+        );
+        assert!(md_of(&r).contains(want), "the report says it: {want}");
+    }
 }
 
 /// N60: the device table says which device refused the burst, beside "fastest".

@@ -263,8 +263,8 @@ every device on one image set for the goal.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
 rank the models ("best model for this machine"); the report names a best one only when all of them ran on
-the same images and trained on none of those. How the ranks, grades and the device
-recommendation are computed: [How results are computed](#how-results-are-computed).
+the same images, trained on none of those, and at least one of them finds something.
+How the ranks, grades and the device recommendation are computed: [How results are computed](#how-results-are-computed).
 
 ## Confidence profiles
 
