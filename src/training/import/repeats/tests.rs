@@ -103,6 +103,7 @@ fn only_a_site_with_an_id_for_each_video_gives_one() {
         serde_json::json!({"extractor": "telegram:embed", "id": "613"}),
         serde_json::json!({"extractor": "Txxx", "id": "613"}),
         serde_json::json!({"extractor": "facebook", "id": "613"}),
+        serde_json::json!({"extractor": "twitter", "id": "613"}),
         // Other parts of a site on the list, and a site nobody has checked.
         serde_json::json!({"extractor": "youtube:clip", "id": "v"}),
         serde_json::json!({"extractor": "archive.org", "id": "v"}),

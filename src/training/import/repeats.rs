@@ -80,15 +80,15 @@ const NO_SITE: [&str; 6] = [
 /// and never gives it to another video, as read in yt-dlp's source. Only these, because skipping another
 /// video is worse than missing a copy, and a copy with the same bytes is known by its print anyway. Many
 /// others do not qualify: `telegram:embed` gives the number of a message within its channel, `Txxx` stands
-/// for several sites, and the id from `facebook` can be that of a post or an event.
-const ID_SITES: [&str; 9] = [
+/// for several sites, and the id from `facebook` or `twitter` can be that of a post, which may have several
+/// videos.
+const ID_SITES: [&str; 8] = [
     "youtube",
     "vimeo",
     "dailymotion",
     "rumbleembed",
     "instagram",
     "tiktok",
-    "twitter",
     "twitch:vod",
     "reddit",
 ];

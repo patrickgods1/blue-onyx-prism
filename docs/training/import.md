@@ -91,7 +91,7 @@ came in with. An import that finds nothing else is done, with 0 frames, and name
 How a video is recognised:
 
 - by its size and the SHA-256 of its first and last MiB, before anything is extracted. A video URL is downloaded
-  first. One from YouTube, Vimeo, Dailymotion, Rumble, Instagram, TikTok, X (Twitter), Reddit or a Twitch
+  first. One from YouTube, Vimeo, Dailymotion, Rumble, Instagram, TikTok, Reddit or a Twitch
   recording is also recognised by the site's own ID, even when the site now sends another file of it. For every
   other site only the file counts;
 - only when all frames the earlier import kept of it came in, and at least one is still in the folder. A video
