@@ -171,8 +171,9 @@ fn rescore_runs(
     for m in &mut results.models {
         let stored = preds.map(|p| p.runs_of(&m.model)).unwrap_or_default();
         let mut touched = false;
-        // The fingerprint of the labels now, and whether a device keeps figures of the ones before.
-        let (mut print, mut kept_old) = (None, false);
+        // The fingerprint of the labels now; a device added to `skipped` keeps figures of the ones
+        // before.
+        let (mut print, skipped_before) = (None, skipped.len());
         for d in &mut m.devices {
             let device = d.device.clone();
             let ok = d.ok();
@@ -186,7 +187,6 @@ fn rescore_runs(
                 continue;
             };
             let Some(s) = stored.iter().find(|s| s.device == device) else {
-                kept_old = true;
                 skipped.push(format!("{} on {device}", m.model));
                 continue;
             };
@@ -216,7 +216,6 @@ fn rescore_runs(
                 }
             });
             if !complete {
-                kept_old = true;
                 skipped.push(format!("{} on {device}", m.model));
                 continue;
             }
@@ -261,7 +260,7 @@ fn rescore_runs(
         }
         if touched {
             models += 1;
-            renew_print(&mut m.label_prints, print, kept_old);
+            renew_print(&mut m.label_prints, print, skipped.len() > skipped_before);
             m.finish();
         }
     }

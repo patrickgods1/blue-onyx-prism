@@ -373,7 +373,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   still count one by one. History does not judge the goal metric against older runs on frames that are neither
   Your cameras nor a built-in set.
 - **History no longer calls a model more accurate because its labels were corrected.** When the images or their
-  labels changed between two runs, their accuracy shows without a verdict, with the reason. Speed is still judged.
+  labels changed between two runs, their accuracy shows without a verdict, with the reason. Speed is still judged
+  when both runs have the same number of images; runs of another number never compared, and still do not.
   The Trained models tab says when the runs of a group were scored on other labels. Runs saved before 0.3.1 did not
   record their labels, so History judges them as before.
 - **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it

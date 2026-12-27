@@ -907,7 +907,7 @@ fn a_rescore_renews_the_label_fingerprint() {
     let done = rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
     assert_eq!((done.runs, done.not_rescored.len()), (1, 1));
     assert_eq!(prints(), second, "both devices are scored on these labels");
-    add_person(80.0);
+    add_person(20.0);
     rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
     let mixed = prints();
     assert_eq!(mixed.len(), 1);
