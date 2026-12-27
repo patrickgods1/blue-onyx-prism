@@ -59,8 +59,9 @@ impl<'a> Devices<'a> {
 
 /// What the page's threshold line shows, and what "Use as" with `use_threshold` saves: the
 /// Tune view's cross-validated suggestion of the model on the device it runs on, for the saved
-/// goal ([`crate::benchmark::eval::tune::suggestions`], the rule of every other save; see
-/// [`switch::suggest`]).
+/// goal ([`crate::benchmark::eval::tune::suggestions`], see [`switch::suggest`]). Unlike the
+/// Benchmark's saves of several ([`crate::benchmark::eval::tune::to_save`]) it does not leave out a
+/// pick on images the model trained on.
 pub(in crate::server) fn suggestion_for(
     state: &AppState,
     cfg: &Config,

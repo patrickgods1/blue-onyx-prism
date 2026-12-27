@@ -285,7 +285,8 @@ so it is saved per model and device in `device_thresholds`.
   out is named with the reason, for example an *As served* row: its threshold is saved on the model itself.
 
 On the Config page, choosing another device in a model's dropdown shows that device's saved
-profile, or pre-fills its benchmark best (Save keeps it). `/v1/status` shows each model's
+profile, or pre-fills its benchmark best (Save keeps it). That is the curve's best on all frames, not Tune's
+suggestion, and it may come from images the model was trained on. `/v1/status` shows each model's
 `threshold` and `thresholdSource` (e.g. `profile for ort:coreml`). The key:
 [`device_thresholds`](../reference/config.md#model-entries).
 
@@ -318,7 +319,8 @@ none. `--apply`, `--apply-threshold` and `--report` then use the stored results 
   update.
 - Options that say how to run (`--model`, `--repeat`, `--burst`, ...) do nothing, and a warning names them.
 - `--json` prints one document, with `suggested` (what `--apply-threshold` found, saved or not) and
-  `cross_validated` (the search's pick per model and device). After a run the search is under `search`. What
+  `cross_validated` (the search's pick per model and device, with `trained_on` when it was picked on images the
+  model was trained on, or that cannot be told). After a run the search is under `search`. What
   failed is in `errors`, beside the results.
 
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
@@ -812,7 +814,8 @@ labelled set with the most frames) and the saved goal; on the command line `--go
   save") and the image set it was picked on: choose that set in Tune to save the same value. For results that are
   not stored (`--no-save`) they say so instead. The run's own
   `threshold` advice in `benchmark.json`, the curve's best on all frames, is kept for the curve and older
-  readers; it is marked as that and never saved.
+  readers. It is marked as that, and none of the saves above takes it; the Config page fills it in when you
+  choose another device there ([Save the device and the threshold](#save-the-device-and-the-threshold)).
 
 ## Reference
 

@@ -681,9 +681,9 @@ impl PickFigures {
 
 /// The suggested confidence of every bare combo (no `+served` variant) with stored
 /// predictions, models in result order, devices in stored order, limited to `only` (normalized
-/// names): the Tune view's pick ([`build`] on its default set), the one rule behind every save of
-/// a suggestion. It does not look at what a model trained on: *Use as default* saves the threshold
-/// of a trained model all the same.
+/// names): the Tune view's pick ([`build`] on its default set). It does not look at what a model
+/// trained on: *Use as default* saves the threshold of a trained model all the same. A save of
+/// several takes [`to_save`].
 pub fn suggestions(
     results: &BenchmarkResults,
     preds: &StoredPreds,

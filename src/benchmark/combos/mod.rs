@@ -152,16 +152,18 @@ fn reach<'a>(
 /// `<model>+<variant>` results are their model's), the key of [`Inputs::trained`],
 /// [`Inputs::seen`] and [`Inputs::now`]; a result no configured model owns keys by its own name.
 pub(crate) fn owner_key(inputs: &Inputs<'_>, model: &str) -> String {
-    let configured = |n: &str| {
+    owner_in(inputs.configured, model)
+}
+
+/// [`owner_key`] among the models `configured`.
+fn owner_in(configured: &[Configured], model: &str) -> String {
+    let is_one = |n: &str| {
         let k = normalize_name(n);
-        inputs
-            .configured
-            .iter()
-            .any(|c| normalize_name(&c.name) == k)
+        configured.iter().any(|c| normalize_name(&c.name) == k)
     };
     normalize_name(
         super::variant::owner_candidates(model)
-            .find(|n| configured(n))
+            .find(|n| is_one(n))
             .unwrap_or(model),
     )
 }
@@ -210,7 +212,8 @@ impl<'a> Training<'a> {
 /// Why a threshold may not fit new images: its model trained on the ones it was picked on.
 pub const PICK_TRAINED: &str = "the model was trained on images this threshold was picked on, so \
      it may not fit new ones";
-/// The same where nobody can tell ([`Seen::Unknown`]).
+/// The same where nobody can tell: the record does not read ([`Seen::Unknown`]), or did not when the
+/// model ran and is gone now.
 pub const PICK_UNKNOWN: &str = "the record of the model's training cannot be read, so it is not \
      known whether it was trained on the images this threshold was picked on";
 
@@ -543,28 +546,32 @@ impl Parts {
         }
     }
 
-    /// Why a threshold picked from the bare result `m` on `files`, images of `datasets`, may not
-    /// fit new images ([`PICK_TRAINED`], [`PICK_UNKNOWN`]). None when its run left out the frames
-    /// its model saw, and for a model without a training record.
+    /// Why a threshold picked from the result `m` on `files`, images of `datasets`, may not fit new
+    /// images ([`PICK_TRAINED`], [`PICK_UNKNOWN`]). An As served or variant result goes by the records
+    /// of its model. None when the run left out the frames the model saw, and for a model that has no
+    /// training record and had none when it ran. A record that reads now decides by itself, whatever
+    /// the run could read.
     pub fn pick_caution<'f>(
         &self,
         m: &ModelResult,
         datasets: &[&ImageSetInfo],
         files: impl IntoIterator<Item = &'f str>,
     ) -> Option<&'static str> {
-        let key = normalize_name(&m.model);
-        let known = Training::of(
-            m,
-            datasets,
-            files,
-            self.trained.get(&key),
-            self.seen.get(&key),
-        );
-        // The run could still read the record, and left out what the model saw.
-        let left_out = m.left_out.as_ref().is_some_and(|l| l.unknown.is_none());
+        let key = owner_in(&self.configured, &m.model);
+        let (frames, seen) = (self.trained.get(&key), self.seen.get(&key));
+        let known = Training::of(m, datasets, files, frames, seen);
+        let unknown = match &m.left_out {
+            // The run could still read the record, and left out what the model saw.
+            Some(l) if l.unknown.is_none() => false,
+            // The run could not, and there is no record any more: still nobody can tell.
+            Some(_) if frames.is_none() && seen.is_none() => {
+                datasets.iter().any(|d| d.id == super::cameras::ID)
+            }
+            _ => known.unknown.is_some(),
+        };
         if known.trained {
             Some(PICK_TRAINED)
-        } else if known.unknown.is_some() && !left_out {
+        } else if unknown {
             Some(PICK_UNKNOWN)
         } else {
             None

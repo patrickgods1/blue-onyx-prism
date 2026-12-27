@@ -395,12 +395,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `--apply-threshold` benchmarks again and saves what that run picks, unless you add `--threshold-search`.
   The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
   also not that of results you already have.
-- **A threshold picked on images the model was trained on is no longer saved without a word.** It can be too high or
-  too low for new images. *Save all* on Tune left it out already; now `--apply-threshold` and the API's `all=1` do
-  too, also with `confirm=1`, and name the model with the reason. *Save* for the one model asks first. When the
-  record of a model's training cannot be read, they say that instead, on Your cameras. A value you choose
-  yourself is saved as before, and so is the threshold when a trained model becomes the default. Frames that the
-  benchmark left out because the model had seen them do not count.
+- **Tune, `--apply-threshold` and the API's `all=1` no longer save a threshold picked on images the model was
+  trained on without a word.** It can be too high or too low for new images. *Save all* on Tune left it out
+  already; now `--apply-threshold` and `all=1` do too, also with `confirm=1`, and name the model with the reason.
+  *Save* on Tune asks first, and `--threshold-search` shows the reason. When the record of a model's training
+  cannot be read, they say that instead, on Your cameras. Frames that the benchmark left out because the model
+  had seen them do not count. Not changed: a value you choose yourself, the threshold that is saved when a
+  trained model becomes the default, and the value the Config page fills in when you choose another device.
 - **With several models, the report says "Best" only when all of them were scored on the same images** and
   trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
   cameras' frames.

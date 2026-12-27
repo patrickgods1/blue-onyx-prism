@@ -376,6 +376,37 @@ fn a_pick_on_trained_images_is_left_out_of_a_save_of_several() {
     r.models[1].left_out = Some(left_out(Some("its lists do not read")));
     let unknown = refusal(&r, &p, &blind);
     assert_eq!(unknown.as_deref(), Some(PICK_UNKNOWN));
+    // The record is gone since: what the run could not tell is still not known.
+    let gone = refusal(&r, &p, &Parts::default());
+    assert_eq!(gone.as_deref(), Some(PICK_UNKNOWN));
+    // A record that reads now decides, also one that lists nothing of the set.
+    assert_eq!(refusal(&r, &p, &listed("elsewhere.jpg")), None);
+    let one = refusal(&r, &p, &listed("a_1_0.jpg"));
+    assert_eq!(one.as_deref(), Some(PICK_TRAINED));
+    let mut reads = Parts::default();
+    let none = Seen::Frames {
+        trained: Default::default(),
+        validated: Default::default(),
+    };
+    reads.seen.insert("dfine-s".into(), none);
+    assert_eq!(refusal(&r, &p, &reads), None);
+    // An As served result goes by the record of its model.
+    let mut served = r.models[1].clone();
+    served.model = "dfine-s+served".into();
+    let caution = |parts: &Parts| parts.pick_caution(&served, &[&r.image_sets[0]], []);
+    assert_eq!(caution(&reads), Some(PICK_UNKNOWN), "no model owns it");
+    reads.configured.push(Configured {
+        name: "dfine-s".into(),
+        blocked: None,
+    });
+    assert_eq!(caution(&reads), None);
+    // It says nothing about a pick on another set.
+    r.models[1].trained_on_share = None;
+    r.image_sets[0].id = "own".into();
+    for i in p.runs.iter_mut().flat_map(|run| &mut run.images) {
+        i.set = "own".into();
+    }
+    assert_eq!(refusal(&r, &p, &Parts::default()), None);
 }
 
 /// The pick of a goal that only ranks is the pick of its tuning objective: Compare's `picks` ask for

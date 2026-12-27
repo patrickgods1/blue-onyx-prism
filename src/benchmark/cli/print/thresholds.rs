@@ -483,6 +483,9 @@ pub(in crate::benchmark::cli) fn cv_pick_line(
     if let Some(l) = &t.low_confidence {
         extra.push(l.clone());
     }
+    if let Some(why) = &t.trained_on {
+        extra.push(why.clone());
+    }
     if let Some(tg) = &t.target {
         extra.push(tg.text.clone());
     }

@@ -3163,7 +3163,7 @@ The benchmark grades models x devices on image sets and keeps the results in `be
 the config. A run comes from the CLI (`benchmark`) or the service (the Benchmark pages, or a training
 run's `Hooks`); both save through one commit path, so a result is merged, stamped and regraded the same
 way whoever ran it. Pure evaluation code (`eval/`, `history/`) turns stored results into the Compare,
-Tune and History pages and the threshold suggestions every save uses. The user view is
+Tune and History pages and the threshold suggestions that Tune and the saves of several use. The user view is
 [guides/benchmark.md](guides/benchmark.md).
 
 Key files: `src/benchmark/` (`run.rs` one device's run, `service.rs` with `service/run.rs` the service's
@@ -3248,18 +3248,21 @@ results file, `load.rs` reading a store without losing it), `benchmark/history/`
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
-- The Tune view's suggestion is the one rule every save uses. `tune::to_save` gives it to `all=1` and
+- The Benchmark's saves of a suggested threshold all take the Tune view's. `tune::to_save` gives it to `all=1` and
   `--apply-threshold`, for the saved goal (the command line's `--goal` options choose another) and each
   model's own default set, and to the report (`export/saves.rs`) and the command line after a run, which print it
   with that set as the value Tune saves there; `--apply-threshold` runs first and saves what that run picks, or
   with `--threshold-search` takes the stored results. `saves::Kept::how` is the one text on this: of results or
   predictions that were not stored it names no way to save, because the stored ones are another run's. The
-  sweep's own best (`ThresholdAdvice`) is shown as the curve's only.
-- A pick on images its model trained on, or on Your cameras may have (its record cannot be read and the run left
-  nothing out), is left out of every save of several and named: *Save all*, `all=1` with or without `confirm=1`,
-  `--apply-threshold`, and so the report (`tune::to_save`). The single Save on Tune asks first
+  sweep's own best (`ThresholdAdvice`) is shown as the curve's only. The Config page is apart: it fills that one
+  in when a person chooses another device (`BenchFacts::best_on`), without a look at what the model trained on.
+- A pick on images its model trained on, or on Your cameras may have (its record cannot be read, or could not when
+  the model ran and is gone since, and the run left nothing out), is left out of the Benchmark's saves of several
+  and named: *Save all*, `all=1` with or without `confirm=1`, `--apply-threshold`, and so the report
+  (`tune::to_save`); `--threshold-search` shows the reason. The single Save on Tune asks first
   (`TuneView::trained_on`), and only for the suggestion: a value of the slider or in the form is a person's
-  choice. The rule is Compare's, on the frames of the pick (`Parts::pick_caution`, `combos::Training`).
+  choice. The rule is Compare's, on the frames of the pick (`Parts::pick_caution`, `combos::Training`), except
+  that Compare does not look at a record that is gone.
   `tune::suggestions` itself does not look at it: *Use as default* saves the threshold of a trained model.
 - The page asks for the same views on the set and the goal it shows (`compare?picks=1`: `tune::Pick`). It saves
   those and shows them in its table, never a Compare row's suggestion: that one is picked on the classes every
