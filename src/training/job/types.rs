@@ -284,6 +284,11 @@ pub struct BenchSummary {
     /// older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heldout_fingerprint: Option<String>,
+    /// The fingerprint of the labels of that held-out set at the benchmark
+    /// ([`crate::benchmark::report::ModelResult::label_prints`]); `heldout_fingerprint` names the
+    /// frames only. None for runs of versions before 0.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heldout_labels: Option<String>,
     /// [`crate::benchmark::report::ModelResult::trained_on_share`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trained_on_share: Option<f64>,

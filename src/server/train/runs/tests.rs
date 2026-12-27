@@ -2121,6 +2121,7 @@ pub(in crate::server) fn record(
         .collect(),
         in_scope: Some(scene_ap(d.max(n))),
         heldout_fingerprint: Some("f1".into()),
+        heldout_labels: None,
         threshold: Some(0.5),
         person_recall: Some(d),
         vehicle_recall: None,

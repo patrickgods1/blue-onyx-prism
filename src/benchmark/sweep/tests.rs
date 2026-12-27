@@ -184,3 +184,45 @@ fn partial_summary_matches_the_summary_and_keeps_details() {
     }
     assert!(result.devices.is_empty());
 }
+
+/// A result records the labels of the images it is scored on: a model whose own frames were left out
+/// has another fingerprint than one scored on the whole set.
+#[test]
+fn a_result_records_the_labels_of_its_own_images() {
+    let mut whole = ImageSet::sample();
+    whole.id = "own".into();
+    whole.ground_truth = GroundTruth::Yolo;
+    whole.images[0].gt = Some(Vec::new());
+    let mut second = whole.images[0].clone();
+    second.file = "b.jpg".into();
+    whole.images.push(second);
+    let mut less = whole.clone();
+    less.images.pop();
+    let job = Job {
+        name: "m".into(),
+        path: "m.onnx".into(),
+        family: ModelFamilyKind::Yolo5,
+        classes: vec!["a".into()],
+        device: "auto".into(),
+        gpu_precision: None,
+        confidence_threshold: None,
+        object_filter: None,
+        variant: None,
+        concurrency: None,
+        device_thresholds: Default::default(),
+    };
+    let params = PostParams {
+        confidence_threshold: 0.5,
+        nms_iou: 0.5,
+    };
+    let prints = |sets: &[ImageSet]| {
+        ModelResult::new(&job, &Bench::new(sets, 0, 1, params), None).label_prints
+    };
+    let all = prints(&[whole, ImageSet::sample()]);
+    assert_eq!(
+        all.keys().collect::<Vec<_>>(),
+        ["own"],
+        "the sample has no labels"
+    );
+    assert_ne!(all, prints(&[less]));
+}

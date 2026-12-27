@@ -1,7 +1,7 @@
 //! Tests of the training tabs' views ([`super`]): the rows of runs and results, and which cards
 //! each tab draws.
 
-use super::models_tab::result_items;
+use super::models_tab::{result_groups, result_items};
 use super::*;
 use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::training::capability::capability;
@@ -20,6 +20,60 @@ fn a_shown_folder_has_one_separator() {
     } else {
         assert_eq!(s, "D:/x/training/exports");
     }
+}
+
+/// N155: a group whose runs were scored on other labels of the same frames says so, and so does one
+/// where that is not known of some runs. Known of none, or the same labels: the head as before.
+#[test]
+fn a_group_scored_on_other_labels_says_so() {
+    use crate::server::train::runs::tests::record;
+    let head = |labels: &[Option<&str>]| {
+        let runs: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let ap = Some((0.5, 0.4, 0.3));
+                let mut r = record(&format!("r{i}"), SceneFilter::DAY, None, RunState::Done, ap);
+                r.benchmark.as_mut().unwrap().heldout_labels = l.map(str::to_string);
+                r.output = Some(crate::training::job::TrainOutput {
+                    name: format!("m{i}"),
+                    onnx: "m.onnx".into(),
+                    yaml: "m.yaml".into(),
+                    provenance: "m.provenance.json".into(),
+                    family: crate::model::ModelFamilyKind::Yolo26,
+                    classes: vec!["person".into()],
+                    license: "AGPL-3.0".into(),
+                    heldout: None,
+                    device: "mps".into(),
+                    train_seconds: 1.0,
+                });
+                r
+            })
+            .collect();
+        let cache = SizeCache::new();
+        let sizes = PageSizes::of_cache(&cache, Duration::MAX);
+        let items = result_items(&runs, &[], "", "", &BTreeMap::new(), &sizes);
+        let groups = result_groups(items);
+        assert_eq!(groups.len(), 1, "one group whatever the labels");
+        groups[0].head.clone()
+    };
+    let (a, b) = (Some("a"), Some("b"));
+    let same = "2 runs scored on the same held-out frames (set f1\u{2026})";
+    assert_eq!(head(&[a, a]), same);
+    assert_eq!(head(&[None, None]), same);
+    let one = head(&[a]);
+    assert!(one.ends_with("\u{2026})"), "{one}");
+    let changed = ". Labels of these frames were changed between the runs, so the order may not be \
+                   right";
+    assert_eq!(head(&[a, b]), format!("{same}{changed}"));
+    assert!(head(&[a, None, b]).ends_with(changed));
+    let unknown = head(&[a, None]);
+    assert!(
+        unknown.starts_with(&format!(
+            "{same}. Some of these runs did not record the labels"
+        )),
+        "{unknown}"
+    );
 }
 
 pub(super) fn mac() -> Capability {

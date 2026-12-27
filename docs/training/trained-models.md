@@ -49,6 +49,9 @@ benchmark, their trained classes and their class merges
 
 - Each group starts with a header row, e.g. "4 runs scored on the same held-out frames (set 3f2a1c…)". When
   two groups share a held-out set, their headers name their classes and merges.
+- The group does not depend on the labels of those frames. When they were changed between the runs, or some of the
+  runs did not record them (older versions), the header adds that the order may not be right. When none of the runs
+  recorded them, it says nothing.
 - A run without a held-out benchmark is its own group, "No held-out score yet"; its Details say
   *no held-out score*.
 - A run of an older version, without a fingerprint, is its own group too: "Scored before held-out sets were

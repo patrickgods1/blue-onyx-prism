@@ -63,8 +63,10 @@ fn other_goals(e: &HistoryEntry, newest_first: &[&HistoryEntry]) -> HashMap<Stri
         .collect()
 }
 
-/// `{run_id, comparable, reasons, otherGoal}` of every entry (newest first) against the newest;
-/// `otherGoal` = device -> the goal of its goal metric where it is another one ([`other_goals`]).
+/// `{run_id, comparable, reasons, otherGoal, otherLabels}` of every entry (newest first) against the
+/// newest; `otherGoal` = device -> the goal of its goal metric where it is another one
+/// ([`other_goals`]); `otherLabels` = why its accuracy is not judged against the newest run's
+/// ([`history::labels_changed`]), else null.
 fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
     let Some(newest) = newest_first.first() else {
         return Vec::new();
@@ -82,6 +84,8 @@ fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
                 "comparable": reasons.is_empty(),
                 "reasons": reasons,
                 "otherGoal": other_goals(e, newest_first),
+                "otherLabels": history::labels_changed(e, newest)
+                    .then_some(history::compare::LABELS_CHANGED),
             })
         })
         .collect()
@@ -103,9 +107,9 @@ fn shown(newest_first: &[&HistoryEntry]) -> serde_json::Value {
 
 /// `GET /v1/benchmark/history[?model=NAME]`: `models` = model -> entries newest first (only
 /// NAME when given), `comparability` = model -> per entry whether it is comparable with the
-/// model's newest entry, and why not, and which goal metrics are of another goal; `pairs` = model
-/// -> `{a, b}`, the A / B pair the page opens on (later, earlier; [`default_pair`]; absent when no
-/// pair compares); `defaultModel` = the
+/// model's newest entry, and why not, which goal metrics are of another goal, and whether the
+/// labels are others ([`comparability`]); `pairs` = model -> `{a, b}`, the A / B pair the page opens
+/// on (later, earlier; [`default_pair`]; absent when no pair compares); `defaultModel` = the
 /// history's name of the model that serves `/v1/vision/detection` when it has runs (else null),
 /// which the page opens first.
 pub(in crate::server) async fn history_get(

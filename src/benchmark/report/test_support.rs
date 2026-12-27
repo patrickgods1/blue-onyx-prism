@@ -114,6 +114,7 @@ pub(crate) fn model(devices: Vec<DeviceResult>, configured: Option<&str>) -> Mod
         threshold: None,
         trained_on_share: None,
         left_out: None,
+        label_prints: Default::default(),
         served: None,
         stale_rules: None,
     };

@@ -619,6 +619,7 @@ pub(crate) fn scored_results(set: &ImageSet) -> (BenchmarkResults, crate::benchm
     run.eval_preds = eval_preds;
     let mut m = test_support::model(vec![d], None);
     m.datasets = vec![ID.into()];
+    m.label_prints = crate::benchmark::label_print::of_sets(std::slice::from_ref(set));
     m.finish();
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m.clone()])
         .with_sets(std::slice::from_ref(set));
@@ -865,6 +866,77 @@ fn saved_run(t: &TempDir, models: &[&str]) -> (PathBuf, PathBuf, PathBuf, Config
         .save(&preds_path)
         .unwrap();
     (results_path, preds_path, dir, cfg)
+}
+
+/// N155: a re-score gives a model the fingerprint of the labels now, that of a new run on the same
+/// frames; unchanged labels keep it. A device that could not be re-scored keeps figures of the
+/// labels before: then it is neither the one nor the other.
+#[test]
+fn a_rescore_renews_the_label_fingerprint() {
+    let t = TempDir::new("cameras");
+    let (results_path, preds_path, dir, cfg) = saved_run(&t, &["m"]);
+    let prints = || {
+        let r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        r.models[0].label_prints.clone()
+    };
+    let first = prints();
+    assert_eq!(first.len(), 1);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    assert_eq!(prints(), first, "nothing changed");
+    let add_person = |x: f32| {
+        labels::update(&labels_path(&dir, "day/front/2026-11-02/b"), |f| {
+            let mut f = f.unwrap();
+            f.boxes
+                .push(lb("person", [x, 4.0, x + 20.0, 40.0], BoxState::Accepted));
+            Ok(Some(f))
+        })
+        .unwrap();
+    };
+    let of_a_run = || crate::benchmark::label_print::of_sets(&[ready(load(&Source::of(&cfg))).set]);
+    add_person(40.0);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let second = prints();
+    assert_ne!(second, first);
+    assert_eq!(second, of_a_run());
+    // A second device, without stored predictions.
+    let mut r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+    let mut d = r.models[0].devices[0].clone();
+    d.device = "openvino:cpu".into();
+    r.models[0].devices.push(d);
+    r.save(&results_path).unwrap();
+    let done = rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    assert_eq!((done.runs, done.not_rescored.len()), (1, 1));
+    assert_eq!(prints(), second, "both devices are scored on these labels");
+    add_person(80.0);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let mixed = prints();
+    assert_eq!(mixed.len(), 1);
+    assert!(mixed != second && mixed != of_a_run());
+}
+
+/// A result of a version before 0.3.1 gets its fingerprint when every device is re-scored, and none
+/// when one keeps figures of labels that are not known.
+#[test]
+fn a_rescore_of_an_older_result() {
+    for (devices, known) in [(1, true), (2, false)] {
+        let t = TempDir::new("cameras");
+        let (results_path, preds_path, _, cfg) = saved_run(&t, &["m"]);
+        let mut r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        r.models[0].label_prints.clear();
+        if devices == 2 {
+            let mut d = r.models[0].devices[0].clone();
+            d.device = "openvino:cpu".into();
+            r.models[0].devices.push(d);
+        }
+        r.save(&results_path).unwrap();
+        rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+        let r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        assert_eq!(
+            r.models[0].label_prints.contains_key(ID),
+            known,
+            "{devices}"
+        );
+    }
 }
 
 /// D1: a frame the walk could not read this time (its label file does not parse) is unknown,

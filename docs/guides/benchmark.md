@@ -748,6 +748,13 @@ each frame of a held-out or exported set on its own, so their intervals may be t
 those sets from another folder of yours, so on every set except Your cameras and the built-in ones the goal
 metric shows, but is not judged against such a run.
 
+When you corrected labels or changed the images between two runs, History does not judge their accuracy, their
+goal metric or their suggested threshold: a better score can come from the labels alone. The figures show with the
+reason, the run has the chip *other labels*, and its goal metric is a hollow point on the trend. Speed is still
+judged. Runs on the same labels compare: benchmark once after a round of corrections, and later runs are judged
+against that one until the labels change again. If an older run is pinned as the baseline, pin the new one instead.
+Runs saved before 0.3.1 did not record their labels and are judged as before.
+
 Burst tests compare only when both runs have a burst result, under the same load. A run that refused
 more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
 is there one against a run saved before 0.3.1, which did not record the refused requests: both values

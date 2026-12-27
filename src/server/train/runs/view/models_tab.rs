@@ -79,14 +79,37 @@ pub(super) struct ResultGroup {
 pub(super) struct GroupItem {
     pub(super) key: Option<HeldoutKey>,
     pub(super) benchmarked: bool,
+    /// [`BenchSummary::heldout_labels`].
+    pub(super) labels: Option<String>,
     pub(super) keys: compare::BestKeys,
     pub(super) row: ResultRow,
+}
+
+/// What a group's head adds when its runs were scored on other labels of the same frames (the group's
+/// key does not hold the labels), or when that is not known of some. Nothing when it is known of none
+/// (every run is of a version before 0.3.1): a line on every old group would say nothing new.
+fn labels_note(items: &[GroupItem]) -> &'static str {
+    let mut known: Vec<&str> = items.iter().filter_map(|i| i.labels.as_deref()).collect();
+    let missing = known.len() < items.len();
+    known.sort_unstable();
+    known.dedup();
+    match known.len() {
+        0 => "",
+        1 if !missing => "",
+        1 => {
+            ". Some of these runs did not record the labels they were scored on (an older version): \
+             if labels were changed since, the order may not be right"
+        }
+        _ => {
+            ". Labels of these frames were changed between the runs, so the order may not be right"
+        }
+    }
 }
 
 /// The results list in groups of runs whose held-out scores compare (`items` newest first): the
 /// groups in the order of their newest run, each best first ([`compare::best_order_by`]: person
 /// R, vehicle R, AP50-95; equal ones newest first), `best` set to the place in the group.
-fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
+pub(super) fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
     let mut groups: Vec<(Option<HeldoutKey>, bool, Vec<GroupItem>)> = Vec::new();
     for it in items {
         match groups.iter_mut().find(|g| g.0.is_some() && g.0 == it.key) {
@@ -120,6 +143,7 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
                         head.push_str(&format!(" ({merges})"));
                     }
                 }
+                head.push_str(labels_note(items));
                 head
             }
             None if *benchmarked => "Scored before held-out sets were recorded (an older \
@@ -450,6 +474,7 @@ pub(super) fn result_items(
             Some(GroupItem {
                 key: heldout_key(r),
                 benchmarked: r.benchmark.is_some(),
+                labels: r.benchmark.as_ref().and_then(|b| b.heldout_labels.clone()),
                 keys,
                 row: ResultRow {
                     person_r: recall_text(keys[0]),

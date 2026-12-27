@@ -202,6 +202,47 @@ fn bench_custom(
     )
 }
 
+/// N155: the summary carries the fingerprint of the held-out set's labels, not that of a built-in
+/// set beside it; a record without one loads and is written without the key.
+#[test]
+fn the_summary_carries_the_heldout_labels() {
+    let svc = BenchmarkService::new();
+    let start = |_c: RunContext, req: RunRequest| {
+        let m = serde_json::json!({"model": "custom-1", "label_prints": {"heldout-custom-1": "h1", "coco-cctv": "c1"}});
+        let m: ModelResult = serde_json::from_value(m).unwrap();
+        svc.start_job_run(req, move |h| {
+            h.push_done(m);
+            Ok("ours".into())
+        })
+    };
+    let run = |sets: Vec<DatasetRef>| {
+        run_with(
+            &svc,
+            &start,
+            &|| ctx_with(Some("openvino:cpu")),
+            "custom-1",
+            sets,
+            &[],
+            &AtomicBool::new(false),
+            quick(Duration::from_secs(60)),
+        )
+        .unwrap()
+        .expect("a summary")
+    };
+    let extra = ["coco-cctv".to_string()];
+    let b = run(datasets("custom-1", Some(Path::new("/x/heldout")), &extra));
+    assert_eq!(b.heldout_labels.as_deref(), Some("h1"));
+    assert_eq!(serde_json::to_value(&b).unwrap()["heldout_labels"], "h1");
+    let b = run(datasets("custom-1", None, &extra));
+    assert_eq!(b.heldout_labels, None);
+    assert!(
+        serde_json::to_value(&b)
+            .unwrap()
+            .get("heldout_labels")
+            .is_none()
+    );
+}
+
 /// Audit 2026-11 (QA-250): a benchmark already running is waited for, then ours starts
 /// and its own result is read.
 #[test]

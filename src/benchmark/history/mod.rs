@@ -20,7 +20,7 @@ pub mod view;
 
 pub use compare::{
     Changes, MetricChange, Verdict, comparable, compare, compare_with_history, default_pair,
-    macro_noise,
+    labels_changed, macro_noise,
 };
 pub use trust::{Trust, TrustLevel, pareto};
 
@@ -96,6 +96,10 @@ pub struct RunSettings {
     pub reference: Option<String>,
     #[serde(default)]
     pub labels: Labels,
+    /// [`ModelResult::label_prints`]: what tells corrected labels from a better model
+    /// ([`compare::labels_changed`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_prints: BTreeMap<String, String>,
 }
 
 /// One device of a history entry.
@@ -465,6 +469,7 @@ impl From<&ModelResult> for HistoryEntry {
                 metric: metric.to_string(),
                 reference,
                 labels,
+                label_prints: m.label_prints.clone(),
             },
             hardware_key: String::new(),
             hardware: HardwareSummary::default(),
