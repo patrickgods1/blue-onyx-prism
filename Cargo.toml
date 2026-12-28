@@ -109,7 +109,7 @@ ipnet = "=2.12.3"
 # THIRD_PARTY_LICENSES.md).
 netdev = { version = "=0.48.1", default-features = false, features = ["gateway"] }
 # `hf-login` reads the Hugging Face token without echoing it.
-rpassword = "7.5.4"
+rpassword = "8.0.0"
 # The HTTPS listener (`tls`, `server::serve_on`): rustls with aws-lc-rs, the provider reqwest
 # already builds, passed explicitly. Both are already in the tree through reqwest. Pinned exactly: a
 # new version is a security change and is read before it is taken.
