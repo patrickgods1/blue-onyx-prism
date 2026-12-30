@@ -28,34 +28,39 @@ if [ ! -x "$INSTALL_DIR/blue-onyx-prism" ]; then
   exit 1
 fi
 bop_check_paths "$INSTALL_DIR$DATA_DIR" || exit 1
+for tool in systemctl runuser setsid; do
+  command -v "$tool" >/dev/null || { echo "$tool is missing: this script needs systemd and util-linux." >&2; exit 1; }
+done
 
+# First of all: nothing of the service may run while its folders are worked on. An install that
+# fails below starts it again.
+trap bop_start_again EXIT
+bop_stop_service
 bop_ensure_user "$DATA_DIR"
-# Kept data of an earlier blueonyx with another uid: before `install -d`, which hides it.
-bop_own_data_root "$DATA_DIR"
 
 # Program files: root-owned, not writable by the service (an earlier install chowned them).
 chown -R root:root "$INSTALL_DIR"
 chmod -R go-w "$INSTALL_DIR"
 
-# Data root: the only place the service writes.
-install -d -o blueonyx -g blueonyx -m 0750 "$DATA_DIR" "$DATA_DIR/models" "$DATA_DIR/cache"
-if [ -d "$INSTALL_DIR/models" ]; then
-  # Bundled / previously installed models; files already in the data root win.
-  cp -Rn "$INSTALL_DIR/models/." "$DATA_DIR/models/"
-  chown -R blueonyx:blueonyx "$DATA_DIR/models"
-fi
+# Data root: the only place the service writes, and only the service's account writes in it.
+bop_prepare_data "$DATA_DIR"
+# Bundled / previously installed models; files already in the data root win.
+bop_copy_models "$INSTALL_DIR/models" "$DATA_DIR/models" || true
 
 # Settings that point the service at the data root and at the root-owned runtimes.
 bop_seed_config "$INSTALL_DIR" "$DATA_DIR" "$CONFIG" 1
 
-# Pre-rename unit (Blue Onyx OpenVINO): stop and remove it so the two don't fight over the port.
+# Pre-rename unit (Blue Onyx OpenVINO, stopped above): remove it so the two don't fight over the port.
 bop_remove_legacy_unit
 
+urls="$(bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism")"
 bop_install_unit "$UNIT_SRC" /etc/systemd/system/blue-onyx-prism.service "$INSTALL_DIR"
 systemctl daemon-reload
 systemctl enable blue-onyx-prism
-systemctl restart blue-onyx-prism
+# shellcheck disable=SC2034 # read by bop_start_again: the start below is the one
+BOP_WAS_UP=0
+systemctl start blue-onyx-prism
 systemctl --no-pager status blue-onyx-prism | head -20 || true
 echo "Config: $CONFIG (data: $DATA_DIR)"
 echo "Logs:   journalctl -u blue-onyx-prism -f"
-bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism"
+echo "$urls"

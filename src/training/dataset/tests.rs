@@ -1,19 +1,20 @@
 //! Dataset assembly tests on synthetic YOLO exports (tiny generated JPEGs).
 
+use super::heldout::fingerprint;
+use super::image_files::link_or_copy;
+use super::read::meta_from_name;
 use super::*;
+use crate::benchmark::images::{self, Manifest};
+use crate::collect::labels::bulk;
+use crate::collect::labels::export::{
+    FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-train-ds-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("train-ds-{tag}")))
 }
 
 fn jpg(path: &Path, w: u32, h: u32) {
@@ -575,6 +576,66 @@ fn the_review_export_layout_keeps_its_val_split_as_heldout() {
         .map(|r| s[0].frames[r.1].scene.as_deref().unwrap())
         .collect();
     assert!(trained.iter().all(|sc| *sc != "day"), "{trained:?}");
+}
+
+/// A user's own YOLO folder: `val` and `test` are both held out and written to one folder, so names
+/// that differ only in case (one file on NTFS, APFS and exFAT) or only in the extension (one label
+/// file, N25) must not meet there. Other names are written as before.
+#[test]
+fn held_out_images_of_two_splits_never_share_a_file_or_a_label_file() {
+    let (t, out) = (tmp("twins"), tmp("twins-out"));
+    std::fs::write(t.0.join("classes.txt"), "person\n").unwrap();
+    // Width = 32 + the number of boxes tells which image and which label file belong together.
+    let frames = [
+        ("train", "t1.jpg", 1),
+        ("train", "t2.jpg", 2),
+        ("val", "IMG_1.jpg", 1),
+        ("val", "a.jpg", 2),
+        ("val", "plain.jpg", 3),
+        ("test", "img_1.jpg", 4),
+        ("test", "a.png", 5),
+    ];
+    let label = |n: usize| "0 0.5 0.5 0.3 0.3\n".repeat(n);
+    let image = |split: &str, name: &str| t.0.join("images").join(split).join(name);
+    for (split, name, n) in frames {
+        jpg(&image(split, name), 32 + n as u32, 32);
+        let txt = t.0.join("labels").join(split).join(name);
+        std::fs::create_dir_all(txt.parent().unwrap()).unwrap();
+        std::fs::write(txt.with_extension("txt"), label(n)).unwrap();
+    }
+    let bytes = |s: &str, n: &str| std::fs::read(image(s, n)).unwrap();
+    let before: Vec<Vec<u8>> = frames.iter().map(|(s, n, _)| bytes(s, n)).collect();
+
+    let s = vec![read_export(&t.0).unwrap()];
+    let opts = Options::default();
+    let p = plan(&s, &opts).unwrap();
+    assert_eq!(p.heldout.len(), 5);
+    let prep = write(&s, &p, &opts, &out.0.join("data")).unwrap();
+    let hd = prep.heldout_dir.unwrap();
+    let m: Manifest =
+        serde_json::from_slice(&std::fs::read(hd.join("manifest.json")).unwrap()).unwrap();
+    let mut boxes = BTreeSet::new();
+    let mut stems = BTreeSet::new();
+    for i in &m.images {
+        let (w, _) = image::image_dimensions(hd.join("images").join(&i.file)).unwrap();
+        let n = w as usize - 32;
+        let stem = Path::new(&i.file).file_stem().unwrap().to_str().unwrap();
+        let txt = hd.join("labels").join(format!("{stem}.txt"));
+        assert_eq!(
+            std::fs::read_to_string(txt).unwrap().lines().count(),
+            n,
+            "{}",
+            i.file
+        );
+        assert_eq!(i.objects.as_ref().unwrap().len(), n, "{}", i.file);
+        boxes.insert(n);
+        stems.insert(stem.to_ascii_lowercase());
+    }
+    assert_eq!((boxes.len(), stems.len()), (5, 5), "{stems:?}");
+    let names: BTreeSet<&str> = m.images.iter().map(|i| i.file.as_str()).collect();
+    assert!(names.contains("s0-plain.jpg"), "{names:?}");
+    let after: Vec<Vec<u8>> = frames.iter().map(|(s, n, _)| bytes(s, n)).collect();
+    assert!(before == after, "the user's own images");
 }
 
 #[test]
@@ -3317,7 +3378,7 @@ fn negatives_follow_the_frames_the_static_cap_left() {
 #[test]
 fn the_parked_cap_runs_first_and_the_static_cap_on_the_rest() {
     let t = tmp("static-parked");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     let mut frames: Vec<Frame> = (0..80)
         .map(|k| patio_frame(&dir, k, k % 4 + 1, STATIC_SCENES[k % 3], &[parked_car(k)]))
         .collect();
@@ -3350,7 +3411,7 @@ fn the_parked_cap_runs_first_and_the_static_cap_on_the_rest() {
 #[test]
 fn a_person_at_one_place_is_never_a_static_spot_nor_capped() {
     let t = tmp("static-person");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     // Someone sitting at the same place on 40 frames over 4 days, and the parked car on 40
     // others: the car's frames are capped, the person's never.
     let sitting: TBox = ("person", 0.7, 0.4, 0.08, 0.25);
@@ -4572,7 +4633,9 @@ fn a_cancel_while_the_images_are_written_stops_the_writers() {
     );
 }
 
+mod disputed;
 mod pins;
+mod reader;
 mod steps;
 
 /// Audit 2026-11 (QA-256): the seeded rank decides held-out and validation days, balancing and the
@@ -4608,4 +4671,19 @@ fn a_scene_tag_picks_its_count() {
             unknown: 2
         }
     );
+}
+
+/// Any text file of the right name is read as labels: errors say where, never what.
+#[test]
+fn label_errors_do_not_quote_the_file() {
+    let classes = vec!["car".to_string()];
+    for text in [
+        "hunter2 1 1 1 1",
+        "0 0.1 hunter2 0.1 0.1",
+        "0 0.1 -22.25 0.1 0.1",
+    ] {
+        let e = format!("{:#}", parse_labels(text, &classes).unwrap_err());
+        assert!(e.contains("line 1"), "{e}");
+        assert!(!e.contains("hunter2") && !e.contains("22.25"), "{e}");
+    }
 }

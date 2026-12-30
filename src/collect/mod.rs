@@ -1,6 +1,6 @@
 //! Dataset collector (`collect` config section, default off): saves frames Blue Iris sends,
 //! with a sidecar JSON of what the model saw and did, for the later review, auto-label and
-//! training stages. Layout and schema: `docs/DATASET.md`.
+//! training stages. Layout and schema: `docs/reference/file-formats.md`.
 //!
 //! Flow: the worker's `finish` (or, for verified requests, the verify lane) builds a [`Draft`]
 //! from the request (model, device, request id, camera key, scene, raw detections before the
@@ -12,7 +12,8 @@
 //! ([`record::decide`]), applies sampling, per-camera rate limits and the dHash + block-diff
 //! dedup ([`blockdiff`]; both must agree), writes the files atomically, maintains the per-day `index.jsonl` and the in-memory [`layout::Summary`]
 //! the Collect tab shows, applies the caps through [`crate::retention::prune_dataset`] and
-//! stops on low free space or a full disk until space is back. [`health`] turns its counts into
+//! stops on low free space or a full disk until space is back, and while the dataset folder's
+//! drive is gone until it is there again. [`health`] turns its counts into
 //! what the pages say.
 //!
 //! The thread runs below normal priority ([`crate::backend::priority::lower_this_thread`],
@@ -23,18 +24,26 @@
 //! frame's read and unlinks at a time in a prune, so a Review save waits at most that long.
 //!
 //! Idle (audit 2026-11 phase 6): between messages the thread blocks on its channel, waking only for
-//! the disk re-arm check while collection is stopped ([`store::FREE_CHECK_INTERVAL`]) and for its
+//! the check for free space or the folder while collection is stopped ([`store::FREE_CHECK_INTERVAL`]) and for its
 //! own prune timer while collection is on ([`PRUNE_INTERVAL`]); with neither it waits for the next
 //! message. A prune request walks the folder only when a cap may have work
 //! ([`store::Store::prune_if_due`]), and with collection off and both caps 0 no thread is started
 //! for one.
+//!
+//! Frames another process writes (`train import` on the command line): a page that reads the
+//! collector's figures (every open page does, for the rail) asks for a look
+//! ([`Collector::ask_look`]), and the thread then compares the length of every index file with what
+//! it counted ([`store::Store::look_for_others`]). The page never waits for it: it shows the new
+//! figures the next time it asks. What is asked of the thread this way ([`Asks`]) stands beside the
+//! channel, so a full queue loses none of it.
 //!
 //! Panics and stops (audit 2026-11 phase 1): every step of the thread (a frame, a prune, a
 //! resume, a rescan, the disk re-arm check) runs under `catch_unwind`; a panic is the Collect
 //! tab's last error and the thread goes on. A thread found gone anyway is reported and replaced by
 //! the next message. [`Collector::stop_for_exit`] stops it between two messages (a prune in hand
 //! between two frames, through [`stop_requested`]) and joins it by a deadline; the collector is
-//! process-wide, so a later message starts a fresh thread.
+//! process-wide, so a later message starts a fresh thread. Until then the status describes no folder
+//! ([`Ended`]): the pages read it themselves.
 
 pub mod blockdiff;
 pub mod config;
@@ -54,12 +63,13 @@ pub use record::{Bucket, Record, decide};
 
 use crate::model::Detection;
 use crate::model::filters::SuppressReason;
+use crate::retention::DatasetUsage;
 use crate::sync::LockExt;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 use metrics::{Dropped, METRICS};
 use record::{BoxPx, Det};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -74,6 +84,12 @@ pub const PRUNE_INTERVAL: Duration = crate::retention::SWEEP_INTERVAL;
 pub const MAX_BELOW: usize = 20;
 /// How long [`Collector::brief_of`] keeps the summary of a folder that is not the collector's.
 const BRIEF_TTL: Duration = Duration::from_secs(10);
+/// The collector looks for frames of another process at most this often ([`Collector::ask_look`]).
+const LOOK_INTERVAL: Duration = Duration::from_secs(30);
+/// ... and waits this many times as long as the last look took, the scan it led to included: no frame
+/// is saved meanwhile, so on a slow share with many day folders looks take at most a twentieth of the
+/// thread's time.
+const LOOK_REST: u32 = 20;
 
 /// UTC RFC 3339 with milliseconds (`2026-10-22T12:34:56.789Z`).
 pub fn utc_rfc3339(t: SystemTime) -> String {
@@ -235,26 +251,78 @@ pub struct Status {
     pub summary: Summary,
     /// Why collection stopped on its own (low disk, full disk).
     pub disabled: Option<String>,
+    /// The settings it stopped under: with others, the next frame starts it again
+    /// ([`Self::seen_with`]).
+    stopped_under: Option<CollectSettings>,
+    /// Why nothing can be collected into the folder now, asked when the status was read
+    /// ([`CollectSettings::folder_problem`]); the figures are then empty, and unknown, not zero.
+    pub folder_problem: Option<String>,
     /// How the folder divides up; the collector's when it describes the folder, up to 10 minutes
     /// behind a review. Zero from [`Collector::brief_of`].
-    pub usage: crate::retention::DatasetUsage,
+    pub usage: DatasetUsage,
     /// When this process last saved a frame (UTC, RFC 3339).
     pub last_saved_at: Option<String>,
     pub last_error: Option<health::LastError>,
+    /// Told in the place of [`Self::last_error`] while there is none: the last clean-up of [`Self::dir`]
+    /// ended at a lock another process holds. No error of saving frames.
+    pub busy: Option<health::LastError>,
+}
+
+impl Status {
+    /// The status for a page that shows `settings`: a stop made under other settings is over, though the
+    /// collector hears of the change only with the next frame ([`store::Store::handle`]).
+    fn seen_with(mut self, settings: &CollectSettings) -> Self {
+        if self.stopped_under.as_ref().is_some_and(|s| s != settings) {
+            self.disabled = None;
+        }
+        self
+    }
 }
 
 enum Msg {
     Frame(Box<Frame>),
     Prune(Arc<CollectSettings>),
     Resume,
-    /// Rebuild the summary of a folder another writer added frames to (an import).
-    Rescan(PathBuf),
+    /// Something is in [`Asks`].
+    Wake,
+}
+
+/// What the thread is asked beside the channel, so that a full queue does not lose it: the asker
+/// writes it here, then sends [`Msg::Wake`], and the thread looks here after every message. When
+/// the queue is full, there are messages left to get through after the asker wrote.
+#[derive(Debug, Default)]
+struct Asks {
+    /// Folders to read again: another writer of this process added frames (an import).
+    rescan: BTreeSet<PathBuf>,
+    /// Look whether another process added frames. Stays set until the look is over.
+    look: bool,
+    /// No look before this.
+    next_look: Option<Instant>,
+}
+
+/// The pause after a look (or a scan) that took `took`.
+fn look_pause(took: Duration) -> Duration {
+    LOOK_INTERVAL.max(took.saturating_mul(LOOK_REST))
+}
+
+/// Dropped when the collector thread ends, by a stop or a panic: nobody keeps its figures current or
+/// ends what it told of any more, and no thread may start again to do so (collection off, no caps). So
+/// it describes no folder: the pages read that themselves.
+struct Ended(Arc<Mutex<Status>>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let mut s = self.0.lock_recover();
+        s.dir = None;
+        s.busy = None;
+    }
 }
 
 /// The collector thread of this process, while it runs.
 #[derive(Debug)]
 struct Running {
     tx: Sender<Msg>,
+    asks: Arc<Mutex<Asks>>,
     /// Set by [`Collector::stop_for_exit`]; the thread's prunes see it too ([`stop_requested`]).
     stop: Arc<AtomicBool>,
     /// None only in tests that stand in for the thread.
@@ -287,7 +355,7 @@ impl std::fmt::Debug for Msg {
             Msg::Frame(_) => "Frame",
             Msg::Prune(_) => "Prune",
             Msg::Resume => "Resume",
-            Msg::Rescan(_) => "Rescan",
+            Msg::Wake => "Wake",
         })
     }
 }
@@ -356,12 +424,12 @@ impl Collector {
                 }
             }
         };
-        let Running { tx, stop, join } = running;
+        let Running { tx, stop, join, .. } = running;
         stop.store(true, Ordering::SeqCst);
         // Its sender: an idle thread wakes once the clone a submit may hold for a moment is gone.
         drop(tx);
         let Some(join) = join else { return };
-        if crate::retention::join_within(join, deadline, "dataset collector").is_err() {
+        if crate::sync::join_within(join, deadline, "dataset collector").is_err() {
             warn!(
                 "the dataset collector did not stop in time (a slow disk or a long write); it is \
                  left to finish the frame in hand, and the files it writes are atomic"
@@ -384,21 +452,33 @@ impl Collector {
         }
     }
 
+    /// The running thread's sender, when it runs.
+    fn running(&self) -> Option<Sender<Msg>> {
+        match &*self.thread.lock_recover() {
+            Thread::Running(r) => Some(r.tx.clone()),
+            Thread::Idle | Thread::Failed => None,
+        }
+    }
+
     fn spawn(&self) -> Option<Running> {
         let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
-        let status = self.status.clone();
+        let (status, ended) = (self.status.clone(), self.status.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let asks = Arc::new(Mutex::new(Asks::default()));
+        let asked = asks.clone();
         match std::thread::Builder::new()
             .name("dataset-collector".into())
             .spawn(move || {
                 crate::backend::priority::lower_this_thread(
                     crate::backend::priority::ThreadRole::Background,
                 );
-                run(&rx, status, flag);
+                let _ended = Ended(ended);
+                run(&rx, status, flag, &asked);
             }) {
             Ok(join) => Some(Running {
                 tx,
+                asks,
                 stop,
                 join: Some(join),
             }),
@@ -457,13 +537,21 @@ impl Collector {
 
     /// Apply the caps to `settings.dir` on the collector thread (the retention sweeper's tick; the
     /// thread walks the folder only when a cap may have work, [`store::Store::prune_if_due`]).
-    /// Sent only when the folder exists and something could ever be deleted in it
-    /// ([`store::never_prunes`]).
+    /// Sent when the folder exists and something could ever be deleted in it
+    /// ([`store::never_prunes`]), or when the folder is not available: with collection on the
+    /// thread then says so before a frame asks. With collection off, only a running thread hears that
+    /// the folder is not available (it forgets the figures) or that nothing is deleted any more (it
+    /// forgets a clean-up that waits, and its own timer the caps it had); none is started for that.
     pub fn request_prune(&self, settings: CollectSettings) {
-        if store::never_prunes(&settings) || !settings.dir.is_dir() {
-            return;
-        }
-        if let Some(tx) = self.sender()
+        let gone = settings.folder_problem().is_some();
+        let tx = if store::never_prunes(&settings) || (gone && !settings.enabled) {
+            self.running()
+        } else if gone || settings.dir.is_dir() {
+            self.sender()
+        } else {
+            None
+        };
+        if let Some(tx) = tx
             && let Err(TrySendError::Disconnected(_)) = tx.try_send(Msg::Prune(Arc::new(settings)))
         {
             self.lost(&tx);
@@ -471,10 +559,29 @@ impl Collector {
     }
 
     /// Rebuild the summary of `dir` after frames were written there by an import (only when
-    /// the collector thread runs in this process; otherwise the page scans the folder itself).
+    /// the collector thread runs in this process; otherwise the page scans the folder itself). Done
+    /// after the message in hand, also when the queue is full.
     pub fn rescan_if_running(&self, dir: &std::path::Path) {
         if let Thread::Running(r) = &*self.thread.lock_recover() {
-            let _ = r.tx.try_send(Msg::Rescan(dir.to_path_buf()));
+            r.asks.lock_recover().rescan.insert(dir.to_path_buf());
+            // A full queue wakes it as well ([`Asks`]).
+            let _ = r.tx.try_send(Msg::Wake);
+        }
+    }
+
+    /// Have the collector thread, when it runs, look whether another process added frames to its
+    /// folder. A page calls it with each reading of the figures: it costs a flag, and nothing while a
+    /// look is asked for already or the last one is too recent ([`look_pause`]).
+    fn ask_look(&self) {
+        if let Thread::Running(r) = &*self.thread.lock_recover() {
+            {
+                let mut asks = r.asks.lock_recover();
+                if asks.look || asks.next_look.is_some_and(|t| Instant::now() < t) {
+                    return;
+                }
+                asks.look = true;
+            }
+            let _ = r.tx.try_send(Msg::Wake);
         }
     }
 
@@ -499,22 +606,46 @@ impl Collector {
         sent
     }
 
+    /// [`Self::status_of`] the dataset folder of `settings`, a stop under other settings left out; of a
+    /// folder that is not available, why and no figures.
+    pub fn status_for(&self, settings: &CollectSettings) -> Status {
+        self.unavailable(settings)
+            .unwrap_or_else(|| self.status_of(&settings.dir).seen_with(settings))
+    }
+
+    /// [`Self::brief_of`] the dataset folder of `settings`, as [`Self::status_for`].
+    pub fn brief_for(&self, settings: &CollectSettings) -> Status {
+        self.unavailable(settings)
+            .unwrap_or_else(|| self.brief_of(&settings.dir).seen_with(settings))
+    }
+
+    /// The status of a dataset folder that is not available: never the figures of before.
+    fn unavailable(&self, settings: &CollectSettings) -> Option<Status> {
+        let problem = settings.folder_problem()?;
+        let s = self.status.lock_recover();
+        Some(Status {
+            folder_problem: Some(problem),
+            last_saved_at: s.last_saved_at.clone(),
+            last_error: s.last_error.clone(),
+            ..Status::default()
+        })
+    }
+
     /// Everything the collector knows of `dir`: its summary and usage (the collector's when it
     /// describes `dir`, else read from disk now, every label file included; call off the async
     /// runtime), the disk stop reason, the last frame and the last error.
     pub fn status_of(&self, dir: &std::path::Path) -> Status {
-        let mut s = self.status_with(dir, &|| Summary::scan(dir));
-        if self.describes(dir) {
-            return s;
-        }
-        s.usage = crate::retention::dataset_usage(dir);
-        s
+        self.status_with(dir, &|| {
+            (Summary::scan(dir), crate::retention::dataset_usage(dir))
+        })
     }
 
     /// [`Self::status_of`] without the walk over the label files and, for a folder that is not the
     /// collector's, with a summary up to [`BRIEF_TTL`] old: Home and the Train strip ask often.
     pub fn brief_of(&self, dir: &std::path::Path) -> Status {
-        self.status_with(dir, &|| self.brief_summary(dir, BRIEF_TTL))
+        self.status_with(dir, &|| {
+            (self.brief_summary(dir, BRIEF_TTL), DatasetUsage::default())
+        })
     }
 
     /// The summary of `dir` kept for `ttl`, else a new one. No lock is held during the scan: two
@@ -532,24 +663,28 @@ impl Collector {
         s
     }
 
-    /// The collector's status when it describes `dir`, else with `summary`'s.
-    fn status_with(&self, dir: &std::path::Path, summary: &dyn Fn() -> Summary) -> Status {
+    /// The collector's status when it describes `dir`, as it is now (frames another process wrote
+    /// are in the next one, [`Self::ask_look`]), else with the figures `read` finds, though the
+    /// collector may take the folder over meanwhile.
+    fn status_with(
+        &self,
+        dir: &std::path::Path,
+        read: &dyn Fn() -> (Summary, DatasetUsage),
+    ) -> Status {
         let s = self.status.lock_recover().clone();
         if s.dir.as_deref() == Some(dir) {
+            self.ask_look();
             return s;
         }
+        let (summary, usage) = read();
         Status {
             dir: Some(dir.to_path_buf()),
-            summary: summary(),
-            usage: crate::retention::DatasetUsage::default(),
+            summary,
+            usage,
             last_saved_at: None,
+            busy: None,
             ..s
         }
-    }
-
-    fn describes(&self, dir: &std::path::Path) -> bool {
-        let s = self.status.lock_recover();
-        s.dir.as_deref() == Some(dir)
     }
 }
 
@@ -640,13 +775,39 @@ fn dispatch(
         Msg::Resume => {
             guarded(st, "resuming collection", store::Store::resume);
         }
-        Msg::Rescan(dir) => {
-            guarded(st, "reading the dataset folder again", |st| st.rescan(&dir));
-        }
+        // [`answer`] does it, after every message.
+        Msg::Wake => {}
     }
 }
 
-fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
+/// What was asked beside the channel ([`Asks`]), the lock never held while the folder is read.
+fn answer(st: &mut store::Store, asks: &Mutex<Asks>) {
+    let (rescan, look) = {
+        let mut a = asks.lock_recover();
+        (std::mem::take(&mut a.rescan), a.look)
+    };
+    if stop_requested() || (rescan.is_empty() && !look) {
+        return;
+    }
+    let started = Instant::now();
+    for dir in &rescan {
+        guarded(st, "reading the dataset folder again", |st| st.rescan(dir));
+    }
+    if look {
+        guarded(
+            st,
+            "looking for frames another process added",
+            store::Store::look_for_others,
+        );
+    }
+    let mut a = asks.lock_recover();
+    if look {
+        a.look = false;
+    }
+    a.next_look = Instant::now().checked_add(look_pause(started.elapsed()));
+}
+
+fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>, asks: &Mutex<Asks>) {
     bind_stop(Some(stop.clone()));
     let mut st = store::Store::new(status);
     let mut last: Option<Arc<CollectSettings>> = None;
@@ -656,6 +817,11 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
             &mut st,
             "checking the free disk space",
             store::Store::poll_rearm,
+        );
+        guarded(
+            &mut st,
+            "looking for the dataset folder",
+            store::Store::poll_folder,
         );
         #[cfg(test)]
         while PAUSE.load(Ordering::Relaxed) {
@@ -690,6 +856,7 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
         }
         if let Some(m) = msg {
             dispatch(&mut st, m, &mut last, &mut last_prune);
+            answer(&mut st, asks);
         }
         if last_prune.elapsed() >= PRUNE_INTERVAL
             && let Some(s) = last.clone()
@@ -703,7 +870,7 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
 }
 
 /// How long the collector thread may wait for the next message before it has work of its own:
-/// the disk re-arm check while collection is stopped (`disabled`, every
+/// the check for free space or for the missing folder while collection is stopped (`disabled`, every
 /// [`store::FREE_CHECK_INTERVAL`]), the prune timer's time left (`prune_in`, while collection is
 /// on), the sooner of the two; None = nothing to do until a message comes (it blocks).
 fn next_wake(disabled: bool, prune_in: Option<Duration>) -> Option<Duration> {
@@ -716,454 +883,4 @@ fn next_wake(disabled: bool, prune_in: Option<Duration>) -> Option<Duration> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    /// A collector whose "thread" is the test, reading `tx`'s receiver.
-    fn collector(tx: Sender<Msg>, disabled: &str) -> Collector {
-        let c = Collector::new();
-        c.status.lock().unwrap().disabled = Some(disabled.to_string());
-        *c.thread.lock().unwrap() = Thread::Running(Running {
-            tx,
-            stop: Arc::new(AtomicBool::new(false)),
-            join: None,
-        });
-        c
-    }
-
-    #[test]
-    fn resume_clears_the_stop_only_when_the_request_was_queued() {
-        let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
-        tx.try_send(Msg::Resume).unwrap();
-        let c = collector(tx, "low disk");
-        // The queue is full: the collector would never hear of it, so the page must not lie.
-        assert!(!c.resume());
-        assert_eq!(
-            c.status.lock().unwrap().disabled.as_deref(),
-            Some("low disk")
-        );
-        rx.try_recv().unwrap();
-        assert!(c.resume());
-        assert_eq!(c.status.lock().unwrap().disabled, None);
-        assert!(matches!(rx.try_recv(), Ok(Msg::Resume)));
-        // The thread is gone.
-        drop(rx);
-        c.status.lock().unwrap().disabled = Some("low disk".into());
-        assert!(!c.resume());
-        assert!(c.status.lock().unwrap().disabled.is_some());
-    }
-
-    /// A fresh temp folder, removed on drop.
-    struct Tmp(PathBuf);
-    impl Tmp {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("bop-collector-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn settings_for(dir: &std::path::Path) -> CollectSettings {
-        let c = CollectConfig {
-            enabled: true,
-            dir: Some(dir.to_path_buf()),
-            ..CollectConfig::default()
-        };
-        CollectSettings::from_config(&c, dir)
-    }
-
-    /// A frame with a person in it, for the positive bucket.
-    fn person_frame(dir: &std::path::Path, rid: &str) -> Frame {
-        let (w, h) = (96u32, 64u32);
-        let img = crate::image::RgbImage {
-            width: w,
-            height: h,
-            rgb: (0..w * h)
-                .flat_map(|i| {
-                    let v = ((i % w) * 37 % 251) as u8;
-                    [v, v / 2, 255 - v]
-                })
-                .collect(),
-        };
-        let det = record::Det {
-            label: "person".into(),
-            score: 0.9,
-            bbox: [1.0, 1.0, 10.0, 20.0],
-        };
-        Frame {
-            settings: Arc::new(settings_for(dir)),
-            image: crate::image::encode_jpeg(&img, 90).unwrap().into(),
-            record: Draft {
-                at: SystemTime::now(),
-                record: Record {
-                    camera: "drive".into(),
-                    camera_key: "m|cam:drive".into(),
-                    request_id: rid.into(),
-                    raw: vec![det.clone()],
-                    predictions: vec![det],
-                    ..record::empty_record()
-                },
-            },
-        }
-    }
-
-    /// Wait (20 s at most) until the collector has saved a frame.
-    fn wait_saved(c: &Collector) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while c.status.lock().unwrap().last_saved_at.is_none() {
-            assert!(Instant::now() < deadline, "no frame was saved");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// RA-064: a Prune message replaces the timer's remembered settings (before, the first
-    /// frame's limits stayed for good), and a Prune with collection off forgets them.
-    #[test]
-    fn a_prune_message_replaces_the_remembered_limits_and_off_clears_them() {
-        let dir = Tmp::new();
-        let mut st =
-            store::Store::with_probe(Arc::new(Mutex::new(Status::default())), Box::new(|_| None));
-        let mut last = Some(Arc::new(settings_for(&dir.0)));
-        let mut last_prune = Instant::now();
-        let mut newer = settings_for(&dir.0);
-        newer.max_bytes = 12345;
-        dispatch(
-            &mut st,
-            Msg::Prune(Arc::new(newer)),
-            &mut last,
-            &mut last_prune,
-        );
-        assert_eq!(last.as_ref().map(|s| s.max_bytes), Some(12345));
-        let mut off = settings_for(&dir.0);
-        off.enabled = false;
-        dispatch(
-            &mut st,
-            Msg::Prune(Arc::new(off)),
-            &mut last,
-            &mut last_prune,
-        );
-        assert!(last.is_none(), "no timer prune with old limits");
-    }
-
-    fn panics(_: &std::path::Path) {
-        panic!("test: the prune panics");
-    }
-
-    /// Audit 2026-11 phase 1 (collect-6 / collect-12): a panic while applying the caps is caught,
-    /// shown as the last error, and the thread goes on to save the next frame.
-    #[test]
-    fn a_panic_in_a_prune_is_caught_and_the_next_frame_is_saved() {
-        let (pruned, data) = (Tmp::new(), Tmp::new());
-        let hook = HookGuard::set(&pruned.0, panics);
-        let c = Collector::new();
-        c.request_prune(settings_for(&pruned.0));
-        c.submit(person_frame(&data.0, "abcd1234"));
-        wait_saved(&c);
-        let error = c.status.lock().unwrap().last_error.clone().unwrap();
-        assert!(
-            error.message.contains("size and age caps panicked"),
-            "{}",
-            error.message
-        );
-        assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
-        drop(hook);
-        c.stop_for_exit(Instant::now() + Duration::from_secs(10));
-    }
-
-    static ENTERED: AtomicBool = AtomicBool::new(false);
-    static STOPPED_PRUNE: Mutex<Option<bool>> = Mutex::new(None);
-
-    /// Waits on the collector thread until it is asked to stop, then prunes (cap 1 byte).
-    fn waits_for_the_stop(dir: &std::path::Path) {
-        ENTERED.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !stop_requested() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let r = crate::retention::prune_dataset(dir, 0, 1).unwrap();
-        *STOPPED_PRUNE.lock().unwrap() = Some(r.stopped);
-    }
-
-    /// A stop reaches a prune in hand between two frames, the thread is joined, and the next
-    /// frame starts a fresh thread (an in-process restart).
-    #[test]
-    fn a_stop_ends_a_prune_between_frames_and_a_later_frame_starts_again() {
-        let (pruned, data) = (Tmp::new(), Tmp::new());
-        // One frame the cap would delete.
-        let mut st =
-            store::Store::with_probe(Arc::new(Mutex::new(Status::default())), Box::new(|_| None));
-        let saved = st.handle(person_frame(&pruned.0, "oldframe"));
-        let store::Handled::Saved { rel, .. } = saved else {
-            panic!("{saved:?}")
-        };
-        let jpg = layout::resolve(&pruned.0, &rel, "jpg").unwrap();
-        let hook = HookGuard::set(&pruned.0, waits_for_the_stop);
-        let c = Collector::new();
-        c.request_prune(settings_for(&pruned.0));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !ENTERED.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "the prune never started");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let started = Instant::now();
-        c.stop_for_exit(Instant::now() + Duration::from_secs(10));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "joined, not timed out"
-        );
-        assert_eq!(*STOPPED_PRUNE.lock().unwrap(), Some(true));
-        assert!(jpg.is_file(), "the stop came before the frame was deleted");
-        assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-        drop(hook);
-        // Again, idempotent.
-        c.stop_for_exit(Instant::now());
-        // A later frame: a fresh thread saves it.
-        c.submit(person_frame(&data.0, "efgh5678"));
-        wait_saved(&c);
-        c.stop_for_exit(Instant::now() + Duration::from_secs(10));
-        assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-    }
-
-    /// A thread that is gone is noticed by the next frame, which says so and starts a new one.
-    #[test]
-    fn a_lost_thread_is_reported_and_replaced() {
-        let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
-        let c = collector(tx, "x");
-        drop(rx);
-        let data = Tmp::new();
-        c.submit(person_frame(&data.0, "lost0001"));
-        let error = c.status.lock().unwrap().last_error.clone().unwrap();
-        assert!(
-            error.message.contains("stopped unexpectedly"),
-            "{}",
-            error.message
-        );
-        assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-        c.submit(person_frame(&data.0, "lost0002"));
-        wait_saved(&c);
-        c.stop_for_exit(Instant::now() + Duration::from_secs(10));
-    }
-
-    #[test]
-    fn timestamps() {
-        let t = SystemTime::UNIX_EPOCH + Duration::from_millis(1_790_000_000_123);
-        assert_eq!(utc_rfc3339(t), "2026-09-21T14:13:20.123Z");
-    }
-
-    /// M2: a long upload name is cut before it reaches the sidecar (the camera folder has its own,
-    /// shorter cap).
-    #[test]
-    fn a_draft_caps_the_image_name_and_camera_key() {
-        let name = format!("{}.jpg", "Ä".repeat(500));
-        let d = Draft::new(&DraftInput {
-            model: "m",
-            device: "openvino:cpu",
-            request_id: "abc",
-            routed_from: None,
-            image_name: &name,
-            stats: crate::image_stats::ImageStats::default(),
-            width: 100,
-            height: 80,
-            threshold: 0.5,
-            near_margin: None,
-            peer: None,
-        });
-        let cap = crate::text::MAX_NAME_BYTES;
-        assert!(d.record.image_name.len() <= cap && d.record.image_name.len() > cap - 4);
-        assert!(name.starts_with(&d.record.image_name));
-        assert!(d.record.camera_key.len() <= cap);
-        assert!(d.record.camera.len() <= 64, "the camera folder's own cap");
-    }
-
-    /// S2b (d, e): the same camera from two addresses lands in the same dataset folder under the
-    /// same `camera_key`; the address is only an added sidecar field (`peer`), absent when unknown.
-    #[test]
-    fn the_same_camera_from_two_peers_shares_its_folder_and_key() {
-        let draft = |peer: Option<&str>| {
-            Draft::new(&DraftInput {
-                model: "m",
-                device: "openvino:cpu",
-                request_id: "abc",
-                routed_from: None,
-                image_name: "Driveway.20240101_120000.jpg",
-                stats: crate::image_stats::ImageStats::default(),
-                width: 100,
-                height: 80,
-                threshold: 0.5,
-                near_margin: None,
-                peer: peer.map(|p| p.parse().unwrap()),
-            })
-        };
-        let (a, b) = (draft(Some("10.0.0.7")), draft(Some("::ffff:10.0.0.8")));
-        assert_eq!(
-            (a.record.camera.as_str(), b.record.camera.as_str()),
-            ("driveway", "driveway")
-        );
-        assert_eq!(a.record.camera_key, "m|cam:driveway");
-        assert_eq!(b.record.camera_key, a.record.camera_key);
-        assert_eq!(a.record.peer.as_deref(), Some("10.0.0.7"));
-        assert_eq!(b.record.peer.as_deref(), Some("10.0.0.8"), "plain IPv4");
-        let v = serde_json::to_value(&a.record).unwrap();
-        assert_eq!(v["peer"], "10.0.0.7");
-        let none = draft(None);
-        assert_eq!(none.record.camera_key, a.record.camera_key);
-        let v = serde_json::to_value(&none.record).unwrap();
-        assert!(v.get("peer").is_none(), "absent when unknown: {v}");
-    }
-
-    // QA-186: a Blue Iris camera short-named AUX gets a folder Windows can create.
-    #[test]
-    fn a_draft_of_a_camera_named_like_a_windows_device_gets_a_safe_folder() {
-        let d = Draft::new(&DraftInput {
-            model: "m",
-            device: "openvino:cpu",
-            request_id: "abc",
-            routed_from: None,
-            image_name: "AUX.20261116_140211.jpg",
-            stats: crate::image_stats::ImageStats::default(),
-            width: 100,
-            height: 80,
-            threshold: 0.5,
-            near_margin: None,
-            peer: None,
-        });
-        assert_eq!(d.record.camera_key, "m|cam:aux");
-        assert_ne!(d.record.camera, "aux");
-        assert_eq!(d.record.camera, "aux_");
-        assert!(!crate::fsx::is_windows_reserved(&d.record.camera));
-    }
-
-    #[test]
-    fn draft_records_detections_with_labels_and_clamped_boxes() {
-        let stats = crate::image_stats::ImageStats {
-            is_ir: true,
-            ..Default::default()
-        };
-        let mut d = Draft::new(&DraftInput {
-            model: "m",
-            device: "openvino:cpu",
-            request_id: "abc",
-            routed_from: Some("primary"),
-            image_name: "Driveway.20240101_120000.jpg",
-            stats,
-            width: 100,
-            height: 80,
-            threshold: 0.5,
-            near_margin: Some(0.1),
-            peer: None,
-        });
-        assert_eq!(d.record.scene, "ir");
-        assert_eq!(d.record.camera, "driveway");
-        assert_eq!(d.record.camera_key, "m|cam:driveway");
-        let det = |x1: f32, score: f32, class_id: usize| Detection {
-            x1,
-            y1: -5.0,
-            x2: 150.0,
-            y2: 40.04,
-            score,
-            class_id,
-        };
-        let classes = vec!["person".to_string()];
-        let below: Vec<Detection> = (0..30)
-            .map(|i| det(1.0, 0.4 + i as f32 / 1000.0, 0))
-            .collect();
-        d.set_detections(
-            &[det(10.0, 0.8, 0)],
-            &below,
-            &[(det(20.0, 0.55, 3), SuppressReason::Aspect)],
-            &classes,
-        );
-        assert_eq!(d.record.raw[0].label, "person");
-        assert_eq!(d.record.raw[0].bbox, [10.0, 0.0, 100.0, 40.0]);
-        assert_eq!(d.record.below_threshold.len(), MAX_BELOW);
-        assert!(d.record.below_threshold[0].score >= d.record.below_threshold[1].score);
-        assert_eq!(d.record.suppressed[0].label, "class_3");
-        assert_eq!(d.record.suppressed[0].reason, "aspect");
-        d.set_verify(record::VerifyInfo {
-            verifier: "v".into(),
-            mode: "crop".into(),
-            candidates: vec![record::VerifyCandidate {
-                label: "person".into(),
-                score: 0.8,
-                bbox: [1.0, 2.0, 3.0, 4.0],
-                outcome: "rejected".into(),
-            }],
-            ..Default::default()
-        });
-        assert_eq!(d.record.suppressed.len(), 2);
-        assert_eq!(d.record.suppressed[1].reason, "verify");
-    }
-
-    #[test]
-    fn a_brief_of_another_folder_is_kept_for_a_moment_and_a_status_reads_now() {
-        let (tx, _rx) = crossbeam_channel::bounded::<Msg>(1);
-        let c = collector(tx, "x");
-        let dir = std::env::temp_dir().join(format!("bop-brief-{}", uuid::Uuid::new_v4()));
-        let day = dir.join("ir/cam/2026-10-22");
-        std::fs::create_dir_all(&day).unwrap();
-        assert_eq!(c.brief_of(&dir).summary.frames, 0);
-        let line = record::IndexLine {
-            id: "a".into(),
-            timestamp: "2026-10-22T00:00:00Z".into(),
-            scene: "ir".into(),
-            camera: "cam".into(),
-            model: "m".into(),
-            buckets: vec![],
-            labels: vec![],
-            bytes: 1,
-        };
-        let text = serde_json::to_string(&line).unwrap();
-        std::fs::write(day.join(layout::INDEX_FILE), text + "\n").unwrap();
-        assert_eq!(c.brief_of(&dir).summary.frames, 0, "kept");
-        assert_eq!(
-            c.status_of(&dir).summary.frames,
-            1,
-            "not kept: a page asked"
-        );
-        // Past its time.
-        assert_eq!(c.brief_summary(&dir, Duration::ZERO).frames, 1);
-        assert_eq!(c.brief_of(&dir).summary.frames, 1, "replaced");
-        // Per folder.
-        let other = dir.join("other");
-        assert_eq!(c.brief_of(&other).summary.frames, 0);
-        assert_eq!(c.brief_of(&dir).summary.frames, 1);
-        // The collector's own folder never goes through it.
-        c.status.lock().unwrap().dir = Some(dir.clone());
-        c.status.lock().unwrap().summary.frames = 7;
-        assert_eq!(c.brief_of(&dir).summary.frames, 7);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Audit 2026-11 phase 6: an idle collector thread blocks on its channel; it wakes on its own
-    /// only for the disk re-arm check while collection is stopped and for its prune timer.
-    #[test]
-    fn an_idle_collector_waits_for_a_message() {
-        let five = Duration::from_secs(5);
-        assert_eq!(next_wake(false, None), None);
-        assert_eq!(next_wake(true, None), Some(store::FREE_CHECK_INTERVAL));
-        assert_eq!(next_wake(false, Some(five)), Some(five));
-        assert_eq!(next_wake(true, Some(five)), Some(five));
-        assert_eq!(
-            next_wake(true, Some(PRUNE_INTERVAL)),
-            Some(store::FREE_CHECK_INTERVAL)
-        );
-    }
-
-    /// RA-111: with collection off and both caps 0 the sweeper's request starts no thread.
-    #[test]
-    fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
-        let tmp = Tmp::new();
-        let c = Collector::new();
-        let mut s = settings_for(&tmp.0);
-        s.enabled = false;
-        s.max_bytes = 0;
-        s.max_age_days = 0;
-        c.request_prune(s);
-        assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-    }
-}
+mod tests;

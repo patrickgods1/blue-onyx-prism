@@ -245,7 +245,7 @@ fn a_bad_classes_file_after_the_download_fails_the_model() {
 fn a_model_awaiting_a_restart_never_loads_and_stops_while_waiting() {
     let dir = crate::test_dirs::TempDir::new("wait");
     let fake = FakeScript::new(1, INPUT);
-    let note = "ONNX Runtime installed; restarting to load it";
+    let note = "ONNX Runtime installed; waiting for the restart that loads it";
     let script = WaitScript::new([WaitStatus::AwaitingRestart(note.into())]);
     let (handle, shutdown) = spawn_waiting(&fake, script.clone(), None, &dir.join("downloads"));
     wait_until("a few polls", || script.polls() >= 3);

@@ -2,6 +2,10 @@
 //! [`Frames`], [`split_heldout`], [`cap_static`], [`negatives_for`] / [`pick_negatives`],
 //! [`class_warnings`], [`coco_json`] and [`label_text`] / [`ground_truth`].
 
+use super::super::caps::cap_static;
+use super::super::heldout::split_heldout;
+use super::super::plan::{class_warnings, negatives_for, pick_negatives};
+use super::super::write::{coco_json, ground_truth, label_text, yolo_line};
 use super::*;
 
 fn bx(class: &str, cx: f32, cy: f32, w: f32, h: f32) -> YoloBox {

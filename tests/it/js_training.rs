@@ -11,7 +11,7 @@
 use crate::js_harness::{have_node, run_node_ok};
 
 /// A stub DOM with the selectors the tab scripts use (`tag`, `#id`, `.cls`, `[attr]`,
-/// `[attr="v"]`, `:checked`, the descendant combinator and `,`), a fake clock behind `setTimeout`
+/// `[attr="v"]`, `:checked`, `:not(:disabled)`, the descendant combinator and `,`), a fake clock behind `setTimeout`
 /// and a fake `fetch` the driver answers. `process.argv[2]` is the assets folder.
 const KIT: &str = r##"
 const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
@@ -22,7 +22,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await tick(); };
 // One compound selector ("tr[data-run=\"a\"]", ".tr-settings", "input:checked") as a test.
 function compound(s) {
   const tests = [];
-  const re = /^([a-z][a-z0-9]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(checked)/gi;
+  const re = /^([a-z][a-z0-9]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(checked)|:(not\(:disabled\))/gi;
   let m, at = 0;
   while ((m = re.exec(s)) && m.index === at) {
     at = re.lastIndex;
@@ -31,6 +31,7 @@ function compound(s) {
     else if (m[3]) { const c = m[3]; tests.push(e => e.classList.contains(c)); }
     else if (m[4]) { const k = m[4], v = m[5]; tests.push(e => e.hasAttribute(k) && (v === undefined || e.getAttribute(k) === v)); }
     else if (m[6]) tests.push(e => !!e.checked);
+    else if (m[7]) tests.push(e => !e.disabled);
   }
   if (at !== s.length) throw new Error('the stub DOM cannot match ' + JSON.stringify(s));
   return e => tests.every(t => t(e));
@@ -77,7 +78,9 @@ class El {
   get className() { return this.attrs['class'] || ''; }
   set className(v) { this.attrs['class'] = String(v); }
   get name() { return this.attrs.name || ''; }
+  set name(v) { this.attrs.name = String(v); }
   get type() { return this.attrs.type || ''; }
+  set type(v) { this.attrs.type = String(v); }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   set textContent(v) { this._text = String(v == null ? '' : v); this.children.forEach(c => { c.parentNode = null; }); this.children = []; }
   get innerHTML() { return this.textContent; }
@@ -535,6 +538,38 @@ fn the_runs_line_names_each_run() {
 "##);
 }
 
+/// The pre-flight report's line on camera days the exports disagree about: frames and days, each
+/// with its own singular, the same words as `train prepare --dry-run` (`preflight::text`).
+#[test]
+fn the_preflight_counts_frames_and_days_the_exports_disagree_about() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const show = async (moved, days, repeats) => {
+    const ds = h('input', {type: 'checkbox', name: 'dataset', value: '/exports/a', checked: true});
+    const form = h('form', {id: 'train'}, [ds, h('div', {id: 'train-balance'}), h('div', {id: 'train-balance-preview'})]);
+    form.elements = {};
+    const pre = h('div', {id: 'train-preflight'});
+    const report = {train_frames: 9, disputed_moved: moved, disputed_days: days, duplicates_dropped: repeats};
+    const W = page({path: '/train/train', body: h('body', {}, [form, pre]), scripts: TRAIN_TAB,
+      route: req => req.url === '/v1/train/balance-preview' ? {json: {success: true, runs: [{scene: 'all', preflight: report}]}} : null});
+    await W.advance(1000);
+    return pre.textContent;
+  };
+  const words = ' the exports disagree about (used for testing only)';
+  const many = await show(24, 2, 3);
+  assert.ok(many.includes('Left out of training: 3 that repeat a frame of another export; 24 frames of 2 camera days' + words + '.'), many);
+  const one = await show(1, 1, 0);
+  assert.ok(one.includes('Left out of training: 1 frame of 1 camera day' + words + '.'), one);
+  const none = await show(0, 0, 0);
+  assert.ok(!none.includes('disagree') && none.includes('9 training frames'), none);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
 /// `TrainArea.jobs(query)`, the one reader of `GET /v1/train/jobs` behind the Jobs tab, the Dataset
 /// tab's export lines and the Refine tab's check: the list (active, then queued) and the task
 /// records; an answer that is not the list (an HTTP error, a proxy's HTML, JSON without `jobs`)
@@ -729,6 +764,131 @@ assert.strictEqual(items(Object.assign({}, s, {frames_not_sent: 0})).length, 6);
 const counting = JSON.parse(JSON.stringify(items(Object.assign({}, s, {counted: false}))));
 assert.deepStrictEqual(counting.map(i => i.n), [17491, '…', '…', 1, 16, 16]);
 assert.strictEqual(counting[1].note, '');
+// N134: what the count could not read stands right after the reviewed frames, before the exports (Review
+// cuts the line off at its end), and leads to the Dataset tab's sentence; nothing about it while the
+// first count runs.
+const next = o => {
+  const l = JSON.parse(JSON.stringify(items(Object.assign({}, s, o))));
+  return l[l.findIndex(i => i.word === 'reviewed') + 1];
+};
+assert.deepStrictEqual(next({unreadable: 3}),
+  {tab: 'dataset', href: '/train/dataset#coverage', n: 3, word: 'files or folders not read'});
+assert.strictEqual(next({unreadable: 1}).word, 'file or folder not read');
+assert.strictEqual(next({unreadable: 0}).word, 'export');
+assert.strictEqual(next({unreadable: 3, counted: false}).word, 'export');
 console.log('ok');
+"##);
+}
+
+/// N134: the Findings, Static objects and Coverage cards of the Refine tab say how many files and folders
+/// their walk could not read, over the numbers and also when there are none; then "none yet" is not
+/// claimed. With everything read, no card says a word of it.
+#[test]
+fn the_refine_cards_say_what_could_not_be_read() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const src = fs.readFileSync(path.join(ASSETS, 'train-refine.js'), 'utf8');
+  const spot = {id: 's1', camera: 'yard', label: 'car', labelled: 12, days: 2, open_adds: 0};
+  const row = {camera: 'yard', scene: 'day', reviewed: 3, persons: 1, vehicles: 0, vehicle_frames: 0, empty: 0,
+    empty_confirmed: 0, unreviewed_person_frames: 0, person: null, vehicle: null};
+  const cards = async (n, some) => {
+    // Every element the script looks up by its id, empty.
+    const ids = Array.from(new Set(Array.from(src.matchAll(/\$\('([\w-]+)'\)/g), m => m[1])));
+    const root = h('div', {id: 'refine-tab'}, ids.map(id => h('div', {id})));
+    const el = id => root.querySelector('#' + id);
+    el('refine-form').elements = {folds: {value: '4'}, epochs: {value: '8'}, scene: {value: ''}, camera: {value: ''},
+      allow_large: {checked: false}, model: {value: ''}};
+    el('refine-ignore-form').elements = {mode: []};
+    const W = page({path: '/train/refine', body: h('body', {}, [root]), scripts: [], route: req => ({json: {
+      '/v1/refine': {success: true, folder_missing: false, report: null, quick_report: null, job: null, last: null,
+        capability: {models: []}, open: {add: some, verify: 0, relabel: 0, tighten: 0, frames: some, unreadable: n}},
+      '/v1/refine/spots': {success: true, folder_missing: false, static_cap: 20, static_cap_max: 100000, truncated: false,
+        spots: some ? [spot] : [], totals: {spots: some, labelled_boxes: 12, open_adds: 0}, unreadable: n},
+      '/v1/refine/coverage': {success: true, folder_missing: false, rows: some ? [row] : [], unreadable: n},
+      '/v1/refine/floor': {success: true, folder_missing: false, saved: null, shown: null, counts: null,
+        suggested: {px: 10, input: 384, from: 'default'}, ignore_mode: 'background'},
+    }[req.url] || {}})});
+    W.ctx.PrismMemory = {ticked: () => false};
+    W.load('train-area.js');
+    W.load('train-refine.js');
+    await flush();
+    return ['refine-findings-body', 'refine-statics-body', 'refine-thin-body'].map(id => el(id).textContent);
+  };
+  const line = '3 files or folders could not be read, so the counts here may be too low.';
+  for (const some of [1, 0]) {
+    const [findings, statics, thin] = await cards(3, some);
+    assert.ok(findings.includes(line), findings);
+    assert.ok(statics.includes(line), statics);
+    assert.ok(thin.includes('At least ' + line), thin);
+    assert.ok(!/ yet\. A spot|review yet/.test(statics + thin), statics + thin);
+    assert.strictEqual(statics.includes('No static spots in what could be read.'), !some);
+    assert.strictEqual(thin.includes('No frames in what could be read'), !some);
+  }
+  const whole = await cards(0, 0);
+  assert.ok(!whole.join().includes('could not be read'), whole.join());
+  assert.ok(whole[1].includes('No static spots yet. A spot'), whole[1]);
+  assert.ok(whole[2].includes('No frames in the folder under review yet.'), whole[2]);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// Why the Auto-label form was not sent stands at its top, a screen above the button: every error
+/// of the submit brings the message into view, and a plain one does not move the page. Here a run
+/// with *Hide the classes left unticked* whose class save answers that the folder under review is
+/// missing: the server's note, and nothing sent. Pressed again it is sent.
+#[test]
+fn why_the_auto_label_form_was_not_sent_is_brought_into_view() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const note = 'The folder under review is not available: D:\\cctv; connect the drive or choose another folder.';
+  const msg = h('p', {id: 'al-classes-msg'});
+  const seen = [];
+  msg.scrollIntoView = o => seen.push([msg.textContent, o && o.block]);
+  const hide = h('input', {type: 'checkbox', id: 'al-hide-unticked', checked: true});
+  const form = h('form', {id: 'autolabel-form'}, [h('div', {id: 'al-picker'}), msg, hide, h('button', {type: 'submit'})]);
+  form.elements = {};
+  let sent = 0, picked = ['car'], answer = {success: true, classes: ['car', 'cat'], hidden: ['cat'], folder_missing: true, note};
+  // As in a browser: a submit asked for while the submit event is still on its way does nothing.
+  let firing = false;
+  const press = () => { firing = true; form.dispatch('submit'); setImmediate(() => { firing = false; }); };
+  form.requestSubmit = () => { if (!firing) { sent++; press(); } };
+  const W = page({path: '/train/autolabel', body: h('body', {}, [form]), scripts: [],
+    route: req => req.url === '/v1/review/classes' ? {json: answer} : null});
+  W.load('class-picker.js');
+  W.ctx.ClassPicker.fetchCatalog = () => Promise.resolve({classes: ['car', 'cat'], hidden: [], entries: []});
+  W.ctx.ClassPicker.create = () => ({getSelected: () => picked});
+  W.load('train-area.js');
+  W.load('train-autolabel.js');
+  await flush();
+  press();
+  await flush();
+  const said = 'The classes are hidden, but the run is not queued. ' + note;
+  assert.strictEqual(msg.textContent, said);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(seen)), [[said, 'center']], 'brought into view');
+  assert.strictEqual(sent, 0, 'nothing sent');
+  // The same for the form's own refusal.
+  picked = [];
+  press();
+  await flush();
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[1][0], 'Choose at least one class to look for.');
+  // The folder there and pressed again: nothing is left to hide, so it is sent at once, the page not
+  // moved.
+  picked = ['car']; answer = {success: true, classes: ['car', 'cat'], hidden: ['cat']};
+  hide.checked = true;
+  press();
+  await flush();
+  await W.advance(0);
+  assert.strictEqual(sent, 1, 'sent');
+  assert.strictEqual(seen.length, 2);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
 "##);
 }

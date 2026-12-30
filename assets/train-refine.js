@@ -215,6 +215,14 @@
       if (!n) return '';
       return n + (n === 1 ? ' label file' : ' label files') + ' could not be read; ' +
         (n === 1 ? 'its frame was' : 'their frames were') + ' left out';
+    },
+    // The line over the numbers of a card whose walk could not read `n` files or folders (`unreadable` of
+    // the three answers; '' for none). `atLeast`: there may be more (the Coverage card's two walks).
+    // The Dataset tab says the same (dataset_tab.rs `unread_line`).
+    unreadLine: function (n, atLeast) {
+      if (!(n > 0)) return '';
+      return (atLeast ? 'At least ' : '') + n + (n === 1 ? ' file or folder' : ' files or folders') +
+        ' could not be read, so the counts here may be too low.';
     }
   };
   globalThis.RefineFloor = api;
@@ -586,6 +594,7 @@
         box.appendChild(el('p', 'muted small', RefineFloor.otherLine(picked.other, when(picked.other.created))));
       }
     }
+    unread(box, open && open.unreadable);
     if (r || total) {
       var wrap = el('div', 'scroll');
       var table = el('table', 'rcards');
@@ -622,6 +631,13 @@
       }
       unreadable(box, r.left_out);
     }
+  }
+
+  // What a card's walk could not read (RefineFloor.unreadLine): over the card's numbers, also when it
+  // has none.
+  function unread(box, n, atLeast) {
+    var text = RefineFloor.unreadLine(n, atLeast);
+    if (text) box.appendChild(el('p', 'warn-list small', text));
   }
 
   // The frames whose label file or sidecar did not read: one line, their errors under Details
@@ -726,9 +742,11 @@
       box.appendChild(el('p', 'error', j.message || 'The folder under review is not available.'));
       return;
     }
+    unread(box, j.unreadable, true);
     var rows = j.rows || [];
     if (!rows.length) {
-      box.appendChild(el('p', 'muted', 'No frames in the folder under review yet.'));
+      box.appendChild(el('p', 'muted', j.unreadable > 0 ? 'No frames in what could be read of the folder under review.'
+        : 'No frames in the folder under review yet.'));
       return;
     }
     box.appendChild(el('p', 'muted small', RefineFloor.thinRecallNote(lastReport)));
@@ -942,9 +960,10 @@
       box.appendChild(el('p', 'error', j.message || 'The folder under review is not available.'));
       return;
     }
+    unread(box, j.unreadable);
     var t = j.totals || {};
     if (!j.spots.length) {
-      box.appendChild(el('p', 'muted', 'No static spots yet. A spot needs the same kind of object at the same place on at least 10 reviewed frames of one camera, from at least 2 days.'));
+      box.appendChild(el('p', 'muted', (j.unreadable > 0 ? 'No static spots in what could be read.' : 'No static spots yet.') + ' A spot needs the same kind of object at the same place on at least 10 reviewed frames of one camera, from at least 2 days.'));
       return;
     }
     box.appendChild(el('p', null, plural(t.spots, 'static spot', 'static spots') + ' on ' +

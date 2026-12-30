@@ -6,10 +6,10 @@
 // combos not run on these images (with Run on these images), the scatter (goal metric against
 // p95, log scale) and the breakdown tabs (Day / Night / IR, Classes, Cameras, Speed).
 // The address keeps `set` and `scene` (history.replaceState); `?model=` opens that model's rows.
-// The headline is worded from the server's `headlineParts` (BenchCore.headlineText; two or more
-// ties listed under "Which ones"); a best combo whose model is not enabled gets a note linking its
-// Config row; the default model with no row gets a note with Run it; a long "Not run on these
-// images" list folds away.
+// The headline is the server's, but with ties it is worded from `headlineParts`
+// (BenchCore.headlineText; two or more listed under "Which ones"); a best combo whose model is
+// not enabled gets a note linking its Config row; the default model with no row gets a note with
+// Run it; a long "No result on these images" list folds away.
 (function () {
   "use strict";
   var BC = window.BenchCore, PB = window.PrismBench, S = window.BenchShell, C = PB.charts, el = PB.el, fmt = BC.fmt;
@@ -54,38 +54,44 @@
     if (term) h.appendChild(PB.term(text, term)); else h.textContent = text;
     return h;
   }
-  function speedOf(r) { var s = r.speed || {}; return BC.has(s.burstP95Ms) ? s.burstP95Ms : s.p95Ms; }
+
+  // The metric's name on a phone card, with how the row's figure was validated (BenchCore.cvKind).
+  var CV = {validated: " (cross-validated)", partly: " (partly in-sample)", "in-sample": " (in-sample)"};
+  function metricLabel(r, goal) { return goal.metric + (goal.rankOnly ? "" : CV[BC.cvKind(r.folds, r.partlyInSample)]); }
+  // The optional column's name: p50 and p99 are the idle times, beside a burst p95 they say so.
+  function columnLabel(c, words) { return c.label + (words.idle && (c.key === "p50" || c.key === "p99") ? " (idle)" : ""); }
 
   // ---- the table ---------------------------------------------------------------------------------
   function renderTable(v) {
-    var goal = v.goal, rows = v.rows, color = colors(rows);
+    var goal = v.goal, rows = v.rows, color = colors(rows), words = BC.p95Words(rows);
     // Short heads (a "?" explains each), so they do not wrap to several lines; the phone cards'
     // labels keep the long names.
     var metricName = goal.metric;
     var head = el("tr", {}, [th("#", "rank", true, null, "rank"), th("Model", "model"), th("Device", "device"), th(metricName, "metric", true, "desc", goal.rankOnly ? null : "oof"),
       th("Recall", "recall", true, "desc", "recall"), th("Precision", "precision", true, "desc", "precision"), th("FA/100", "fa100", true, "asc", "fa100"),
-      th("Suggested threshold", "conf", true, null, "confidence"), th(rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "p95 (burst when run)" : "p95", "p95", true, "asc", "p95")]);
-    columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(c.label, "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
+      th("Suggested threshold", "conf", true, null, "confidence"), th(words.head, "p95", true, "asc", "p95")]);
+    columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(columnLabel(c, words), "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
     var det = el("th", {scope: "col", "data-sort-off": ""}); det.appendChild(el("span", {class: "sr-only", text: "Details"})); head.appendChild(det);
     var tbody = el("tbody");
+    // Without `headlineParts` no combo is the best (none meets the goal, or none finds anything).
     rows.forEach(function (r) {
       var k = keyOf(r), open = !!state.open[k], s = r.speed || {}, ok = r.block === "ok";
-      var tr = el("tr", {class: [r.rank === 1 && ok ? "top" : "", r.flags && r.flags.tooSlow ? "slow" : "", r.block === "unfair" ? "lineup-out" : ""].join(" ").trim() || null, "data-best": String(r.position || 0), "data-key": k});
+      var tr = el("tr", {class: [r.rank === 1 && ok && v.headlineParts ? "top" : "", r.flags && r.flags.tooSlow ? "slow" : "", r.block === "unfair" ? "lineup-out" : ""].join(" ").trim() || null, "data-best": String(r.position || 0), "data-key": k});
       var name = el("span", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), r.model]);
       chipsOf(r).forEach(function (c) { name.appendChild(document.createTextNode(" ")); name.appendChild(c); });
       tr.appendChild(td("Rank", el("span", {class: "bn-rank", text: ok ? String(r.rank) : "–"}), "num", ok ? r.rank : null));
       tr.appendChild(td("Model", name, "bn-lead rc-title", r.model));
       tr.appendChild(td("Device", el("code", {text: r.device, title: r.deviceLabel || null}), null, r.device));
-      tr.appendChild(td(metricName + (goal.rankOnly ? "" : " (cross-validated)"), metricCell(r, goal), "num", r.metric ? r.metric.value : null));
+      tr.appendChild(td(metricLabel(r, goal), metricCell(r, goal), "num", r.metric ? r.metric.value : null));
       tr.appendChild(td("Recall", fmt.n2(r.recall), "num", r.recall));
       tr.appendChild(td("Precision", fmt.n2(r.precision), "num", r.precision));
       tr.appendChild(td("False alerts /100 empty", fmt.n1(r.fa100), "num", r.fa100));
       tr.appendChild(td("Suggested threshold", fmt.n2(r.confidence), "num", r.confidence));
-      tr.appendChild(td(BC.has(s.burstP95Ms) ? "p95 (burst)" : "p95", fmt.ms(speedOf(r)), "num", speedOf(r)));
+      tr.appendChild(td(words.mixed ? "p95" : words.head, el("span", {}, [BC.p95Text(r), words.mixed && BC.burstTested(r) ? el("span", {class: "bn-ci", text: " (burst)"}) : null]), "num", BC.speedOf(r)));
       columns.forEach(function (key) {
         var c = BC.COLUMNS.filter(function (x) { return x.key === key; })[0];
         var raw = {f1: r.f1, f05: r.f05, ap50: r.ap50, ap50_95: r.ap5095, roc_auc: r.rocAuc, p50: s.p50Ms, p99: s.p99Ms, burst: s.burstP95Ms, last_answer: s.burst ? s.burst.lastAnswerP95Ms : null}[key];
-        tr.appendChild(td(c.label, BC.columnValue(r, key), ["first_load", "cpu"].indexOf(key) < 0 ? "num" : null, raw === undefined ? undefined : raw));
+        tr.appendChild(td(columnLabel(c, words), BC.columnValue(r, key), ["first_load", "cpu"].indexOf(key) < 0 ? "num" : null, raw === undefined ? undefined : raw));
       });
       var b = el("button", {type: "button", class: "bn-expand", "aria-expanded": open ? "true" : "false", "aria-controls": "d-" + r.position, "aria-label": (open ? "Less about " : "More about ") + r.model + " on " + r.device, text: open ? "Less" : "More"});
       // Re-rendered: the focus goes back to the button without scrolling the box sideways, and
@@ -115,13 +121,13 @@
       fact("F1 / F2 / F0.5", fmt.n2(r.f1) + " / " + fmt.n2(r.f2) + " / " + fmt.n2(r.f05)),
       fact("AP50 · AP50-95", fmt.n2(r.ap50) + " · " + fmt.n2(r.ap5095)),
       fact("ROC AUC (frames)", fmt.n2(r.rocAuc)),
-      fact("p50 · p95 · p99", fmt.ms(s.p50Ms) + " · " + fmt.ms(s.p95Ms) + " · " + fmt.ms(s.p99Ms)),
-      fact("Burst p95", BC.has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : s.burst ? "no answer" : "not run"),
+      fact("p50 · p95 · p99, one image at a time", fmt.ms(s.p50Ms) + " · " + fmt.ms(s.p95Ms) + " · " + fmt.ms(s.p99Ms)),
+      fact("Burst p95", BC.columnValue(r, "burst")),
       fact("First load", BC.firstLoadText(s.firstLoad)),
       fact("CPU check", BC.agreementText(r.agreement)),
       fact("Saved threshold", BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "none"),
       fact("Equally good range", BC.rangeText(r.plateau) || (r.plateau ? "only " + fmt.n2(r.plateau[0]) : "-")),
-      fact("Cross-validation", BC.cvFact(r.folds, f.lowConfidence))
+      fact("Cross-validation", BC.cvFact(r.folds, r.partlyInSample))
     ];
     var vb = BC.vsBestText(r.vsBest);
     if (vb) facts.push(fact("Against the best", vb.charAt(0).toUpperCase() + vb.slice(1)));
@@ -141,7 +147,7 @@
     if (BC.has(f.videoDecode) && f.videoDecode > 1) notes.push("The GPU's video decode was " + Math.round(f.videoDecode) + "% busy during the run (Blue Iris Quick Sync).");
     notes.push(f.served ? "As served: night model, night threshold, filters, enhancement and verifier applied." : "Bare model: serving rules not applied.");
     if (bf && bf.error) notes.push("Burst test not measured: " + bf.error + ".");
-    if (bf && !bf.error) notes.push("Burst test (" + bf.short + ", " + s.burst.bursts + " bursts): each request timed from when it was due, so queue wait counts; the speed budget applies to its p95." + (s.burst.notes.length ? " " + s.burst.notes.join("; ") + "." : ""));
+    if (bf && !bf.error) notes.push("Burst test (" + bf.short + ", " + s.burst.bursts + " bursts): each request timed from when it was due, so queue wait counts; the speed budget applies to its p95, and over 5% refused requests is too slow whatever the budget." + (s.burst.notes.length ? " " + s.burst.notes.join("; ") + "." : ""));
     if (r.leader && r.vsLeader) notes.push("Against " + r.leader + ": " + fmt.signed(r.vsLeader.value) + (BC.has(r.vsLeader.low) ? " (95% interval " + fmt.signed(r.vsLeader.low) + " to " + fmt.signed(r.vsLeader.high) + ")" : "") + ".");
     box.appendChild(el("p", {class: "small muted", text: notes.join(" ")}));
     var set = v.set ? v.set.id : "";
@@ -170,46 +176,47 @@
   // enabled gets a note with a link to its Config row (which opens the disabled rows).
   var cfg = null;
   function noteBest() {
-    var box = $("c-off"), v = state.view, best = v && v.rows && v.rows[0];
-    var c = best && best.block === "ok" && cfg ? BC.configState(cfg.models, best.model) : null;
+    var box = $("c-off"), v = state.view, best = v && v.headlineParts && v.headlineParts.best;
+    var c = best && cfg ? BC.configState(cfg.models, best.model) : null;
     if (!c || c.enabled) { box.hidden = true; return; }
     box.replaceChildren(c.name + " is not enabled, so Blue Iris never gets its detections: ",
       el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "enable it on Config > Models"}), ".");
     box.hidden = false;
   }
   // The default model (the one Blue Iris's /v1/vision/detection uses) with no row here
-  // (BenchCore.defaultNotRun): Run it starts it on these images as the "Not run on these images"
+  // (BenchCore.defaultNotRun): Run it starts it on these images as the "No result on these images"
   // list does when it is listed there and can run, else links the Run step.
   function noteDefault() {
     var box = $("c-default"), v = state.view;
     var name = v && cfg ? BC.defaultNotRun(cfg.models, v.rows) : null;
     if (!name) { box.hidden = true; box.replaceChildren(); return; }
     var low = name.toLowerCase();
-    var m = (v.missing || []).filter(function (x) { return String(x.model).toLowerCase() === low && !x.blocked; })[0];
+    var listed = (v.missing || []).filter(function (x) { return String(x.model).toLowerCase() === low; })[0];
+    var m = listed && !listed.blocked ? listed : null;
     var act;
     if (m) {
       act = el("button", {type: "button", class: "small secondary", text: "Run it"});
       act.addEventListener("click", function () { runOn(m, v, act); });
     } else act = el("a", {href: "/benchmark/run", text: "Run it"});
-    box.replaceChildren(name + " (default) was not run on these images: ", act);
+    box.replaceChildren(name + " (default) has no result on these images" + (listed ? " (" + BC.missingWhy(listed) + ")" : "") + ": ", act);
     box.hidden = false;
   }
   PrismLive.onConfig(function (p) { cfg = p; noteBest(); noteDefault(); });
 
-  // ---- not run here -------------------------------------------------------------------------------
+  // ---- no result here -------------------------------------------------------------------------------
   var MISSING_OPEN = 3;
   function renderMissing(v) {
     var box = $("c-missing"), list = v.missing || [];
     box.hidden = !list.length;
     if (!list.length) { box.replaceChildren(); return; }
     // A long list folds away (open when it is short).
-    var fold = el("details", {open: list.length <= MISSING_OPEN}, [el("summary", {}, [el("strong", {text: "Not run on these images (" + list.length + ")"})])]);
+    var fold = el("details", {open: list.length <= MISSING_OPEN}, [el("summary", {}, [el("strong", {text: "No result on these images (" + list.length + ")"})])]);
     var kids = [fold];
     list.forEach(function (m) {
       var b = el("button", {type: "button", class: "small secondary", text: "Run on these images"});
       if (m.blocked) { b.disabled = true; b.title = m.blocked; }
       b.addEventListener("click", function () { runOn(m, v, b); });
-      fold.appendChild(el("div", {class: "bn-row between"}, [el("span", {}, [el("strong", {text: m.model}), " ", el("span", {class: "muted small", text: m.why + (m.blocked ? " " + m.blocked : "")})]), b]));
+      fold.appendChild(el("div", {class: "bn-row between"}, [el("span", {}, [el("strong", {text: m.model}), " ", el("span", {class: "muted small", text: BC.missingWhy(m)})]), b]));
     });
     box.replaceChildren.apply(box, kids);
   }
@@ -232,14 +239,14 @@
     var box = $("c-scatter"), legend = $("c-scatter-legend"), color = colors(v.rows), goal = v.goal;
     var pts = [], items = [];
     v.rows.forEach(function (r, i) {
-      var x = speedOf(r), y = r.metric && r.metric.value;
+      var x = BC.speedOf(r), y = r.metric && r.metric.value;
       var n = i + 1, label = r.model + " on " + r.device;
       items.push(el("li", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), n + ". " + r.model + " · " + r.device + (BC.has(y) && BC.has(x) ? "" : " (no point)")]));
       if (BC.has(x) && BC.has(y)) pts.push({key: keyOf(r), n: n, x: x, y: y, low: r.metric.low, high: r.metric.high, color: color[r.model], hollow: isCpu(r.device), label: label});
     });
     items.push(el("li", {class: "muted", text: "filled = GPU or accelerator, hollow = CPU; bars = 95% interval"}));
     legend.replaceChildren.apply(legend, items);
-    $("sc-title").textContent = goal.metric + " against " + (v.rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "burst p95" : "p95 latency");
+    $("sc-title").textContent = goal.metric + " against " + BC.p95Words(v.rows).chart;
     lastScatterWidth = box.clientWidth;
     box.replaceChildren(C.scatter(pts, {title: goal.metric + " against p95", desc: "One point per model and device: across, p95 latency on a log scale; up, " + goal.metric + ". The table above lists the same numbers.",
       yLabel: goal.metric, budget: goal.speedBudgetMs, avail: box.clientWidth,
@@ -286,13 +293,16 @@
     if (state.tab === "scenes") {
       var scenes = ["day", "night", "ir"], names = {day: "Day", night: "Night", ir: "IR"};
       kids.push(el("p", {class: "muted small", text: "Each pair at its threshold for your goal. Grey cells rest on fewer than 50 labelled objects: too few to judge."}));
+      // The grade is given over all frames: a scene shows what it rests on, AP50
+      // (`rank_only_of`, src/benchmark/eval/compare.rs).
+      var metric = goal.optimizeFor === "grade" ? "AP50" : goal.metric;
       var head = ["Model · device"];
-      scenes.forEach(function (s) { head.push(names[s] + " " + goal.metric, names[s] + " FA/100"); });
+      scenes.forEach(function (s) { head.push(names[s] + " " + metric, names[s] + " FA/100"); });
       var rows = v.rows.map(function (r) {
         var tr = el("tr", {"data-best": String(r.position || 0)}, [lead(r)]);
         scenes.forEach(function (s) {
           var c = (r.scenes || []).filter(function (x) { return x.scene === s; })[0];
-          tr.appendChild(cellLow(names[s] + " " + goal.metric, c ? fmt.n2(c.metric) : "-", c && c.fewObjects, c && c.objects));
+          tr.appendChild(cellLow(names[s] + " " + metric, c ? fmt.n2(c.metric) : "-", c && c.fewObjects, c && c.objects));
           tr.appendChild(el("td", {class: "num", "data-label": names[s] + " FA/100", text: c ? fmt.n1(c.fa100) : "-"}));
         });
         return tr;
@@ -337,7 +347,7 @@
           el("td", {class: "num", "data-label": "Decode", text: fmt.ms(s.decodeMs)}), el("td", {class: "num", "data-label": "Prepare", text: fmt.ms(s.preprocessMs)}),
           el("td", {class: "num", "data-label": "Inference", text: fmt.ms(s.inferMs)}), el("td", {class: "num", "data-label": "Post", text: fmt.ms(s.postprocessMs)}),
           el("td", {class: "num", "data-label": "p50", text: fmt.ms(s.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: fmt.ms(s.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: fmt.ms(s.p99Ms)}),
-          el("td", {class: "num", "data-label": "Burst p95", text: BC.has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : "not run"}),
+          el("td", {class: "num", "data-label": "Burst p95", text: BC.columnValue(r, "burst")}),
           el("td", {"data-label": "First load", text: BC.firstLoadText(s.firstLoad)})]);
       });
       kids.push(bTable(["Model · device", "Decode", "Prepare", "Inference", "Post", "p50", "p95", "p99", "Burst p95", {text: "First load", num: false}], srows, "bench-speed"));
@@ -346,12 +356,12 @@
         kids.push(el("h3", {text: "Burst test"}));
         kids.push(el("p", {class: "muted small", text: "Cameras triggering together, each sending its images a fixed time apart, three bursts per combo on a temporary worker of the serving code. Each request is timed from when it was due (queue wait included); a trigger lasts until its last answer."}));
         var brows = v.rows.map(function (r) {
-          var b = r.speed && r.speed.burst, f = BC.burstFacts(b);
+          var b = r.speed && r.speed.burst, f = BC.burstFacts(b), ms = function (v) { return b.answered ? fmt.ms(v) : "no answer"; };
           if (!b) return el("tr", {"data-best": String(r.position || 0)}, [lead(r), el("td", {colspan: "8", "data-label": "Burst", text: "not run"})]);
           if (f.error) return el("tr", {"data-best": String(r.position || 0)}, [lead(r), el("td", {"data-label": "Load", text: f.short}), el("td", {colspan: "7", "data-label": "Burst", text: "not measured: " + f.error})]);
           return el("tr", {"data-best": String(r.position || 0)}, [lead(r),
             el("td", {"data-label": "Load", text: f.short}),
-            el("td", {class: "num", "data-label": "p50", text: fmt.ms(b.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: fmt.ms(b.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: fmt.ms(b.p99Ms)}),
+            el("td", {class: "num", "data-label": "p50", text: ms(b.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: ms(b.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: ms(b.p99Ms)}),
             el("td", {class: "num", "data-label": "Last answer p50", text: fmt.ms(b.lastAnswerP50Ms)}), el("td", {class: "num", "data-label": "Last answer p95", text: fmt.ms(b.lastAnswerP95Ms)}),
             el("td", {"data-label": "Refused", text: f.refused}), el("td", {class: "num", "data-label": "Most waiting", text: fmt.int(b.maxQueueDepth)})]);
         });
@@ -378,8 +388,8 @@
         PB.term("Why", "Scores on a model's own training frames say little about new frames, so every model here is compared on the frames none of them trained on."));
       left.hidden = false;
     } else left.hidden = true;
-    // The headline from the server's parts (BenchCore.headlineText), its ties under "Which ones"
-    // when there are two or more; the server's sentence when nothing meets the goal.
+    // With ties the headline from the server's parts (BenchCore.headlineText), two or more of them
+    // under "Which ones"; else the server's own.
     var hl = BC.headlineText(v.headlineParts);
     $("c-headline").textContent = hl ? hl.text : v.headline || "";
     $("c-ties").hidden = !(hl && hl.list.length);
@@ -391,7 +401,7 @@
     if (!v.rows.length) {
       table.replaceChildren(el("tbody", {}, [el("tr", {}, [el("td", {text: v.headline || "Nothing to compare on these images."})])]));
     } else renderTable(v);
-    $("c-foot").textContent = (v.notes || []).join(" ") + " p95 = the whole request, one image at a time.";
+    $("c-foot").textContent = (v.notes || []).join(" ") + " " + BC.p95Words(v.rows).foot;
     renderMissing(v); renderScatter(v); renderBreakdown(v);
     if (focusModel) {
       var first = v.rows.filter(function (r) { return r.model.toLowerCase() === focusModel.toLowerCase(); })[0];

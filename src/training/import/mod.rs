@@ -1,5 +1,5 @@
 //! Footage import (`blue-onyx-prism train import`, the Import tab,
-//! docs/TRAINING.md "Footage import"): frames from local videos, image folders (Blue Iris clip and
+//! docs/training/import.md): frames from local videos, image folders (Blue Iris clip and
 //! alert folders), a video URL (yt-dlp) or pinned open footage (MEVA, CC BY 4.0) into the dataset
 //! folder, so they show on the Collect and Review tabs like collected frames.
 //!
@@ -21,6 +21,7 @@
 //! - [`select`]: the pure selection steps.
 //! - [`write`]: the dataset layout of the imported frames.
 //! - [`preview`]: what an import of a path would read, before it is queued.
+//! - [`repeats`]: the videos that are in the dataset already, which an import skips.
 //! - [`parallel`]: the worker pools of the extraction (one helper process per video) and the
 //!   analysis (decode, dHash, scene).
 //! - [`job`]: the stage machine ([`ImportJob`], a [`super::task::Task`]).
@@ -43,6 +44,7 @@ pub mod disk;
 pub mod job;
 pub mod parallel;
 pub mod preview;
+pub mod repeats;
 pub mod select;
 pub mod source;
 pub mod write;
@@ -51,12 +53,13 @@ pub use job::ImportJob;
 pub use source::ImportSource;
 
 use super::capability::Capability;
+use crate::collect::config::dataset_folder_problem;
 use crate::config::Config;
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default number of frames an import keeps.
 pub const DEFAULT_FRAMES: usize = 200;
@@ -88,7 +91,7 @@ pub const MAX_WORKERS: usize = 16;
 pub enum HwAccel {
     /// The platform's hardware decoder when PyAV's FFmpeg has it (D3D11VA on Windows, CUDA
     /// then VAAPI on Linux); software when there is none or it fails. macOS decodes in software:
-    /// VideoToolbox measured slower there (docs/TRAINING.md).
+    /// VideoToolbox measured slower there (docs/research/footage-import-2026-10.md).
     #[default]
     Auto,
     /// Software decoding only.
@@ -293,6 +296,26 @@ pub(crate) fn plan_import_with(
         request.license.as_deref(),
         request.license_confirmed,
     )?;
+    // Before any work: a folder whose drive is gone is never made in its place.
+    let collect = crate::collect::CollectSettings::for_config(config);
+    let dataset_dir = match &request.out_dir {
+        Some(d) => {
+            let d = config.data_path(d);
+            if d.exists() && !d.is_dir() {
+                bail!(
+                    "the output folder {} is a file; choose a folder for the frames",
+                    d.display()
+                );
+            }
+            d
+        }
+        None => collect.dir.clone(),
+    };
+    let dataset_absent = collect.absent_at(&dataset_dir);
+    if let Some(p) = dataset_folder_problem(&dataset_dir, dataset_absent) {
+        bail!("{p}");
+    }
+    let own = own_folders(config, &dataset_dir);
     let mut needs_python = request.selection == Selection::Siglip;
     let mut plan_sources = PlanSources::default();
     match &mut request.source {
@@ -303,7 +326,13 @@ pub(crate) fn plan_import_with(
         }
         ImportSource::Path(p) => {
             *p = config.data_path(p);
-            let d = source::discover(p)?;
+            let d = source::discover_with(
+                p,
+                &source::Budget {
+                    own: &own,
+                    ..Default::default()
+                },
+            )?;
             needs_python |= !d.videos.is_empty();
             plan_sources.cameras = d
                 .videos
@@ -374,19 +403,6 @@ pub(crate) fn plan_import_with(
             }
         }
     }
-    let dataset_dir = match &request.out_dir {
-        Some(d) => {
-            let d = config.data_path(d);
-            if d.exists() && !d.is_dir() {
-                bail!(
-                    "the output folder {} is a file; choose a folder for the frames",
-                    d.display()
-                );
-            }
-            d
-        }
-        None => crate::collect::CollectSettings::for_config(config).dir,
-    };
     let work = imports_dir(config).join(&id);
     disk::check(
         disk::estimate(&plan_sources.plan(&request)),
@@ -400,6 +416,8 @@ pub(crate) fn plan_import_with(
         license,
         confirmed_at: crate::collect::utc_rfc3339(std::time::SystemTime::now()),
         dataset_dir,
+        dataset_absent,
+        own,
         paths,
         platform,
         accelerator,
@@ -409,6 +427,24 @@ pub(crate) fn plan_import_with(
         finish: None,
         headroom: super::commit::now,
     })
+}
+
+/// The folders an import that writes into `dataset_dir` never reads: their pictures are in use already
+/// ([`source::Own`]). Of the folder under review and the one it writes to only the frames: they may be a
+/// folder of the person's own, with clips in it.
+pub fn own_folders(config: &Config, dataset_dir: &Path) -> Vec<source::Own> {
+    use source::OwnKind;
+    let own = |kind, dir| source::Own { kind, dir };
+    let review = config.collect.resolved_review_dir(&config.data_root());
+    vec![
+        own(
+            OwnKind::Dataset,
+            crate::collect::CollectSettings::for_config(config).dir,
+        ),
+        own(OwnKind::Review, review),
+        own(OwnKind::SavedTo, dataset_dir.to_path_buf()),
+        own(OwnKind::Training, super::training_dir(config)),
+    ]
 }
 
 /// The host memory commit (Windows) of an import with `selection`, for the check before its first
@@ -468,172 +504,4 @@ pub fn imports_dir(config: &Config) -> PathBuf {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use crate::backend::detect::{HardwareInfo, apple_gpu};
-
-    fn mac() -> Capability {
-        super::super::capability::capability(
-            &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
-            Some(16.0),
-        )
-    }
-
-    #[test]
-    fn requests_validate_and_build_the_select_expression() {
-        let r = ImportRequest::new(ImportSource::Dataset("meva-sample".into()));
-        r.validate().unwrap();
-        assert!(r.select_expr().contains("gt(scene,0.01)"));
-        for f in [
-            |r: &mut ImportRequest| r.frames = 0,
-            |r: &mut ImportRequest| r.scene_threshold = 1.5,
-            |r: &mut ImportRequest| r.max_fps = f32::NAN,
-            |r: &mut ImportRequest| r.every_s = -1.0,
-            |r: &mut ImportRequest| r.dedup_hamming = 40,
-            |r: &mut ImportRequest| r.max_candidates = 0,
-            |r: &mut ImportRequest| r.workers = 17,
-        ] {
-            let mut x = r.clone();
-            f(&mut x);
-            assert!(x.validate().is_err(), "{x:?}");
-        }
-        assert_eq!(Selection::parse("SigLIP2"), Some(Selection::Siglip));
-        assert_eq!(Selection::parse("dhash"), Some(Selection::Dhash));
-        assert_eq!(Selection::parse("x"), None);
-        assert_eq!(HwAccel::parse(" OFF "), Some(HwAccel::Off));
-        assert_eq!(HwAccel::parse("auto"), Some(HwAccel::Auto));
-        assert_eq!(HwAccel::parse("cuda"), None);
-        // Requests saved before the fields existed still load.
-        let mut v = serde_json::to_value(&r).unwrap();
-        let o = v.as_object_mut().unwrap();
-        o.remove("workers");
-        o.remove("hwaccel");
-        o.remove("out_dir");
-        let back: ImportRequest = serde_json::from_value(v).unwrap();
-        assert_eq!((back.workers, back.hwaccel), (0, HwAccel::Auto));
-        assert_eq!(back.out_dir, None);
-    }
-
-    #[test]
-    fn planning_checks_the_source_licence_and_downloads() {
-        let root = std::env::temp_dir().join(format!("bop-import-plan-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("clips")).unwrap();
-        std::fs::write(root.join("clips/Drive.20240101_010101.mp4"), b"x").unwrap();
-        std::fs::write(root.join("clips/a.jpg"), b"x").unwrap();
-        let c = Config {
-            download_dir: Some(root.clone()),
-            ..Config::default()
-        };
-        let cap = mac();
-        let mut r = ImportRequest::new(ImportSource::Path("clips".into()));
-        // No confirmation.
-        let e = plan_import(&c, r.clone(), &cap).unwrap_err().to_string();
-        assert!(e.contains("confirm"), "{e}");
-        r.license_confirmed = true;
-        // The environment is not set up and large downloads are not allowed.
-        let e = plan_import(&c, r.clone(), &cap).unwrap_err().to_string();
-        assert!(e.contains("--allow-large"), "{e}");
-        r.allow_large = true;
-        let j = plan_import(&c, r.clone(), &cap).unwrap();
-        assert!(j.needs_python);
-        assert_eq!(j.license, "own footage");
-        assert!(j.work.starts_with(root.join("training/imports")));
-        assert_eq!(j.dataset_dir, root.join("dataset"));
-        // Another output folder (relative = under the data root); a file is refused.
-        let mut o = r.clone();
-        o.out_dir = Some("picked".into());
-        assert_eq!(
-            plan_import(&c, o.clone(), &cap).unwrap().dataset_dir,
-            root.join("picked")
-        );
-        o.out_dir = Some("clips/a.jpg".into());
-        let e = plan_import(&c, o, &cap).unwrap_err().to_string();
-        assert!(e.contains("is a file"), "{e}");
-        // A denylisted URL fails before anything is queued.
-        let mut u = ImportRequest::new(ImportSource::Url(
-            "http://www.insecam.org/en/view/1/".into(),
-        ));
-        u.license = Some("CC0".into());
-        u.license_confirmed = true;
-        u.allow_large = true;
-        assert!(
-            plan_import(&c, u, &cap)
-                .unwrap_err()
-                .to_string()
-                .contains("refused")
-        );
-        // An internal host, as text or by its DNS answer, fails before anything is queued too.
-        let url = |u: &str| {
-            let mut r = ImportRequest::new(ImportSource::Url(u.into()));
-            r.license = Some("CC0".into());
-            r.license_confirmed = true;
-            r.allow_large = true;
-            r
-        };
-        let e = plan_import(&c, url("http://169.254.169.254/latest/"), &cap)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("private or local"), "{e}");
-        let private = |_: &str| Ok(vec![std::net::IpAddr::from([192, 168, 1, 1])]);
-        let e = plan_import_with(&c, url("https://nas.example.com/v.mp4"), &cap, &private)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("nas.example.com resolves to"), "{e}");
-        let public = |_: &str| Ok(vec![std::net::IpAddr::from([8, 8, 8, 8])]);
-        plan_import_with(&c, url("https://example.com/v.mp4"), &cap, &public).unwrap();
-        // A resolver that fails leaves the answer to yt-dlp.
-        let down = |_: &str| Err(std::io::Error::other("no DNS"));
-        plan_import_with(&c, url("https://example.com/v.mp4"), &cap, &down).unwrap();
-        // Without a GPU: videos are refused, an image folder with dHash selection is fine.
-        let none = super::super::capability::capability(
-            &HardwareInfo::new("linux", "x86_64", vec![]),
-            None,
-        );
-        let e = plan_import(&c, r.clone(), &none).unwrap_err().to_string();
-        assert!(e.contains("--select dhash"), "{e}");
-        std::fs::remove_file(root.join("clips/Drive.20240101_010101.mp4")).unwrap();
-        r.selection = Selection::Dhash;
-        let j = plan_import(&c, r, &none).unwrap();
-        assert!(!j.needs_python);
-        let e = plan_import(
-            &c,
-            ImportRequest::new(ImportSource::Dataset("nope".into())),
-            &cap,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("meva-sample"), "{e}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_plan_counts_the_budget_and_the_images_mean_size() {
-        let root = std::env::temp_dir().join(format!("bop-import-est-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let images: Vec<PathBuf> = (0..4)
-            .map(|i| {
-                let p = root.join(format!("i{i}.jpg"));
-                std::fs::write(&p, vec![0u8; 1000 * (i + 1)]).unwrap();
-                p
-            })
-            .collect();
-        let s = PlanSources {
-            cameras: vec!["a".into(), "a".into(), "b".into()],
-            images,
-        };
-        let mut r = ImportRequest::new(ImportSource::Path(root.clone()));
-        r.max_candidates = 100;
-        let p = s.plan(&r);
-        assert_eq!(p.video_candidates, 300);
-        assert_eq!(p.image_candidates, 4);
-        assert_eq!(p.image_bytes, 2500);
-        let n = disk::estimate(&p);
-        assert_eq!(
-            n.work,
-            300 * disk::candidate_frame_bytes(1920, 1080)
-                + 200 * disk::full_frame_bytes(1920, 1080)
-        );
-        assert_eq!(n.dataset, 200 * disk::full_frame_bytes(1920, 1080));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
+mod tests;

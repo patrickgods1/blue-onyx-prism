@@ -20,12 +20,16 @@
        REMOVEDATA=1 removes everything.
     8. An upgrade from a LocalService build (a copy of this MSI whose service runs as
        NT AUTHORITY\LocalService, as every MSI before S1d, made by msi-edit.ps1): the service then
-       runs as its virtual account, the wait lines of both versions are in the log, the data stays.
-    Each install also
-    checks the data folder's owner and DACL, the auth folder's protected DACL, the service's account
+       runs as its virtual account, the wait lines of both versions are in the log, the data stays,
+       and so do the ports of the firewall rules, which the upgrade is not given.
+    9. A second build of the same version (-RebuiltDir) over this MSI: it replaces this one (one
+       Apps entry), every program file is there and the exes are the second build's; a config edit,
+       the data and the HTTPS key stay; PORT on its command line wins over the remembered one.
+    Each install also checks that exactly one Blue Onyx Prism is installed,
+    the data folder's owner and DACL, the auth folder's protected DACL, the service's account
     (its virtual account NT SERVICE\BlueOnyxPrismService) and required privileges, that a process
     running as LocalService can neither read the HTTPS key nor open the service's process to read its
-    memory, both firewall rules' scope and profiles, that the service runs on the Visual
+    memory, both firewall rules' program, port, scope and profiles, that the service runs on the Visual
     C++ runtime installed next to it, and the web UI: HTTPS answers behind a sign-in, the plain
     port sends browsers there, and `setup-code` prints the first account's code from the
     protected auth folder. Needs PowerShell 7 (-SkipCertificateCheck, -SkipHttpErrorCheck).
@@ -36,21 +40,27 @@
 .PARAMETER HttpsPort
     HTTPS port of the web UI, for its firewall rule (default 32169).
 .PARAMETER Rounds
-    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7,8). 1: refusals and the
+    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7,8: round 9 needs a second
+    MSI, which packaging.yml builds and release.yml does not). 1: refusals and the
     junction racer (ends with nothing installed and no data folder); 2: install, seed file; 3:
     plain uninstall (leaves the data folder); 4: over that folder, then a 0.2.0 folder and the
     manual step (leaves the data folder); 5: a token folder, then REMOVEDATA=1 (leaves nothing);
     6 and 7: a repair (/fa) each, from nothing to nothing: 6 with the service stopped first, 7
     with the service running, as a user would run it; 8: from nothing to nothing, a LocalService
-    build, then this MSI over it. Rounds 2 to 5 need the state the round before left.
+    build, then this MSI over it; 9: from nothing to nothing, this MSI, then the one in -RebuiltDir
+    over it. Rounds 2 to 5 need the state the round before left.
+.PARAMETER RebuiltDir
+    Round 9 only: a folder with exactly one .msi, a second build of -Msi's version, and the four
+    exes it was built from, which must differ from the ones in -Msi.
 #>
 param(
     [Parameter(Mandatory)][string]$Msi,
     [int]$Port = 32168,
     [int]$HttpsPort = 32169,
-    # Which rounds to run, in order ("1,2,3,4,5,6,7,8", the default; CI runs each as a step of its own).
+    # Which rounds to run, in order ("1,2,3,4,5,6,7,8", the default, and 9; CI runs each as a step of its own).
     # Each round starts from the state the one before left on disk.
-    [string]$Rounds = "1,2,3,4,5,6,7,8"
+    [string]$Rounds = "1,2,3,4,5,6,7,8",
+    [string]$RebuiltDir = ""
 )
 
 Set-StrictMode -Version Latest
@@ -63,7 +73,8 @@ Enter-BopJob
 # Invoke-AsNonAdmin, Start-JunctionRacer: what another local account could do, for the cases a
 # data folder must be refused in and the race the install must not lose.
 . (Join-Path $PSScriptRoot "junction-racer.ps1")
-# New-BopLocalServiceBuild: round 8's older build, a copy of this MSI.
+# New-BopLocalServiceBuild: round 8's older build, a copy of this MSI. Invoke-BopCom and
+# Get-BopMsiColumn: what round 9 reads from its two MSIs.
 . (Join-Path $PSScriptRoot "msi-edit.ps1")
 
 # The HTTP status of a failed Invoke-WebRequest, 0 when there was none (refused, timed out,
@@ -79,7 +90,10 @@ $DataDir = Join-Path $env:ProgramData "BlueOnyxPrism"
 $Config = Join-Path $DataDir "blue_onyx_prism_config_service.json"
 $TokenDir = Join-Path $DataDir "tools\hf"
 $AuthDir = Join-Path $DataDir "auth"
-$FirewallRules = @("Blue Onyx Prism ($Port)", "Blue Onyx Prism HTTPS ($HttpsPort)")
+# PORT and HTTPS_PORT name the firewall rules only, so the rounds that check what an upgrade, a
+# repair and an uninstall make of them use ports the service does not listen on.
+$OtherPort = $Port + 10000
+$OtherHttpsPort = $HttpsPort + 10000
 # Stands for what no download brings back (dataset frames, reviewed labels, training runs). In a
 # folder of its own: nothing the service prunes walks it.
 $SeedFile = Join-Path $DataDir "dataset\smoke-test\frame.labels.json"
@@ -435,13 +449,16 @@ function Assert-DeleteRace([string]$Log) {
     }
 
     Reset-Canary
+    # How often rd is caught depends on the machine: mostly at try 1 or 2, on some not in 10 tries. So
+    # the control has a time limit instead of a number of tries (about 2 s each).
     $caught = $false
-    for ($try = 1; $try -le 10 -and -not $caught; $try++) {
+    $deadline = (Get-Date).AddMinutes(5)
+    for ($try = 1; -not $caught -and (Get-Date) -lt $deadline; $try++) {
         $r = Invoke-Race { param($root) & cmd.exe /d /c rd /s /q "$root" 2>&1 }
         $caught = -not (Test-CanaryWhole)
         Write-Host "rd /s /q raced ($try): racer $($r.Racer), canary whole $(-not $caught)"
     }
-    if (-not $caught) { Fail "rd /s /q was never caught following a mount point the racer made: the race proves nothing about the MSI's delete" @($Log) }
+    if (-not $caught) { Fail "rd /s /q was never caught following a mount point the racer made, in $($try - 1) tries: the race proves nothing about the MSI's delete" @($Log) }
     Reset-Canary
 
     for ($try = 1; $try -le 5; $try++) {
@@ -470,7 +487,8 @@ function Assert-RemoveLine([string]$Log) {
 
 # Checked here with icacls and Get-Acl, not with scripts\data_folder.ps1: a mistake in that
 # script's own reading of a descriptor must not pass both.
-function Assert-Hardening([string]$Log) {
+# $RulePorts: the HTTP and the HTTPS port the firewall rules are for.
+function Assert-Hardening([string]$Log, [int[]]$RulePorts = @($Port, $HttpsPort)) {
     if (Test-ReparsePoint $DataDir) { Fail "$DataDir is a reparse point (junction or link)" @($Log) }
     $owner = Get-OwnerSid $DataDir
     if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { Fail "$DataDir is owned by $owner, expected Administrators or SYSTEM" @($Log) }
@@ -509,8 +527,11 @@ function Assert-Hardening([string]$Log) {
     }
     Write-Host "Preshutdown timeout: $($svcKey.PreshutdownTimeout) ms."
 
-    # The HTTP port (Blue Iris) and the HTTPS port (web UI): the same scope and profiles.
-    foreach ($name in $FirewallRules) {
+    # The HTTP port (Blue Iris) and the HTTPS port (web UI): for the service's exe only, the same
+    # scope and profiles.
+    $problem = Get-BopFirewallProblem $RulePorts[0] $RulePorts[1] (Join-Path $ProgDir "blue-onyx-prism-service.exe")
+    if ($problem) { Fail $problem @($Log) }
+    foreach ($name in @("Blue Onyx Prism ($($RulePorts[0]))", "Blue Onyx Prism HTTPS ($($RulePorts[1]))")) {
         $rules = @(Get-NetFirewallRule -DisplayName $name)
         if ($rules.Count -ne 1) { Fail "$($rules.Count) firewall rules named '$name', expected 1" @($Log) }
         $scope = @(($rules[0] | Get-NetFirewallAddressFilter).RemoteAddress)
@@ -518,7 +539,7 @@ function Assert-Hardening([string]$Log) {
         if ($scope.Count -eq 0 -or $outside.Count -gt 0) { Fail "firewall rule '$name' remote addresses are '$($scope -join ', ')', expected LocalSubnet" @($Log) }
         $fwProfiles = "$($rules[0].Profile)"
         if ($fwProfiles -ne "Domain, Private") { Fail "firewall rule '$name' profiles are '$fwProfiles', expected 'Domain, Private'" @($Log) }
-        Write-Host "Firewall rule '$name': $($scope -join ', '), $fwProfiles."
+        Write-Host "Firewall rule '$name': the service's exe, $($scope -join ', '), $fwProfiles."
     }
 
     # <data root>\auth (HTTPS key): its own protected DACL, nothing for Users.
@@ -648,19 +669,41 @@ function Assert-WebUi([string]$Log) {
     Write-Host "setup-code prints a code; $codeFile has no entry for Users."
 }
 
+# The Blue Onyx Prism entries of Settings, Apps: one per installed product.
+function Get-AppsEntries {
+    return @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -like "Blue Onyx Prism*" })
+}
+
 # $Mode: /i (install) or /fa (repair: every file again, the custom actions again). $Package and
-# $Account: round 8's LocalService build (msi-edit.ps1) and the account its service runs as.
-function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @(), [string]$Package = $Msi, [string]$Account = $VirtualAccount) {
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Package $($Extra -join ' ') ..."
-    $rc = Run-Msiexec $Mode (@($Mode, $Package, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
+# $Account: round 8's LocalService build (msi-edit.ps1) and the account its service runs as, or
+# round 9's second build. $PortArgs: the port properties on the command line (@(): none);
+# $RulePorts: the two ports the firewall rules must be for afterwards.
+function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @(), [string]$Package = $Msi, [string]$Account = $VirtualAccount,
+    [string[]]$PortArgs = @("PORT=$Port", "HTTPS_PORT=$HttpsPort"), [int[]]$RulePorts = @($Port, $HttpsPort)) {
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Package $(($PortArgs + $Extra) -join ' ') ..."
+    $rc = Run-Msiexec $Mode (@($Mode, $Package, "/qn", "/norestart", "/l*v", $Log) + $PortArgs + $Extra) $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
+    # Before every other check: a package installed beside the one already there can also break what
+    # the checks below look at (two firewall rules of one name, say), without them naming the cause.
+    $apps = @(Get-AppsEntries)
+    if ($apps.Count -ne 1) {
+        $names = @($apps | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion) $($_.PSChildName)" }) -join ", "
+        Fail "$($apps.Count) Blue Onyx Prism products installed after msiexec $Mode ($names), expected 1" @($Log)
+    }
     if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
         Fail "the log has no line from scripts\data_folder.ps1 (did the BopDataFolder action run?)" @($Log)
     }
     # An entry data_folder.ps1 could not reset (Reset-BopLocalServiceBelow) is a WARNING line.
     $warned = @(Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder WARNING:")
     if ($warned.Count -gt 0) { Fail "data_folder.ps1 warned: $($warned[0].Line.Trim())" @($Log) }
+
+    # sc.exe runs through WixQuietExec, without a console: its answers are in the log, without their
+    # "[SC]", which Windows Installer takes for the name of a property and drops.
+    if (-not (Select-String -LiteralPath $Log -SimpleMatch "ChangeServiceConfig2 SUCCESS" -Quiet)) {
+        Fail "the log has no output of sc.exe (did its actions run through WixQuietExec?)" @($Log)
+    }
 
     $svc = Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30
     if (-not $svc) { Fail "service $Service does not exist after install" @($Log) }
@@ -710,12 +753,7 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
     Write-Host "Config present: $Config"
     Assert-ServiceSid $pidNow $Log $(if ($Account -eq $VirtualAccount) { $ServiceSid } else { "S-1-5-19" })
 
-    foreach ($name in $FirewallRules) {
-        if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
-            Fail "firewall rule '$name' missing after install" @($Log)
-        }
-    }
-    Assert-Hardening $Log
+    Assert-Hardening $Log $RulePorts
     Assert-WebUi $Log
 
     # Tray: exe, start-at-login Run value, Start Menu shortcut (the tray itself is not run: no desktop session in CI).
@@ -729,7 +767,11 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
     # The marker the next build's launch conditions read (main.wxs, BOP_RULE_MARKER).
     $rule = (Get-ItemProperty -Path $ProductKey -Name DataFolderRule -ErrorAction SilentlyContinue).DataFolderRule
     if ($rule -ne 1) { Fail "$ProductKey has no DataFolderRule = 1 after install (found '$rule')" @($Log) }
-    Write-Host "Tray exe, Run value, Start Menu shortcuts and registry key present."
+    # The ports the next upgrade, repair or uninstall takes the rules' names from.
+    $key = Get-Item -LiteralPath $ProductKey
+    $kept = "$($key.GetValue('Port')), $($key.GetValue('HttpsPort'))"
+    if ($kept -ne ($RulePorts -join ', ')) { Fail "$ProductKey remembers the ports '$kept', expected '$($RulePorts -join ', ')'" @($Log) }
+    Write-Host "Tray exe, Run value, Start Menu shortcuts and registry key present; ports $kept remembered."
 
     # What the console exe creates when run from the program folder (config, downloads): not
     # MSI files, so only the uninstall's folder cleanup removes them.
@@ -750,15 +792,16 @@ function Assert-DataKept([string]$Log) {
     Write-Host "Data folder kept: config and the seeded dataset file are there."
 }
 
-# $Properties: what is passed to msiexec. Only REMOVEDATA=1 may delete the data folder.
+# $Properties: what is passed to msiexec. Only REMOVEDATA=1 may delete the data folder. $Package:
+# the MSI that is installed (round 9's second build; msiexec /x of another one finds no product).
 # The uninstall waits for the service's process before it removes the files
 # (BopWaitServiceExitOnRemove, main.wxs): its line must be in the log, and the process must have
 # ended (at most 60 s later here; the next install would otherwise replace files under it). One
 # notice says both.
-function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Uninstalling ($($Properties -join ' ')) ..."
+function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @(), [string]$Package = $Msi) {
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Uninstalling $Package ($($Properties -join ' ')) ..."
     $svcProc = Get-ServiceProcess $Service
-    $rc = Run-Msiexec "/x $($Properties -join ' ')" (@("/x", $Msi, "/qn", "/norestart", "/l*v", $Log) + $Properties) $Log
+    $rc = Run-Msiexec "/x $($Properties -join ' ')" (@("/x", $Package, "/qn", "/norestart", "/l*v", $Log) + $Properties) $Log
     $returned = Get-Date
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec /x exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
@@ -773,11 +816,9 @@ function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-Service $Service -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
     if (Get-Service $Service -ErrorAction SilentlyContinue) { Fail "service $Service still registered after uninstall" @($Log) }
-    foreach ($name in $FirewallRules) {
-        if (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) {
-            Fail "firewall rule '$name' still present after uninstall" @($Log)
-        }
-    }
+    # Whatever ports the install had: the uninstall is given none.
+    $left = @(Get-NetFirewallRule -DisplayName "Blue Onyx Prism*" -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName })
+    if ($left.Count -gt 0) { Fail "firewall rules still present after uninstall: $($left -join ', ')" @($Log) }
     if (Test-Path $ProgDir) {
         $left = (Get-ChildItem -Path $ProgDir -Recurse -Force | ForEach-Object { $_.FullName }) -join ", "
         Fail "$ProgDir still present after uninstall ($left)" @($Log)
@@ -786,9 +827,7 @@ function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
     if (Test-Path $StartMenu) { Fail "Start Menu folder $StartMenu still present after uninstall" @($Log) }
     if (Test-Path $ProductKey) { Fail "$ProductKey still present after uninstall" @($Log) }
     if (Test-Path $EventSourceKey) { Fail "event log source key $EventSourceKey still present after uninstall" @($Log) }
-    $arp = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -like "Blue Onyx Prism*" }
-    if ($arp) { Fail "Apps & features entry still present after uninstall" @($Log) }
+    if (@(Get-AppsEntries).Count -gt 0) { Fail "Apps & features entry still present after uninstall" @($Log) }
     if ($Properties -contains "KEEPDATA=1" -or $Properties -notcontains "REMOVEDATA=1") {
         Assert-DataKept $Log
     } elseif (Test-Path $DataDir) {
@@ -804,9 +843,7 @@ $StopMarker = "Blue Onyx Prism setup stopped:"
 
 function Assert-NoProduct([string]$Log) {
     if (Get-Service $Service -ErrorAction SilentlyContinue) { Fail "service $Service is registered after a refused install" @($Log) }
-    $arp = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -like "Blue Onyx Prism*" }
-    if ($arp) { Fail "an Apps & features entry exists after a refused install" @($Log) }
+    if (@(Get-AppsEntries).Count -gt 0) { Fail "an Apps & features entry exists after a refused install" @($Log) }
     if (Test-Path -LiteralPath $ProgDir) {
         $left = (Get-ChildItem -LiteralPath $ProgDir -Recurse -Force | Select-Object -First 20 | ForEach-Object { $_.FullName }) -join ", "
         Fail "$ProgDir exists after a refused install ($left)" @($Log)
@@ -935,7 +972,8 @@ function Invoke-Round1 {
 # ---- 2, 3. Install, plain uninstall: only the data stays -----------------------------------------
 function Invoke-Round2 {
     Write-Phase "round 2: install"
-    Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log")
+    # No port given and none remembered: the MSI's own defaults, as after a double-click.
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log") -PortArgs @() -RulePorts @(32168, 32169)
     Set-SeedFile
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 2 passed: installed, a seed file written."
 }
@@ -954,17 +992,20 @@ function Invoke-Round3 {
 # twin's, BopWaitServiceExitOnRemove, Uninstall-AndCheck). A round given more than once
 # (SMOKE_ROUNDS "7,7,7") writes its logs as msi-*-7.log, msi-*-7.2.log, ...
 $RepairRuns = @{}
-function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
+# Installed with ports of its own, which the repair keeps whatever it is given ($PortArgs): the
+# rules are found by the port in their name, so another one would leave the old rules behind.
+function Invoke-Repair([int]$Round, [string]$What, [string[]]$PortArgs, [scriptblock]$Before) {
+    $ports = @($OtherPort, $OtherHttpsPort)
     $RepairRuns[$Round] = 1 + $RepairRuns[$Round]
     $tag = if ($RepairRuns[$Round] -gt 1) { "$Round.$($RepairRuns[$Round])" } else { "$Round" }
     Write-Phase "round $tag`: install for the repair ($What)"
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round $tag" }
-    Install-AndCheck (Join-Path (Get-Location) "msi-install-$tag.log")
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-$tag.log") -PortArgs @("PORT=$OtherPort", "HTTPS_PORT=$OtherHttpsPort") -RulePorts $ports
     Set-SeedFile
     & $Before
     Write-Phase "round $tag`: repair (/fa, $What)"
     $log = Join-Path (Get-Location) "msi-repair-$tag.log"
-    Install-AndCheck $log "/fa"
+    Install-AndCheck $log "/fa" -PortArgs $PortArgs -RulePorts $ports
     # Its output, not its command line, which the log holds too ("... stop wait: ' + $p.Count ...").
     $wait = @(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
     if ($wait.Count -eq 0) { Fail "the repair's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line (BopWaitServiceExit did not run)" @($log) }
@@ -975,7 +1016,7 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $tag passed: a repair ($What) keeps the data."
 }
 function Invoke-Round6 {
-    Invoke-Repair 6 "service stopped first" {
+    Invoke-Repair 6 "service stopped first" @("PORT=$Port", "HTTPS_PORT=$HttpsPort") {
         $end = Stop-ServiceAndWait $Service "round 6 Stop-Service"
         if (-not $end.Ended) { Fail $end.Text }
         Write-Host "::notice::$($end.Text)"
@@ -1016,13 +1057,25 @@ function Assert-WaitSeesService {
 }
 
 function Invoke-Round7 {
-    Invoke-Repair 7 "service running" {
+    Invoke-Repair 7 "service running" @() {
         $status = (Get-Service $Service).Status
         if ($status -ne 'Running') { Fail "the service is $status before the repair of round 7, expected Running" }
         Assert-WaitSeesService
         $status = (Get-Service $Service).Status
         if ($status -ne 'Running') { Fail "the service is $status after the wait check, expected Running" }
     }
+}
+
+# Starts the stopped service and waits until it is ready (200). $When ends the failure message.
+function Start-ServiceReady([string]$When, [string]$Log) {
+    Start-Service $Service
+    $deadline = (Get-Date).AddSeconds(120)
+    $code = 0
+    while ($code -ne 200 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
+    }
+    if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s $When (last: $code)" @($Log) }
 }
 
 function Invoke-Round4 {
@@ -1064,14 +1117,7 @@ function Invoke-Round4 {
     if (Test-Path -LiteralPath (Join-Path $DataDir "dataset\planted")) { Fail "robocopy brought the planted junction (or its target) into $DataDir\dataset" @($Log3b) }
     & cmd.exe /d /c rmdir "$(Join-Path $Old 'dataset\planted')"
     Remove-Item -LiteralPath $Planted -Recurse -Force
-    Start-Service $Service
-    $deadline = (Get-Date).AddSeconds(120)
-    $code = 0
-    while ($code -ne 200 -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
-    }
-    if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the dataset was copied back (last: $code)" @($Log3b) }
+    Start-ServiceReady "after the dataset was copied back" $Log3b
     Assert-DataKept $Log3b
     Assert-Hardening $Log3b
     & cmd.exe /d /c rd /s /q "$Old"
@@ -1097,6 +1143,32 @@ function Invoke-Round5 {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 5 passed: the token folder is protected; the delete never follows a link swapped in during it; REMOVEDATA=1 leaves nothing behind."
 }
 
+# ---- 8, 9. An installed version replaced by another MSI ------------------------------------------
+# The upgrade's log ($Log) holds the wait lines of both versions, none with a process left: the old
+# one's removal runs inside this install (RemoveExistingProducts, BopWaitServiceExitOnRemove), and
+# Windows Installer writes its actions into the same log. One line only is a warning: the old
+# version's removal then logged elsewhere, which this test cannot read.
+function Assert-UpgradeWaits([int]$Round, [string]$Log) {
+    $wait = @(Select-String -LiteralPath $Log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
+    if ($wait.Count -eq 0) { Fail "the upgrade's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line" @($Log) }
+    foreach ($w in $wait) {
+        if ($w.Line -notmatch ', 0 still running after' -or $w.Line -match 'could not be listed') { Fail "a wait of the upgrade: $($w.Line.Trim())" @($Log) }
+        Write-Host "::notice::round $Round upgrade: $($w.Line.Trim())"
+    }
+    if ($wait.Count -lt 2) { Write-Host "::warning::round ${Round}: the upgrade's log has $($wait.Count) wait line, expected 2 (the old version's removal and this install)" }
+}
+
+# The product $ProductCode ($What in the message) is no longer installed: msiInstallStateUnknown (-1).
+function Assert-ProductGone([string]$ProductCode, [string]$What, [string]$Log) {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $state = Invoke-BopCom $installer 'ProductState' @($ProductCode) -Get
+    } finally {
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+    }
+    if ($state -ne -1) { Fail "$What ($ProductCode) is still installed after the upgrade (state $state)" @($Log) }
+}
+
 # ---- 8. From a LocalService build to this one ----------------------------------------------------
 # Every MSI before S1d ran the service as NT AUTHORITY\LocalService; this one runs it as its virtual
 # account. CI has no package of such a build that has every other change of this one, so round 8
@@ -1110,45 +1182,153 @@ function Invoke-Round5 {
 function Invoke-Round8 {
     Write-Phase "round 8: a LocalService build"
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 8" }
-    $old = Join-Path (Get-Location) "blue-onyx-prism-localservice.msi"
+    # In the temp folder, never the working folder: release.yml runs this in dist/ and uploads
+    # dist/*.msi, so a copy there became a release asset (0.3.0's first draft).
+    $old = Join-Path ([System.IO.Path]::GetTempPath()) "blue-onyx-prism-localservice-$Rand.msi"
     $made = New-BopLocalServiceBuild $Msi $old
     if ($made.StartName -cne $LocalServiceAccount -or $made.ProductVersion -cne '0.0.1') { Fail "the LocalService build of $Msi says $($made.StartName), $($made.ProductVersion)" }
     Write-Host "Made $old (service account $($made.StartName), version $($made.ProductVersion), product $($made.ProductCode), package $($made.PackageCode))."
-    Install-AndCheck (Join-Path (Get-Location) "msi-install-8-localservice.log") -Package $old -Account $LocalServiceAccount
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-8-localservice.log") -Package $old -Account $LocalServiceAccount `
+        -PortArgs @("PORT=$OtherPort", "HTTPS_PORT=$OtherHttpsPort") -RulePorts @($OtherPort, $OtherHttpsPort)
     Set-SeedFile
     $key = Join-Path $AuthDir "tls\key.pem"
     $keyHash = (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash
 
     Write-Phase "round 8: this MSI over it"
     $log = Join-Path (Get-Location) "msi-upgrade-8.log"
-    Install-AndCheck $log
-    $wait = @(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
-    if ($wait.Count -eq 0) { Fail "the upgrade's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line" @($log) }
-    foreach ($w in $wait) {
-        if ($w.Line -notmatch ', 0 still running after' -or $w.Line -match 'could not be listed') { Fail "a wait of the upgrade: $($w.Line.Trim())" @($log) }
-        Write-Host "::notice::round 8 upgrade: $($w.Line.Trim())"
-    }
-    # Both versions' waits: the old one's removal runs inside this install (RemoveExistingProducts),
-    # and Windows Installer writes its actions into the same log. One line only is a warning: the
-    # old version's removal then logged elsewhere, which this test cannot read.
-    if ($wait.Count -lt 2) { Write-Host "::warning::round 8: the upgrade's log has $($wait.Count) wait line, expected 2 (the old version's removal and this install)" }
+    # An upgrade without ports: the rules keep the ones the old version was installed with.
+    Install-AndCheck $log -PortArgs @() -RulePorts @($OtherPort, $OtherHttpsPort)
+    Assert-UpgradeWaits 8 $log
     if ((Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash -ne $keyHash) { Fail "$key changed in the upgrade (the HTTPS certificate must stay)" @($log) }
     Assert-DataKept $log
+    Assert-ProductGone $made.ProductCode "the LocalService build" $log
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-8.log") @("REMOVEDATA=1")
+    Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 8 passed: from a LocalService build, the service runs as its virtual account; the data, the HTTPS key and the firewall rules' ports stay."
+}
+
+# ---- 9. A second build of the same version over this one -----------------------------------------
+# A version can be built twice (a draft, then the release): WiX gives each build a ProductCode of its
+# own, so Windows Installer takes the second for another product unless the MSI upgrades its own
+# version too (main.wxs, AllowSameVersionUpgrades). Without that both stayed installed: two Apps
+# entries for one program folder and one service. The second build comes from -RebuiltDir, built by
+# build-msi.ps1 like this one, never by msi-edit.ps1: that writes a ProductCode itself, which would
+# hide whether WiX makes a new one per build.
+
+# ProductCode and ProductVersion of an MSI, opened read-only. The database is released before the
+# installer object (as in msi-edit.ps1), so msiexec finds the file closed.
+function Get-MsiIdentity([string]$Path) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     try {
-        $state = Invoke-BopCom $installer 'ProductState' @($made.ProductCode) -Get
+        # msiOpenDatabaseModeReadOnly (0).
+        $db = (Invoke-BopCom $installer 'OpenDatabase' @($Path, 0))
+        try {
+            return [pscustomobject]@{
+                ProductCode = @(Get-BopMsiColumn $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductCode'")[0]
+                ProductVersion = @(Get-BopMsiColumn $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")[0]
+            }
+        } finally {
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+        }
     } finally {
         [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
     }
-    # msiInstallStateUnknown (-1): the LocalService build is no longer installed.
-    if ($state -ne -1) { Fail "the LocalService build ($($made.ProductCode)) is still installed after the upgrade (state $state)" @($log) }
-    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-8.log") @("REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 8 passed: from a LocalService build, the service runs as its virtual account; the data and the HTTPS key stay."
+}
+
+# SHA-256 of every file in the program folder, by its path in it.
+function Get-ProgramHashes {
+    $hashes = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $ProgDir -Recurse -File -Force)) {
+        $hashes[$f.FullName.Substring($ProgDir.Length + 1)] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+    }
+    return $hashes
+}
+
+# request_timeout_secs in the service's config, null without the key (as in upgrade-test.ps1).
+function Get-TimeoutValue {
+    $m = [regex]::Match((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*(\d+)')
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    return $null
+}
+
+function Invoke-Round9 {
+    Write-Phase "round 9: two builds of one version"
+    if (-not $RebuiltDir) { Fail "round 9 needs -RebuiltDir (SMOKE_REBUILT_DIR in smoke-test-installers.sh): a folder with a second MSI of this version and the four exes it was built from" }
+    if (-not (Test-Path -LiteralPath $RebuiltDir -PathType Container)) { Fail "-RebuiltDir $RebuiltDir is not a folder" }
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 9" }
+    $msis = @(Get-ChildItem -LiteralPath $RebuiltDir -File -Filter "*.msi")
+    if ($msis.Count -ne 1) { Fail "-RebuiltDir $RebuiltDir has $($msis.Count) .msi files, expected 1" }
+    $rebuilt = $msis[0].FullName
+    $rebuiltExes = @{}
+    foreach ($name in "blue-onyx-prism-service.exe", "blue-onyx-prism.exe", "blue-onyx-prism-tray.exe", "blue-onyx-prism-benchmark.exe") {
+        $exe = Join-Path $RebuiltDir $name
+        if (-not (Test-Path -LiteralPath $exe)) { Fail "-RebuiltDir $RebuiltDir has no $name" }
+        $rebuiltExes[$name] = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    }
+    $first = Get-MsiIdentity $Msi
+    $second = Get-MsiIdentity $rebuilt
+    Write-Host "First build: $Msi, version $($first.ProductVersion), product $($first.ProductCode)."
+    Write-Host "Second build: $rebuilt, version $($second.ProductVersion), product $($second.ProductCode)."
+    if ($second.ProductVersion -cne $first.ProductVersion) { Fail "the second build is version $($second.ProductVersion), the first $($first.ProductVersion): round 9 needs two builds of one version" }
+    if ($second.ProductCode -eq $first.ProductCode) { Fail "both builds have the ProductCode $($first.ProductCode): WiX made no new one for the second build, so this is no upgrade (msiexec would only repair the installed product)" }
+
+    $firstLog = Join-Path (Get-Location) "msi-install-9.log"
+    Install-AndCheck $firstLog -PortArgs @("PORT=$OtherPort", "HTTPS_PORT=$OtherHttpsPort") -RulePorts @($OtherPort, $OtherHttpsPort)
+    Set-SeedFile
+    $key = Join-Path $AuthDir "tls\key.pem"
+    $keyHash = (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash
+    $files = Get-ProgramHashes
+    # Install-AndCheck writes these two itself, after every install: they say nothing about the MSI.
+    $files.Remove("openvino\placeholder.dll")
+    $files.Remove("blue_onyx_prism_config.json")
+    foreach ($name in $rebuiltExes.Keys) {
+        if (-not $files.ContainsKey($name)) { Fail "$name is not in $ProgDir after the first build's install" @($firstLog) }
+        if ($files[$name] -eq $rebuiltExes[$name]) { Fail "both builds have the same ${name}: the check that the second one's was installed would show nothing" @($firstLog) }
+    }
+
+    # A config edit, made with the service stopped. The service is ready again before the upgrade,
+    # which then stops it as a user's would.
+    $timeoutEdit = 23 # request_timeout_secs: not the default (15), so a reset to defaults shows
+    $end = Stop-ServiceAndWait $Service "round 9 Stop-Service"
+    if (-not $end.Ended) { Fail $end.Text @($firstLog) }
+    Write-Host "::notice::$($end.Text)"
+    if ($null -eq (Get-TimeoutValue)) { Fail "$Config has no request_timeout_secs to edit (the service writes every key on its first start)" @($firstLog) }
+    [System.IO.File]::WriteAllText($Config, [regex]::Replace((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*\d+', "`"request_timeout_secs`": $timeoutEdit"))
+    Start-ServiceReady "after the config edit" $firstLog
+    $value = Get-TimeoutValue
+    if ($value -ne $timeoutEdit) { Fail "the first build dropped the config edit before the upgrade (request_timeout_secs is '$value')" @($firstLog) }
+
+    Write-Phase "round 9: the second build over the first"
+    $log = Join-Path (Get-Location) "msi-upgrade-9.log"
+    # Its first check is the number of installed products. PORT on the command line wins over the
+    # remembered port, also when it is the default; HTTPS_PORT, not given, stays.
+    Install-AndCheck $log -Package $rebuilt -PortArgs @("PORT=$Port") -RulePorts @($Port, $OtherHttpsPort)
+    $version = @(Get-AppsEntries)[0].DisplayVersion
+    if ($version -ne $second.ProductVersion) { Fail "the Apps entry says version $version, expected $($second.ProductVersion)" @($log) }
+    Assert-ProductGone $first.ProductCode "the first build" $log
+    Assert-UpgradeWaits 9 $log
+
+    $now = Get-ProgramHashes
+    foreach ($name in @($files.Keys | Sort-Object)) {
+        if (-not $now.ContainsKey($name)) { Fail "$name is gone from $ProgDir after the second build's install" @($log) }
+        if ($rebuiltExes.ContainsKey($name)) {
+            if ($now[$name] -ne $rebuiltExes[$name]) { Fail "$ProgDir\$name is not the second build's" @($log) }
+        } elseif ($now[$name] -ne $files[$name]) {
+            Fail "$ProgDir\$name changed, though both builds have the same file" @($log)
+        }
+    }
+    Write-Host "All $($files.Count) program files are there; the $($rebuiltExes.Count) exes are the second build's, the others unchanged."
+    $value = Get-TimeoutValue
+    if ($value -ne $timeoutEdit) { Fail "the config edit is gone: request_timeout_secs is '$value', was $timeoutEdit" @($log) }
+    if ((Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash -ne $keyHash) { Fail "$key changed in the upgrade (the HTTPS certificate must stay)" @($log) }
+    Assert-DataKept $log
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-9.log") @("REMOVEDATA=1") -Package $rebuilt
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 9 passed: a second build of version $($second.ProductVersion) replaces the first; the config edit, the data and the HTTPS key stay; PORT on its command line wins over the remembered port."
 }
 
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $RoundList) {
-    if ($n -notmatch '^[1-8]$') { Fail "-Rounds: unknown round '$n' (1 to 8)" }
+    if ($n -notmatch '^[1-9]$') { Fail "-Rounds: unknown round '$n' (1 to 9)" }
 }
 foreach ($n in $RoundList) { & "Invoke-Round$n" }
 Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."

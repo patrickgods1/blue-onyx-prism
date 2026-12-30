@@ -36,7 +36,7 @@
           <ol class="small">
             <li>Request access on <a id="al-sam3-link" href="https://huggingface.co/facebook/sam3" target="_blank" rel="noopener">the SAM 3 page</a> (<span id="al-sam3-license">SAM License</span>). Meta approves each account.</li>
             <li><button type="button" class="small" id="al-sam3-download">I have access, download</button> <progress id="al-sam3-progress" max="100" hidden></progress></li>
-            <li id="al-sam3-login" hidden>Sign in once, in a terminal: <code id="al-sam3-command"></code> <button type="button" class="small" id="al-sam3-copy">Copy</button> <span class="muted" id="al-sam3-copied" role="status"></span><br><span class="muted" id="al-sam3-note"></span><br><button type="button" class="small" id="al-sam3-retry">Try again</button></li>
+            <li id="al-sam3-login" hidden>Sign in to Hugging Face once, on the server. <span class="muted" id="al-sam3-note"></span>{% call ui::command("al-sam3-command", "") %}{% endcall %}<button type="button" class="small" id="al-sam3-retry">Try again</button></li>
           </ol>
           <p class="form-msg" id="al-sam3-msg" role="status"></p>
           <p class="muted small" id="al-sam3-source" hidden></p>

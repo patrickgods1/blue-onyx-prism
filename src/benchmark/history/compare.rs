@@ -25,8 +25,13 @@
 //!   run's near-optimal range (it is that range's midpoint rounded down to 0.01, so small
 //!   confidence shifts move it across a 0.01 boundary); otherwise better or worse by the best
 //!   score, by more than [`super::super::threshold::PLATEAU`].
+//!
+//! When the images or their labels changed between the runs ([`labels_changed`]), whatever rests on
+//! labels (`LABEL_METRICS`) keeps its values and is not judged: more objects found can be the
+//! corrected labels alone. Speed is judged as ever.
 
 use super::{DeviceSnap, HistoryEntry, same_model};
+use crate::benchmark::burst::{refused_text, refused_too_many};
 use crate::benchmark::threshold::{Objective, PLATEAU};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +41,21 @@ pub const SPEED_REL: f64 = crate::benchmark::report::NOISE_MARGIN;
 pub const SPEED_ABS_MS: f64 = 0.5;
 /// An accuracy change counts past this many standard errors.
 pub const SE_FACTOR: f64 = 2.0;
+
+/// The metrics that rest on the labels.
+const LABEL_METRICS: [&str; 9] = [
+    "ap50",
+    "ap50_95",
+    "roc_auc",
+    "precision",
+    "recall",
+    "f1",
+    "person_false_alerts",
+    "goal",
+    "threshold",
+];
+/// Why accuracy is not judged after [`labels_changed`] (the summary, the reasons and the page).
+pub const LABELS_CHANGED: &str = "the images or their labels changed";
 
 /// What a change means for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +231,33 @@ pub fn comparable(a: &HistoryEntry, b: &HistoryEntry) -> Result<(), Vec<String>>
         Ok(())
     } else {
         Err(reasons)
+    }
+}
+
+/// Whether the two runs scored a dataset they share on other labels
+/// ([`super::RunSettings::label_prints`]). A run without a fingerprint of it (one of a version
+/// before 0.3.1, labels of a reference model) says nothing.
+pub fn labels_changed(a: &HistoryEntry, b: &HistoryEntry) -> bool {
+    let of_b = &b.settings.label_prints;
+    a.settings
+        .label_prints
+        .iter()
+        .any(|(set, print)| of_b.get(set).is_some_and(|p| p != print))
+}
+
+/// The change `c` of a pair with [`labels_changed`], when it rests on labels and was judged: its
+/// values stay, its verdict goes. One that says more about why it does not compare (another goal, no
+/// value in a run) keeps that.
+fn labels_not_judged(c: &mut MetricChange) {
+    if LABEL_METRICS.contains(&c.metric.as_str())
+        && c.delta.is_some()
+        && c.verdict != Verdict::NotComparable
+    {
+        c.verdict = Verdict::NotComparable;
+        c.why = format!(
+            "{LABELS_CHANGED} between the runs: not judged. Only runs on the same images and labels \
+             compare"
+        );
     }
 }
 
@@ -637,7 +684,7 @@ fn device_changes(a: &DeviceSnap, b: &DeviceSnap) -> Vec<MetricChange> {
     if a.live_requests_per_min.is_some() || b.live_requests_per_min.is_some() {
         v.push(live_load_change(dev, a, b));
     }
-    if a.burst_p95_ms.is_some() || b.burst_p95_ms.is_some() {
+    if a.burst_load.is_some() || b.burst_load.is_some() {
         v.push(burst_change(dev, a, b));
     }
     // False person alerts on frames without a person: a rate, lower is better.
@@ -657,19 +704,15 @@ fn device_changes(a: &DeviceSnap, b: &DeviceSnap) -> Vec<MetricChange> {
 
 /// The goal metric of two runs of one device ([`DeviceSnap::goal`]): better or worse only when
 /// their 95% intervals do not overlap (two runs are not paired: other frames, other labels, so
-/// the intervals' overlap is the conservative rule); not comparable for two different goals;
+/// the intervals' overlap is the conservative rule); not comparable for two different goals or
+/// without an interval in one of them ([`crate::benchmark::eval::tune::GoalSnap::interval`]);
 /// None when neither run has one.
 pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricChange> {
     let (ga, gb) = (a.goal.as_ref(), b.goal.as_ref());
     if ga.is_none() && gb.is_none() {
         return None;
     }
-    let name = |g: &crate::benchmark::eval::tune::GoalSnap| {
-        g.optimize_for
-            .parse::<crate::benchmark::eval::Optimize>()
-            .map(|o| o.short())
-            .unwrap_or_else(|_| g.optimize_for.clone())
-    };
+    let name = crate::benchmark::eval::tune::GoalSnap::metric_name;
     let mut c = MetricChange {
         metric: "goal".to_string(),
         device: Some(dev.to_string()),
@@ -687,17 +730,23 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
         );
         return Some(c);
     };
-    if x.optimize_for != y.optimize_for || x.classes != y.classes {
+    if !x.same_goal(y) {
         c.verdict = Verdict::NotComparable;
-        c.why = format!("another goal ({} -> {})", name(x), name(y));
+        let (before, after) = (x.name_beside(y), y.name_beside(x));
+        c.why = if before == after {
+            format!("another goal ({before})")
+        } else {
+            format!("another goal ({before} -> {after})")
+        };
         return Some(c);
     }
     let delta = y.value - x.value;
     c.delta = Some(delta);
-    let iv = |g: &crate::benchmark::eval::tune::GoalSnap| Some((g.low?, g.high?));
-    let (Some((xl, xh)), Some((yl, yh))) = (iv(x), iv(y)) else {
+    let (Some((xl, xh)), Some((yl, yh))) = (x.interval(), y.interval()) else {
+        c.verdict = Verdict::NotComparable;
         c.why = format!(
-            "{} without an interval in one of the runs: not judged",
+            "{} without an interval in at least one of the runs (too few camera days or images with \
+             labelled objects, or without any): not judged",
             name(x)
         );
         return Some(c);
@@ -729,18 +778,99 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     Some(c)
 }
 
-/// The burst p95 of two runs of one device: a speed change when both ran the same load, not
-/// comparable under another load (more cameras wait longer by construction).
+/// Whether the goal metric of `d` in `e` may rest on camera days taken apart: an entry of a
+/// version before 0.3.1 (no [`crate::benchmark::eval::tune::GoalSnap::object_days`]) on images
+/// other than "Your cameras" and the built-in sets. That version took each frame of such a set as a
+/// group of its own, so on a held-out or exported one near copies counted as independent and the
+/// 95% interval came out too narrow. An entry holds only the ids of its sets: a folder whose frames
+/// name no camera and day, where that was right, looks the same, so the text says when it matters.
+fn folded_by_image(e: &HistoryEntry, d: &DeviceSnap) -> bool {
+    use crate::benchmark::{cameras, images};
+    let known = |id: &String| {
+        id == cameras::ID || id == images::SAMPLE_ID || images::KNOWN_SET_IDS.contains(&id.as_str())
+    };
+    d.goal.as_ref().is_some_and(|g| g.object_days.is_none())
+        && !e.settings.datasets.iter().all(known)
+}
+
+/// The goal change `c` of a pair with an entry [`folded_by_image`]: shown, not judged.
+fn not_judged(c: &mut MetricChange) {
+    c.verdict = Verdict::NotComparable;
+    c.why =
+        "a run of a version before 0.3.1 counted each frame of these images on its own. Where the \
+             frames name their camera and day, as held-out and exported ones do, its 95% interval \
+             may be too narrow: not judged. Benchmark the model again to compare"
+            .to_string();
+}
+
+/// The burst test of two runs of one device (one of them had one). Not comparable when the other
+/// has no burst result, or under another load (more cameras wait longer by construction). Under the
+/// same load the refused requests decide first ([`refused_too_many`]; the p95 covers the answered
+/// ones only): a run that refuses too many is worse than one that does not, two of them do not
+/// compare, and neither does an entry of an older version, which did not record them. Else the p95
+/// is a speed change.
 fn burst_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> MetricChange {
     let mut c = speed_change("burst_p95_ms", dev, a.burst_p95_ms, b.burst_p95_ms, false);
-    if let (Some(x), Some(y)) = (&a.burst_load, &b.burst_load)
-        && x != y
-        && c.delta.is_some()
-    {
+    let not_comparable = |mut c: MetricChange, why: String| {
         c.verdict = Verdict::NotComparable;
         c.delta = None;
         c.rel = None;
-        c.why = format!("burst under another load ({x} -> {y})");
+        c.why = why;
+        c
+    };
+    let (x, y) = match (&a.burst_load, &b.burst_load) {
+        (Some(x), Some(y)) => (x, y),
+        (x, _) => {
+            let which = if x.is_none() { "earlier" } else { "later" };
+            return not_comparable(c, format!("no burst result in the {which} run"));
+        }
+    };
+    if x != y {
+        return not_comparable(c, format!("burst under another load ({x} -> {y})"));
+    }
+    let counts = |s: &DeviceSnap| s.burst_refused.zip(s.burst_requests);
+    let ((ra, na), (rb, nb)) = match (counts(a), counts(b)) {
+        (Some(x), Some(y)) => (x, y),
+        (x, y) => {
+            let who = match (x, y) {
+                (None, None) => "the two runs",
+                (None, _) => "the earlier run",
+                _ => "the later run",
+            };
+            return not_comparable(
+                c,
+                format!("{who} did not record refused requests, so the p95s do not compare"),
+            );
+        }
+    };
+    match (refused_too_many(ra, na), refused_too_many(rb, nb)) {
+        (false, false) if ra + rb > 0 => c.why.push_str(&format!(
+            "; refused burst requests: the earlier run {ra} of {na}, the later {rb} of {nb}"
+        )),
+        (false, false) => {}
+        (true, true) => {
+            return not_comparable(
+                c,
+                format!(
+                    "both runs refused over 5% of the burst requests (the earlier {ra} of {na}, \
+                     the later {rb} of {nb}), so the p95s of the answered ones do not compare"
+                ),
+            );
+        }
+        (false, true) => {
+            c.verdict = Verdict::Worse;
+            c.why = format!(
+                "the later run {} (over 5%), the earlier {ra} of {na}",
+                refused_text(rb, nb)
+            );
+        }
+        (true, false) => {
+            c.verdict = Verdict::Better;
+            c.why = format!(
+                "the earlier run {} (over 5%), the later {rb} of {nb}",
+                refused_text(ra, na)
+            );
+        }
     }
     c
 }
@@ -885,10 +1015,22 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
     let mut metrics: Vec<MetricChange> = common_devices(a, b)
         .into_iter()
-        .flat_map(|(x, y)| device_changes(x, y))
+        .flat_map(|(x, y)| {
+            let mut v = device_changes(x, y);
+            if folded_by_image(a, x) || folded_by_image(b, y) {
+                v.iter_mut()
+                    .filter(|c| c.metric == "goal" && c.delta.is_some())
+                    .for_each(not_judged);
+            }
+            v
+        })
         .collect();
     metrics.extend(threshold_change(a.threshold.as_ref(), b.threshold.as_ref()));
-    let summary = summary(b, &metrics);
+    let other_labels = labels_changed(a, b);
+    if other_labels {
+        metrics.iter_mut().for_each(labels_not_judged);
+    }
+    let summary = summary(b, &metrics, other_labels);
     Changes {
         baseline,
         comparable: true,
@@ -898,9 +1040,10 @@ pub fn compare(a: &HistoryEntry, b: &HistoryEntry) -> Changes {
     }
 }
 
-/// "9% faster; accuracy about the same; confidence 0.41 -> 0.42, no real change (rounding)",
-/// on `b`'s main device ([`HistoryEntry::main_device`], else the first compared one).
-fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
+/// "9% faster; worse in the burst test; accuracy about the same; confidence 0.41 -> 0.42, no real
+/// change (rounding)" (the burst test only with a verdict), on `b`'s main device
+/// ([`HistoryEntry::main_device`], else the first compared one). `other_labels`: [`labels_changed`].
+fn summary(b: &HistoryEntry, metrics: &[MetricChange], other_labels: bool) -> String {
     let main = b
         .main_device()
         .map(|d| d.device.clone())
@@ -916,6 +1059,13 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
             _ => "speed about the same".to_string(),
         });
     }
+    // Not "slower": a run that refused too many requests is worse whatever its p95 says.
+    let burst = metrics.iter().find(|m| on(m) && m.metric == "burst_p95_ms");
+    match burst.map(|m| m.verdict) {
+        Some(Verdict::Better) => parts.push("better in the burst test".to_string()),
+        Some(Verdict::Worse) => parts.push("worse in the burst test".to_string()),
+        _ => {}
+    }
     let acc: Vec<&MetricChange> = metrics
         .iter()
         .filter(|m| {
@@ -926,14 +1076,22 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
                 )
         })
         .collect();
-    if !acc.is_empty() {
+    if !acc.is_empty() && other_labels {
+        parts.push(format!("accuracy not judged: {LABELS_CHANGED}"));
+    } else if !acc.is_empty() {
         let better = acc.iter().any(|m| m.verdict == Verdict::Better);
         let worse = acc.iter().any(|m| m.verdict == Verdict::Worse);
+        // The goal metric may have moved far without a verdict (no interval, another goal): then
+        // the other measures' "about the same" is not said of the accuracy.
+        let goal_open = acc
+            .iter()
+            .any(|m| m.metric == "goal" && m.verdict == Verdict::NotComparable);
         parts.push(
             match (better, worse) {
                 (true, false) => "more accurate",
                 (false, true) => "less accurate",
                 (true, true) => "accuracy mixed (some measures better, some worse)",
+                _ if goal_open => "the goal metric is not judged",
                 _ => "accuracy about the same",
             }
             .to_string(),
@@ -949,6 +1107,10 @@ fn summary(b: &HistoryEntry, metrics: &[MetricChange]) -> String {
             }
             Verdict::Better => format!("confidence {x:.2} -> {y:.2}, a better best score"),
             Verdict::Worse => format!("confidence {x:.2} -> {y:.2}, a lower best score"),
+            // A difference is only given for the same goal.
+            Verdict::NotComparable if t.delta.is_some() => {
+                format!("confidence {x:.2} -> {y:.2}, not judged")
+            }
             Verdict::NotComparable => format!("confidence {x:.2} -> {y:.2}, another goal"),
             Verdict::Same => format!("confidence {x:.2} -> {y:.2}, about the same score"),
         });

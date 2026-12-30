@@ -29,7 +29,7 @@
        inherited Modify for Authenticated Users), and one with a junction, are refused.
     6. A fresh install: the data root and auth exactly their DACLs, the install dir exactly its
        DACL with no entry of its own below it, the old folder as it was, the service disabled
-       with --config (-NoStart). Then README's steps: robocopy /E /XJD /XJF of dataset, models
+       with --config (-NoStart). Then the steps of docs/guides/install.md "Upgrading an archive install": robocopy /E /XJD /XJF of dataset, models
        and training (/XD work) inherits the data root's DACL and copies or follows none of a
        junction, a directory and a file symbolic link (what /XJ alone does is printed); the old
        config copied in is refused by the next run (no download_dir, then a relative cache_dir,
@@ -37,7 +37,7 @@
        passes and the service stays disabled. Then --remove-data-folder deletes the old folder
        (its links as links, their targets kept).
     7. A run without -NoStart sets it to start automatically and starts it as its virtual
-       account from the data root's config (the one README's steps copied in); a second install
+       account from the data root's config (the one those steps copied in); a second install
        run passes and leaves that config alone.
     8. uninstall_service.ps1 removes the service and keeps the data root; --remove-data-folder
        deletes the data root; the test then deletes the other folders.
@@ -303,10 +303,14 @@ Remove-Item -LiteralPath (Join-Path $Inst 'lib') -Force
 
 # --- 6. A fresh install ---------------------------------------------------------------------------
 Step '6: a fresh install'
+# A rule of an earlier install, for any program: the install must bind it to the service's exe.
+New-NetFirewallRule -DisplayName "Blue Onyx Prism ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
 $oldBefore = Get-TreeLines $Old
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -ne 0) { Fail "the install failed (exit $($r.Code)): $($r.Text)" }
 if ($r.Text -match 'WARNING') { Fail "the install warned: $($r.Text)" }
+$problem = Get-BopFirewallProblem $Port $HttpsPort (Join-Path $Inst 'blue-onyx-prism-service.exe')
+if ($problem) { Fail "after the install $problem" }
 if ((Get-BopEntrySd $Root).Owner.Value -ne $BopBA) { Fail "the data root is owned by $((Get-BopEntrySd $Root).Owner.Value), not Administrators" }
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl (Get-BopRootDacl $BopSvc -UsersReadFiles))) { Fail "the data root's DACL is not the MSI's: $(Get-BopSddl $Root)" }
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl (Join-Path $Root 'auth')) -Dacl (Get-BopAuthDacl $BopSvc))) { Fail "auth's DACL is not exact: $(Get-BopSddl (Join-Path $Root 'auth'))" }
@@ -364,7 +368,7 @@ foreach ($n in @('dataset', 'dataset\smoke', 'dataset\smoke\frame.labels.json', 
 if (Test-Path -LiteralPath (Join-Path $Root 'training\r1\work')) { Fail 'robocopy /XD work copied a run''s work folder' }
 # The test's models file is no model: the service is to start on the one it downloads.
 Remove-Item -LiteralPath (Join-Path $Root 'models\IPcam-general.onnx')
-# The config copied as it was, then the second run (README's step 4) checks what it names: no
+# The config copied as it was, then the second run (step 4 of docs/guides/install.md "Upgrading an archive install") checks what it names: no
 # download_dir (the service would keep its data in the install dir), then a relative cache_dir and
 # log_path (the old folder's, now the install dir's), and then no cache_dir (the service's default
 # is beside its exe), are refused; with both in the data root it passes.
@@ -398,7 +402,7 @@ if ($r.Text -match 'WARNING') { Fail "the run with the reviewed config warned: $
 if ((Get-Svc).StartMode -ne 'Disabled') { Fail "after the second -NoStart run the service starts $((Get-Svc).StartMode), not Disabled" }
 $x = @(Get-Explicit (Join-Path $Root $Cfg))
 if ($x.Count -gt 0) { Fail "the copied config has entries of its own ($($x -join ', '))" }
-# README's step 5, before the service first starts: the old folder goes through the new program's
+# Step 5 of docs/guides/install.md "Upgrading an archive install", before the service first starts: the old folder goes through the new program's
 # link-safe delete; its links are deleted as links, their targets stay.
 & (Join-Path $Inst 'blue-onyx-prism-service.exe') --remove-data-folder $Old | ForEach-Object { Write-Host $_ }
 if (Test-Path -LiteralPath $Old) { Fail "$Old was not deleted" }
@@ -441,6 +445,7 @@ Step '8: uninstall keeps the data root'
 $r = Invoke-Script 'uninstall_service.ps1' @('-Port', "$Port", '-HttpsPort', "$HttpsPort")
 if ($r.Code -ne 0) { Fail "uninstall_service.ps1 failed (exit $($r.Code)): $($r.Text)" }
 if (Get-Service -Name $Service -ErrorAction SilentlyContinue) { Fail 'the service is still installed' }
+if (@(Get-NetFirewallRule -DisplayName 'Blue Onyx Prism*' -ErrorAction SilentlyContinue).Count -gt 0) { Fail 'the uninstall left a firewall rule' }
 if (-not (Test-Path -LiteralPath (Join-Path $Root 'dataset\smoke\frame.labels.json'))) { Fail 'the uninstall did not keep the data root' }
 if ($r.Text -notmatch '--remove-data-folder') { Fail "the uninstall does not say how to delete the data root: $($r.Text)" }
 $exe = Join-Path $Inst 'blue-onyx-prism-service.exe'

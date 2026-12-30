@@ -219,6 +219,89 @@ fn the_report_counts_splits_scenes_and_the_bulk_share() {
     );
 }
 
+/// A camera day the exports disagree about: counted in the report and its text, and named in the
+/// warnings of the plan the page and `train prepare --dry-run` show.
+#[test]
+fn a_disputed_camera_day_is_counted_and_named() {
+    let mut a = export(60, 20, "day");
+    a.dir = "/exports/new".into();
+    let mut b = source(
+        (0..7)
+            .map(|i| {
+                let name = format!("day.held.2026-11-01.b{i}");
+                frame(&name, "day", vec![cat()], SplitHint::Train)
+            })
+            .collect(),
+    );
+    b.dir = "/exports/old".into();
+    let s = [a, b];
+    let p = planned(&s, &opts()).unwrap();
+    let r = report(&p, &s, &opts(), None);
+    assert_eq!((r.disputed_moved, r.heldout_frames), (7, 27));
+    assert_eq!(serde_json::to_value(&r).unwrap()["disputed_moved"], 7);
+    let line = "left out: 7 frames of 1 camera day the exports disagree about (used for testing \
+                only)\n";
+    assert!(text(&r).contains(line), "{}", text(&r));
+    assert_eq!(serde_json::to_value(&r).unwrap()["disputed_days"], 1);
+    // One frame, two days.
+    let mut one = r.clone();
+    one.disputed_moved = 1;
+    assert!(text(&one).contains("left out: 1 frame of 1 camera day the"));
+    let mut later = s.clone();
+    for (x, tag) in later.iter_mut().zip(["n", "o"]) {
+        let split = if tag == "n" {
+            SplitHint::Heldout
+        } else {
+            SplitHint::Train
+        };
+        let name = format!("day.held.2026-11-02.{tag}");
+        x.frames.push(frame(&name, "day", vec![cat()], split));
+    }
+    let p2 = planned(&later, &opts()).unwrap();
+    let t2 = text(&report(&p2, &later, &opts(), None));
+    assert!(
+        t2.contains("left out: 8 frames of 2 camera days the"),
+        "{t2}"
+    );
+    assert!(
+        says(
+            &r.warnings,
+            "held/2026-11-01 (for testing in /exports/new, for training in /exports/old)"
+        ),
+        "{:?}",
+        r.warnings
+    );
+    let dry = crate::training::cli::dry_run_text(&p, &s, &opts().balance);
+    assert!(
+        dry.contains("disagree about them: held/2026-11-01"),
+        "{dry}"
+    );
+    // No dispute: no line.
+    let s = [s[0].clone()];
+    let p = planned(&s, &opts()).unwrap();
+    assert!(!text(&report(&p, &s, &opts(), None)).contains("disagree"));
+}
+
+/// What the read of an export warned about was shown only once the run had written its dataset.
+#[test]
+fn the_reads_warnings_are_in_the_preview_once() {
+    let mut a = export(60, 20, "day");
+    a.warnings = vec!["heldout.txt names an image that is not there".into()];
+    // The same folder ticked twice.
+    let s = [a.clone(), a];
+    let p = planned(&s, &opts()).unwrap();
+    let said = |w: &str| w.contains("names an image that is not there");
+    assert!(
+        !p.warnings.iter().any(|w| said(w)),
+        "the plan stays as it is"
+    );
+    let r = report(&p, &s, &opts(), None);
+    assert_eq!(r.warnings.iter().filter(|w| said(w)).count(), 1);
+    assert!(p.warnings.iter().all(|w| r.warnings.contains(w)));
+    let dry = crate::training::cli::dry_run_text(&p, &s, &opts().balance) + &text(&r);
+    assert_eq!(dry.lines().filter(|l| said(l)).count(), 1, "{dry}");
+}
+
 /// The pre-flight says when the memory commit check would refuse a run started now (the dev box:
 /// 5 GB free, no growth on C:), with the checkbox's words, and is silent when it fits.
 #[test]
@@ -392,14 +475,14 @@ fn a_real_volume_refuses_what_cannot_fit_and_needs_add_up() {
 
 #[test]
 fn frames_that_cannot_be_linked_count_as_copies() {
-    let root = std::env::temp_dir().join(format!("bop-preflight-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("preflight");
     std::fs::create_dir_all(root.join("images")).unwrap();
     let img = root.join("images/day.a.2026-10-01.x.jpg");
     std::fs::write(&img, vec![0u8; 1000]).unwrap();
     let mut f = frame("day.a.2026-10-01.x", "day", vec![cat()], SplitHint::Train);
     f.image = img.clone();
     let mut s = source(vec![f]);
-    s.dir = root.clone();
+    s.dir = root.to_path_buf();
     let sources = [s];
     let p = Plan {
         classes: vec!["cat".into()],
@@ -427,14 +510,13 @@ fn frames_that_cannot_be_linked_count_as_copies() {
     let w = recipe.base().unwrap().size();
     assert_eq!(n[0].bytes, LABEL_BYTES_PER_FRAME + WORK_WEIGHT_FACTOR * w);
     assert_eq!(n[1].bytes, w);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The probe goes where the storage sweep looks: `<training dir>/runs`, named with the sweep's
 /// prefix, and is removed. A training folder that is not there gets no `runs` made under it.
 #[test]
 fn link_probes_are_made_where_the_sweep_clears_them() {
-    let root = std::env::temp_dir().join(format!("bop-probe-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("probe");
     let training = root.join("training");
     std::fs::create_dir_all(&training).unwrap();
     let img = root.join("a.jpg");
@@ -451,7 +533,7 @@ fn link_probes_are_made_where_the_sweep_clears_them() {
     );
     // No training folder: nothing made, the nearest existing folder as before.
     let gone = root.join("unplugged/training");
-    assert_eq!(probe_dir(&gone.join("r")), Some(root.clone()));
+    assert_eq!(probe_dir(&gone.join("r")), Some(root.to_path_buf()));
     assert!(!gone.exists());
     let probe = probe_path(&training.join(LINK_PROBE_DIR));
     assert_eq!(
@@ -463,7 +545,6 @@ fn link_probes_are_made_where_the_sweep_clears_them() {
         name.starts_with(crate::storage::sweep::LINK_PROBE_PREFIX),
         "{name}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

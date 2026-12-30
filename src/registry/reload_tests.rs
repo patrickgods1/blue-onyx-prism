@@ -2,17 +2,29 @@
 //! candidates and load failures injected ([`crate::worker::TestFaults`]). What is checked is
 //! order (who serves when, what is retired first), never speed.
 
+use super::reload::ModelAt;
+use super::start::SpawnOptions;
 use super::*;
 use crate::api::{VisionDetectionRequest, VisionDetectionResponse};
 use crate::backend::fake::{FakeScript, Step};
 use crate::backend::plan::LoadFailure;
 use crate::backend::spec::{Device, Runtime, Target};
+use crate::backend::{Candidate, DeviceSpec};
+use crate::config_store::Restarted;
 use crate::image::RgbImage;
+use crate::metrics::Metrics;
 use crate::model::ModelFamilyKind;
+use crate::startup::ModelState;
 use crate::supervisor::Status;
+use crate::sync::LockExt;
+use crate::test_dirs::TempDir;
 use crate::worker::{TestFaults, WorkItem};
+use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Condvar;
+use std::sync::Weak;
+use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(10);
 const OOM: &str = "[GPU] clEnqueueMapBuffer, error code: -5 CL_OUT_OF_RESOURCES";
@@ -153,7 +165,9 @@ struct Fixture {
     loads: Loads,
     config: Config,
     shutdown: CancellationToken,
-    dir: PathBuf,
+    /// Its own: a hang one fixture plays never sends another's models to the CPU.
+    reapers: &'static crate::worker::Reapers,
+    dir: TempDir,
 }
 
 /// The config of models `names`, whose files exist in `dir`.
@@ -190,8 +204,7 @@ impl Fixture {
         previous: Option<Weak<ModelRegistry>>,
         prepare: impl FnOnce(&Loads),
     ) -> Self {
-        let dir = std::env::temp_dir().join(format!("bop_reload_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("reload");
         let config = config_of(&dir, names);
         let loads = Loads::default();
         prepare(&loads);
@@ -201,6 +214,7 @@ impl Fixture {
         let plans = plan_models(&config, &rt, None, DeviceSpec::Device(cpu())).unwrap();
         let shutdown = CancellationToken::new();
         let probe = loads.clone();
+        let reapers = crate::worker::Reapers::leaked();
         let faults = TestFaults {
             candidates: Some(vec![
                 Candidate {
@@ -215,6 +229,7 @@ impl Fixture {
                 },
             ]),
             load: Some(Arc::new(move |c: &Candidate| probe.at(c))),
+            reapers: Some(reapers),
             ..TestFaults::default()
         };
         let spawner = Spawner {
@@ -246,6 +261,7 @@ impl Fixture {
             loads,
             config,
             shutdown,
+            reapers,
             dir,
         }
     }
@@ -277,7 +293,6 @@ impl Fixture {
     fn stop(self) {
         self.shutdown.cancel();
         self.reg.shutdown();
-        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 
@@ -419,7 +434,7 @@ fn a_replace_at_once_drains_a_worker_that_serves_after_all() {
     let plan = plan_model(
         &f.config,
         &m,
-        &plan::LockedRuntimes(&sp.runtimes),
+        &plan::LockedRuntimes(&sp.runtimes, sp.loaded),
         None,
         sp.best_cpu,
     );
@@ -676,14 +691,17 @@ fn a_failed_try_of_the_better_device_leaves_the_worker_alone() {
     let b = w.better().unwrap();
     let n = f.loads.tried().len();
 
-    // Still no memory: the worker stays, tries go on.
-    f.loads.fail(gpu(), &[OOM]);
+    // It fails for another reason that may pass: the worker stays, tries go on, and the new reason
+    // is kept (Home reads it to say that the GPU stopped answering).
+    f.loads.fail(gpu(), &[LOST]);
     assert!(f.reg.retry_better("a", &f.config, &b).unwrap());
     wait_until("the try to end", || !f.reg.is_replacing("a"));
     assert_eq!(f.loads.tried()[n..], ["openvino:gpu"], "no fallback");
     assert!(Arc::ptr_eq(&f.handle("a"), &w));
     assert!(w.state.is_ready());
-    assert!(w.better().is_some());
+    let now = w.better().expect("tried again later");
+    assert_eq!(now.candidate.device, b.candidate.device);
+    assert_eq!(now.failure, LoadFailure::DeviceLost);
     assert!(detect(&w).success);
     assert_eq!(f.reg.reloads("a"), 0);
 
@@ -693,6 +711,31 @@ fn a_failed_try_of_the_better_device_leaves_the_worker_alone() {
     wait_until("the try to end", || !f.reg.is_replacing("a"));
     assert!(Arc::ptr_eq(&f.handle("a"), &w));
     assert!(w.better().is_none());
+    f.stop();
+}
+
+/// No try of a better device starts while a call into it hangs, whoever asks.
+#[test]
+fn a_better_device_that_hangs_is_not_tried_again() {
+    let f = Fixture::start(&["a"], |l| l.fail(gpu(), &[LOST]));
+    let w = f.ready("a");
+    let b = w.better().unwrap();
+    let tried = f.loads.tried().len();
+    let hangs = f.reapers.hangs();
+    let (call, now) = (Arc::new(()), Instant::now());
+    let alive = Arc::downgrade(&call);
+    hangs.mark("openvino:gpu", now, now, alive);
+    assert!(!f.reg.retry_better("a", &f.config, &b).unwrap());
+    assert!(!f.reg.is_replacing("a"));
+    assert_eq!(f.loads.tried().len(), tried);
+    // The call returned: the same try starts.
+    drop(call);
+    assert!(f.reg.retry_better("a", &f.config, &b).unwrap());
+    wait_until("the try to take over", || !Arc::ptr_eq(&f.handle("a"), &w));
+    assert_eq!(
+        f.ready("a").loaded_device().as_deref(),
+        Some("openvino:gpu")
+    );
     f.stop();
 }
 
@@ -803,7 +846,7 @@ fn a_save_during_the_takeover_wait_reaches_the_new_generation() {
     assert!(
         state
             .config
-            .adopt(Some(stale), "restart (config file reloaded)", based_on)
+            .adopt(Some((stale, Restarted::Reloaded)), based_on)
             .is_none(),
         "the save must win"
     );

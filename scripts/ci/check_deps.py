@@ -53,8 +53,8 @@ USER_AGENT = "blue-onyx-prism-ci"
 SHOWN_IDS = 3
 # A pin moves only to a release at least this old (docs/RELEASE_CHECKLIST.md).
 MIN_AGE_DAYS = 14
-# Python of the export / train environments (src/resources/export/mod.rs PYTHON_VERSION; the newest 3.11).
-PYTHON = (3, 11, 99)
+# Python of the export / train environments (src/resources/export/mod.rs PYTHON_VERSION; the newest 3.13).
+PYTHON = (3, 13, 99)
 
 EXPORT_REQ = "scripts/requirements-model-export.txt"
 TRAIN_REQ = "scripts/requirements-model-train.txt"
@@ -69,7 +69,7 @@ GEN_SCRIPTS = ("scripts/model-export/gen_locks.sh", "scripts/model-export/gen_tr
 HOLDS = {
     "ONNXRUNTIME_VERSION": "1.24.x is the last ONNX Runtime release with a DirectML package (cpu/directml/coreml flavors)",
     "CUDNN_VERSION": "must stay below 9.11 while the CUDA 12 lane covers Pascal (a catalog test checks it)",
-    "VC_RUNTIME_VERSION": "14.5x is the Visual Studio 2026 runtime (no cp311 wheel, the 2026 redistribution terms, "
+    "VC_RUNTIME_VERSION": "14.5x is the Visual Studio 2026 runtime (the 2026 redistribution terms, "
                           "vcomp140 regressions reported on 14.50): bump after a check on a real Windows machine",
 }
 
@@ -313,7 +313,7 @@ def index_lanes(root):
 
 
 def wheel_runs_on(py_tags, abi_tags, py=PYTHON):
-    """Whether a wheel's python / ABI tags (`cp311` / `cp311`, `py3` / `none`, `cp39` / `abi3`, dotted
+    """Whether a wheel's python / ABI tags (`cp313` / `cp313`, `py3` / `none`, `cp39` / `abi3`, dotted
     sets allowed) install on the environments' Python."""
     cp, major, minor = f"cp{py[0]}{py[1]}", py[0], py[1]
     for t in py_tags.split("."):
@@ -702,8 +702,8 @@ def self_test():
     dates = review_dates('ignore = [\n { id = "RUSTSEC-1", reason = "x. Review by 2027-04-01" },\n]')
     assert dates == [("RUSTSEC-1", dt.date(2027, 4, 1))], dates
 
-    for spec, ok in ((None, True), ("", True), (">=3.10", True), (">=3.12", False), (">=3.9,<3.14", True),
-                     ("<3.11", False), ("!=3.11.*", False), ("==3.11.*", True), ("~=3.8", True), ("~=3.12", False),
+    for spec, ok in ((None, True), ("", True), (">=3.10", True), (">=3.14", False), (">=3.9,<3.14", True),
+                     ("<3.13", False), ("!=3.13.*", False), ("==3.13.*", True), ("~=3.8", True), ("~=3.14", False),
                      (">=3.10.0", True), ("!=3.0.*,!=3.1.*,>=2.7", True)):
         assert python_ok(spec) is ok, (spec, ok)
     assert spec_ok("<1.9.0,>=1.8.2", "1.8.2") and not spec_ok("<1.9.0,>=1.8.2", "1.9.0")
@@ -733,9 +733,9 @@ def self_test():
     tm = [("1.8.2", d("2025-09-01"), None), ("1.9.0", d("2026-03-09"), None)]
     assert due_release(tm, day, cons["torchmetrics"]) == (
         "1.8.2", "1.9.0", "1.9.0 is outside what rfdetr 1.11.2 requires (<1.9.0,>=1.8.2)")
-    rel = [("1.17.1", d("2026-02-01"), ">=3.11"), ("1.18.1", d("2026-08-21"), ">=3.12"),
+    rel = [("1.17.1", d("2026-02-01"), ">=3.11"), ("1.18.1", d("2026-08-21"), ">=3.14"),
            ("2.0.0rc1", d("2026-01-01"), None), ("1.17.0", d("2026-01-01"), ">=3.11")]
-    assert due_release(rel, day) == ("1.17.1", "1.18.1", "1.18.1 needs Python >=3.12; the environments run Python 3.11")
+    assert due_release(rel, day) == ("1.17.1", "1.18.1", "1.18.1 needs Python >=3.14; the environments run Python 3.13")
     rel = [("8.4.163", d("2026-09-26"), None), ("8.4.184", d("2026-10-22"), None), ("8.4.188", d("2026-10-24"), None),
            ("8.4.207", d("2026-11-07"), None)]
     assert due_release(rel, day) == ("8.4.184", "8.4.207", "8.4.207 was released 2026-11-07, due from 2026-11-22")
@@ -749,7 +749,7 @@ def self_test():
     text, any_due = upstream_report([
         row("ultralytics (Python)", "8.4.163", "8.4.184", "8.4.207", "8.4.207 was released 2026-11-07, due from 2026-11-22"),
         row("rfdetr (Python)", "1.11.2", "1.11.2", "1.12.0", "1.12.0 was released 2026-11-06, due from 2026-11-21"),
-        row("scipy (Python)", "1.17.1", "1.17.1", "1.18.1", "1.18.1 needs Python >=3.12; the environments run Python 3.11"),
+        row("scipy (Python)", "1.17.1", "1.17.1", "1.18.1", "1.18.1 needs Python >=3.14; the environments run Python 3.13"),
         row("ONNX Runtime (cpu/directml/coreml)", "1.24.4", "1.31.0", "1.31.1", hold="DirectML"),
         row("onnx (Python)", "1.23.2", "1.23.2", "1.23.2"),
         row("uv", "0.13.5", None, None, "could not read upstream: timeout")])
@@ -765,13 +765,13 @@ def self_test():
     text, any_due = upstream_report([row("onnx (Python)", "1.23.2", "1.23.2", "1.23.2")])
     assert not any_due and text == "Every pin is at its latest upstream release.\n", text
 
-    # PyTorch index lanes: a release is due only with a cp311 wheel on every lane, for every platform.
+    # PyTorch index lanes: a release is due only with a cp313 wheel on every lane, for every platform.
     page = ('<html><body>\n'
-            '<a href="/whl/cu126/torch-2.14.1%2Bcu126-cp311-cp311-win_amd64.whl#sha256=aa">torch-2.14.1+cu126-cp311-cp311-win_amd64.whl</a><br/>\n'
-            '<a href="/whl/cu126/torch-2.14.1%2Bcu126-cp311-cp311-manylinux_2_28_x86_64.whl">torch-2.14.1+cu126-cp311-cp311-manylinux_2_28_x86_64.whl</a>\n'
+            '<a href="/whl/cu126/torch-2.14.1%2Bcu126-cp313-cp313-win_amd64.whl#sha256=aa">torch-2.14.1+cu126-cp313-cp313-win_amd64.whl</a><br/>\n'
+            '<a href="/whl/cu126/torch-2.14.1%2Bcu126-cp313-cp313-manylinux_2_28_x86_64.whl">torch-2.14.1+cu126-cp313-cp313-manylinux_2_28_x86_64.whl</a>\n'
             '<a href="/whl/cu126/torch-2.15.0%2Bcu126-cp312-cp312-win_amd64.whl">torch-2.15.0+cu126-cp312-cp312-win_amd64.whl</a>\n'
-            '<a href="/whl/cu126/torch-2.16.0.dev1%2Bcu126-cp311-cp311-win_amd64.whl">torch-2.16.0.dev1+cu126-cp311-cp311-win_amd64.whl</a>\n'
-            '<a href="/whl/cu126/torchvision-0.30.0-cp311-cp311-win_amd64.whl">torchvision-0.30.0-cp311-cp311-win_amd64.whl</a>\n'
+            '<a href="/whl/cu126/torch-2.16.0.dev1%2Bcu126-cp313-cp313-win_amd64.whl">torch-2.16.0.dev1+cu126-cp313-cp313-win_amd64.whl</a>\n'
+            '<a href="/whl/cu126/torchvision-0.30.0-cp313-cp313-win_amd64.whl">torchvision-0.30.0-cp313-cp313-win_amd64.whl</a>\n'
             '</body></html>')
     assert wheels_of(page, "torch") == {((2, 14, 1), "win_amd64"), ((2, 14, 1), "manylinux_2_28_x86_64")}, wheels_of(page, "torch")
     try:
@@ -779,8 +779,8 @@ def self_test():
         raise AssertionError("a page without wheels must not read as 'no build'")
     except ValueError:
         pass
-    assert wheel_runs_on("cp311", "cp311") and wheel_runs_on("py3", "none") and wheel_runs_on("cp39", "abi3")
-    assert not wheel_runs_on("cp312", "cp312") and not wheel_runs_on("cp312", "abi3") and not wheel_runs_on("cp311", "cp311t")
+    assert wheel_runs_on("cp313", "cp313") and wheel_runs_on("py3", "none") and wheel_runs_on("cp39", "abi3")
+    assert not wheel_runs_on("cp312", "cp312") and not wheel_runs_on("cp314", "abi3") and wheel_runs_on("cp312", "abi3") and not wheel_runs_on("cp313", "cp313t")
 
     linux, win = "manylinux_2_28_x86_64", "win_amd64"
     index = {("cu126", "torch"): {((2, 14, 1), win), ((2, 14, 1), linux), ((2, 14, 2), win), ((2, 14, 2), linux),
@@ -794,14 +794,14 @@ def self_test():
         return index[(lane, package)]
     both = {("windows", "x86_64"), ("linux", "x86_64")}
     lanes = LaneWheels("torch", {"cu126": both, "cu130": both}, fake_wheels)
-    assert str(lanes) == "a cp311 wheel on cu126, cu130 at download.pytorch.org" and lanes.who == "the CUDA training lanes"
+    assert str(lanes) == "a cp313 wheel on cu126, cu130 at download.pytorch.org" and lanes.who == "the CUDA training lanes"
     assert spec_ok(lanes, "2.14.2") and spec_ok(lanes, "2.14.1") and spec_ok(lanes, (2, 14, 1))
     assert not spec_ok(lanes, "2.14.3"), "missing on cu126 linux"
     assert not spec_ok(lanes, "2.15.0"), "on no lane"
     torch_rel = [("2.14.1", d("2026-08-01"), ">=3.10"), ("2.14.2", d("2026-09-01"), ">=3.10"),
                  ("2.14.3", d("2026-09-20"), ">=3.10"), ("2.15.0", d("2026-10-01"), ">=3.10")]
     cons_t = [(lanes, lanes.who), (">=2.0.0", "torchmetrics 1.8.2")]
-    why = "2.15.0 is outside what the CUDA training lanes require (a cp311 wheel on cu126, cu130 at download.pytorch.org)"
+    why = "2.15.0 is outside what the CUDA training lanes require (a cp313 wheel on cu126, cu130 at download.pytorch.org)"
     assert due_release(torch_rel, day, cons_t) == ("2.14.2", "2.15.0", why), due_release(torch_rel, day, cons_t)
     assert due_release(torch_rel[:1] + torch_rel[3:], day, cons_t) == ("2.14.1", "2.15.0", why)
     assert due_release(torch_rel[:2], day, cons_t) == ("2.14.2", "2.14.2", None)

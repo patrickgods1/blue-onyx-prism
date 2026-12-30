@@ -21,7 +21,7 @@ use blue_onyx_prism::resources::catalog::{
     Layout, OPENVINO_RUNTIME_ID, Part, Provides, Resource, ResourceKind,
 };
 use blue_onyx_prism::resources::provision::{ProvisionOptions, Provisioner};
-use blue_onyx_prism::resources::resolve::{FETCH_FOR_CONFIG, Installed, annotate_selection};
+use blue_onyx_prism::resources::resolve::{Installed, annotate_selection};
 use blue_onyx_prism::startup::ModelState;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -156,7 +156,7 @@ fn model_download_goes_initializing_to_ready_without_restart() {
         ["model:fixture-model"],
         "OpenVINO comes from openvino_dir"
     );
-    assert!(plan.wait_for("fixture-model").is_some());
+    assert!(plan.wait_for("fixture-model", false).is_some());
 
     let metrics = std::sync::Arc::new(Metrics::new("test"));
     let token = CancellationToken::new();
@@ -203,13 +203,15 @@ fn auto_download_off_fails_with_the_command() {
     let root = common::temp_dir("manual");
     let mut cfg = config(&root, None);
     cfg.auto_download = false;
+    let file = root.join("my_config.json");
     let prov = Provisioner::with_options(ProvisionOptions {
         extra_models: vec![res],
-        ..ProvisionOptions::default()
+        ..ProvisionOptions::for_config(&file)
     });
     let plan = prov.prepare(&cfg, None);
     assert!(plan.has_needs());
     assert!(prov.manager().is_none(), "nothing is downloaded");
+    let fetch = blue_onyx_prism::cli::shown::fetch_for(&file);
     let metrics = std::sync::Arc::new(Metrics::new("test"));
     let token = CancellationToken::new();
     // Starts even when no runtime is installed here: the models are reported, not fatal.
@@ -217,13 +219,83 @@ fn auto_download_off_fails_with_the_command() {
     let w = reg.by_name("fixture-model").unwrap();
     match w.state.get() {
         ModelState::Failed(msg) => {
-            assert!(msg.contains(FETCH_FOR_CONFIG), "{msg}");
             assert!(msg.contains("Model fixture-model"), "{msg}");
+            // The whole command of this service, with its config file, and how to run it.
+            assert!(msg.contains(&fetch.command), "{msg}");
+            assert!(msg.contains(&fetch.note), "{msg}");
         }
         other => panic!("{other:?}"),
     }
     token.cancel();
     reg.shutdown();
+}
+
+/// ONNX Runtime CUDA is installed beside the DirectML this process holds: `ort:cuda` can be chosen,
+/// and says that the process has to be restarted. `active.txt` names CUDA once it was chosen.
+#[test]
+fn an_installed_flavor_beside_the_loaded_one_waits_for_a_restart() {
+    use blue_onyx_prism::backend::select::{EpStatus, OpenVinoProbe, OrtProbe};
+    use blue_onyx_prism::backend::spec::Target;
+    use blue_onyx_prism::resources::catalog::{CUDA_LIBS_ID, Flavor};
+    let rtx = GpuAdapter {
+        vendor: GpuVendor::Nvidia,
+        name: "NVIDIA GeForce RTX 3060".into(),
+        vram_mb: 12288,
+        index: 0,
+        discrete: true,
+        cuda: None,
+    };
+    let win = HardwareInfo::new("windows", "x86_64", vec![rtx]);
+    let own = |targets: &[Target]| targets.iter().map(|t| EpStatus::usable(*t)).collect();
+    let probe = |flavor: &str, targets| RuntimeProbe {
+        openvino: OpenVinoProbe::unavailable("missing"),
+        ort: OrtProbe::installed(flavor, own(targets)),
+    };
+    let directml = probe("directml", &[Target::Cpu, Target::DirectMl]);
+    let cuda = probe("cuda", &[Target::Cpu, Target::Cuda]);
+    let both = ["onnxruntime-directml", "onnxruntime-cuda", CUDA_LIBS_ID];
+    let option = |probe: &RuntimeProbe, active, pinned, ids: &[&str], spec: &str| {
+        let installed = Installed {
+            ort_in_build: true,
+            probe: Some(probe.clone()),
+            active_ort: Some(active),
+            ort_pinned: pinned,
+            ..Installed::default()
+        }
+        .with_resources(ids);
+        let mut sel = select(&win, probe, true);
+        let auto = sel.auto.clone();
+        annotate_selection(&mut sel, &Config::default(), &win, &installed, true);
+        assert_eq!(sel.auto, auto, "auto only holds what runs now");
+        let mut options = sel.options.into_iter();
+        options.find(|o| o.spec.to_string() == spec).unwrap()
+    };
+    for (loaded, active, spec) in [
+        (&directml, Flavor::DirectMl, "ort:cuda:0"),
+        (&directml, Flavor::Cuda, "ort:cuda:0"),
+        (&cuda, Flavor::Cuda, "ort:directml:0"),
+    ] {
+        let o = option(loaded, active, false, &both, spec);
+        assert!(o.after_restart && !o.runnable, "{active}: {o:?}");
+        assert!(o.download.is_none(), "{active}: {o:?}");
+        assert_eq!(o.status(), "restart");
+        let how = o.reason.unwrap();
+        assert!(how.contains("restart the service or the program"), "{how}");
+        assert!(how.contains("set the default model to it"), "{how}");
+    }
+    // What runs now needs no restart, whatever the next process loads.
+    for spec in ["ort:directml:0", "ort:cpu"] {
+        let o = option(&directml, Flavor::Cuda, false, &both, spec);
+        assert!(o.runnable && !o.after_restart, "{o:?}");
+    }
+    // A library of the user's is loaded again: a restart changes nothing.
+    let o = option(&directml, Flavor::DirectMl, true, &both, "ort:cuda:0");
+    assert!(!o.after_restart, "{o:?}");
+    assert_eq!(o.status(), "no");
+    // Something is missing: a download, as before.
+    let o = option(&directml, Flavor::DirectMl, false, &both[..2], "ort:cuda:0");
+    assert!(!o.after_restart, "{o:?}");
+    assert_eq!(o.download.unwrap().resources, [CUDA_LIBS_ID]);
 }
 
 #[test]

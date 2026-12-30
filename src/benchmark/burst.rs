@@ -48,12 +48,12 @@
 //! [`STOP_GRACE`]; [`WorkerHandle::join_within`]): its backend drops on that thread, freeing the
 //! device and its VRAM holders. A thread that has not ended by then is left behind, never joined
 //! (a compile cannot be interrupted, and an inference blocked in the runtime after a GPU reset, or
-//! the shutdown's abort waiting on it, may never return; a stuck inference was handed to a reaper
-//! by the stuck watchdog): a worker still loading finishes in the background and drops its copy
-//! when it ends, and the result's notes say which. Then the prep pool's threads go. A cancel is
-//! checked every [`TICK`], during the load too; a worker that cannot load (or not within
-//! [`Burst::load_timeout`]) and a timer that cannot start are the result's `error`, and the run
-//! goes on.
+//! the shutdown's abort waiting on it, may never return; the device of a stuck inference is marked
+//! as hung meanwhile, `crate::backend::hang`): a worker still loading finishes in the background
+//! and drops its copy when it ends, and the result's notes say which. Then the prep pool's threads
+//! go. A cancel is checked every [`TICK`], during the load too; a worker that cannot load (or not
+//! within [`Burst::load_timeout`]) and a timer that cannot start are the result's `error`, and the
+//! run goes on.
 
 use super::images::ImageSet;
 use super::run::{Bench, Cancelled, Phase, ms};
@@ -98,6 +98,19 @@ pub fn stop_wait(config: &Config) -> Duration {
 
 /// The refusal reason of a failed answer no drop counter took.
 pub const ERROR_REASON: &str = "error";
+
+/// Whether `refused` of `requests` burst requests are too many: more than 5% (exactly 5% passes;
+/// no request sent proves nothing). A combo that refuses more is too slow whatever the p95 of the
+/// requests it answered, which says nothing about the refused ones.
+pub fn refused_too_many(refused: usize, requests: usize) -> bool {
+    // 20 x refused > requests, without the overflow a hand-edited file could cause.
+    refused > requests / 20
+}
+
+/// "refused 12 of 96 burst requests".
+pub fn refused_text(refused: usize, requests: usize) -> String {
+    format!("refused {refused} of {requests} burst requests")
+}
 
 /// What a burst test measured on one combo ([`RunResult::burst`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -167,6 +180,10 @@ pub struct BurstResult {
     /// Why no numbers: the worker did not load, no frame could be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Its worker had not ended when the burst test did (a stuck inference, a compile): something
+    /// may still run on the device. For the run itself, not saved.
+    #[serde(skip)]
+    pub left_behind: bool,
     /// What ran otherwise than Blue Iris would get it (night model and verifier left out, a
     /// variant's rules not applied, a stuck worker left behind).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -185,9 +202,29 @@ impl BurstResult {
         }
     }
 
+    /// The sent requests that were not answered.
+    pub fn unanswered(&self) -> usize {
+        self.requests.saturating_sub(self.answered)
+    }
+
+    /// The times to a trigger's last answer; None when no trigger was answered completely.
+    pub fn last_answers(&self) -> Option<&crate::benchmark::Stats> {
+        (self.error.is_none() && self.triggers > self.triggers_incomplete)
+            .then_some(&self.trigger_ms)
+    }
+
     /// Refused requests in total ([`Self::errors`] included).
     pub fn refused_total(&self) -> u64 {
         self.refused.values().sum()
+    }
+
+    /// "queue_full 3, timeout 1".
+    pub fn refused_by(&self) -> String {
+        self.refused
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Failed answers that carried no refusal reason ([`ERROR_REASON`]).
@@ -204,30 +241,47 @@ impl BurstResult {
     }
 
     /// One line: "burst 8 x 4 x 500 ms: p50 120 ms, p95 480 ms, p99 610 ms; last answer p50 0.9 s,
-    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error).
+    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error, or that
+    /// nobody, or no trigger completely, was answered).
     pub fn describe(&self) -> String {
         if let Some(e) = &self.error {
             return format!("burst {}: not measured ({e})", self.load_text());
         }
+        if self.answered == 0 {
+            // No latency at all: "p95 0 ms" would read as the fastest.
+            let by = self.refused_by();
+            return format!(
+                "burst {}: no answer ({} requests, all refused{})",
+                self.load_text(),
+                self.requests,
+                if by.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {by}")
+                }
+            );
+        }
+        let last = self.last_answers().map_or_else(
+            || "no trigger answered completely".to_string(),
+            |t| {
+                format!(
+                    "last answer per trigger p50 {}, p95 {}",
+                    ms_text(t.p50),
+                    ms_text(t.p95)
+                )
+            },
+        );
         let mut s = format!(
-            "burst {}: request p50 {}, p95 {}, p99 {}; last answer per trigger p50 {}, p95 {}; \
-             {} requests",
+            "burst {}: request p50 {}, p95 {}, p99 {}; {last}; {} requests",
             self.load_text(),
             ms_text(self.latency_ms.p50),
             ms_text(self.latency_ms.p95),
             ms_text(self.latency_ms.p99),
-            ms_text(self.trigger_ms.p50),
-            ms_text(self.trigger_ms.p95),
             self.requests
         );
         let refused = self.refused_total();
         if refused > 0 {
-            let by: Vec<String> = self
-                .refused
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect();
-            s.push_str(&format!(", {refused} refused ({})", by.join(", ")));
+            s.push_str(&format!(", {refused} refused ({})", self.refused_by()));
         }
         s.push_str(&format!(
             "; queue up to {} (capacity {}, {} in flight)",
@@ -521,11 +575,13 @@ impl<'a> Burst<'a> {
             .handle
             .as_ref()
             .is_some_and(|h| h.state.get() == ModelState::Initializing);
-        match worker.teardown() {
+        let joined = worker.teardown();
+        out.left_behind = !matches!(joined, Joined::Ended);
+        match joined {
             Joined::Ended => {}
             Joined::Stuck => out.notes.push(
-                "the burst's worker had a stuck inference and was left behind to end on its own \
-                 (its backend was handed to a reaper)"
+                "the burst's worker had a stuck inference and was left behind; it frees its copy \
+                 of the model once the device answers"
                     .into(),
             ),
             Joined::Running if loading => {

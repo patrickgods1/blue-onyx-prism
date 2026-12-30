@@ -12,6 +12,7 @@ pub mod name;
 pub mod nms;
 mod output;
 pub mod preprocess;
+pub mod record;
 pub mod rtdetr;
 pub mod yolo26;
 pub mod yolo5;
@@ -20,6 +21,7 @@ pub mod yolo8;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -480,15 +482,22 @@ pub trait Family: Send + Sync {
     ) -> Result<Vec<Detection>>;
 }
 
-/// Pick a family implementation. `Auto` inspects the port specs.
+/// Pick a family implementation. `Auto` inspects the port specs, and where they say
+/// [`ModelFamilyKind::Detr`] the record beside the model file `path` ([`record`]).
 pub fn make_family(
+    path: &Path,
     kind: ModelFamilyKind,
     inputs: &[PortSpec],
     outputs: &[PortSpec],
     num_classes: usize,
 ) -> Result<Box<dyn Family>> {
     let kind = if kind == ModelFamilyKind::Auto {
-        detect_family(inputs, outputs, num_classes)?
+        match detect_family(inputs, outputs, num_classes)? {
+            ModelFamilyKind::Detr if record::trained_rfdetr_at_load(path) => {
+                ModelFamilyKind::RfDetr
+            }
+            detected => detected,
+        }
     } else {
         kind
     };
@@ -794,7 +803,7 @@ mod tests {
             assert_eq!(detect_family(&pix, out, 80).unwrap(), ModelFamilyKind::Detr);
         }
         // Normalization: on for the 91-class (RF-DETR) head or when forced.
-        let fam = |k, out: &[PortSpec]| make_family(k, &pix, out, 80).unwrap();
+        let fam = |k, out: &[PortSpec]| make_family(Path::new("m.onnx"), k, &pix, out, 80).unwrap();
         assert_eq!(fam(ModelFamilyKind::Auto, &dfine_out).normalization(), None);
         assert_eq!(
             fam(ModelFamilyKind::Auto, &dfine_out).kind(),

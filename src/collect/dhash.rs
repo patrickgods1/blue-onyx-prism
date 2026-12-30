@@ -87,7 +87,8 @@ pub fn of_encoded(bytes: &[u8]) -> Result<(u64, u32, u32)> {
 }
 
 /// The luma plane and size (`w`, `h`) of an encoded image: a JPEG is decoded straight to luma (no
-/// colour conversion), anything else through [`crate::image::decode`] and [`luma_of_rgb`].
+/// colour conversion), anything else through [`crate::image::decode`] and [`luma_of_rgb`]. Both ways
+/// refuse an image over [`crate::image::max_pixels`] from its header, before any pixel is allocated.
 pub fn luma_of_encoded(bytes: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         use zune_core::bytestream::ZCursor;
@@ -95,11 +96,16 @@ pub fn luma_of_encoded(bytes: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
         use zune_core::options::DecoderOptions;
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
         let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-        if let Ok(luma) = d.decode()
+        if d.decode_headers().is_ok()
             && let Some((w, h)) = d.dimensions()
-            && luma.len() >= w * h
         {
-            return Ok((luma, w, h));
+            crate::image::check_dimensions(w as u64, h as u64)?;
+            // The headers are read; this decodes the pixels only.
+            if let Ok(luma) = d.decode()
+                && luma.len() >= w * h
+            {
+                return Ok((luma, w, h));
+            }
         }
     }
     let img = crate::image::decode(bytes)?;

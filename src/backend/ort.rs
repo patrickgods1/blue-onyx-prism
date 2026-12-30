@@ -43,22 +43,26 @@
 //!   one inference in flight per session (`Session::run` takes `&mut self`): `submit` copies the
 //!   CHW image into the slot's buffer and hands it over, the thread converts extra inputs to the
 //!   port's element type (i64/i32/f32), runs, copies every output into the slot's reused
-//!   [`NamedOutput`] buffers and signals a [`Completion`]. The model's [`vram::Hold`] is shared
-//!   by the backend and every session thread, so a thread detached while hung keeps the model
-//!   listed as a holder of the GPU memory its session still has.
+//!   [`NamedOutput`] buffers and signals a [`Completion`]. A [`SessionLife`] is shared by the
+//!   backend and every session thread, so a thread detached while hung keeps the model listed as a
+//!   holder of the GPU memory its session still has, and its device marked as hung
+//!   ([`super::hang`]) until the call returns.
 
 use super::detect::{GpuVendor, HardwareInfo};
 use super::device::{
     DEFAULT_TARGET_SIZES_SHAPE, dynamic_image_shape, extra_input_index, find_image_input,
     image_input_size,
 };
+use super::hang::{self, BLOCKED_AFTER, Hangs, WARM_UP_LIMIT};
 use super::ort_plan::{
     ConvSearch, ENV_COREML_REWRITE, ENV_ORT_CPU_ARENA, ENV_ORT_SPINNING, conv_search_from_env,
     coreml_rewrite_enabled, cpu_arena_enabled, cuda_download_hint, dep_names, dimension_overrides,
     fixed_shape, log_cpu_arena_off, missing_deps_reason_with, nvidia_deps, ort_spinning_enabled,
     preload_for_session, session_threads, unsupported_on,
 };
-use super::select::{EpStatus, NEEDS_ONNX, OrtProbe, cuda_ordinals, onnx_path_for};
+use super::select::{
+    EpStatus, NEEDS_ONNX, OrtProbe, cuda_card_known, cuda_ordinals, onnx_path_for,
+};
 use super::spec::{Runtime, Target};
 use super::vram;
 use super::{
@@ -72,7 +76,7 @@ use ::ort::session::{Session, SessionInputValue};
 use ::ort::value::{DynValue, Tensor, TensorElementType, TensorRef, ValueType};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// The loaded ONNX Runtime library (process-wide).
@@ -86,6 +90,22 @@ struct LoadedLib {
 /// Set once the library is loaded and the `ort` environment committed. Failures are not cached,
 /// so a later generation (e.g. after `setup-onnxruntime`) can retry.
 static LOADED: Mutex<Option<LoadedLib>> = Mutex::new(None);
+
+/// The library the `ort` crate holds: it keeps the first one it opened, also when the environment
+/// then fails.
+static HELD: OnceLock<PathBuf> = OnceLock::new();
+
+/// The ONNX Runtime library this process holds for good (None: none so far).
+pub(crate) fn held_library() -> Option<PathBuf> {
+    HELD.get().cloned()
+}
+
+/// Say that this process holds the library at `path` (a test needs none for that; it must run in
+/// a process of its own, [`crate::test_dirs::in_own_process`]).
+#[cfg(test)]
+pub(crate) fn hold_for_test(path: &Path) {
+    HELD.set(path.to_path_buf()).unwrap();
+}
 
 fn ort_err<R>(e: ::ort::Error<R>) -> anyhow::Error {
     anyhow::anyhow!("{e}")
@@ -131,7 +151,7 @@ fn before_first_load(path: &Path) -> PathBuf {
     let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return path.to_path_buf();
     };
-    if LOADED.lock_recover().is_some() {
+    if HELD.get().is_some() {
         return path.to_path_buf();
     }
     crate::resources::manager::before_load(dir);
@@ -157,14 +177,6 @@ pub(crate) fn version_supported(version: &str, min_minor: u32) -> bool {
 fn load_library(path: &Path) -> Result<LoadedLib> {
     let mut slot = LOADED.lock_recover();
     if let Some(lib) = slot.as_ref() {
-        if lib.path != path {
-            tracing::warn!(
-                "ONNX Runtime is already loaded from {}; {} is ignored because a process can load \
-                 only one ONNX Runtime flavor; restart the service to switch to it",
-                lib.path.display(),
-                path.display()
-            );
-        }
         return Ok(lib.clone());
     }
     let version = library_version(path)?;
@@ -191,8 +203,9 @@ fn load_library(path: &Path) -> Result<LoadedLib> {
             }
         }
     }
-    let env = ::ort::init_from(path)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+    let init = ::ort::init_from(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let _ = HELD.set(path.to_path_buf());
+    let env = init
         .with_name("blue-onyx-prism")
         .with_telemetry(false)
         .build()
@@ -1031,13 +1044,15 @@ impl OrtCompiled {
             image_shape,
         });
         let (done_tx, done_rx) = crossbeam_channel::unbounded();
-        let hold = self.vram_hold.map(Arc::new);
+        let life = Arc::new(SessionLife {
+            _vram: self.vram_hold,
+        });
         let mut slots = Vec::with_capacity(self.sessions.len());
         for (slot, session) in self.sessions.into_iter().enumerate() {
             let (job_tx, job_rx) = crossbeam_channel::bounded::<OrtJob>(1);
             let (res_tx, res_rx) = crossbeam_channel::bounded::<OrtResult>(1);
             let (ctx, done) = (run.clone(), done_tx.clone());
-            let thread = spawn_session(slot, hold.clone(), move || {
+            let thread = spawn_session(slot, life.clone(), move || {
                 session_thread(session, &ctx, slot, &job_rx, &res_tx, &done);
             })
             .context("spawning an ONNX Runtime session thread")?;
@@ -1048,6 +1063,8 @@ impl OrtCompiled {
                 chw: Vec::new(),
                 outs: Vec::new(),
                 busy: false,
+                submitted: None,
+                answered: false,
                 seq: 0,
                 dead: None,
             });
@@ -1055,11 +1072,22 @@ impl OrtCompiled {
         Ok(OrtBackend {
             info: self.info,
             slots,
-            _vram_hold: hold,
+            first_submit: None,
+            life,
+            hangs: &hang::HANGS,
             done_rx,
             abort_timeout: ABORT_TIMEOUT,
         })
     }
+}
+
+/// Shared by an [`OrtBackend`] and its session threads: it lives until the last of them is gone,
+/// so a thread left behind hung in `Session::run` keeps it for as long as its session's GPU memory
+/// stays in use (RA-084). The device's hang mark ([`super::hang`]) lasts as long.
+struct SessionLife {
+    /// [`OrtCompiled`]'s registration: while it lives, the model is one of [`vram::holders`]. None
+    /// for a device that is no detected GPU.
+    _vram: Option<vram::Hold>,
 }
 
 /// What a session thread needs to feed its session.
@@ -1109,6 +1137,11 @@ struct OrtSlot {
     chw: Vec<f32>,
     outs: Vec<NamedOutput>,
     busy: bool,
+    /// When the inference started that has not answered yet. A timeout leaves it set (the call
+    /// still runs), so `Drop` knows since when the device hangs.
+    submitted: Option<Instant>,
+    /// It has answered once: the next inference is no first one, which may take much longer.
+    answered: bool,
     seq: u64,
     /// Why the slot's session thread is gone (panicked, exited, or hung past
     /// [`ABORT_TIMEOUT`]); every later `submit` fails with [`SessionDead`] (BE-10).
@@ -1136,11 +1169,11 @@ pub(crate) const ABORT_TIMEOUT: std::time::Duration = std::time::Duration::from_
 pub struct OrtBackend {
     info: ModelInfo,
     slots: Vec<OrtSlot>,
-    /// [`OrtCompiled`]'s registration, shared with every session thread ([`spawn_session`]):
-    /// it ends when the backend and every session thread are gone, so a thread detached while
-    /// hung in `Session::run` (whose session keeps its GPU memory) still names the model in
-    /// [`vram::holders`].
-    _vram_hold: Option<Arc<vram::Hold>>,
+    /// When the first inference of all started: the warm-up's start.
+    first_submit: Option<Instant>,
+    life: Arc<SessionLife>,
+    /// Where `Drop` marks the device when it leaves a thread behind (a test's own).
+    hangs: &'static Hangs,
     done_rx: crossbeam_channel::Receiver<Completion>,
     /// [`ABORT_TIMEOUT`]; shorter in tests.
     abort_timeout: std::time::Duration,
@@ -1155,20 +1188,18 @@ impl std::fmt::Debug for OrtBackend {
     }
 }
 
-/// Spawns session thread `slot` running `body`. `hold` (the model's [`vram::Hold`]) is dropped
-/// only after `body` returned, that is after the session it owns was dropped: a thread that
-/// `Drop` detaches while hung in the driver keeps the registration for exactly as long as the
-/// session's GPU memory stays in use (RA-084).
+/// Spawns session thread `slot` running `body`. `life` is dropped only after `body` returned
+/// (or panicked), that is after the session it owns was dropped.
 fn spawn_session(
     slot: usize,
-    hold: Option<Arc<vram::Hold>>,
+    life: Arc<SessionLife>,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name(format!("ort-session-{slot}"))
         .spawn(move || {
             body();
-            drop(hold);
+            drop(life);
         })
 }
 
@@ -1390,6 +1421,13 @@ fn read_output_into(name: &str, v: &DynValue, out: &mut NamedOutput) -> Result<(
     Ok(())
 }
 
+/// An f16 tensor for the test of [`read_output_into`], built here because every `ort` crate call
+/// stays in this file.
+#[cfg(test)]
+fn f16_value_for_test(shape: Vec<usize>, data: Vec<half::f16>) -> DynValue {
+    Tensor::from_array((shape, data)).unwrap().into_dyn()
+}
+
 impl OrtBackend {
     pub fn info(&self) -> &ModelInfo {
         &self.info
@@ -1491,6 +1529,9 @@ impl OrtBackend {
             return Err(s.kill(slot, format!("session thread {slot} exited"))).context(where_);
         }
         s.busy = true;
+        let now = Instant::now();
+        s.submitted = Some(now);
+        self.first_submit.get_or_insert(now);
         Ok(s.seq)
     }
 
@@ -1529,6 +1570,7 @@ impl OrtBackend {
         let r = match received {
             Ok(r) => r,
             Err(None) => {
+                s.submitted = None;
                 return Err(s.kill(slot, format!("session thread {slot} exited"))).context(where_);
             }
             Err(Some(t)) => {
@@ -1541,6 +1583,8 @@ impl OrtBackend {
             }
         };
         s.busy = false;
+        s.submitted = None;
+        s.answered = true;
         // The slot's buffer is kept for the next copy; a pooled tensor goes back to its pool.
         if let OrtChw::Slot(buf) = r.chw {
             s.chw = buf;
@@ -1611,15 +1655,24 @@ impl OrtBackend {
 }
 
 impl Drop for OrtBackend {
-    /// Bounded: [`Self::abort`] waits at most `ABORT_TIMEOUT`, then the threads get a short
-    /// grace period to exit; a thread still running (hung in `Session::run`) is detached with
-    /// a warning instead of blocking the worker's shutdown or a config reload (BE-10).
+    /// Bounded: [`Self::abort`] waits at most `ABORT_TIMEOUT`, then the threads get a short grace
+    /// period to exit; a thread still running (hung in `Session::run`) is detached with a warning
+    /// instead of blocking the worker's shutdown or a config reload (BE-10), and its device is
+    /// marked as hung until the thread returns: whoever dropped this (a reaper too) goes on, so
+    /// nobody else would know. The calls still running say when that counts: one of a session that
+    /// never answered may only be slow to warm up, so it has the warm-up's whole [`WARM_UP_LIMIT`].
+    /// With none running a thread may only be slow to free its session: its [`BLOCKED_AFTER`]
+    /// starts now.
     fn drop(&mut self) {
         self.abort();
         for s in &mut self.slots {
             s.jobs = None;
         }
         let deadline = Instant::now() + JOIN_GRACE;
+        let mut left_behind = false;
+        // Of the calls left running: when the oldest started, and when the first of them counts as
+        // a hang.
+        let mut running: Option<(Instant, Instant)> = None;
         for (slot, s) in self.slots.iter_mut().enumerate() {
             let Some(t) = s.thread.take() else { continue };
             while !t.is_finished() && Instant::now() < deadline {
@@ -1635,9 +1688,28 @@ impl Drop for OrtBackend {
                     JOIN_GRACE.as_millis()
                 );
                 drop(t);
+                // An answer after the timeout: the call returned, the thread frees its session.
+                if s.results.try_recv().is_ok() {
+                    s.submitted = None;
+                }
+                left_behind = true;
+                let Some(since) = s.submitted else { continue };
+                let counts_from = match self.first_submit {
+                    Some(first) if !s.answered => first + WARM_UP_LIMIT,
+                    _ => since + BLOCKED_AFTER,
+                };
+                let (oldest, earliest) = running.unwrap_or((since, counts_from));
+                running = Some((oldest.min(since), earliest.min(counts_from)));
             } else if t.join().is_err() {
                 tracing::warn!("ONNX Runtime session thread {slot} panicked");
             }
+        }
+        if left_behind {
+            let now = Instant::now();
+            let (since, counts_from) = running.unwrap_or((now, now + BLOCKED_AFTER));
+            let life: std::sync::Weak<SessionLife> = Arc::downgrade(&self.life);
+            self.hangs
+                .mark(&self.info.device.spec, since, counts_from, life);
         }
     }
 }
@@ -1647,12 +1719,12 @@ const JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// GPU name for `target` at device `index`: CUDA/TensorRT index = CUDA ordinal (the driver's
 /// order, [`cuda_ordinals`], not the platform order), DirectML index = DXGI adapter index.
-/// Empty for other targets or an unknown index.
+/// Empty for other targets, an unknown index and a card that is only a guess ([`cuda_card_known`]).
 fn gpu_full_name(hw: &HardwareInfo, target: Target, index: u32) -> String {
     match target {
         Target::Cuda | Target::TensorRt => cuda_ordinals(hw)
             .into_iter()
-            .find(|(o, _)| *o == index)
+            .find(|(o, g)| *o == index && cuda_card_known(hw, g))
             .map(|(_, g)| g.name.clone())
             .unwrap_or_default(),
         Target::DirectMl => hw
@@ -1666,529 +1738,4 @@ fn gpu_full_name(hw: &HardwareInfo, target: Target, index: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::ort_plan::{ENV_CUDNN_CONV_ALGO_SEARCH, parse_conv_search};
-    use super::*;
-    use crate::model::ExtraData;
-
-    fn port(name: &str, shape: &[i64], elem: PortElem) -> PortSpec {
-        PortSpec {
-            name: name.into(),
-            shape: shape.to_vec(),
-            elem,
-        }
-    }
-
-    #[test]
-    fn versions() {
-        assert_eq!(parse_version("1.24.4"), Some((1, 24)));
-        assert_eq!(parse_version(" 1.17.0\n"), Some((1, 17)));
-        assert_eq!(parse_version("garbage"), None);
-        assert!(version_supported("1.24.4", 17));
-        assert!(version_supported("1.17.0", 17));
-        assert!(!version_supported("1.16.3", 17));
-        assert!(!version_supported("2.0.0", 17));
-        assert!(!version_supported("", 17));
-    }
-
-    #[test]
-    fn cudnn_search_override_parses() {
-        for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(parse_conv_search(unset), Ok(None), "{unset:?}");
-        }
-        for (v, want) in [
-            ("exhaustive", ConvSearch::Exhaustive),
-            (" HEURISTIC ", ConvSearch::Heuristic),
-            ("Default", ConvSearch::Default),
-        ] {
-            assert_eq!(parse_conv_search(Some(v)), Ok(Some(want)), "{v}");
-        }
-        assert_eq!(parse_conv_search(Some(" fast ")), Err("fast".to_string()));
-        // Each search reaches the provider options under ONNX Runtime's own name.
-        for s in [
-            ConvSearch::Exhaustive,
-            ConvSearch::Heuristic,
-            ConvSearch::Default,
-        ] {
-            let opts = format!("{:?}", cuda_provider_with(0, None, s));
-            let want = format!("\"cudnn_conv_algo_search\": \"{}\"", s.as_str());
-            assert!(opts.contains(&want), "{want} in {opts}");
-        }
-        assert_eq!(ENV_CUDNN_CONV_ALGO_SEARCH, "BOP_CUDNN_CONV_ALGO_SEARCH");
-    }
-
-    #[test]
-    fn cuda_sessions_grow_their_arena_by_the_request_and_search_heuristically() {
-        let plain = format!("{:?}", cuda_provider_with(1, None, ConvSearch::Heuristic));
-        for want in [
-            "\"device_id\": \"1\"",
-            "\"arena_extend_strategy\": \"kSameAsRequested\"",
-            "\"cudnn_conv_algo_search\": \"HEURISTIC\"",
-        ] {
-            assert!(plain.contains(want), "{want} in {plain}");
-        }
-        assert!(!plain.contains("gpu_mem_limit"), "{plain}");
-        let capped = format!("{:?}", cuda_provider(0, Some(1536)));
-        // Without the measurement override every session searches heuristically.
-        if std::env::var_os(ENV_CUDNN_CONV_ALGO_SEARCH).is_none() {
-            assert!(capped.contains("\"cudnn_conv_algo_search\": \"HEURISTIC\""));
-        }
-        assert!(
-            capped.contains("\"gpu_mem_limit\": \"1610612736\""),
-            "{capped}"
-        );
-    }
-
-    #[test]
-    fn extra_values_are_validated() {
-        let e = ExtraInput {
-            name: "orig_target_sizes".into(),
-            shape: vec![1, 2],
-            data: ExtraData::I64(vec![640]),
-        };
-        let p = port("orig_target_sizes", &[1, 2], PortElem::I64);
-        let err = extra_value(&p, &e).unwrap_err();
-        assert!(format!("{err:#}").contains("1 values for shape [1, 2]"));
-        let e = ExtraInput {
-            data: ExtraData::I64(vec![640, 640]),
-            ..e
-        };
-        let p = port("orig_target_sizes", &[1, 2], PortElem::U8);
-        assert!(extra_value(&p, &e).is_err());
-    }
-
-    fn nvidia(name: &str, index: u32, ordinal: Option<u32>) -> super::super::detect::GpuAdapter {
-        use super::super::detect::{ComputeCapability, CudaInfo, GpuAdapter};
-        GpuAdapter {
-            vendor: GpuVendor::Nvidia,
-            name: name.into(),
-            vram_mb: 8060,
-            index,
-            discrete: true,
-            cuda: ordinal.map(|ordinal| CudaInfo {
-                ordinal,
-                compute_capability: ComputeCapability::new(8, 6),
-            }),
-        }
-    }
-
-    #[test]
-    fn full_name_follows_cuda_ordinals() {
-        use super::super::detect::GpuAdapter;
-        // DXGI lists the 3060 first (index 0), the driver the 4090 (ordinal 0, index 2).
-        let igpu = GpuAdapter {
-            vendor: GpuVendor::Intel,
-            name: "Intel(R) UHD Graphics 630".into(),
-            vram_mb: 128,
-            index: 1,
-            discrete: false,
-            cuda: None,
-        };
-        let hw = HardwareInfo::new(
-            "windows",
-            "x86_64",
-            vec![
-                nvidia("NVIDIA GeForce RTX 3060", 0, Some(1)),
-                igpu,
-                nvidia("NVIDIA GeForce RTX 4090", 2, Some(0)),
-            ],
-        );
-        assert_eq!(
-            gpu_full_name(&hw, Target::Cuda, 0),
-            "NVIDIA GeForce RTX 4090"
-        );
-        assert_eq!(
-            gpu_full_name(&hw, Target::TensorRt, 1),
-            "NVIDIA GeForce RTX 3060"
-        );
-        assert_eq!(gpu_full_name(&hw, Target::Cuda, 2), "");
-        // DirectML: the DXGI index.
-        assert_eq!(
-            gpu_full_name(&hw, Target::DirectMl, 0),
-            "NVIDIA GeForce RTX 3060"
-        );
-        assert_eq!(
-            gpu_full_name(&hw, Target::DirectMl, 1),
-            "Intel(R) UHD Graphics 630"
-        );
-        assert_eq!(gpu_full_name(&hw, Target::Cpu, 0), "");
-    }
-
-    /// An `OrtBackend` whose slots run `run` instead of a session.
-    fn fake_backend(
-        slots: usize,
-        run: impl Fn(&mut OrtJob) -> Result<()> + Send + Sync + Clone + 'static,
-    ) -> OrtBackend {
-        fake_backend_holding(slots, None, run)
-    }
-
-    /// [`fake_backend`] whose threads share `hold` as [`OrtCompiled::into_backend`]'s do.
-    fn fake_backend_holding(
-        slots: usize,
-        hold: Option<vram::Hold>,
-        run: impl Fn(&mut OrtJob) -> Result<()> + Send + Sync + Clone + 'static,
-    ) -> OrtBackend {
-        let (done_tx, done_rx) = crossbeam_channel::unbounded();
-        let hold = hold.map(Arc::new);
-        let slots = (0..slots)
-            .map(|slot| {
-                let (job_tx, job_rx) = crossbeam_channel::bounded::<OrtJob>(1);
-                let (res_tx, res_rx) = crossbeam_channel::bounded::<OrtResult>(1);
-                let (done, run) = (done_tx.clone(), run.clone());
-                let thread = spawn_session(slot, hold.clone(), move || {
-                    serve_jobs(slot, &job_rx, &res_tx, &done, run);
-                })
-                .unwrap();
-                OrtSlot {
-                    jobs: Some(job_tx),
-                    results: res_rx,
-                    thread: Some(thread),
-                    chw: Vec::new(),
-                    outs: Vec::new(),
-                    busy: false,
-                    seq: 0,
-                    dead: None,
-                }
-            })
-            .collect();
-        OrtBackend {
-            info: ModelInfo {
-                path: PathBuf::from("fake.onnx"),
-                inputs: Vec::new(),
-                outputs: Vec::new(),
-                device: DeviceInfo {
-                    requested: "ort:cpu".into(),
-                    actual: "CPU".into(),
-                    full_name: String::new(),
-                    fell_back: false,
-                    runtime: Runtime::Ort,
-                    spec: "ort:cpu".into(),
-                },
-                image_input: "images".into(),
-                input_size: (1, 1),
-                compile_ms: 0,
-            },
-            slots,
-            _vram_hold: hold,
-            done_rx,
-            abort_timeout: std::time::Duration::from_millis(100),
-        }
-    }
-
-    /// A pooled tensor reaches the session thread as it is (the same allocation, no copy into
-    /// the slot) and goes back to its pool once the slot is collected; a slice is still copied.
-    #[test]
-    fn pooled_tensors_are_handed_over_without_a_copy() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        let mut b = fake_backend(1, move |job: &mut OrtJob| {
-            let pooled = matches!(job.chw, OrtChw::Pooled(_));
-            log.lock()
-                .unwrap()
-                .push((job.chw.as_ptr() as usize, job.chw.to_vec(), pooled));
-            Ok(())
-        });
-        let pool = crate::prep::TensorPool::new();
-        let mut chw = pool.take(3);
-        chw.vec_mut().extend_from_slice(&[1.0, 2.0, 3.0]);
-        let ptr = chw.as_ptr() as usize;
-        b.submit_pooled(0, chw, &[]).unwrap();
-        assert_eq!(pool.free_count(3), 0, "held while the inference runs");
-        b.collect(0).unwrap();
-        assert_eq!(pool.free_count(3), 1, "back in its pool once collected");
-        b.submit(0, &[4.0, 5.0, 6.0], &[]).unwrap();
-        b.collect(0).unwrap();
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen[0], (ptr, vec![1.0, 2.0, 3.0], true));
-        assert_eq!((seen[1].1.clone(), seen[1].2), (vec![4.0, 5.0, 6.0], false));
-        assert_ne!(seen[1].0, ptr, "a slice goes into the slot's own buffer");
-    }
-
-    #[test]
-    fn panicking_session_is_reported_dead() {
-        let mut b = fake_backend(2, |job: &mut OrtJob| {
-            assert!(job.chw.first() != Some(&13.0), "ort assertion");
-            Ok(())
-        });
-        assert!(b.is_healthy());
-        let seq = b.submit(0, &[1.0], &[]).unwrap();
-        assert!(b.collect(0).is_ok());
-        assert_eq!(b.completions().recv().unwrap().seq, seq);
-        // The panic answers the job (and its completion) with SessionDead.
-        let seq = b.submit(0, &[13.0], &[]).unwrap();
-        let err = b.collect(0).unwrap_err();
-        assert!(super::super::is_session_dead(&err), "{err:#}");
-        assert!(format!("{err:#}").contains("panicked"), "{err:#}");
-        assert_eq!(b.completions().recv().unwrap().seq, seq);
-        assert!(!b.is_healthy());
-        // The slot stays dead; the other one still works.
-        let err = b.submit(0, &[1.0], &[]).unwrap_err();
-        assert!(super::super::is_session_dead(&err), "{err:#}");
-        assert!(!b.is_busy(0));
-        b.submit(1, &[1.0], &[]).unwrap();
-        assert!(b.collect(1).is_ok());
-    }
-
-    #[test]
-    fn hung_session_does_not_block_abort_or_drop() {
-        let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(0);
-        let mut b = fake_backend(1, move |_job: &mut OrtJob| {
-            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
-            Ok(())
-        });
-        b.submit(0, &[1.0], &[]).unwrap();
-        let t0 = Instant::now();
-        b.abort();
-        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
-        assert!(!b.is_busy(0));
-        assert!(!b.is_healthy());
-        let err = b.submit(0, &[1.0], &[]).unwrap_err();
-        assert!(format!("{err:#}").contains("still running"), "{err:#}");
-        let t0 = Instant::now();
-        drop(b);
-        // Bounded: abort (nothing busy any more) + JOIN_GRACE, then detached.
-        assert!(t0.elapsed() < JOIN_GRACE + std::time::Duration::from_secs(2));
-        drop(release_tx);
-    }
-
-    /// QA-161: `abort` shares one `abort_timeout` across every busy slot, so a hung model with
-    /// several sessions costs one timeout, never one per slot (shutdown and reloads would block
-    /// N x 10 s on a hung multi-session CUDA model).
-    #[test]
-    fn abort_shares_one_deadline_across_hung_slots() {
-        let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(0);
-        let mut b = fake_backend(3, move |_job: &mut OrtJob| {
-            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
-            Ok(())
-        });
-        b.abort_timeout = std::time::Duration::from_millis(600);
-        for slot in 0..3 {
-            b.submit(slot, &[1.0], &[]).unwrap();
-        }
-        let t0 = Instant::now();
-        b.abort();
-        let took = t0.elapsed();
-        // One shared deadline: ~0.6 s. A timeout per slot would take ~1.8 s.
-        assert!(took < std::time::Duration::from_millis(1200), "{took:?}");
-        assert!(!b.is_healthy());
-        for slot in 0..3 {
-            assert!(!b.is_busy(slot), "slot {slot}");
-            let err = b.submit(slot, &[1.0], &[]).unwrap_err();
-            assert!(super::super::is_session_dead(&err), "{err:#}");
-            assert!(format!("{err:#}").contains("still running"), "{err:#}");
-        }
-        // The hung calls return, so the threads exit before the backend is dropped.
-        drop(release_tx);
-        drop(b);
-    }
-
-    /// RA-084: a session thread detached while hung keeps the model registered as a holder of
-    /// its GPU memory until the call returns; a backend whose threads stopped drops it at once.
-    #[test]
-    fn detached_session_keeps_its_vram_hold() {
-        let held = |model: &str| vram::holders().iter().any(|h| h.model == model);
-        let holder = |model: &str| vram::Holder {
-            model: model.to_string(),
-            device: "ort:cuda:0".into(),
-            adapter: 0,
-            held_mb: Some(1),
-        };
-        // A healthy backend: the registration ends with it.
-        let quiet = format!("bop-quiet-{}", uuid::Uuid::new_v4());
-        let mut b = fake_backend_holding(2, Some(vram::hold(holder(&quiet))), |_| Ok(()));
-        b.submit(0, &[1.0], &[]).unwrap();
-        b.collect(0).unwrap();
-        assert!(held(&quiet));
-        drop(b);
-        assert!(
-            !held(&quiet),
-            "every thread joined: nothing holds the memory any more"
-        );
-
-        // A hung one: still listed after the drop, gone once the call returns.
-        let hung = format!("bop-hung-{}", uuid::Uuid::new_v4());
-        let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(0);
-        let mut b = fake_backend_holding(2, Some(vram::hold(holder(&hung))), move |_job| {
-            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
-            Ok(())
-        });
-        b.submit(1, &[1.0], &[]).unwrap();
-        drop(b);
-        assert!(
-            held(&hung),
-            "the detached thread's session still holds its memory"
-        );
-        drop(release_tx);
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        while held(&hung) && Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(!held(&hung), "released with the thread");
-    }
-
-    // QA-046 / extra [2]: an output type `read_output_into` cannot read fails the load, naming
-    // the output, instead of every warm-up inference.
-    #[test]
-    fn unsupported_output_types_are_refused_at_compile() {
-        let ok = [
-            port("boxes", &[1, 300, 4], PortElem::F32),
-            port("half_head", &[1, 84, 8400], PortElem::F16),
-            port("labels", &[1, 300], PortElem::I64),
-            port("count", &[1], PortElem::I32),
-        ];
-        assert_eq!(unsupported_output(&ok), None);
-        assert_eq!(unsupported_output(&[]), None);
-        for elem in [PortElem::U8, PortElem::Other] {
-            let mut outs = ok.to_vec();
-            outs.push(port("keep_mask", &[1, 300], elem));
-            let why = unsupported_output(&outs).expect("refused");
-            assert!(why.contains("output 'keep_mask'"), "{why}");
-            assert!(why.contains(&format!("{elem:?}")), "{why}");
-        }
-    }
-
-    // QA-046: an f16 output is widened to f32 (it failed with "unsupported element type").
-    // Needs an ONNX Runtime library (tensors are created through its API), found by
-    // `test_dirs::ort_lib_dir` (`ORT_DYLIB_PATH`, `BLUE_ONYX_TEST_ROOT`, target/release):
-    // `cargo test --lib -- --ignored backend::ort::tests::f16_output_is_widened`.
-    #[test]
-    #[ignore = "needs an ONNX Runtime library"]
-    fn f16_output_is_widened_to_f32() {
-        use super::super::{CoreOptions, OrtOptions, Runtimes};
-        let lib_dir = crate::test_dirs::ort_lib_dir()
-            .expect("set ORT_DYLIB_PATH / BLUE_ONYX_TEST_ROOT or install a flavor under target/release/onnxruntime");
-        let rt = Runtimes::new_with(
-            &CoreOptions {
-                cache_dir: None,
-                intra_threads: 0,
-                openvino_dir: None,
-            },
-            &OrtOptions {
-                onnxruntime_dir: Some(lib_dir),
-                ..OrtOptions::default()
-            },
-        );
-        assert!(rt.has_ort(), "{:?}", rt.onnxruntime_error());
-        let want = [
-            0.0f32,
-            -1.5,
-            65504.0,
-            6.1035156e-5,
-            5.9604645e-8,
-            f32::INFINITY,
-        ];
-        let data: Vec<half::f16> = want.iter().map(|&v| half::f16::from_f32(v)).collect();
-        let v = Tensor::from_array((vec![2usize, 3], data))
-            .unwrap()
-            .into_dyn();
-        let mut out = NamedOutput::default();
-        read_output_into("half_head", &v, &mut out).unwrap();
-        assert_eq!(out.shape, [2, 3]);
-        assert_eq!(out.as_f32().unwrap(), want);
-        assert_eq!(out.name, "half_head");
-    }
-
-    /// A `no_cache` CoreML load (a fold model) leaves nothing in `cache/` and nothing beside the
-    /// model (the rewrite loads from memory) and computes what the cached load computes. Needs
-    /// `models/IPcam-general.onnx` under [`crate::test_dirs::fixture_root`] and an ONNX Runtime with
-    /// CoreML ([`crate::test_dirs::ort_lib_dir`]; every macOS flavor has it):
-    /// `cargo test --lib -- --ignored backend::ort::tests::no_cache_coreml`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "needs models/IPcam-general.onnx and an ONNX Runtime CoreML library"]
-    fn no_cache_coreml_leaves_nothing_behind() {
-        use super::super::{CoreOptions, OrtOptions, Runtimes, spec};
-        let src = crate::test_dirs::fixture_root()
-            .join("models")
-            .join("IPcam-general.onnx");
-        let lib_dir = crate::test_dirs::ort_lib_dir();
-        assert!(src.is_file() && lib_dir.is_some(), "fixtures missing");
-        let lib_dir = lib_dir.unwrap();
-        let dir = crate::test_dirs::TempDir::unmade("ort-nocache");
-        let fold = dir.join("fold-0").join("model");
-        std::fs::create_dir_all(&fold).unwrap();
-        let model = fold.join("refine-fold-0.onnx");
-        std::fs::copy(&src, &model).unwrap();
-        let cache = dir.join("cache");
-        let mut rt = Runtimes::new_with(
-            &CoreOptions {
-                cache_dir: Some(cache.clone()),
-                intra_threads: 0,
-                openvino_dir: None,
-            },
-            &OrtOptions {
-                onnxruntime_dir: Some(lib_dir),
-                ..OrtOptions::default()
-            },
-        );
-        assert!(rt.has_ort(), "{:?}", rt.onnxruntime_error());
-        let coreml = spec::parse("ort:coreml").unwrap();
-        let req = |no_cache| LoadRequest {
-            path: model.clone(),
-            requested: "ort:coreml".into(),
-            gpu_precision: None,
-            no_cache,
-        };
-        let chw: Vec<f32> = (0..3 * 640 * 640u64)
-            .map(|i| ((i * 7919) % 1000) as f32 / 1000.0)
-            .collect();
-        let mut run = |no_cache| {
-            let mut b = rt
-                .load(&coreml, &req(no_cache))
-                .expect("load on ort:coreml");
-            let ms = b.info().compile_ms;
-            let out = b.infer(&chw, &[]).expect("infer")[0]
-                .as_f32()
-                .expect("f32 output")
-                .to_vec();
-            (out, ms)
-        };
-        let files = |d: &Path| -> Vec<PathBuf> {
-            let mut v: Vec<PathBuf> = walk(d);
-            v.sort();
-            v
-        };
-        fn walk(d: &Path) -> Vec<PathBuf> {
-            let mut out = Vec::new();
-            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    out.extend(walk(&p));
-                } else {
-                    out.push(p);
-                }
-            }
-            out
-        }
-        let (thrown, ms) = run(true);
-        println!("no_cache CoreML load {ms} ms; cache {:?}", files(&cache));
-        assert!(
-            files(&cache.join("coreml")).is_empty(),
-            "{:?}",
-            files(&cache)
-        );
-        assert_eq!(
-            files(&fold),
-            std::slice::from_ref(&model),
-            "nothing beside the model"
-        );
-        let (cached, ms) = run(false);
-        println!("cached CoreML load {ms} ms; cache {:?}", files(&cache));
-        assert!(
-            !files(&cache.join("coreml")).is_empty(),
-            "the ordinary load caches"
-        );
-        let diff = thrown
-            .iter()
-            .zip(&cached)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
-        println!(
-            "max |no_cache - cached| over {} outputs: {diff}",
-            cached.len()
-        );
-        assert_eq!(thrown.len(), cached.len());
-        assert!(diff < 1e-2, "{diff}");
-        drop(rt);
-    }
-}
+mod tests;

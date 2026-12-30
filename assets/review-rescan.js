@@ -2,7 +2,8 @@
 // report under the folder form (index lines added, strays, unreadable folders; "Add the index
 // lines" posts `repair_index`), then the counts and the frame on screen again, its unsaved edits
 // kept. `init` takes from review.js `$`, `postJson`, `loadNext`, `loadFrame`, `current` (the
-// labels answer on screen) and `edited` (it has unsaved edits); it wires the button.
+// labels answer on screen), `edited` (it has unsaved edits) and `whenFree` (the refresh waits for a
+// save); it wires the button.
 (function () {
   'use strict';
 
@@ -37,7 +38,7 @@
         if (rp.failed_days > 0) {
           var fl = document.createElement('div');
           fl.className = 'error-text';
-          fl.textContent = rp.failed_days + (rp.failed_days === 1 ? ' day folder' : ' day folders') +
+          fl.textContent = rp.failed_days + (rp.failed_days === 1 ? ' folder or file' : ' folders or files') +
             ' could not be done' + (rp.failed_sample && rp.failed_sample[0] ? ' (' + rp.failed_sample[0] + ')' : '') +
             '. Rescan with the button again to retry.';
           box.appendChild(fl);
@@ -63,7 +64,8 @@
         var line = document.createElement('div');
         var e = st.sample && st.sample[0] ? ', e.g. ' + st.sample[0] : '';
         line.appendChild(document.createTextNode(st.count + (st.count === 1 ? ' image here is' : ' images here are') +
-          ' not in the dataset layout (no sidecar, or not in a day folder)' + e + '. Add them with '));
+          ' not in the dataset layout (no sidecar, or not in a day folder)' + e + '. Copy ' +
+          (st.count === 1 ? 'it' : 'them') + ' to a folder outside this one, then use '));
         var a = document.createElement('a');
         a.href = '/train/import';
         a.textContent = 'Import';
@@ -73,7 +75,7 @@
       }
       if (st.unreadable > 0) {
         var u = document.createElement('div');
-        u.textContent = st.unreadable + (st.unreadable === 1 ? ' folder' : ' folders') + ' could not be read.';
+        u.textContent = st.unreadable + (st.unreadable === 1 ? ' folder or file' : ' folders or files') + ' could not be read.';
         box.appendChild(u);
       }
     }
@@ -110,7 +112,7 @@
           box.className = 'form-msg';
           return postJson('/v1/review/rescan', body).then(function (j) {
             rescanMessage(box, j, function (b) { run({ repair_index: true }, b).then(restore); });
-            return refreshAfterRescan();
+            return c.whenFree(refreshAfterRescan);
           }).catch(function (e) {
             box.textContent = e.message;
             box.className = 'form-msg error-text';

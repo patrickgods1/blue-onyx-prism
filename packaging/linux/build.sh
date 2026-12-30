@@ -39,6 +39,10 @@ BOP_SCRIPTS="$ROOT/scripts"
 mkdir -p packaging/linux/build
 bop_install_unit deploy/blue-onyx-prism.service packaging/linux/build/blue-onyx-prism.service /opt/blue-onyx-prism
 
+# The README with its links pinned to this version's tag (they point into docs/ in the
+# repository); Cargo.toml's deb and rpm assets name this copy.
+python3 -I scripts/docs/pin_readme.py "$VERSION" packaging/linux/build/README.md
+
 # The installed subcommand must report exactly the pinned version, else it is reinstalled.
 have_tool() { [ "$(cargo "$1" --version 2>/dev/null | awk '{print $NF}')" = "$2" ]; }
 # crates.io downloads can drop; a compile error just fails three times.

@@ -43,6 +43,7 @@
 //! [`sweep_orphans_once`] is what the service (`runner`) and the CLI commands that run jobs
 //! (`fetch`, `train ...`) call before they take a job lock or trust a busy marker.
 
+use crate::backend::load_guard::{Elevation, Ownership};
 use crate::backend::process;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ pub const FORMAT: u32 = 1;
 pub const FILE: &str = ".children.json";
 /// Its lock file, in the data root.
 pub const LOCK_FILE: &str = ".children.lock";
-/// How long a writer waits for another process holding the lock (writes take milliseconds).
+/// How long a writer waits for another process holding the lock (writes take a moment).
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
@@ -449,12 +450,7 @@ impl Registry {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating the data root {}", self.root.display()))?;
         let lock_path = self.root.join(LOCK_FILE);
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
+        let lock = crate::private_dir::nofollow::open_or_create(&lock_path)
             .with_context(|| format!("opening {}", lock_path.display()))?;
         let deadline = Instant::now() + LOCK_WAIT;
         match crate::fsx::lock_wait(&lock, crate::fsx::LockKind::Exclusive, deadline, LOCK_POLL) {
@@ -545,6 +541,19 @@ fn kill_members(
     }
 }
 
+/// Whether a process with `rights` may act on the list in a data root whose owners are `owners`.
+/// Who can write the list names the processes a sweep stops, so a process with administrator
+/// rights trusts only a list in a data root of root or the user `sudo` ran for
+/// ([`crate::backend::load_guard::ownership`]), and on Windows none. Nothing is lost there: the
+/// Job has ended the children, as the end of a container has.
+pub fn may_sweep(rights: Elevation, owners: impl FnOnce() -> Ownership) -> bool {
+    match rights {
+        Elevation::None => true,
+        Elevation::Administrator | Elevation::System => false,
+        Elevation::Root => owners() == Ownership::Ours,
+    }
+}
+
 /// Data roots already swept by [`sweep_orphans_once`] in this process.
 static SWEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
@@ -554,7 +563,20 @@ static SWEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// busy marker: the service before its retention sweeper starts, the CLI's `fetch` and `train`
 /// commands before they run (their job locks die with a crashed process while its children may
 /// still write; the sweep ends those children first).
+///
+/// A process with administrator rights does nothing here unless [`may_sweep`] says so: no process
+/// is stopped and no entry dropped.
 pub fn sweep_orphans_once(data_root: &Path) -> Option<SweepReport> {
+    let rights = crate::backend::load_guard::rights();
+    if !may_sweep(rights, || crate::backend::load_guard::ownership(data_root)) {
+        tracing::debug!(
+            "the check of {} for processes an earlier run left is skipped: this process has \
+             administrator rights, and another account may have written the list. A start as the \
+             folder's own account does it",
+            data_root.display()
+        );
+        return None;
+    }
     {
         let mut swept = SWEPT
             .lock()
@@ -688,28 +710,35 @@ mod tests {
 
     const PY: &str = "/tools/env/bin/python";
 
+    // The PIDs of the tests with a group are above every real one (Windows hands out small multiples of 4, and
+    // Linux stops at 4 194 304): one of them was once the test program's own.
+
     #[test]
     fn decide_covers_every_case() {
-        let e = entry(500, 77, PY, 100, 11);
+        let e = entry(9_000_500, 77, PY, 9_000_100, 11);
         // Owner alive: keep, whatever the child is.
-        let alive = Fake::default().with(100, 11, "/svc").with(500, 77, PY);
+        let alive = Fake::default()
+            .with(9_000_100, 11, "/svc")
+            .with(9_000_500, 77, PY);
         assert_eq!(decide(&e, &tools(), &alive), Action::Keep);
-        let alive_child_gone = Fake::default().with(100, 11, "/svc");
+        let alive_child_gone = Fake::default().with(9_000_100, 11, "/svc");
         assert_eq!(decide(&e, &tools(), &alive_child_gone), Action::Keep);
         // Owner pid reused by another process (start differs): the owner is gone.
-        let reused_owner = Fake::default().with(100, 12, "/other").with(500, 77, PY);
+        let reused_owner = Fake::default()
+            .with(9_000_100, 12, "/other")
+            .with(9_000_500, 77, PY);
         assert_eq!(decide(&e, &tools(), &reused_owner), Action::Kill);
         // Owner gone, child matches: kill.
-        let orphan = Fake::default().with(500, 77, PY);
+        let orphan = Fake::default().with(9_000_500, 77, PY);
         assert_eq!(decide(&e, &tools(), &orphan), Action::Kill);
         // Child pid reused (start differs): forget.
-        let reused = Fake::default().with(500, 78, PY);
+        let reused = Fake::default().with(9_000_500, 78, PY);
         assert_eq!(decide(&e, &tools(), &reused), Action::Forget);
         // Exe differs: forget.
-        let other_exe = Fake::default().with(500, 77, "/usr/bin/vim");
+        let other_exe = Fake::default().with(9_000_500, 77, "/usr/bin/vim");
         assert_eq!(decide(&e, &tools(), &other_exe), Action::Forget);
         // Exe unreadable: not provably ours.
-        let mut no_exe = Fake::default().with(500, 77, PY);
+        let mut no_exe = Fake::default().with(9_000_500, 77, PY);
         no_exe.exe.clear();
         assert_eq!(decide(&e, &tools(), &no_exe), Action::Forget);
         // Child gone: forget.
@@ -720,26 +749,32 @@ mod tests {
     /// provably ours (this boot, started at or after the leader, exe under `tools`) are killed.
     #[test]
     fn decide_kills_only_provable_members_of_a_leaderless_group() {
-        let mut e = entry(500, 77, PY, 100, 11);
+        let mut e = entry(9_000_500, 77, PY, 9_000_100, 11);
         e.boot = Some("b1".into());
         let os = || {
             Fake::default()
                 .booted("b1")
-                .with(600, 80, "/tools/uv/uv") // ours
-                .with(601, 70, "/tools/uv/uv") // started before the leader
-                .with(602, 90, "/usr/bin/ffmpeg") // not under tools
-                .with(603, 91, PY) // exe unreadable (below)
-                .group(500, &[602, 600, 601, 603, 604]) // 604: gone since the listing
+                .with(9_000_600, 80, "/tools/uv/uv") // ours
+                .with(9_000_601, 70, "/tools/uv/uv") // started before the leader
+                .with(9_000_602, 90, "/usr/bin/ffmpeg") // not under tools
+                .with(9_000_603, 91, PY) // exe unreadable (below)
+                .group(
+                    9_000_500,
+                    &[9_000_602, 9_000_600, 9_000_601, 9_000_603, 9_000_604],
+                ) // 9_000_604: gone since the listing
         };
         let mut probe = os();
-        probe.exe.remove(&603);
-        assert_eq!(decide(&e, &tools(), &probe), Action::KillMembers(vec![600]));
+        probe.exe.remove(&9_000_603);
+        assert_eq!(
+            decide(&e, &tools(), &probe),
+            Action::KillMembers(vec![9_000_600])
+        );
         // Our own process is never listed as a target, whatever it runs.
         let me = std::process::id();
-        let with_me = os().with(me, 99, PY).group(500, &[me, 600]);
+        let with_me = os().with(me, 99, PY).group(9_000_500, &[me, 9_000_600]);
         assert_eq!(
             decide(&e, &tools(), &with_me),
-            Action::KillMembers(vec![600])
+            Action::KillMembers(vec![9_000_600])
         );
         // Another boot: start times prove nothing.
         assert_eq!(decide(&e, &tools(), &os().booted("b2")), Action::Forget);
@@ -749,23 +784,35 @@ mod tests {
         assert_eq!(decide(&old, &tools(), &os()), Action::Forget);
         // Owner alive: nothing.
         assert_eq!(
-            decide(&e, &tools(), &os().with(100, 11, "/svc")),
+            decide(&e, &tools(), &os().with(9_000_100, 11, "/svc")),
             Action::Keep
         );
         // Leader PID reused: its group is empty by definition, members are someone else's.
-        assert_eq!(decide(&e, &tools(), &os().with(500, 5, PY)), Action::Forget);
+        assert_eq!(
+            decide(&e, &tools(), &os().with(9_000_500, 5, PY)),
+            Action::Forget
+        );
         // Leader alive and still the recorded program: the whole tree, as before.
-        assert_eq!(decide(&e, &tools(), &os().with(500, 77, PY)), Action::Kill);
+        assert_eq!(
+            decide(&e, &tools(), &os().with(9_000_500, 77, PY)),
+            Action::Kill
+        );
         // Leader alive but now another program (a launcher that re-executed itself): it and
         // the members are killed by PID when their exe is under tools.
         let shim = os()
-            .with(500, 77, "/tools/python/Python.app/Contents/MacOS/Python")
-            .group(500, &[500, 600]);
+            .with(
+                9_000_500,
+                77,
+                "/tools/python/Python.app/Contents/MacOS/Python",
+            )
+            .group(9_000_500, &[9_000_500, 9_000_600]);
         assert_eq!(
             decide(&e, &tools(), &shim),
-            Action::KillMembers(vec![500, 600])
+            Action::KillMembers(vec![9_000_500, 9_000_600])
         );
-        let outside = os().with(500, 77, "/usr/bin/osascript").group(500, &[500]);
+        let outside = os()
+            .with(9_000_500, 77, "/usr/bin/osascript")
+            .group(9_000_500, &[9_000_500]);
         assert_eq!(decide(&e, &tools(), &outside), Action::Forget);
         // No group listing on this OS (Windows): forget.
         assert_eq!(decide(&e, &[], &os()), Action::Forget);
@@ -775,9 +822,9 @@ mod tests {
     fn a_sweep_kills_leaderless_members_one_by_one_and_drops_the_entry() {
         let dir = temp();
         let reg = Registry::new(dir.path());
-        let at_record = Fake::default().booted("b1").with(500, 77, PY);
+        let at_record = Fake::default().booted("b1").with(9_000_500, 77, PY);
         std::mem::forget(
-            reg.record_as("export", 500, 100, 11, &at_record)
+            reg.record_as("export", 9_000_500, 9_000_100, 11, &at_record)
                 .expect("record"),
         );
         assert_eq!(
@@ -787,9 +834,9 @@ mod tests {
         // Leader gone; two members left, one not ours.
         let now = Fake::default()
             .booted("b1")
-            .with(600, 80, "/tools/uv/uv")
-            .with(601, 81, "/usr/bin/vim")
-            .group(500, &[600, 601]);
+            .with(9_000_600, 80, "/tools/uv/uv")
+            .with(9_000_601, 81, "/usr/bin/vim")
+            .group(9_000_500, &[9_000_600, 9_000_601]);
         let mut killed = Vec::new();
         let report = reg.sweep_with(&now, &tools(), &mut |target| {
             killed.push(target);
@@ -797,9 +844,9 @@ mod tests {
         });
         // Listed again after the kill (the fake does not change), never killed twice, and the
         // group itself is never signalled.
-        assert_eq!(killed, vec![Target::Process(600)]);
+        assert_eq!(killed, vec![Target::Process(9_000_600)]);
         assert_eq!(report.killed.len(), 1);
-        assert_eq!(report.killed[0].pid, 600);
+        assert_eq!(report.killed[0].pid, 9_000_600);
         assert_eq!(report.killed[0].exe, PathBuf::from("/tools/uv/uv"));
         assert_eq!(report.error, None);
         assert!(reg.entries().expect("entries").is_empty());
@@ -1129,5 +1176,60 @@ mod tests {
         let _ = ours.wait();
         drop(kept);
         assert!(reg.entries().expect("entries").is_empty());
+    }
+
+    /// Root in a data root of another account stops nothing and leaves the list as it is: that
+    /// account writes the list.
+    #[cfg(unix)]
+    #[test]
+    fn an_elevated_process_does_not_sweep_another_accounts_data_root() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        if crate::backend::load_guard::elevation().is_elevated() {
+            return; // The temp folder would be root's own.
+        }
+        let dir = temp();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        process::prepare(&mut cmd);
+        let mut child = cmd.spawn().expect("sleep");
+        let reg = Registry::new(dir.path());
+        // Its owner is gone, everything else matches: an ordinary sweep stops it.
+        std::mem::forget(
+            reg.record_as("export", child.id(), u32::MAX - 2, 1, &OsProbe)
+                .expect("record"),
+        );
+        let before = std::fs::read(reg.path()).expect("list");
+        with_test_policy(
+            "blue-onyx-prism fetch",
+            Class::RunsTools,
+            Elevation::Root,
+            || {
+                sweep_orphans_once(dir.path());
+            },
+        );
+        let running = child.try_wait().expect("wait").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running, "the process was stopped");
+        assert_eq!(std::fs::read(reg.path()).expect("list"), before);
+    }
+
+    #[test]
+    fn who_may_sweep() {
+        let foreign = || Ownership::Foreign {
+            path: PathBuf::from("/data"),
+            uid: 501,
+        };
+        let unread = || Ownership::Unreadable {
+            path: PathBuf::from("/data"),
+            error: "denied".to_string(),
+        };
+        let asked = || -> Ownership { panic!("the owner is not asked") };
+        assert!(may_sweep(Elevation::None, asked));
+        assert!(!may_sweep(Elevation::Administrator, asked));
+        assert!(!may_sweep(Elevation::System, asked));
+        assert!(may_sweep(Elevation::Root, || Ownership::Ours));
+        assert!(!may_sweep(Elevation::Root, foreign));
+        assert!(!may_sweep(Elevation::Root, unread));
     }
 }

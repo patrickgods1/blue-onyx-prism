@@ -1,4 +1,4 @@
-//! Resource catalog and resolver (docs/PLAN.md, "On-demand resources"). Synthetic hardware and
+//! Resource catalog and resolver (docs/history/PLAN.md, "On-demand resources"). Synthetic hardware and
 //! install snapshots; no network, no runtime libraries.
 
 use blue_onyx_prism::backend::detect::{
@@ -11,6 +11,10 @@ use blue_onyx_prism::model::ModelFamilyKind;
 use blue_onyx_prism::resources::catalog::{
     self, CUDA_LIBS_ID, Flavor, Layout, OPENVINO_RUNTIME_ID, Platform, ResourceKind,
     SHIPPED_PLATFORMS,
+};
+use blue_onyx_prism::resources::export::{
+    ExportJob, Paths,
+    train::{TrainPaths, env_job},
 };
 use blue_onyx_prism::resources::resolve::{
     FETCH_FOR_CONFIG, Installed, Resolution, downloadable_options, is_plain_update, needed,
@@ -1071,9 +1075,22 @@ fn missing_model_files() {
 
     // Only the class file missing: the model resource is still needed.
     let inst = inst.with_files(&["models/IPcam-general.onnx"]);
-    let r = needed(&cfg, &HardwareInfo::new("linux", "x86_64", vec![]), &inst);
+    let linux = HardwareInfo::new("linux", "x86_64", vec![]);
+    let r = needed(&cfg, &linux, &inst);
     assert_eq!(ids(&r), ["model:IPcam-general"]);
     assert!(r.needs[0].reason.contains("IPcam-general.yaml"));
+    assert_eq!(r.models[0].note, None);
+    // Unless the model file is the user's own (N113): it runs as it is, and that is said.
+    let own = inst.clone().with_own_model("models/IPcam-general.onnx");
+    let r = needed(&cfg, &linux, &own);
+    assert!(r.is_satisfied(), "{:?}", ids(&r));
+    let m = r.model("IPcam-general").unwrap();
+    assert_eq!(m.error, None);
+    assert!(m.device.is_some());
+    let note = m.note.as_deref().unwrap();
+    assert!(note.contains("is not the catalog's file"), "{note}");
+    let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &linux, &own);
+    assert!(text.contains(note), "{text}");
 
     // D-FINE / RF-DETR ship no class file: the model alone is enough, and a missing model
     // needs a single `.onnx` part.
@@ -1210,7 +1227,7 @@ fn auto_download_off_reports_with_command() {
     assert!(r.downloads().is_empty(), "nothing is downloaded");
     let msg = r.manual_message().unwrap();
     assert!(msg.contains(FETCH_FOR_CONFIG), "{msg}");
-    let ov_line = format!("OpenVINO runtime {} (237 MB)", catalog::OPENVINO_VERSION);
+    let ov_line = format!("OpenVINO runtime {} (244 MB)", catalog::OPENVINO_VERSION);
     assert!(msg.contains(&ov_line), "{msg}");
     assert!(msg.contains("Model IPcam-general"), "{msg}");
     assert_eq!(
@@ -1297,8 +1314,7 @@ fn disabled_models_and_builds_without_ort() {
 #[test]
 fn detect_installed_reads_the_layout() {
     use blue_onyx_prism::resources::resolve::detect_installed;
-    let root = std::env::temp_dir().join(format!("bop-resources-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::common::temp_dir("resources");
     std::fs::create_dir_all(root.join("openvino")).unwrap();
     std::fs::write(
         root.join("openvino/VERSION"),
@@ -1325,7 +1341,6 @@ fn detect_installed_reads_the_layout() {
     if std::env::var_os("ORT_DYLIB_PATH").is_none() {
         assert_eq!(inst.active_ort, None);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1403,8 +1418,7 @@ fn fetch_jobs_follow_the_resolver() {
 fn detect_installed_reads_manifests() {
     use blue_onyx_prism::resources::manager::{MANIFEST_FILE, Manifest};
     use blue_onyx_prism::resources::resolve::detect_installed;
-    let root = std::env::temp_dir().join(format!("bop-manifest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::common::temp_dir("manifest");
     let write = |dir: &str, id: &str| {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         let m = Manifest {
@@ -1439,7 +1453,6 @@ fn detect_installed_reads_manifests() {
     assert_eq!(inst.installed_version("onnxruntime-cpu"), None);
     let dml = catalog::onnxruntime("windows", "x86_64", Flavor::DirectMl).unwrap();
     assert!(inst.outdated(dml));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1519,6 +1532,10 @@ fn outdated_openvino_is_updated_after_a_restart() {
 fn openvino_versions_on_disk() {
     use blue_onyx_prism::resources::manager::{MANIFEST_FILE, Manifest, pending_dir};
     use blue_onyx_prism::resources::resolve::detect_installed;
+    // Where this shell names an OpenVINO, that one is what counts.
+    if std::env::var_os("OPENVINO_INSTALL_DIR").is_some() {
+        return;
+    }
     let root = crate::common::temp_dir("ov-update");
     let ov = root.join("openvino");
     let hw = win(vec![intel_igpu(0)]);
@@ -1579,7 +1596,10 @@ fn openvino_versions_on_disk() {
     // A user-managed openvino_dir is never updated, whatever our folder holds.
     manifest(&ov, "2025.1.0");
     let user = root.join("my-openvino");
-    std::fs::create_dir_all(&user).unwrap();
+    let libs = user.join("runtime/lib/intel64");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    std::fs::write(libs.join(format!("{prefix}openvino_c{suffix}")), b"").unwrap();
     let mine = Config {
         openvino_dir: Some(user.clone()),
         ..cfg.clone()
@@ -1705,7 +1725,15 @@ fn catalog_model_from_an_older_pin_is_updated() {
             sha256: vec![],
             files: res.parts.iter().map(|p| p.file_name.to_string()).collect(),
         };
-        std::fs::write(manifest_path(res, &models), serde_json::to_vec(&m).unwrap()).unwrap();
+        // With the sizes, as the manager writes it.
+        let mut m = serde_json::to_value(&m).unwrap();
+        m["sizes"] = res
+            .parts
+            .iter()
+            .map(|p| (p.file_name.to_string(), serde_json::json!(b"weights".len())))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        std::fs::write(manifest_path(res, &models), m.to_string()).unwrap();
     };
     manifest("v0-old");
     let inst = with_ov(detect_installed(&cfg, &root, None));
@@ -1728,6 +1756,34 @@ fn catalog_model_from_an_older_pin_is_updated() {
     // The manager's jobs put it into the models folder under the data root.
     let jobs = blue_onyx_prism::resources::manager::jobs_for(&r, &r.needs, &root);
     assert_eq!(jobs[0].target, root.join("models"));
+
+    // The user's own model saved over it (N113): no update, neither here nor on the card.
+    let file = models.join(res.parts[0].file_name);
+    std::fs::write(&file, b"trained here").unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert_eq!(inst.installed_version(res.id), None);
+    assert!(needed(&cfg, &hw, &inst).is_satisfied());
+    // Nor a download when its class file is gone too.
+    let yaml = models.join(res.parts[1].file_name);
+    let names = std::fs::read(&yaml).unwrap();
+    std::fs::remove_file(&yaml).unwrap();
+    let r = needed(&cfg, &hw, &with_ov(detect_installed(&cfg, &root, None)));
+    assert!(r.is_satisfied() && r.models[0].note.is_some());
+    std::fs::write(&yaml, names).unwrap();
+    // An update that a crash cut off after the new model came: still one.
+    let new = std::fs::File::create(&file).unwrap();
+    new.set_len(res.parts[0].size).unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert_eq!(ids(&needed(&cfg, &hw, &inst)), [res.id]);
+    std::fs::write(&file, b"weights").unwrap();
+    // A manifest from before 0.3.0 has no sizes, so it cannot tell: no update.
+    let path = manifest_path(res, &models);
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("sizes");
+    std::fs::write(&path, old.to_string()).unwrap();
+    let inst = with_ov(detect_installed(&cfg, &root, None));
+    assert!(needed(&cfg, &hw, &inst).is_satisfied());
 
     // The current version: nothing.
     manifest(res.version);
@@ -2060,7 +2116,7 @@ fn rfdetr_large_is_an_export_now() {
 
     // The old onnx-community download on disk: its manifest is another version, so it does not
     // count as installed and the plan says it is outdated.
-    let root = std::env::temp_dir().join(format!("bop-rfdetr-old-{}", std::process::id()));
+    let root = crate::common::temp_dir("rfdetr-old");
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();
     std::fs::write(models.join("rfdetr-large.onnx"), b"old v1 model").unwrap();
@@ -2070,7 +2126,7 @@ fn rfdetr_large_is_an_export_now() {
     )
     .unwrap();
     let cfg = Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..config(vec![model("models/rfdetr-large.onnx")])
     };
     let inst = blue_onyx_prism::resources::resolve::detect_installed(&cfg, &root, None);
@@ -2087,7 +2143,6 @@ fn rfdetr_large_is_an_export_now() {
     assert!(!blue_onyx_prism::resources::export::is_exported(
         res, &models
     ));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2164,4 +2219,26 @@ fn fetch_routes_yolo26_to_the_exporter() {
         ResourceKind::ExportModel | ResourceKind::Tool
     )));
     assert!(requested_exports(&req, "windows", "x86_64").is_empty());
+}
+
+/// The manager asks the real disk. The crate's own tests cannot see it: there the default is
+/// "unknown".
+#[test]
+fn the_download_manager_knows_the_free_disk_space() {
+    let root = std::env::temp_dir();
+    let opts = blue_onyx_prism::resources::manager::ManagerOptions::new(&root);
+    assert!((opts.free_space)(&root).is_some());
+}
+
+/// The free space is really asked: in the crate's own tests it is unknown, which refuses nothing.
+#[test]
+fn an_export_and_a_training_setup_know_the_free_space() {
+    let dir = std::env::temp_dir();
+    let res = catalog::export_model("yolo26n").unwrap();
+    let export = ExportJob::new(res, Paths::new(&dir, dir.join("models")));
+    let paths = TrainPaths::new(&dir, dir.join("models"));
+    let training = env_job(&paths, res, Platform::current());
+    for job in [export, training] {
+        assert!((job.free_space)(&job.paths.tools).is_some(), "{}", job.task);
+    }
 }

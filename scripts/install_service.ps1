@@ -54,7 +54,7 @@
       named as what it most likely is, the CLI run without --config. This
       script moves none of it (a move made as administrator over files the old service's account
       could still change could be redirected): it stops before any change and names the steps to
-      take by hand (README "Upgrading an archive install"): remove the old service, extract this
+      take by hand (docs/guides/install.md "Upgrading an archive install"): remove the old service, extract this
       release to a new folder, run this script from there with -NoStart (the service stays
       disabled while the old folder is read), copy what you keep into the data root yourself
       (robocopy /XJD /XJF, which copies and follows no link), run this script with -NoStart
@@ -131,7 +131,8 @@
       <data root>\tools\hf (a Hugging Face token) protected DACLs of their own: Administrators and
       SYSTEM full control, the service's SID Modify (tools\hf: read), no Users
     - Configures automatic restart on failure and firewall rules for the HTTP and HTTPS ports,
-      both limited to the local subnet and the Domain and Private network profiles
+      both limited to the service's exe, the local subnet and the Domain and Private network
+      profiles
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout,
       the first time this script runs the exe, after the install dir has its permissions),
       so an OS restart gives the service time for its bounded stop
@@ -397,7 +398,7 @@ $ranAs = @(@($svcSid, (Get-BopServiceSid $ServiceName), $(if ($existing) { Get-S
 # An install in an earlier version's layout (Get-BopOldLayout): its config and data beside the exe,
 # here or beside the exe the existing service runs (its command line, Get-BopImagePathExe: only a
 # quoted full path is read, any other is refused). Nothing of it is moved: the steps by hand
-# (Get-BopOldLayoutRefusal; README "Upgrading an archive install"). A config alone in the install
+# (Get-BopOldLayoutRefusal; docs/guides/install.md "Upgrading an archive install"). A config alone in the install
 # dir with no service is named as what it most likely is (Get-BopStrayConfigRefusal).
 $defaultRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism'
 $shownRoot = if ($DataRoot) { $DataRoot } else { $defaultRoot }
@@ -409,7 +410,7 @@ if ($existing) {
     try {
         $image = Get-BopImagePathExe ([string]$existing.PathName)
     } catch {
-        Stop-Install "the service $ServiceName exists, and its command line (ImagePath) $($_.Exception.Message), so this script cannot tell which folder it runs from (an earlier install's config and data could be there). Copy what you want to keep from that folder as README ""Upgrading an archive install"" says, then remove the service as administrator (sc.exe delete $ServiceName) and run this script again."
+        Stop-Install "the service $ServiceName exists, and its command line (ImagePath) $($_.Exception.Message), so this script cannot tell which folder it runs from (an earlier install's config and data could be there). Copy what you want to keep from that folder as docs/guides/install.md ""Upgrading an archive install"" says, then remove the service as administrator (sc.exe delete $ServiceName) and run this script again."
     }
     $oldArgs = $image.Args
     $oldDirs += [System.IO.Path]::GetDirectoryName($image.Exe).TrimEnd('\')
@@ -1082,18 +1083,19 @@ if (-not $useSystem) {
     Write-Host "A save_image_path or log_path outside $dataRoot added later needs: icacls <dir> /grant `"${runAs}:(OI)(CI)M`""
 }
 
-# Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
-# a cafe's network keeps the ports closed). An existing rule of an older install gets that scope
-# and those profiles too.
+# Both ports, for the service's exe only (another program on the port gets no rule), the local
+# subnet only, on the Domain and Private profiles (never Public: a laptop on a cafe's network
+# keeps the ports closed). An existing rule of an older install gets that program, scope and those
+# profiles too.
 foreach ($rule in @(
         @{ Name = "Blue Onyx Prism ($Port)"; Port = $Port },
         @{ Name = "Blue Onyx Prism HTTPS ($HttpsPort)"; Port = $HttpsPort })) {
     Write-Host "Firewall rule for TCP $($rule.Port) (local subnet, Domain and Private profiles) ..."
     $existing = Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     if ($existing) {
-        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private
+        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private -Program $exe
     } else {
-        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow -Program $exe | Out-Null
     }
 }
 

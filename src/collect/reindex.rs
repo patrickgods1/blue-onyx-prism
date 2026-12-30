@@ -13,16 +13,21 @@
 //! never changed or removed. Each day folder is done on its own, under the dataset's index lock
 //! ([`super::layout::lock_index`], shared with the collector's append, an import and retention's
 //! rewrite, in any process), so a frame the collector writes meanwhile is not lost or listed twice:
-//! the index is read again under the lock and a frame it names now is left alone. One day's lines go in
-//! one synced write ([`super::layout::append_lines`]). A day whose index cannot be read is left as
-//! it is (a rewrite from it would drop its lines); one whose lock is not had in time is counted
-//! and left for the next run.
+//! the index is read again under the lock and a frame it names now is left alone ([`named_frames`]).
+//! One day's lines go in one synced write ([`super::layout::append_lines`]). A day whose index cannot
+//! be read is left as it is (a rewrite from it would drop its lines); one whose lock is not had in
+//! time is counted and left for the next run.
 //!
 //! The line is [`super::record::IndexLine::of`] the sidecar, with `bytes` the image's and the
 //! sidecar's size on disk, and `scene` and `camera` the day folder's, so the line names the frame
 //! it sits beside whatever spelling the sidecar has. A sidecar that does not parse, or names
 //! another frame than its file does, makes no line: the frame is counted as skipped, with the
 //! reason of the first few.
+//!
+//! A frame can have a line and be unlisted all the same, because this version cannot use the line. One
+//! with a damaged byte does not count, so the frame gets a good one beside it. One of whole text may be a
+//! newer version's, where a second line would count the frame twice: the frame stays as it is, and the
+//! log says so.
 
 use super::labels::strays;
 use super::layout::{self, INDEX_FILE};
@@ -45,9 +50,11 @@ pub struct Report {
     /// The first [`SAMPLE`] skipped frames, each with the reason.
     pub skipped_sample: Vec<String>,
     /// Day folders left as they are: their lock was not had in time, their index could not be
-    /// read, or the write failed. A next run tries them again.
+    /// read, or the write failed. A next run tries them again. A folder that could not
+    /// be listed counts as one, and so does a review queue that could not be read: what it lists is not
+    /// known, so no frame without an index line is touched.
     pub failed_days: u64,
-    /// The first [`SAMPLE`] failures, each with the day and the reason.
+    /// The first [`SAMPLE`] failures, each with the folder or file and the reason.
     pub failed_sample: Vec<String>,
 }
 
@@ -56,6 +63,9 @@ pub struct Report {
 pub fn repair(dir: &Path, dry_run: bool) -> Report {
     let found = strays::scan(dir);
     let mut report = Report::default();
+    for why in &found.unread {
+        note_failed(&mut report, format!("{why}; no line is added"));
+    }
     // By day folder (`scene/camera/date`), the stems in sorted order (their time order).
     let mut by_day: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rel in &found.unlisted {
@@ -66,7 +76,8 @@ pub fn repair(dir: &Path, dry_run: bool) -> Report {
     for (key, stems) in by_day {
         let day = dir.join(&key);
         if dry_run {
-            let (lines, skipped) = lines_for(&day, &key, &stems, &HashSet::new());
+            let known = named_frames(&day, &key, &stems).unwrap_or_default();
+            let (lines, skipped) = lines_for(&day, &key, &stems, &known);
             report.added += lines.len() as u64;
             note_skipped(&mut report, skipped);
             report.days += u64::from(!lines.is_empty());
@@ -78,15 +89,17 @@ pub fn repair(dir: &Path, dry_run: bool) -> Report {
                 report.days += u64::from(added > 0);
                 note_skipped(&mut report, skipped);
             }
-            Err(reason) => {
-                report.failed_days += 1;
-                if report.failed_sample.len() < SAMPLE {
-                    report.failed_sample.push(format!("{key}: {reason}"));
-                }
-            }
+            Err(reason) => note_failed(&mut report, format!("{key}: {reason}")),
         }
     }
     report
+}
+
+fn note_failed(report: &mut Report, why: String) {
+    report.failed_days += 1;
+    if report.failed_sample.len() < SAMPLE {
+        report.failed_sample.push(why);
+    }
 }
 
 /// The report as the command prints it (`dry_run`: what a run would do).
@@ -121,12 +134,12 @@ pub fn report_text(dir: &Path, r: &Report, dry_run: bool) -> String {
     if r.failed_days > r.failed_sample.len() as u64 {
         let _ = writeln!(
             out,
-            "  ... and {} more day folder(s) not done",
+            "  ... and {} more not done",
             r.failed_days - r.failed_sample.len() as u64
         );
     }
     if r.failed_days > 0 {
-        let _ = writeln!(out, "Run it again to retry the day folders not done.");
+        let _ = writeln!(out, "Run it again to try what was not done.");
     } else if r.added > 0 && !dry_run {
         let _ = writeln!(
             out,
@@ -149,11 +162,12 @@ fn note_skipped(report: &mut Report, skipped: Vec<String>) {
 fn repair_day(day: &Path, key: &str, stems: &[String]) -> Result<(u64, Vec<String>), String> {
     let lock = layout::lock_index(day).map_err(|e| format!("{e:#}"))?;
     let path = day.join(INDEX_FILE);
-    let index = layout::read_lines::<IndexLine>(&path);
-    if let Some(e) = index.failed {
-        return Err(format!("reading {e}; its index is left as it is"));
-    }
-    let known: HashSet<String> = index.lines.into_iter().map(|l| l.id).collect();
+    let known = named_frames(day, key, stems).map_err(|e| {
+        format!(
+            "reading {}: {e}; its index is left as it is",
+            path.display()
+        )
+    })?;
     let (lines, skipped) = lines_for(day, key, stems, &known);
     if lines.is_empty() {
         return Ok((0, skipped));
@@ -167,6 +181,53 @@ fn repair_day(day: &Path, key: &str, stems: &[String]) -> Result<(u64, Vec<Strin
     drop(lock);
     super::labels::index::day_written(day);
     Ok((texts.len() as u64, skipped))
+}
+
+/// The frames the index of `day` names in a line of whole text (UTF-8): they get no other line. Warns
+/// of those of `stems` whose line this version cannot use, as it cannot help them.
+fn named_frames(day: &Path, key: &str, stems: &[String]) -> std::io::Result<HashSet<String>> {
+    let bytes = match std::fs::read(day.join(INDEX_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) => return Err(e),
+    };
+    let date = key.rsplit('/').next().unwrap_or_default();
+    let mut named = HashSet::new();
+    // Those a line lists here, as [`strays`] sees it: another program can have added one meanwhile.
+    let mut listed = HashSet::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        let Some((stem, text)) = layout::line_frame(line).zip(std::str::from_utf8(line).ok())
+        else {
+            continue;
+        };
+        if serde_json::from_str::<IndexLine>(text)
+            .is_ok_and(|l| l.rel(date) == format!("{key}/{stem}.jpg"))
+        {
+            listed.insert(stem.clone());
+        }
+        named.insert(stem);
+    }
+    let unread: Vec<&str> = stems
+        .iter()
+        .filter(|s| named.contains(*s) && !listed.contains(*s))
+        .map(String::as_str)
+        .collect();
+    if !unread.is_empty() {
+        tracing::warn!(
+            "{}: {} frame(s) stay unlisted: their index line cannot be read by this version, or names \
+             another camera (a newer version's, or a damaged one): {}{}",
+            day.display(),
+            unread.len(),
+            unread
+                .iter()
+                .take(SAMPLE)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", "),
+            if unread.len() > SAMPLE { ", ..." } else { "" }
+        );
+    }
+    Ok(named)
 }
 
 /// The lines for `stems` of `day` (`key` = `scene/camera/date`) that `known` does not name, and the
@@ -197,218 +258,28 @@ fn lines_for(
 
 /// The line of the frame `stem` of `day`, from its sidecar.
 fn line_of(day: &Path, stem: &str, scene: &str, camera: &str) -> Result<IndexLine, String> {
-    let side = day.join(format!("{stem}.json"));
     let image = std::fs::metadata(day.join(format!("{stem}.jpg")))
         .map_err(|e| format!("the image cannot be read ({e})"))?;
-    let bytes = std::fs::read(&side).map_err(|e| format!("the sidecar cannot be read ({e})"))?;
-    let record: Record =
-        serde_json::from_slice(&bytes).map_err(|e| format!("the sidecar does not parse ({e})"))?;
-    if record.id != stem {
-        return Err(format!("its sidecar names the frame {}", record.id));
-    }
-    let mut line = IndexLine::of(&record, image.len() + bytes.len() as u64);
+    let (record, bytes) = sidecar_of(day, stem)?;
+    let mut line = IndexLine::of(&record, image.len() + bytes);
     line.scene = scene.to_string();
     line.camera = camera.to_string();
     Ok(line)
 }
 
+/// The sidecar of the frame `stem` of `day` and its size: `<stem>.json` is one when it parses as a
+/// [`Record`] of that frame (LabelMe writes a file of that name beside any image). Err: why not.
+pub(crate) fn sidecar_of(day: &Path, stem: &str) -> Result<(Record, u64), String> {
+    let bytes = std::fs::read(day.join(format!("{stem}.json")))
+        .map_err(|e| format!("the sidecar cannot be read ({e})"))?;
+    let record: Record =
+        serde_json::from_slice(&bytes).map_err(|e| format!("the sidecar does not parse ({e})"))?;
+    if record.id != stem {
+        return Err(format!("its sidecar names the frame {}", record.id));
+    }
+    Ok((record, bytes.len() as u64))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
-    use super::*;
-    use crate::collect::labels::strays::Strays;
-    use std::path::PathBuf;
-
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("bop-reindex-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn day(&self) -> PathBuf {
-            self.0.join(DAY)
-        }
-
-        /// A whole frame through the one writer: image, sidecar and line.
-        fn frame(&self, stem: &str) {
-            let mut record = crate::collect::record::tests::record();
-            record.scene = "day".into();
-            record.camera = "drive".into();
-            let day = self.day();
-            layout::write_frame(&day, stem, &[0xFF, 0xD8, 1, 2, 3], &mut record).unwrap();
-        }
-
-        /// The frame as a copy that missed its line leaves it: the line cut out of the index.
-        fn lose_line(&self, stem: &str) {
-            let path = self.day().join(INDEX_FILE);
-            let kept: Vec<String> = std::fs::read_to_string(&path)
-                .unwrap()
-                .lines()
-                .filter(|l| !l.contains(stem))
-                .map(str::to_string)
-                .collect();
-            std::fs::write(&path, kept.join("\n") + "\n").unwrap();
-        }
-
-        fn ids(&self) -> Vec<String> {
-            layout::read_index(&self.day().join(INDEX_FILE))
-                .into_iter()
-                .map(|l| l.id)
-                .collect()
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    const DAY: &str = "day/drive/2026-11-20";
-    const A: &str = "20261120T000000000Z_aaaaaaaa";
-    const B: &str = "20261120T000100000Z_bbbbbbbb";
-    const C: &str = "20261120T000200000Z_cccccccc";
-
-    fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let name = p.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
-                    out.push((name, std::fs::read(&p).unwrap()));
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    #[test]
-    fn frames_that_lost_their_line_get_it_back_and_nothing_else_changes() {
-        let d = Dir::new();
-        for s in [A, B, C] {
-            d.frame(s);
-        }
-        d.lose_line(B);
-        d.lose_line(C);
-        let s = strays::find(&d.0);
-        assert_eq!(s.unlisted, 2, "{s:?}");
-        assert_eq!(s.count, 0, "{s:?}");
-        let before = tree(&d.0);
-        let line_a = std::fs::read_to_string(d.day().join(INDEX_FILE)).unwrap();
-
-        let r = repair(&d.0, false);
-        assert_eq!(
-            (r.added, r.days, r.skipped, r.failed_days),
-            (2, 1, 0, 0),
-            "{r:?}"
-        );
-        assert_eq!(d.ids(), [A, B, C]);
-        // The line already there is byte for byte as it was; every other file is untouched.
-        let after = std::fs::read_to_string(d.day().join(INDEX_FILE)).unwrap();
-        assert!(after.starts_with(&line_a), "{after}");
-        let others = |t: Vec<(String, Vec<u8>)>| {
-            t.into_iter()
-                .filter(|(n, _)| !n.ends_with(INDEX_FILE))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(others(tree(&d.0)), others(before));
-        assert_eq!(strays::find(&d.0), Strays::default());
-        // The line is the one the writer made: the same fields and sizes.
-        let want = {
-            let c = Dir::new();
-            c.frame(B);
-            layout::read_index(&c.day().join(INDEX_FILE))
-        };
-        let got = layout::read_index(&d.day().join(INDEX_FILE));
-        assert_eq!(got[1], want[0]);
-        // A second run has nothing to do.
-        assert_eq!(repair(&d.0, false), Report::default());
-    }
-
-    #[test]
-    fn a_dry_run_counts_and_writes_nothing() {
-        let d = Dir::new();
-        d.frame(A);
-        d.frame(B);
-        d.lose_line(B);
-        let before = tree(&d.0);
-        let r = repair(&d.0, true);
-        assert_eq!((r.added, r.days), (1, 1), "{r:?}");
-        assert_eq!(tree(&d.0), before);
-    }
-
-    #[test]
-    fn a_missing_index_file_is_made() {
-        let d = Dir::new();
-        d.frame(A);
-        std::fs::remove_file(d.day().join(INDEX_FILE)).unwrap();
-        assert_eq!(repair(&d.0, false).added, 1);
-        assert_eq!(d.ids(), [A]);
-    }
-
-    #[test]
-    fn a_bad_sidecar_is_skipped_with_its_reason_and_the_rest_are_written() {
-        let d = Dir::new();
-        for s in [A, B, C] {
-            d.frame(s);
-            d.lose_line(s);
-        }
-        std::fs::write(d.day().join(format!("{A}.json")), b"{ not json").unwrap();
-        // B's sidecar names another frame.
-        let other = std::fs::read_to_string(d.day().join(format!("{C}.json"))).unwrap();
-        std::fs::write(d.day().join(format!("{B}.json")), other).unwrap();
-        let r = repair(&d.0, false);
-        assert_eq!((r.added, r.skipped), (1, 2), "{r:?}");
-        assert_eq!(d.ids(), [C]);
-        assert!(r.skipped_sample[0].contains("does not parse"), "{r:?}");
-        assert!(r.skipped_sample[1].contains("names the frame"), "{r:?}");
-    }
-
-    #[test]
-    fn the_line_names_the_folder_whatever_the_sidecar_spells() {
-        let d = Dir::new();
-        d.frame(A);
-        let side = d.day().join(format!("{A}.json"));
-        let text = std::fs::read_to_string(&side).unwrap();
-        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        v["camera"] = "Drive Cam".into();
-        v["scene"] = "night".into();
-        std::fs::write(&side, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
-        d.lose_line(A);
-        assert_eq!(repair(&d.0, false).added, 1);
-        let l = &layout::read_index(&d.day().join(INDEX_FILE))[0];
-        assert_eq!((l.scene.as_str(), l.camera.as_str()), ("day", "drive"));
-        assert_eq!(strays::find(&d.0), Strays::default());
-    }
-
-    #[test]
-    fn an_index_that_cannot_be_read_is_left_alone() {
-        let d = Dir::new();
-        d.frame(A);
-        // A folder where the file belongs: reading it fails, and a write would too.
-        let path = d.day().join(INDEX_FILE);
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        let r = repair(&d.0, false);
-        assert_eq!((r.added, r.failed_days), (0, 1), "{r:?}");
-        assert!(path.is_dir());
-    }
-
-    #[test]
-    fn a_frame_a_queue_line_names_is_not_touched() {
-        let d = Dir::new();
-        d.frame(A);
-        d.lose_line(A);
-        layout::append_review(&d.0, &[format!("{DAY}/{A}.jpg")]).unwrap();
-        // Known to the queue: not unlisted, so no line is written for it.
-        assert_eq!(repair(&d.0, false), Report::default());
-    }
-}
+mod tests;

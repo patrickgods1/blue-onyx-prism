@@ -1,4 +1,4 @@
-//! Device options and the `auto` ranking (docs/PLAN.md, "Auto ranking"). Pure: the inputs are
+//! Device options and the `auto` ranking (docs/history/PLAN.md, "Auto ranking"). Pure: the inputs are
 //! the detected [`HardwareInfo`], a [`RuntimeProbe`] of what each runtime offers, and whether the
 //! model has an `.onnx` file; no runtime library is touched here.
 //!
@@ -21,9 +21,9 @@
 //! is supported. A model with benchmark results reorders its ranking by measured speed
 //! ([`Selection::apply_measured_order`]).
 //!
-//! NPU is listed but never picked automatically. ONNX Runtime options need an
-//! `.onnx` file: a model given as `.xml` uses a sibling `<stem>.onnx`, otherwise its ORT options
-//! are "needs ONNX export" and `auto` skips them.
+//! NPU is listed but never ranked by hardware; only a model's benchmark results can put it in
+//! `auto`'s order. ONNX Runtime options need an `.onnx` file: a model given as `.xml` uses a
+//! sibling `<stem>.onnx`, otherwise its ORT options are "needs ONNX export" and `auto` skips them.
 
 use super::detect::{CudaVersion, GpuAdapter, GpuVendor, HardwareInfo};
 use super::spec::{Device, Runtime, Target};
@@ -289,8 +289,9 @@ impl RuntimeProbe {
     }
 }
 
-/// One selectable device. Three states: runnable; downloadable (not runnable, but `download`
-/// says what to fetch to make it so); unavailable (not runnable, `reason` says why).
+/// One selectable device. Four states: runnable; downloadable (not runnable, but `download`
+/// says what to fetch to make it so); used after a restart of the process (not runnable now,
+/// `after_restart`, `reason` says what to do); unavailable (not runnable, `reason` says why).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceOption {
     #[serde(serialize_with = "ser_display")]
@@ -302,6 +303,8 @@ pub struct DeviceOption {
     pub reason: Option<String>,
     /// Not runnable now, but downloading these resources makes it runnable.
     pub download: Option<DownloadOffer>,
+    /// Not runnable now, but installed: this process holds another ONNX Runtime flavor.
+    pub after_restart: bool,
 }
 
 /// What a "downloadable" device option needs (from `resources::resolve::downloadable_options`).
@@ -323,12 +326,14 @@ impl DeviceOption {
         !self.runnable && self.download.is_some()
     }
 
-    /// "ok", "download" or "no".
+    /// "ok", "download", "restart" or "no".
     pub fn status(&self) -> &'static str {
         if self.runnable {
             "ok"
         } else if self.download.is_some() {
             "download"
+        } else if self.after_restart {
+            "restart"
         } else {
             "no"
         }
@@ -379,12 +384,23 @@ impl Selection {
                 runnable: false,
                 reason: Some("not installed".to_string()),
                 download: Some(offer),
+                after_restart: false,
             }),
         }
     }
 
-    /// Reorder `auto` by measured speed. `measured` is fastest first (a model's benchmark speed
-    /// order, see `benchmark::speed_order`); its entries that are runnable options here come
+    /// Mark `spec` usable after a restart of the process, with what to do as its reason. A runnable
+    /// option is left alone, and `auto` is never changed, as for [`Self::offer_download`].
+    pub(crate) fn offer_restart(&mut self, spec: Device) {
+        let mut options = self.options.iter_mut();
+        if let Some(o) = options.find(|o| o.spec == spec && !o.runnable) {
+            o.reason = Some(AFTER_RESTART.to_string());
+            o.after_restart = true;
+        }
+    }
+
+    /// Reorder `auto` by measured speed. `measured` is best first (a model's benchmark
+    /// speed order, see `benchmark::speed_order`); its entries that are runnable options here come
     /// first, CPU options excepted, then the rest of the static ranking in its order, so the CPU
     /// stays last. Entries that are not runnable options now (a device that is gone, or results
     /// of another ONNX Runtime flavor) are skipped; when none is left `auto` is unchanged.
@@ -429,6 +445,11 @@ pub fn onnx_path_for(model: &Path) -> Option<PathBuf> {
     let sibling = model.with_extension("onnx");
     sibling.is_file().then_some(sibling)
 }
+
+/// Reason given to options that wait for a restart. The first model that uses ONNX Runtime decides
+/// which flavor the next process loads, so the default model, which comes first, is the sure way.
+const AFTER_RESTART: &str = "installed: set the default model to it, save, then restart the service \
+     or the program; until then that model runs on the CPU";
 
 /// Reason given to ORT options of a model without an `.onnx` file.
 pub const NEEDS_ONNX: &str = "needs ONNX export (no <stem>.onnx next to the model)";
@@ -478,6 +499,7 @@ impl Builder<'_> {
             runnable: reason.is_none(),
             reason,
             download: None,
+            after_restart: false,
         });
     }
 
@@ -575,7 +597,12 @@ impl Builder<'_> {
                 if target == Target::TensorRt {
                     reason = reason.or_else(|| ort_tensorrt_unsupported(g));
                 }
-                self.push_ort_unless(target, Some(*ordinal), gpu_label(target, g), reason);
+                let label = if cuda_card_known(hw, g) {
+                    gpu_label(target, g)
+                } else {
+                    format!("ONNX Runtime {} (GPU {ordinal})", target.display_name())
+                };
+                self.push_ort_unless(target, Some(*ordinal), label, reason);
             }
         }
     }
@@ -825,13 +852,14 @@ impl<'a> GpuRanking<'a> {
     }
 }
 
-/// The NVIDIA GPUs with their CUDA ordinals (what `ort:cuda:N` means), in ordinal order. The
-/// driver's ordinals when it reported every NVIDIA GPU ([`GpuAdapter::cuda`]); otherwise the
-/// position among the NVIDIA adapters in platform order (exact with one NVIDIA GPU).
+/// The NVIDIA GPUs with their CUDA ordinals (what `ort:cuda:N` means), in ordinal order. When the
+/// driver reported any ([`GpuAdapter::cuda`]), only those: CUDA cannot use one it does not list
+/// (`CUDA_VISIBLE_DEVICES`). Otherwise the position among the NVIDIA adapters in platform order,
+/// which is a guess with more than one ([`cuda_card_known`]).
 pub(crate) fn cuda_ordinals(hw: &HardwareInfo) -> Vec<(u32, &GpuAdapter)> {
     let mut nvidia: Vec<&GpuAdapter> = hw.gpus_of(GpuVendor::Nvidia).collect();
     nvidia.sort_by_key(|g| g.index);
-    if nvidia.iter().all(|g| g.cuda.is_some()) {
+    if nvidia.iter().any(|g| g.cuda.is_some()) {
         let mut v: Vec<(u32, &GpuAdapter)> = nvidia
             .into_iter()
             .filter_map(|g| Some((g.cuda?.ordinal, g)))
@@ -841,6 +869,11 @@ pub(crate) fn cuda_ordinals(hw: &HardwareInfo) -> Vec<(u32, &GpuAdapter)> {
     } else {
         (0u32..).zip(nvidia).collect()
     }
+}
+
+/// `g` is surely the card that has its ordinal of [`cuda_ordinals`], so it may be named.
+pub(crate) fn cuda_card_known(hw: &HardwareInfo, g: &GpuAdapter) -> bool {
+    g.cuda.is_some() || hw.gpus_of(GpuVendor::Nvidia).count() == 1
 }
 
 /// Why the ONNX Runtime CUDA provider cannot run on NVIDIA GPU `g`: the CUDA build (`build`: the
@@ -872,7 +905,7 @@ pub(crate) fn ort_cuda_unsupported(
             "{} is compute capability {cc}; the installed ONNX Runtime {version} CUDA build \
              {needs}; ONNX Runtime {pinned} has kernels for it: update onnxruntime-cuda \
              (Resources on the Config page, or `blue-onyx-prism fetch --resource \
-             onnxruntime-cuda`) and restart",
+             onnxruntime-cuda`) and restart the service or the program",
             g.name
         ));
     }
@@ -968,359 +1001,4 @@ pub fn format_auto(sel: &Selection) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ovd(name: &str, full: &str, ty: &str) -> OvDevice {
-        OvDevice {
-            name: name.into(),
-            full_name: full.into(),
-            device_type: Some(ty.into()),
-        }
-    }
-
-    #[test]
-    fn bare_gpu_prefers_intel() {
-        let nv = ovd("GPU.0", "NVIDIA GeForce RTX 3060 (dGPU)", "discrete");
-        let intel = ovd("GPU.1", "Intel(R) UHD Graphics 630 (iGPU)", "integrated");
-        let cpu = ovd("CPU", "Intel(R) Core(TM) i5-8500", "");
-        let devs = [cpu.clone(), nv.clone(), intel.clone()];
-        assert_eq!(bare_gpu_device(&devs), Some(&intel));
-        // Intel first: GPU.0.
-        let arc = ovd("GPU.1", "Intel(R) Arc(TM) A770 (dGPU)", "discrete");
-        let igpu0 = ovd("GPU.0", "Intel(R) UHD Graphics 630 (iGPU)", "integrated");
-        assert_eq!(bare_gpu_device(&[igpu0.clone(), arc]), Some(&igpu0));
-        // No Intel GPU: GPU.0 (what the plugin's default resolves to).
-        assert_eq!(bare_gpu_device(std::slice::from_ref(&nv)), Some(&nv));
-        // One unnumbered GPU.
-        let single = ovd("GPU", "Intel(R) UHD Graphics 630 (iGPU)", "integrated");
-        assert_eq!(
-            bare_gpu_device(&[cpu.clone(), single.clone()]),
-            Some(&single)
-        );
-        assert_eq!(bare_gpu_device(&[cpu]), None);
-    }
-
-    #[test]
-    fn gpu_index_matches_by_name() {
-        let m = |names: &[&'static str], n| ov_gpu_name_matches(names.iter().copied(), n);
-        assert_eq!(m(&["CPU", "GPU.0", "GPU.1"], 1), Some("GPU.1"));
-        assert_eq!(m(&["CPU", "gpu.0", "GPU.1"], 0), Some("gpu.0"));
-        assert_eq!(m(&["CPU", "GPU.0", "GPU.1"], 2), None);
-        // One unnumbered GPU is GPU.0, and only GPU.0.
-        assert_eq!(m(&["CPU", "GPU"], 0), Some("GPU"));
-        assert_eq!(m(&["CPU", "gpu"], 0), Some("gpu"));
-        assert_eq!(m(&["CPU", "GPU"], 1), None);
-        // A bare GPU beside numbered ones does not stand in for GPU.0.
-        assert_eq!(m(&["GPU", "GPU.1"], 0), None);
-        // Numbered non-GPU devices do not count as numbered GPUs.
-        assert_eq!(m(&["NPU.0", "GPU"], 0), Some("GPU"));
-        assert_eq!(m(&["CPU", "NPU", "GPUX"], 0), None);
-        assert!(is_ov_gpu("gpu.3") && is_ov_gpu("GPU") && !is_ov_gpu("GPUX"));
-    }
-
-    #[test]
-    fn ov_device_helpers() {
-        let d = OvDevice {
-            name: "GPU.1".into(),
-            full_name: "Intel(R) Arc(TM) A770 Graphics (dGPU)".into(),
-            device_type: None,
-        };
-        assert!(d.is_gpu() && d.is_discrete() && d.is_intel_or_unknown());
-        assert_eq!(d.spec().unwrap().to_string(), "openvino:gpu.1");
-        let d = OvDevice {
-            device_type: Some("integrated".into()),
-            ..d
-        };
-        assert!(!d.is_discrete(), "DEVICE_TYPE wins over the name");
-        assert_eq!(OvDevice::named("CPU").spec().unwrap(), Device::OPENVINO_CPU);
-        assert_eq!(OvDevice::named("HETERO").spec(), None);
-    }
-
-    #[test]
-    fn ort_probe_reasons() {
-        let p = OrtProbe::not_in_build();
-        assert_eq!(
-            p.ep_error(Target::Cpu).as_deref(),
-            Some(super::super::ORT_UNAVAILABLE)
-        );
-        let p = OrtProbe::installed(
-            "gpu",
-            vec![
-                EpStatus::usable(Target::Cpu),
-                EpStatus::broken(Target::Cuda, "cudnn64_9.dll not found"),
-            ],
-        );
-        assert_eq!(p.ep_error(Target::Cpu), None);
-        assert_eq!(
-            p.ep_error(Target::Cuda).as_deref(),
-            Some("cudnn64_9.dll not found")
-        );
-        assert!(
-            p.ep_error(Target::DirectMl)
-                .unwrap()
-                .contains("(gpu) has no DirectML")
-        );
-    }
-
-    fn nvidia(name: &str, index: u32, cuda: Option<(u32, u32, u32)>) -> GpuAdapter {
-        GpuAdapter {
-            vendor: GpuVendor::Nvidia,
-            name: name.into(),
-            vram_mb: 8060,
-            index,
-            discrete: true,
-            cuda: cuda.map(|(ordinal, major, minor)| super::super::detect::CudaInfo {
-                ordinal,
-                compute_capability: super::super::detect::ComputeCapability::new(major, minor),
-            }),
-        }
-    }
-
-    fn uhd630(index: u32) -> GpuAdapter {
-        GpuAdapter {
-            vendor: GpuVendor::Intel,
-            name: "Intel(R) UHD Graphics 630".into(),
-            vram_mb: 128,
-            index,
-            discrete: false,
-            cuda: None,
-        }
-    }
-
-    /// OpenVINO with CPU + the Intel GPU, ONNX Runtime with every EP usable.
-    fn everything() -> RuntimeProbe {
-        RuntimeProbe {
-            openvino: OpenVinoProbe::with_device_names(&["CPU".into(), "GPU".into()]),
-            ort: OrtProbe::installed(
-                "cuda",
-                [
-                    Target::Cuda,
-                    Target::TensorRt,
-                    Target::DirectMl,
-                    Target::Cpu,
-                ]
-                .into_iter()
-                .map(EpStatus::usable)
-                .collect(),
-            ),
-        }
-    }
-
-    fn auto_text(sel: &Selection) -> String {
-        format_auto(sel)
-    }
-
-    #[test]
-    fn cuda_needs_a_supported_compute_capability() {
-        let probe = everything();
-        let cuda0 = device(Runtime::Ort, Target::Cuda, Some(0));
-        let trt0 = device(Runtime::Ort, Target::TensorRt, Some(0));
-
-        // GTX 1070 Ti (6.1) on Windows: the catalog's CUDA build runs it; TensorRT 10 does not.
-        let gpu = nvidia("NVIDIA GeForce GTX 1070 Ti", 0, Some((0, 6, 1)));
-        let hw = HardwareInfo::new("windows", "x86_64", vec![gpu, uhd630(1)]);
-        let sel = select(&hw, &probe, true);
-        assert!(sel.option(&cuda0).unwrap().runnable);
-        let trt = sel.option(&trt0).unwrap();
-        assert!(!trt.runnable);
-        assert_eq!(
-            trt.reason.as_deref(),
-            Some(
-                "NVIDIA GeForce GTX 1070 Ti is compute capability 6.1; TensorRT 10 needs 7.5+ \
-                 (Turing or newer); use ort:cuda"
-            )
-        );
-        assert_eq!(
-            auto_text(&sel),
-            "ort:cuda:0 -> ort:directml:0 -> openvino:gpu -> openvino:cpu"
-        );
-
-        // The same card with the old 1.24.4 CUDA flavor loaded: refused, with the update hint.
-        let old = RuntimeProbe {
-            ort: probe.ort.clone().with_version("1.24.4"),
-            ..probe.clone()
-        };
-        let sel = select(&hw, &old, true);
-        let o = sel.option(&cuda0).unwrap();
-        assert!(!o.runnable);
-        assert_eq!(
-            o.reason.as_deref(),
-            Some(
-                "NVIDIA GeForce GTX 1070 Ti is compute capability 6.1; the installed ONNX \
-                 Runtime 1.24.4 CUDA build needs 7.5+; ONNX Runtime 1.32.0 has kernels for it: \
-                 update onnxruntime-cuda (Resources on the Config page, or `blue-onyx-prism \
-                 fetch --resource onnxruntime-cuda`) and restart"
-            )
-        );
-        assert_eq!(
-            auto_text(&sel),
-            "ort:directml:0 -> openvino:gpu -> openvino:cpu"
-        );
-        // A CUDA library of a version the catalog does not know: the provider decides.
-        let other = RuntimeProbe {
-            ort: probe.ort.clone().with_version("1.20.0"),
-            ..probe.clone()
-        };
-        assert!(select(&hw, &other, true).option(&cuda0).unwrap().runnable);
-        // Another flavor loaded: its version says nothing about the CUDA build.
-        let dml = RuntimeProbe {
-            ort: OrtProbe::installed(
-                "directml",
-                [
-                    Target::Cuda,
-                    Target::TensorRt,
-                    Target::DirectMl,
-                    Target::Cpu,
-                ]
-                .into_iter()
-                .map(EpStatus::usable)
-                .collect(),
-            )
-            .with_version("1.24.4"),
-            ..probe.clone()
-        };
-        assert!(select(&hw, &dml, true).option(&cuda0).unwrap().runnable);
-
-        // 8.6, 7.5, 12.0 and unknown: CUDA first, as before.
-        for cuda in [Some((0, 8, 6)), Some((0, 7, 5)), Some((0, 12, 0)), None] {
-            let gpu = nvidia("NVIDIA GeForce RTX 3060", 0, cuda);
-            let hw = HardwareInfo::new("windows", "x86_64", vec![gpu, uhd630(1)]);
-            let sel = select(&hw, &probe, true);
-            assert!(sel.option(&cuda0).unwrap().runnable, "{cuda:?}");
-            assert!(sel.option(&trt0).unwrap().runnable, "{cuda:?}");
-            assert_eq!(
-                auto_text(&sel),
-                "ort:cuda:0 -> ort:tensorrt:0 -> ort:directml:0 -> openvino:gpu -> openvino:cpu",
-                "{cuda:?}"
-            );
-        }
-
-        // Gaps of the Windows build: A100 (8.0) and H100 (9.0) have no kernels.
-        for (name, cc) in [("NVIDIA A100", (0, 8, 0)), ("NVIDIA H100", (0, 9, 0))] {
-            let hw = HardwareInfo::new("windows", "x86_64", vec![nvidia(name, 0, Some(cc))]);
-            let reason = ort_cuda_unsupported(&hw, &hw.gpus[0], None).unwrap();
-            assert!(
-                reason.contains(
-                    "the ONNX Runtime 1.32.0 CUDA build has kernels for 6.1, 7.5, 8.6, 8.9, \
-                     12.0 only; use ort:directml or OpenVINO"
-                ),
-                "{reason}"
-            );
-        }
-        // Maxwell (5.2) on Windows: below the minimum of both builds, so no update hint.
-        let hw = HardwareInfo::new(
-            "windows",
-            "x86_64",
-            vec![nvidia("NVIDIA GeForce GTX 980", 0, Some((0, 5, 2)))],
-        );
-        assert_eq!(
-            ort_cuda_unsupported(&hw, &hw.gpus[0], None).as_deref(),
-            Some(
-                "NVIDIA GeForce GTX 980 is compute capability 5.2; the ONNX Runtime 1.32.0 CUDA \
-                 build needs 6.1+; use ort:directml or OpenVINO"
-            )
-        );
-        assert_eq!(
-            ort_cuda_unsupported(&hw, &hw.gpus[0], Some("1.24.4")).as_deref(),
-            Some(
-                "NVIDIA GeForce GTX 980 is compute capability 5.2; the ONNX Runtime 1.24.4 CUDA \
-                 build needs 7.5+; use ort:directml or OpenVINO"
-            )
-        );
-
-        // Linux: the CUDA build has sm_60 code, so Pascal runs; Maxwell (5.2) does not and
-        // B200 (10.0) is a gap.
-        let linux = |cc: (u32, u32, u32)| {
-            HardwareInfo::new("linux", "x86_64", vec![nvidia("NVIDIA GPU", 0, Some(cc))])
-        };
-        let hw = linux((0, 6, 1));
-        assert_eq!(ort_cuda_unsupported(&hw, &hw.gpus[0], None), None);
-        let hw = linux((0, 5, 2));
-        let reason = ort_cuda_unsupported(&hw, &hw.gpus[0], None).unwrap();
-        assert!(
-            reason.contains("needs 6.0+; use OpenVINO or ort:cpu"),
-            "{reason}"
-        );
-        assert!(!select(&hw, &probe, true).option(&cuda0).unwrap().runnable);
-        let hw = linux((0, 10, 0));
-        let reason = ort_cuda_unsupported(&hw, &hw.gpus[0], None).unwrap();
-        assert!(
-            reason.contains("has kernels for 6.0, 7.0, 7.5, 8.0, 8.6, 8.9, 9.0, 12.0 only"),
-            "{reason}"
-        );
-
-        // A driver too old for the CUDA 12 libraries refuses CUDA and TensorRT alike.
-        let hw = HardwareInfo::new(
-            "windows",
-            "x86_64",
-            vec![nvidia("NVIDIA GeForce RTX 3060", 0, Some((0, 8, 6)))],
-        )
-        .with_cuda_driver(11, 8);
-        let sel = select(&hw, &probe, true);
-        for spec in [cuda0, trt0] {
-            let o = sel.option(&spec).unwrap();
-            assert!(!o.runnable, "{spec}");
-            assert_eq!(
-                o.reason.as_deref(),
-                Some(
-                    "the NVIDIA driver supports CUDA 11.8; the CUDA 12 libraries need a driver \
-                     with CUDA 12.0 support (R525 or newer); update the NVIDIA driver"
-                )
-            );
-        }
-        let hw = hw.with_cuda_driver(12, 4);
-        assert!(select(&hw, &probe, true).option(&cuda0).unwrap().runnable);
-    }
-
-    #[test]
-    fn cuda_ordinals_follow_the_driver() {
-        // DXGI lists the 3060 first, the driver (fastest first) the 4090.
-        let a = nvidia("NVIDIA GeForce RTX 3060", 0, Some((1, 8, 6)));
-        let b = nvidia("NVIDIA GeForce RTX 4090", 2, Some((0, 8, 9)));
-        let hw = HardwareInfo::new("windows", "x86_64", vec![a, uhd630(1), b]);
-        let v: Vec<(u32, &str)> = cuda_ordinals(&hw)
-            .into_iter()
-            .map(|(o, g)| (o, g.name.as_str()))
-            .collect();
-        assert_eq!(
-            v,
-            [
-                (0, "NVIDIA GeForce RTX 4090"),
-                (1, "NVIDIA GeForce RTX 3060")
-            ]
-        );
-        let sel = select(&hw, &everything(), true);
-        let label = &sel
-            .option(&device(Runtime::Ort, Target::Cuda, Some(1)))
-            .unwrap()
-            .label;
-        assert!(label.contains("RTX 3060"), "{label}");
-
-        // Any GPU unknown to the driver: positions in platform order, as before.
-        let a = nvidia("NVIDIA GeForce RTX 3060", 0, Some((1, 8, 6)));
-        let b = nvidia("NVIDIA GeForce RTX 4090", 2, None);
-        let hw = HardwareInfo::new("windows", "x86_64", vec![a, b]);
-        let v: Vec<(u32, u32)> = cuda_ordinals(&hw)
-            .into_iter()
-            .map(|(o, g)| (o, g.index))
-            .collect();
-        assert_eq!(v, [(0, 0), (1, 2)]);
-    }
-
-    #[test]
-    fn onnx_sibling_lookup() {
-        let dir = crate::test_dirs::TempDir::new("select");
-        let xml = dir.join("m.xml");
-        let onnx = dir.join("m.onnx");
-        let lone = dir.join("lone.xml");
-        std::fs::write(&xml, "x").unwrap();
-        std::fs::write(&lone, "x").unwrap();
-        assert_eq!(onnx_path_for(&xml), None);
-        std::fs::write(&onnx, "x").unwrap();
-        assert_eq!(onnx_path_for(&xml), Some(onnx.clone()));
-        assert_eq!(onnx_path_for(&onnx), Some(onnx.clone()));
-        assert_eq!(onnx_path_for(&lone), None);
-        assert_eq!(onnx_path_for(&dir.join("missing.onnx")), None);
-    }
-}
+mod tests;

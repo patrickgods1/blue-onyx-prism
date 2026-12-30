@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own, so no newer
+# run cancels it: in a shared group GitHub cancels an older pending run even without
+# cancel-in-progress, and the release gate (packaging/release/ci_green.py) counts that as red.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -18,41 +25,51 @@ env:
   BOP_REQUIRE_PYTHON: "1"
   # The same for `node` (tests/it/js_rules.rs); the hosted images have it.
   BOP_REQUIRE_NODE: "1"
+  # The release build here is only tested with: release.yml builds what ships, with thin LTO (Cargo.toml),
+  # and packaging.yml builds the same to test it. For the whole workflow, not one step: the later `cargo run --release`
+  # steps would build again with other settings. "off", because `false` still means thin local LTO.
+  CARGO_PROFILE_RELEASE_LTO: "off"
 
 jobs:
   check:
     name: build-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A hung test (e.g. a provider deadlock) must not hold a runner for the default 6 h. A cold
-    # Windows build plus the release build and every test takes about 40 min (slowest green job
-    # of the last 60 runs: Windows 35, macOS 25, Ubuntu 18). The long steps have their own
+    # build plus the release build and every test takes up to about an hour (slowest green job
+    # of the last 80 runs: macOS 60, Windows 55, Ubuntu 39). The long steps have their own
     # limits below, at least twice the slowest green run of that step, so a hang costs one step's
     # limit; this one catches the sum.
-    timeout-minutes: 70
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Ubuntu is pinned: `ubuntu-latest` moved to 26.04, for which actions/python-versions has no
-        # 3.11.9 build (setup-python fails: "The version '3.11.9' ... was not found for Ubuntu 26.04").
+        # Ubuntu is pinned: `ubuntu-latest` moved to 26.04 on its own, and actions/python-versions may
+        # not have the Python below for a new Ubuntu yet.
         os: [windows-latest, ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the parent on main, for the last steps of a move/ branch
       # The Ubuntu runner reached 793 MB free in this job, which failed tests.
       - name: Free disk space
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: scripts/ci/free_disk.sh
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           components: rustfmt, clippy
+      # Saved by runs on main only (PRs restore main's): every PR's own entries filled the
+      # repository's cache limit, which evicted main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tests drive scripts/*.py, so the interpreter is chosen here, not by the runner image.
-      # 3.11 is the training env's Python (export::PYTHON_VERSION); 3.11.9 is the last 3.11 that
+      # 3.13 is the training env's Python (export::PYTHON_VERSION); 3.13.17 is the last 3.13 that
       # actions/python-versions has for Windows and macOS arm64 (later ones are source-only).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11.9"
+          python-version: "3.13.17"
       - name: Install Python test packages
         shell: bash
         timeout-minutes: 5
@@ -77,7 +94,7 @@ jobs:
       # Fixture-dependent tests are #[ignore]d here; they run in "Integration tests (real models)".
       # --no-fail-fast: the first failing test binary must not hide the others.
       - name: Unit tests (no OpenVINO needed)
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: cargo test --locked --no-fail-fast
       # Also after a failure above: the two builds fail for different reasons.
       - name: Unit tests (OpenVINO only)
@@ -88,7 +105,7 @@ jobs:
         if: runner.os == 'Linux'
         run: df -h .
       - name: Build release (all binaries)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: cargo build --locked --release --bins
       # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
       - name: Fetch OpenVINO runtime
@@ -96,8 +113,8 @@ jobs:
         timeout-minutes: 10
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-openvino --dest target/release/openvino
       # Hosted Windows runners run elevated, so the Windows smoke loads its runtimes from Program Files.
-      # An elevated server refuses runtime folders others can change (S1d, README "Commands run as
-      # administrator or root"), and the workspace's volume lets every signed-in user change them.
+      # An elevated server refuses runtime folders others can change (S1d, docs/guides/network-and-accounts.md "Commands run
+      # as administrator or root"), and the workspace's volume lets every signed-in user change them.
       # The folder is made first: Program Files' inherited DACL lets Users only read what is made
       # in it; should a runner image grant more, the folder gets a protected DACL of its own here
       # (administrators and SYSTEM full, Users read and run). The server's own check is the test.
@@ -141,8 +158,8 @@ jobs:
         timeout-minutes: 10
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- download-models --name IPcam-general --dir target/release/models
       # RT-DETRv2 (i64 orig_target_sizes input, stretch preprocessing, the CoreML pinned-batch
-      # path): without it the RT-DETR parts of the integration tests are skipped. YOLO26 needs an
-      # AGPL export and stays a manual release-checklist step.
+      # path): `backend_ort` fails without it. YOLO26 needs an AGPL export and stays a manual
+      # release-checklist step.
       - name: Download RT-DETRv2 small
         shell: bash
         timeout-minutes: 10
@@ -173,11 +190,12 @@ jobs:
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-onnxruntime --flavor cpu --dir target/release/onnxruntime
       # The ignored tests need models/, openvino/ and onnxruntime/ (flat, as `--dir` installs it) under
       # BLUE_ONYX_TEST_ROOT, which is where the steps above installed them. A missing fixture fails
-      # the test. They run on the debug test binaries (reusing the cargo cache); the runtime is found
-      # through the root, not through the binary's location.
+      # the test. The `measure_` tests are run by hand: they need a variable, a GPU or a dataset copy,
+      # and fail without it. The step uses the debug test binaries (reusing the cargo cache); the runtime
+      # is found through the root, not through the binary's location.
       - name: Integration tests (real models)
         timeout-minutes: 15
-        run: cargo test --locked --no-fail-fast -- --ignored --test-threads=1
+        run: cargo test --locked --no-fail-fast -- --ignored --skip measure_ --test-threads=1
         env:
           BLUE_ONYX_TEST_ROOT: ${{ github.workspace }}/target/release
       - name: Smoke test (ONNX Runtime CPU)
@@ -198,7 +216,7 @@ jobs:
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:cpu \
             --onnxruntime-dir "$ORT" --cache-dir target/release/cache ${RT[@]+"${RT[@]}"}
       # The hosted macOS runners are Apple Silicon. The IPcam YOLOv5 model is the one the CoreML
-      # rewrite path (onnx_rewrite.rs) exists for. The ORT build is the CPU flavor fetched above
+      # rewrite path (src/backend/onnx_rewrite/) exists for. The ORT build is the CPU flavor fetched above
       # (the macOS package includes the CoreML provider).
       - name: Smoke test (ONNX Runtime CoreML)
         if: runner.os == 'macOS'
@@ -230,6 +248,27 @@ jobs:
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:directml \
             --onnxruntime-dir "$BOP_CI_RUNTIMES/onnxruntime-directml" --openvino-dir "$BOP_CI_RUNTIMES/openvino" \
             --cache-dir target/release/cache
+      # A branch named move/... (docs/DEVELOPMENT.md "Move pull requests"): what this commit has, then what its
+      # parent on main has, for the job `move-check`. Last, because the second list needs the parent checked out
+      # and built. In place: from a second folder with this target folder cargo may reuse this commit's
+      # programs, and debug builds read assets/ from where they were built, so new would be compared with new.
+      - name: List the tests and served files of both commits
+        if: startsWith(github.head_ref, 'move/')
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          mkdir -p dist/move-tools
+          cp scripts/ci/check_move.py dist/move-tools/
+          python -I dist/move-tools/check_move.py snapshot ci dist/move/new
+          git checkout --detach HEAD^1
+          python -I dist/move-tools/check_move.py snapshot ci dist/move/old
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.head_ref, 'move/')
+        with:
+          name: move-ci-${{ runner.os }}
+          path: dist/move
+          if-no-files-found: error
       - name: Disk space at the end
         if: ${{ always() && runner.os == 'Linux' }}
         run: df -h .
@@ -259,9 +298,51 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories bans licenses sources
+      # The checks below are independent: each runs even when an earlier one failed.
       - name: THIRD_PARTY_LICENSES.md matches Cargo.lock
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/gen_third_party.py --check
       # Pins that must agree: requirements vs hashed locks, catalog vs requirements, every workflow's
       # Rust vs rust-toolchain.toml, the Dockerfile's OpenVINO image vs the catalog; deny.toml review dates.
       - name: Dependency pins consistent
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/ci/check_deps.py consistency
+      - name: Doc links and section pointers
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/docs/check_refs.py --check
+      - name: README charts match their data
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/docs/gen_readme_charts.py --check
+      - name: The shipped README's pinned links
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/docs/pin_readme.py --self-test
+
+  # For branches named move/...: compares the lists that `check` made. Of its own, so that an edited pull
+  # request text needs only this job again. Skipped for every other run, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (tests, served files)
+    needs: check
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: move-ci-*
+          path: dist/move
+          merge-multiple: true
+      - name: Read the pull request's text
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > dist/move-allow.md
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare ci dist/move/old dist/move/new --allow dist/move-allow.md

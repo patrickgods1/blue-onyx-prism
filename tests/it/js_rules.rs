@@ -261,7 +261,11 @@ fn fresh_box(r: &mut Rng, bbox: [f32; 4], label: &str) -> LabelBox {
         state,
         origin,
         reason,
-        model_label: r.chance(15).then(|| r.pick(&["truck", "car"]).to_string()),
+        // Another class, or another spelling of the box's own: which one depends on its label.
+        model_label: r.chance(15).then(|| {
+            r.pick(&["truck", "car", "Car", "motorbike", "pedestrian"])
+                .to_string()
+        }),
         orig_bbox: r.chance(10).then_some([1.0, 2.0, 3.0, 4.0]),
         difficult: r.chance(10),
         reject_reason: (state == BoxState::Rejected && r.chance(20))
@@ -747,6 +751,134 @@ fn the_rules_agree_with_their_rust_twins() {
     }
 }
 
+/// An accepted auto box of `label` the model called `was`.
+fn accepted_as(label: &str, was: Option<&str>, bbox: [f32; 4], score: f32) -> LabelBox {
+    LabelBox {
+        label: label.to_string(),
+        bbox,
+        source: Source::Auto,
+        score: Some(score),
+        state: BoxState::Accepted,
+        origin: None,
+        reason: None,
+        model_label: was.map(str::to_string),
+        orig_bbox: None,
+        difficult: false,
+        reject_reason: None,
+        auto: AutoInfo::default(),
+    }
+}
+
+/// `relabelledFrom` says what [`LabelBox::relabelled_from`] says for every pair of these names, and
+/// both sides go by it: a class only spelled another way neither wins a stack nor hides a suggested
+/// class; a class a person changed does both.
+#[test]
+fn a_respelled_class_is_no_relabel_on_either_side() {
+    if !have_node() {
+        return;
+    }
+    const RELABELLED: &str = r#"
+const fs = require('fs');
+require(process.argv[2]);
+const R = globalThis.ReviewRules;
+const boxes = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(boxes.map(R.relabelledFrom)));
+"#;
+    let (a, near) = ([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 95.0]);
+    let names = [
+        "",
+        " ",
+        "\u{2003}",
+        "car",
+        "Car",
+        " car ",
+        "truck",
+        "person",
+        "PEDESTRIAN",
+        "people",
+        "motorcycle",
+        "motorbike\u{2003}",
+        "Bike",
+        "bicycle",
+        "raccoon",
+        "Raccoon",
+    ];
+    let boxes: Vec<LabelBox> = names
+        .iter()
+        .flat_map(|label| {
+            std::iter::once(None)
+                .chain(names.map(Some))
+                .map(move |was| accepted_as(label, was, a, 0.5))
+        })
+        .collect();
+    let rust: Vec<Option<&str>> = boxes.iter().map(LabelBox::relabelled_from).collect();
+    assert_eq!(node_with(RELABELLED, &json!(boxes)), json!(rust));
+
+    let (classes, none) = (
+        ["person", "car", "truck", "motorcycle", "dog"]
+            .map(String::from)
+            .to_vec(),
+        Vec::<String>::new(),
+    );
+    let w = Wanted {
+        classes: &classes,
+        hidden: &none,
+    };
+    for (label, was, relabelled) in [
+        ("motorcycle", "motorbike", false),
+        ("person", "pedestrian", false),
+        ("car", "truck", true),
+        ("motorcycle", "bicycle", true),
+    ] {
+        // The other box of the stack has the better score.
+        let stack = LabelFile {
+            boxes: vec![
+                accepted_as(label, Some(was), a, 0.2),
+                accepted_as(label, None, near, 0.9),
+            ],
+            ..LabelFile::default()
+        };
+        let keeper = usize::from(!relabelled);
+        assert_eq!(stacks::stacks(&stack.boxes, &w)[0].keeper, keeper, "{was}");
+        let page = node(&json!({
+            "classes": classes,
+            "hidden": none,
+            "frames": [request_of(&stack, &w)],
+        }));
+        let groups = json!([{"members": [0, 1], "keeper": keeper}]);
+        assert_eq!(page["frames"][0]["groups"], groups, "{was}");
+
+        let suggested = LabelFile {
+            status: Status::Reviewed,
+            boxes: vec![accepted_as(label, Some(was), a, 0.5)],
+            refine: vec![refine::Suggestion {
+                kind: refine::Kind::Relabel,
+                target: Some(a),
+                target_label: None,
+                bbox: None,
+                label: Some("dog".to_string()),
+                score: Some(0.9),
+                why: String::new(),
+                spot: None,
+                answer: None,
+                run: String::new(),
+            }],
+            ..LabelFile::default()
+        };
+        let live = rust_refine_live(&suggested, Some(&w));
+        assert_eq!(live.len(), usize::from(!relabelled), "{was}");
+        let page = node_with(
+            REFINE_DRIVER,
+            &json!({
+                "classes": classes,
+                "hidden": none,
+                "cases": [{"labels": suggested, "wanted": true}],
+            }),
+        );
+        assert_eq!(js_refine_live(&page["cases"][0]["live"]), live, "{was}");
+    }
+}
+
 #[test]
 fn the_constants_are_the_rust_ones() {
     if !have_node() {
@@ -845,7 +977,7 @@ fn the_differences_are_the_documented_ones() {
     };
     assert!(stacks::stacks(&clocks, &w).is_empty());
 
-    // An alias of a hidden class: the page knows no aliases.
+    // An alias of a hidden class: the page's `isUnwanted` knows no aliases.
     let plants = vec!["potted plant".to_string()];
     let aliased = vec![plain("pottedplant", a), plain("pottedplant", near)];
     let w = Wanted {
@@ -1945,6 +2077,7 @@ process.stdout.write(JSON.stringify({
   unreadable_none: F.unreadableLine(0),
   unreadable_one: F.unreadableLine(1),
   unreadable_many: F.unreadableLine(3),
+  unread: [F.unreadLine(0), F.unreadLine(undefined), F.unreadLine(1), F.unreadLine(3), F.unreadLine(3, true)],
 }));
 "#;
     let refine = asset("train-refine.js");
@@ -2016,6 +2149,17 @@ process.stdout.write(JSON.stringify({
     assert_eq!(
         got["unreadable_many"],
         "3 label files could not be read; their frames were left out"
+    );
+    // What a card's own walk could not read; none and an answer without the number say nothing.
+    assert_eq!(
+        got["unread"],
+        json!([
+            "",
+            "",
+            "1 file or folder could not be read, so the counts here may be too low.",
+            "3 files or folders could not be read, so the counts here may be too low.",
+            "At least 3 files or folders could not be read, so the counts here may be too low.",
+        ])
     );
 }
 
@@ -2372,6 +2516,70 @@ process.stdout.write(JSON.stringify({
     assert!(got["none"].is_null() && got["nothing"].is_null());
 }
 
+/// What the X-AnyLabeling import says (`DatasetImport` in `assets/train-dataset.js`, from
+/// `xany::ImportReport`): every outcome in the status lines, a bounded list of the clashes, and
+/// "Import anyway" asking about and sending all of them.
+#[test]
+fn the_import_report_names_what_was_left_alone() {
+    if !have_node() {
+        return;
+    }
+    let driver = r#"
+const fs = require('fs');
+require(process.argv[2]);
+const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.dataset), 'dom.js'));   // PrismFmt, as the page loads it first
+require(req.dataset);
+const I = globalThis.DatasetImport;
+const clash = (i, why) => ({ file: 'f' + i + '.json', frame: 'ir/cam/2026-10-21/f' + i + '.jpg', revision: 'r' + i, why });
+const many = [];
+for (let i = 0; i < 53; i++) many.push(clash(i, i ? 'no_record' : 'changed_since_export'));
+const none = { imported: 0, same: 0, untouched: 0, unchecked: 0, unmatched: 0, clashes: [] };
+process.stdout.write(JSON.stringify({
+  all: I.lines({ imported: 1, same: 2, untouched: 1, unchecked: 4, unmatched: 5, clashes: many }),
+  none: I.lines(none),
+  listed: I.listed(many),
+  few: I.listed(many.slice(0, 2).concat(clash(2, 'changed_since_listed'))),
+  one: I.question(many.slice(0, 1), 'D:/x'),
+  question: I.question(many, 'D:/x'),
+  anyway: I.anyway(many),
+  problems: I.problems({ errors: ['a.json: e'], warnings: ['b.json: w'], notes: ['folder'] }),
+  noProblems: I.problems(none),
+}));
+"#;
+    let got = node_with(driver, &json!({"dataset": asset("train-dataset.js")}));
+    assert_eq!(
+        got["all"],
+        json!([
+            "Imported 1 frame.",
+            "Left alone: 2 files already the same as in Review, 1 file with nothing new since \
+             the export or the last import, 4 files not checked in X-AnyLabeling, 5 files without a frame in the dataset.",
+            "53 files not imported because Review may hold newer work: listed below."
+        ])
+    );
+    assert_eq!(got["none"], json!(["Imported 0 frames."]));
+    let listed = got["listed"].as_array().unwrap();
+    assert_eq!((listed.len(), &listed[50]), (51, &json!("and 3 more")));
+    assert_eq!(
+        got["few"],
+        json!([
+            "ir/cam/2026-10-21/f0.jpg: its labels changed since the export",
+            "ir/cam/2026-10-21/f1.jpg: no usable record of its export, so it is not known what changed since",
+            "ir/cam/2026-10-21/f2.jpg: its label file was saved again since it was listed"
+        ])
+    );
+    assert!(got["one"].as_str().unwrap().contains("on 1 frame with"));
+    assert_eq!(
+        got["question"],
+        "Replace the work done in Review on 53 frames with what the X-AnyLabeling files in D:/x say? This cannot be undone."
+    );
+    let anyway = got["anyway"].as_object().unwrap();
+    assert_eq!((anyway.len(), &anyway["f52.json"]), (53, &json!("r52")));
+    // The page shows the first problems only: the folder's come first.
+    assert_eq!(got["problems"], json!(["folder", "a.json: e", "b.json: w"]));
+    assert_eq!(got["noProblems"], json!([]));
+}
+
 /// The export report's lines on the camera days held out for good (`DatasetHeldout.lines` in
 /// `assets/train-dataset.js`, from `ExportReport.heldout`).
 #[test]
@@ -2414,7 +2622,7 @@ process.stdout.write(JSON.stringify({
     assert_eq!(
         got["custom"],
         json!([
-            "3 camera days held out for good; held out here too. Other split settings add none (only the default split does)."
+            "3 camera days held out for good; held out here too. Other split settings add none."
         ])
     );
     let many = got["many"][0].as_str().unwrap();

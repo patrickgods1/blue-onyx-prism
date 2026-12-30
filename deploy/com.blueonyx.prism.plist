@@ -5,7 +5,8 @@
   by root; the daemon runs as the _blueonyx role account and writes only to its data root
   /usr/local/var/blue-onyx-prism (config, models, cache, downloads) and /var/log/blue-onyx-prism.
   The config's log_path sends the log to daily files there (14 kept); stdout/stderr only carry
-  what is printed before logging starts (and panics), rotated by /etc/newsyslog.d/blue-onyx-prism.conf.
+  what is printed before logging starts (and panics). Their file is in a folder of root's, because
+  newsyslog rotates it as root (/etc/newsyslog.d/blue-onyx-prism.conf); the installer makes it.
 -->
 <plist version="1.0">
 <dict>
@@ -54,8 +55,8 @@
         <integer>4096</integer>
     </dict>
     <key>StandardOutPath</key>
-    <string>/var/log/blue-onyx-prism/stdout.log</string>
+    <string>/var/log/blue-onyx-prism-launchd/stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/var/log/blue-onyx-prism/stdout.log</string>
+    <string>/var/log/blue-onyx-prism-launchd/stdout.log</string>
 </dict>
 </plist>

@@ -56,16 +56,6 @@ impl Seen {
     }
 }
 
-/// The training record beside the model file of `m`.
-fn record_of(config: &Config, m: &ModelConfig) -> std::path::PathBuf {
-    let path = config.data_path(&m.path);
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!("{stem}.provenance.json"))
-}
-
 /// What `m` saw (see the module docs); `files` are the set's image names, matched against the
 /// run's record of image sources.
 pub fn of_model<'a>(
@@ -73,7 +63,7 @@ pub fn of_model<'a>(
     m: &ModelConfig,
     files: impl IntoIterator<Item = &'a str>,
 ) -> Seen {
-    if !record_of(config, m).is_file() {
+    if !crate::model::record::provenance_of(&config.data_path(&m.path)).is_file() {
         return Seen::NoRecord;
     }
     let s = match crate::training::autolabel::seen_frames(config, m, &mut Vec::new()) {

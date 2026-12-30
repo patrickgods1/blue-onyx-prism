@@ -122,6 +122,17 @@ impl Pipeline {
         self.slots.iter().any(Option::is_some)
     }
 
+    /// When the oldest inference that may still run was submitted (an overdue one is not done:
+    /// its `done` only says that it is collected without a completion).
+    pub(super) fn oldest_running(&self) -> Option<Instant> {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|f| f.done.is_none() || f.overdue)
+            .map(|f| f.submitted)
+            .min()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.pending.is_empty() && self.order.is_empty() && !self.busy()
     }
@@ -238,5 +249,29 @@ mod tests {
         assert_eq!(p.slots[2].as_ref().unwrap().done, Some(at));
         p.slots[0] = None;
         assert_eq!(p.free_slot(), Some(0));
+    }
+
+    #[test]
+    fn the_oldest_running_inference_is_one_without_an_answer() {
+        let mut p = Pipeline::default();
+        p.resize(4);
+        assert_eq!(p.oldest_running(), None);
+        let t = Instant::now();
+        let at = |secs, done: bool, overdue| {
+            let submitted = t + Duration::from_secs(secs);
+            Some(InFlight {
+                submitted,
+                done: done.then_some(submitted),
+                overdue,
+                ..in_flight(1)
+            })
+        };
+        p.slots[0] = at(1, true, false);
+        assert_eq!(p.oldest_running(), None, "answered, only not collected");
+        p.slots[1] = at(3, false, false);
+        p.slots[2] = at(2, true, true);
+        assert_eq!(p.oldest_running(), Some(t + Duration::from_secs(2)));
+        p.slots[2] = None;
+        assert_eq!(p.oldest_running(), Some(t + Duration::from_secs(3)));
     }
 }

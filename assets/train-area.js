@@ -584,11 +584,13 @@
     return !(n.tab === tab && (!more || more === here));
   }
 
-  // The strip's counts: one definition per word (src/server/train/mod.rs Summary, the glossary's
+  // The strip's counts: one definition per word (src/server/train/next_step.rs Summary, the glossary's
   // frames_* keys). "To review" is the Review list (frames_queued; Review's own count leaves out
   // the frames whose details file is missing or unreadable, which it lists as unreadable); the
   // unreviewed frames never sent to it show as "not sent to review" (on Collect too) so the
-  // number never reads as lost work. `counted` false: the review counts show "…".
+  // number never reads as lost work. `counted` false: the review counts show "…". Files and folders
+  // the count could not read stand behind the review counts, which leave their frames out, and before
+  // the exports: Review's strip is one line, cut off at its end.
   function stripItems(s) {
     var unknown = s.counted ? null : "…";
     var plural = function (n, one, many) { return n === 1 ? one : many; };
@@ -600,8 +602,12 @@
     if (!unknown && s.frames_not_sent > 0) {
       out.push({ tab: "collect", href: "/train/review?source=all", n: s.frames_not_sent, word: "not sent to review", term: "frames_not_sent" });
     }
+    out.push({ tab: "dataset", n: unknown || s.frames_reviewed, word: "reviewed", term: "frames_reviewed" });
+    if (!unknown && s.unreadable > 0) {
+      out.push({ tab: "dataset", href: "/train/dataset#coverage", n: s.unreadable,
+        word: plural(s.unreadable, "file or folder", "files or folders") + " not read" });
+    }
     out.push(
-      { tab: "dataset", n: unknown || s.frames_reviewed, word: "reviewed", term: "frames_reviewed" },
       { tab: "dataset", n: s.exports, word: plural(s.exports, "export", "exports"), term: "exports" },
       { tab: "train", n: s.runs, word: plural(s.runs, "run", "runs") },
       { tab: "models", n: s.models, word: plural(s.models, "model", "models") }
@@ -691,6 +697,27 @@
       (o.compared ? " (compared on the same held-out frames)" : "") +
       (bal.length ? "; training frames balanced by " + bal.join(", ") : "") + ".";
   }
+  // The question before the accepted boxes of unwanted classes on reviewed frames are rejected (POST
+  // /v1/review/reject-unwanted-reviewed), one text for Review, Dataset and Auto-label. `r` =
+  // {frames, boxes, drawn, classes} (`reviewed_with_unwanted`): a box drawn by hand goes at the
+  // frame's next save (labels::normalize), the others stay as rejected boxes. The server's message
+  // after it uses the same words (bulk_routes.rs reviewed_reject_message).
+  function unwantedQuestion(r) {
+    var n = r.boxes, drawn = Math.min(r.drawn || 0, n), others = n - drawn;
+    var text = r.frames + (r.frames === 1 ? " reviewed frame has " : " reviewed frames have ") + n +
+      (n === 1 ? " accepted box of " : " accepted boxes of ") + (r.classes || []).join(", ") +
+      (n === 1 ? ". Reject it too?" : ". Reject those too?");
+    if (drawn) {
+      text += " " + (others ? drawn + " of these boxes " + (drawn === 1 ? "was" : "were") :
+        n === 1 ? "This box was" : "These boxes were") + " drawn by hand. " +
+        (drawn === 1 ? "It is" : "They are") + " removed when the frame is next saved and cannot be brought back.";
+      if (others) text += others === 1 ? " The other one is kept as rejected." : " The others are kept as rejected.";
+    } else {
+      text += n === 1 ? " It is kept as rejected." : " They are kept as rejected.";
+    }
+    return text + (r.frames === 1 ? " The frame stays" : " The frames stay") + " reviewed; Cancel keeps the " +
+      (n === 1 ? "box as a training label." : "boxes as training labels.");
+  }
   // Collect's "Send to review" note: what pressing it does with the `n` ticked frames.
   function ticksLine(n) {
     if (!n) return "Tick frames to add them to the Review list.";
@@ -702,7 +729,7 @@
     alEntries: alEntries, alSelection: alSelection, keepAlOptions: keepAlOptions, alOptions: alOptions,
     jobs: jobs, latest: latest, follow: follow, nextShown: nextShown, stripItems: stripItems,
     importLine: importLine, importMissing: importMissing, refineLine: refineLine, trainLine: trainLine,
-    ticksLine: ticksLine, ride: ride, here: here
+    ticksLine: ticksLine, unwantedQuestion: unwantedQuestion, ride: ride, here: here
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 

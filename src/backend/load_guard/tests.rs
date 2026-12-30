@@ -148,7 +148,7 @@ fn is_refusal(e: &str, command: &str) -> bool {
 /// write would be: Windows grants Everyone modify (inherited by what is made inside), Unix sets
 /// mode 0777. False on a volume that keeps no permissions (FAT, exFAT): every folder there is
 /// open already, so the test proves nothing.
-fn open_up(dir: &Path) -> bool {
+pub(crate) fn open_up(dir: &Path) -> bool {
     #[cfg(windows)]
     {
         if !crate::backend::acl::keeps_acls(dir).unwrap() {
@@ -180,7 +180,7 @@ fn open_up(dir: &Path) -> bool {
 /// administrators, SYSTEM and this account may change; a machine whose temp folder is elsewhere
 /// (a shared volume) skips them with a note rather than failing on a folder above it. Under `CI`
 /// it fails instead: there a skip could hide a rule that refuses every private folder.
-fn private_here(path: &Path, depth: Depth) -> bool {
+pub(crate) fn private_here(path: &Path, depth: Depth) -> bool {
     let want = if path.exists() {
         Verdict::AdminOnly
     } else {
@@ -362,72 +362,6 @@ fn messages_say_what_why_and_what_instead() {
         "a service account (S-1-5-80-1-2-3-4-5)"
     );
     assert_eq!(account_name("S-1-5-32-545"), "Users");
-}
-
-/// Unix rules (pure, tested everywhere): owner root or this user; no group / other write inside;
-/// above, sticky folders may be world-writable and the user `sudo` ran for may own them.
-#[test]
-fn unix_rules() {
-    const ME: u32 = 1000;
-    assert_eq!(unix_entry_offender(0, 0o40755, false, ME), None);
-    assert_eq!(unix_entry_offender(ME, 0o100644, false, ME), None);
-    assert_eq!(
-        unix_entry_offender(999, 0o100644, false, ME).as_deref(),
-        Some("its owner (uid 999)")
-    );
-    assert_eq!(
-        unix_entry_offender(0, 0o40775, false, ME).as_deref(),
-        Some("its group (mode 0775)")
-    );
-    assert_eq!(
-        unix_entry_offender(0, 0o100666, false, ME).as_deref(),
-        Some("its group and others (mode 0666)")
-    );
-    assert_eq!(
-        unix_entry_offender(0, 0o41777, false, ME).as_deref(),
-        Some("its group and others (mode 1777)"),
-        "sticky counts only above"
-    );
-    // A link's own mode means nothing; its owner still counts.
-    assert_eq!(unix_entry_offender(0, 0o120777, true, ME), None);
-    assert!(unix_entry_offender(999, 0o120777, true, ME).is_some());
-    assert_eq!(unix_ancestor_offender(0, 0o41777, ME, None), None, "/tmp");
-    assert_eq!(unix_ancestor_offender(ME, 0o40700, ME, None), None);
-    assert!(unix_ancestor_offender(0, 0o40777, ME, None).is_some());
-    assert!(unix_ancestor_offender(0, 0o40775, ME, None).is_some());
-    assert!(unix_ancestor_offender(999, 0o40755, ME, None).is_some());
-    // Run by `sudo` for uid 1001: their folders above count as this account's; not inside.
-    assert_eq!(unix_ancestor_offender(1001, 0o40755, 0, Some(1001)), None);
-    assert!(unix_ancestor_offender(1001, 0o40775, 0, Some(1001)).is_some());
-    assert!(unix_ancestor_offender(1002, 0o40755, 0, Some(1001)).is_some());
-    assert!(unix_entry_offender(1001, 0o40755, false, 0).is_some());
-    // A link naming a folder above: its own owner counts.
-    assert_eq!(unix_link_offender(0, ME, None), None);
-    assert_eq!(unix_link_offender(1001, 0, Some(1001)), None);
-    assert_eq!(
-        unix_link_offender(999, ME, None).as_deref(),
-        Some("its owner (uid 999)")
-    );
-    // Fix 3: where a missing path would be made, sticky is no excuse (another account makes the
-    // path first in `/tmp`).
-    assert_eq!(unix_creation_offender(0o40755), None);
-    assert_eq!(unix_creation_offender(0o40700), None);
-    assert_eq!(
-        unix_creation_offender(0o41777).as_deref(),
-        Some("its group and others (mode 1777)"),
-        "/tmp"
-    );
-    assert_eq!(
-        unix_creation_offender(0o40775).as_deref(),
-        Some("its group (mode 0775)")
-    );
-    // `SUDO_UID` counts only for root, and never names root itself.
-    assert_eq!(sudo_uid(0, Some("1001")), Some(1001));
-    assert_eq!(sudo_uid(0, Some(" 1001\n")), Some(1001));
-    assert_eq!(sudo_uid(1000, Some("1001")), None);
-    assert_eq!(sudo_uid(0, Some("0")), None);
-    assert_eq!(sudo_uid(0, Some("me")), None);
-    assert_eq!(sudo_uid(0, None), None);
 }
 
 /// A missing folder in a private one is absent (nothing loads from it, and what is made there is
@@ -979,4 +913,74 @@ fn usr_passes_on_unix() {
         verdict(Path::new("/usr"), Depth::Shallow),
         Verdict::AdminOnly
     );
+}
+
+/// The preflight and the load judge the folder OpenVINO really comes from: the downloaded one while
+/// `openvino_dir` names a folder without the library, the named one as soon as it has it.
+#[test]
+fn the_folder_openvino_really_comes_from_is_judged() {
+    if !crate::test_dirs::in_own_process(
+        "backend::load_guard::tests::the_folder_openvino_really_comes_from_is_judged",
+    ) {
+        return;
+    }
+    const LIST: &str = "blue-onyx-prism list-devices";
+    let root = TempDir::new("guard-fallback");
+    let (named, downloaded) = (root.join("named"), root.join("openvino"));
+    std::fs::create_dir_all(&named).unwrap();
+    crate::test_dirs::put_openvino(&downloaded);
+    if !private_here(&root, Depth::Tree) || !open_up(&named) {
+        return;
+    }
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        openvino_dir: Some(named.clone()),
+        ..Default::default()
+    };
+    let preflight = || crate::cli::guard_preflight(&config, Class::LoadsRuntime, false);
+    let load = || {
+        let dir = config.openvino_dir_effective();
+        crate::backend::libs::prepare_environment(dir.as_deref())
+    };
+    with_test_policy(LIST, Class::LoadsRuntime, Elevation::Administrator, || {
+        preflight().unwrap();
+        // The library lands in the open folder after the preflight.
+        crate::test_dirs::put_openvino(&named);
+        let e = load().unwrap_err();
+        assert!(is_refusal(&e, LIST) && e.contains("named"), "{e}");
+        std::fs::remove_dir_all(named.join("runtime")).unwrap();
+        load().unwrap();
+    });
+}
+
+/// `openvino_dir` names a private folder, but one without the library: the downloaded OpenVINO that
+/// is used instead lies in an open one, and is refused.
+#[test]
+fn an_open_downloaded_openvino_is_refused_whatever_folder_is_named() {
+    // In a process of its own: a folder another test had chosen would be judged instead (Windows).
+    if !crate::test_dirs::in_own_process(
+        "backend::load_guard::tests::an_open_downloaded_openvino_is_refused_whatever_folder_is_named",
+    ) {
+        return;
+    }
+    const LIST: &str = "blue-onyx-prism list-devices";
+    let root = TempDir::new("guard-fallback-open");
+    let (named, downloaded) = (root.join("named"), root.join("openvino"));
+    std::fs::create_dir_all(&named).unwrap();
+    crate::test_dirs::put_openvino(&downloaded);
+    if !private_here(&root, Depth::Tree) || !open_up(&downloaded) {
+        return;
+    }
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        openvino_dir: Some(named),
+        ..Default::default()
+    };
+    with_test_policy(LIST, Class::LoadsRuntime, Elevation::Administrator, || {
+        let e = crate::cli::guard_preflight(&config, Class::LoadsRuntime, false).unwrap_err();
+        assert!(is_refusal(&e, LIST), "{e}");
+        let dir = config.openvino_dir_effective();
+        let e = crate::backend::libs::prepare_environment(dir.as_deref()).unwrap_err();
+        assert!(is_refusal(&e, LIST), "{e}");
+    });
 }

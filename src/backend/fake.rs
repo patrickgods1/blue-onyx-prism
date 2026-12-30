@@ -47,6 +47,17 @@ impl Step {
     }
 }
 
+impl super::Runtimes {
+    /// The fake lists an OpenVINO CPU and GPU, so that a sweep plans both.
+    pub(crate) fn with_openvino_cpu_and_gpu(mut self) -> Self {
+        self.probe.openvino = super::select::OpenVinoProbe {
+            error: None,
+            devices: ["CPU", "GPU"].map(super::select::OvDevice::named).into(),
+        };
+        self
+    }
+}
+
 /// The `[1, N, 6]` output tensor of a YOLO26 model holding `rows`.
 pub(crate) fn yolo26_output(rows: &[[f32; 6]]) -> NamedOutput {
     NamedOutput {
@@ -129,12 +140,38 @@ pub(crate) struct FakeScript {
     pub(crate) slots: usize,
     /// (width, height) of the image input.
     pub(crate) input_size: (u32, u32),
-    /// Warm-up submits never complete (a hung device at load time).
-    pub(crate) warmup_hangs: bool,
+    /// What the warm-up of single slots does instead of answering.
+    pub(crate) warmup_faults: Vec<(usize, WarmupFault)>,
+    /// `abort` blocks until [`Self::release`] (at most [`HANG_LIMIT`]), as OpenVINO's cancel does
+    /// on a device that does not answer.
+    pub(crate) abort_hangs: bool,
     /// What a synchronous `infer` returns for its image tensor (None: an empty YOLO26 output).
     /// The benchmark's pipeline infers synchronously; a function of the input makes its
     /// predictions depend on each frame's pixels.
     pub(crate) infer_fn: Option<InferFn>,
+    /// Runs when the backend drops, before anything of it is freed.
+    pub(crate) on_drop: Option<DropFn>,
+}
+
+/// See [`FakeScript::warmup_faults`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarmupFault {
+    /// Never completes.
+    Hangs,
+    /// `submit` fails for lack of memory.
+    Refused,
+    /// Completes at once; `collect` fails.
+    Fails,
+}
+
+/// See [`FakeScript::on_drop`].
+#[derive(Clone)]
+pub(crate) struct DropFn(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for DropFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DropFn")
+    }
 }
 
 /// A synchronous inference's outputs as a function of its image tensor (CHW f32).
@@ -157,8 +194,10 @@ impl FakeScript {
             shared: Arc::default(),
             slots: slots.max(1),
             input_size,
-            warmup_hangs: false,
+            warmup_faults: Vec::new(),
+            abort_hangs: false,
             infer_fn: None,
+            on_drop: None,
         }
     }
 
@@ -335,6 +374,14 @@ pub struct FakeBackend {
     _alive: Alive,
 }
 
+impl Drop for FakeBackend {
+    fn drop(&mut self) {
+        if let Some(f) = &self.script.on_drop {
+            (f.0)();
+        }
+    }
+}
+
 impl FakeBackend {
     pub(crate) fn info(&self) -> &ModelInfo {
         &self.info
@@ -383,10 +430,14 @@ impl FakeBackend {
         let step = if self.warmup_left > 0 {
             self.warmup_left -= 1;
             self.script.log(Call::WarmupSubmit { slot });
-            if self.script.warmup_hangs {
-                Step::Hang
-            } else {
-                Step::Ok(vec![yolo26_output(&[])], Duration::ZERO)
+            let faults = &self.script.warmup_faults;
+            match faults.iter().find(|(s, _)| *s == slot).map(|(_, f)| *f) {
+                Some(WarmupFault::Refused) => {
+                    anyhow::bail!("fake: slot {slot}: CL_OUT_OF_RESOURCES")
+                }
+                Some(WarmupFault::Fails) => Step::Fail(format!("fake: slot {slot} failed")),
+                Some(WarmupFault::Hangs) => Step::Hang,
+                None => Step::Ok(vec![yolo26_output(&[])], Duration::ZERO),
             }
         } else {
             let mut st = self.script.shared.state.lock_recover();
@@ -495,7 +546,16 @@ impl FakeBackend {
         self.script.log(Call::Abort);
         let mut st = self.script.shared.state.lock_recover();
         st.hung.clear();
-        drop(st);
+        if self.script.abort_hangs {
+            let waited = self
+                .script
+                .shared
+                .cv
+                .wait_timeout_while(st, HANG_LIMIT, |st| st.released.is_none());
+            drop(waited);
+        } else {
+            drop(st);
+        }
         for s in &mut self.slots {
             if matches!(s, Slot::Busy { .. }) {
                 *s = Slot::Idle;
@@ -579,7 +639,7 @@ mod tests {
     #[test]
     fn hang_blocks_until_released() {
         let (script, mut b) = backend(1);
-        // Warm-up first (it never hangs unless `warmup_hangs`).
+        // Warm-up first (it answers unless `warmup_faults` says otherwise).
         b.submit(0, &[], &[]).unwrap();
         b.collect(0).unwrap();
         while b.completions().try_recv().is_ok() {}

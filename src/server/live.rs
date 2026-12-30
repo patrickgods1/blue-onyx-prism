@@ -10,11 +10,12 @@
 //!   submitted (last write wins; the change log keeps what changed).
 
 use super::form::{all, field, value};
-use super::{AppState, ConfigView};
+use super::{AppState, ConfigView, benchmark};
+use crate::benchmark::report::is_unreadable;
 use crate::benchmark::search::{FileStamp, file_stamp};
 use crate::config::{Config, validate_config};
 use crate::config_merge::{self, Pending};
-use crate::config_store::ConfigRef;
+use crate::config_store::{ConfigRef, FileError};
 use crate::registry::normalize_name;
 use crate::startup::ModelState;
 use crate::sync::{LockExt, RwLockExt};
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Changes listed by `GET /v1/config`.
 pub(super) const CHANGES_SHOWN: usize = 20;
@@ -39,13 +41,14 @@ pub(super) const CHANGES_SHOWN: usize = 20;
 pub(super) struct BenchFacts {
     pub model: String,
     pub recommended: Option<String>,
+    /// [`crate::benchmark::ModelResult::recommendation_text`].
     pub recommendation: String,
     /// Best confidence threshold that can be applied, and its objective.
     pub best_threshold: Option<f32>,
     pub objective: String,
     /// Measured `auto` order on this machine (`BenchmarkResults::auto_order`).
     pub auto_order: Option<Vec<crate::backend::spec::Device>>,
-    /// The threshold advice (the recommendation text is rewritten against the config now).
+    /// The threshold advice, for the best threshold per device ([`Self::best_on`]).
     pub advice: Option<crate::benchmark::threshold::ThresholdAdvice>,
     /// Every device the benchmark measured: its speed and its best confidence threshold.
     pub devices: Vec<DeviceFact>,
@@ -91,45 +94,6 @@ impl BenchFacts {
             .then_some(self.best_threshold)
             .flatten()
     }
-
-    /// The recommendation with its threshold part against the config now (model `m`, global
-    /// threshold `global`, resolved device `device`) and the threshold the loaded model runs
-    /// with (`running`); see [`crate::benchmark::current`]. Exact counts only where the results
-    /// store them.
-    pub fn recommendation_now(
-        &self,
-        m: &crate::config::ModelConfig,
-        global: f32,
-        running: Option<f64>,
-        device: Option<String>,
-    ) -> String {
-        let Some(advice) = &self.advice else {
-            return self.recommendation.clone();
-        };
-        let mut a = advice.clone();
-        let running = running.map(|r| {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "a confidence threshold (0..1); f32 is the precision the models use"
-            )]
-            let r = r as f32;
-            r
-        });
-        let n = crate::benchmark::current::ModelNow::new(
-            m.confidence_threshold.unwrap_or(global),
-            running,
-            device,
-        )
-        .with_profiles(m.device_thresholds.clone());
-        crate::benchmark::current::rebase_advice(
-            &mut a,
-            &self.model,
-            &self.recommendation,
-            &[],
-            None,
-            &n,
-        )
-    }
 }
 
 /// The facts of every measured device of `m`, in the results' device order (rows that neither
@@ -171,61 +135,96 @@ pub(super) struct BenchSummary {
     pub models: HashMap<String, BenchFacts>,
     pub count: usize,
     pub timestamp: String,
+    /// Why the file that is there did not load; there are no facts then.
+    pub error: Option<String>,
 }
 
-type BenchCache = Option<(PathBuf, FileStamp, Arc<Option<BenchSummary>>)>;
+/// The last [`bench_summary`]: its file, the file's stamp, and until when it is kept (None: until
+/// the file changes).
+type BenchCache = Option<(
+    PathBuf,
+    FileStamp,
+    Option<Instant>,
+    Arc<Option<BenchSummary>>,
+)>;
 static BENCH_CACHE: Mutex<BenchCache> = Mutex::new(None);
 
-/// The saved benchmark results' per-model facts (None when there are none), re-read only when
-/// the file changes.
+/// How long the answer of results that cannot be read now is kept: their stamp stays the same once
+/// they can be read again. Not zero, because a read that fails is tried again with waits
+/// ([`crate::json_aside::read_retrying`]) and one poll asks once per model.
+const UNREADABLE_KEPT: Duration = Duration::from_secs(10);
+
+/// The saved benchmark results' per-model facts (None when there is no file), re-read only when
+/// the file changes, or after [`UNREADABLE_KEPT`] when it could not be read.
 pub(super) fn bench_summary(path: &Path) -> Arc<Option<BenchSummary>> {
+    bench_summary_at(&BENCH_CACHE, path, Instant::now())
+}
+
+/// [`bench_summary`] with the cache and the time given (tests).
+fn bench_summary_at(
+    cache: &Mutex<BenchCache>,
+    path: &Path,
+    now: Instant,
+) -> Arc<Option<BenchSummary>> {
     let stamp = file_stamp(path);
     if stamp.is_none() {
         return Arc::new(None);
     }
-    let mut cache = BENCH_CACHE.lock_recover();
-    if let Some(c) = cache.as_ref()
-        && c.0 == path
-        && c.1 == stamp
+    let mut cache = cache.lock_recover();
+    if let Some((of, at, until, summary)) = cache.as_ref()
+        && of == path
+        && *at == stamp
+        && until.is_none_or(|t| now < t)
     {
-        return c.2.clone();
+        return summary.clone();
     }
     let hw = crate::backend::detect::hardware();
-    let summary = crate::benchmark::BenchmarkResults::load_or_warn(path).map(|r| BenchSummary {
-        count: r.models.len(),
-        timestamp: r.timestamp.clone(),
-        models: r
-            .models
-            .iter()
-            .map(|m| {
-                (
-                    normalize_name(&m.model),
-                    BenchFacts {
-                        model: m.model.clone(),
-                        recommended: m.recommended.clone(),
-                        recommendation: m.recommendation.clone(),
-                        best_threshold: m.threshold.as_ref().and_then(|t| t.apply_value()),
-                        objective: m
-                            .threshold
-                            .as_ref()
-                            .map(|t| t.objective.clone())
-                            .unwrap_or_else(|| m.threshold_objective.to_string()),
-                        auto_order: r.auto_order(&m.model, hw),
-                        devices: device_facts(m),
-                        advice: m.threshold.clone().map(|mut a| {
-                            // Only what the recommendation text and the per-device picks
-                            // need.
-                            a.exact.clear();
-                            a.roc = None;
-                            a
-                        }),
-                    },
-                )
+    let mut until = None;
+    let summary = match crate::benchmark::BenchmarkResults::load(path) {
+        Ok(r) => r.map(|r| BenchSummary {
+            error: None,
+            count: r.models.len(),
+            timestamp: r.timestamp.clone(),
+            models: r
+                .models
+                .iter()
+                .map(|m| {
+                    (
+                        normalize_name(&m.model),
+                        BenchFacts {
+                            model: m.model.clone(),
+                            recommended: m.recommended.clone(),
+                            recommendation: m.recommendation_text().to_string(),
+                            best_threshold: m.threshold.as_ref().and_then(|t| t.apply_value()),
+                            objective: m
+                                .threshold
+                                .as_ref()
+                                .map(|t| t.objective.clone())
+                                .unwrap_or_else(|| m.threshold_objective.to_string()),
+                            auto_order: r.auto_order(&m.model, hw),
+                            devices: device_facts(m),
+                            advice: m.threshold.clone().map(|mut a| {
+                                // Only what the per-device picks need.
+                                a.exact.clear();
+                                a.roc = None;
+                                a
+                            }),
+                        },
+                    )
+                })
+                .collect(),
+        }),
+        Err(e) => {
+            benchmark::log_not_loaded(&e);
+            until = is_unreadable(&e).then(|| now + UNREADABLE_KEPT);
+            Some(BenchSummary {
+                error: Some(benchmark::why_not_loaded(benchmark::RESULTS, &e)),
+                ..BenchSummary::default()
             })
-            .collect(),
-    });
+        }
+    };
     let summary = Arc::new(summary);
-    *cache = Some((path.to_path_buf(), stamp, summary.clone()));
+    *cache = Some((path.to_path_buf(), stamp, until, summary.clone()));
     summary
 }
 
@@ -427,6 +426,9 @@ fn configured_resolved(
 /// configured model whether an `.onnx` sits beside it (the `auto` selection checks it), the
 /// worker's view (state, detail, provider, device, threshold) and its planned device, and the
 /// names of this generation's workers. The epoch and the config path never change for a state.
+/// Not compared: whether the process is tied to its runtime folders ([`config_merge::pending`]
+/// asks). Only the start of a generation can change that: it serves with a new state, or its
+/// failure ends in `ConfigStore::adopt`, a new serial.
 pub(super) struct Inputs {
     view: ConfigRef,
     running: Arc<Config>,
@@ -511,7 +513,7 @@ fn sync_for_poll(state: &AppState) {
     if state.config.revision() != applied
         && let Some(held) = state.apply_lock.try_lock_recover()
     {
-        super::apply::apply_config_locked(state, &held);
+        super::apply::apply_config_locked(state, held);
     }
 }
 
@@ -579,12 +581,7 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
                         .flatten();
                     json!({
                         "recommended": f.recommended,
-                        "recommendation": f.recommendation_now(
-                            m,
-                            cfg.confidence_threshold,
-                            running.threshold,
-                            resolved.clone(),
-                        ),
+                        "recommendation": f.recommendation,
                         "inUse": f.recommended.is_some() && f.recommended == resolved,
                         "bestThreshold": f.best_threshold.map(thr),
                         "bestHere": best_here.map(thr),
@@ -603,13 +600,39 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         .iter()
         .filter(|w| crate::benchmark::find_model(cfg, w).is_none())
         .collect();
+    let file_error = ConfigRef::file_error(&inputs.view);
     json!({
         "success": true,
         "revision": revision,
         "epoch": state.config.epoch(),
         "generation": ConfigRef::generation(&inputs.view),
         "path": state.config_path.display().to_string(),
-        "fileError": ConfigRef::disk_error(&inputs.view),
+        "fileError": file_error.map(FileError::message),
+        "fileNotice": match (
+            file_error,
+            ConfigRef::replaced(&inputs.view),
+            ConfigRef::unknown(&inputs.view),
+        ) {
+            (Some(e), _, _) => json!({
+                "kind": "error",
+                "line": e.line(),
+                "more": e.details(),
+                "saveQuestion": e.save_question(),
+            }),
+            (None, Some(r), _) => json!({
+                "kind": "replaced",
+                "line": r.line(),
+                "more": r.details(),
+                "saveQuestion": null,
+            }),
+            (None, None, Some(names)) => json!({
+                "kind": "unknown",
+                "line": names.line(),
+                "more": names.details(&state.config_path),
+                "saveQuestion": null,
+            }),
+            (None, None, None) => Value::Null,
+        },
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),
         "restartNeeded": pending.restart_needed(),
@@ -646,6 +669,7 @@ fn pending_json(p: &Pending, cfg: &Config) -> Value {
         "process": p.process,
         "models": p.models,
         "all": all,
+        "serverRestartHelps": p.server_restart_helps(),
     })
 }
 
@@ -1047,519 +1071,4 @@ pub(super) fn saved_json(state: &AppState, message: String, restarting: bool) ->
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use crate::config::ModelConfig;
-    use crate::server::test_util::*;
-
-    fn cfg() -> Config {
-        let mut c = Config {
-            models: ["m", "n"]
-                .iter()
-                .map(|n| ModelConfig {
-                    name: Some(n.to_string()),
-                    path: format!("models/{n}.onnx").into(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-        c.models[0].confidence_threshold = Some(0.38);
-        c.models[0].device_thresholds = [("ort:coreml".to_string(), 0.3)].into();
-        c.normalize();
-        c
-    }
-
-    fn form(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        let mut f: Vec<(String, String)> = vec![
-            ("enabled".into(), "m".into()),
-            ("enabled".into(), "n".into()),
-        ];
-        f.extend(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        f
-    }
-
-    fn edit(c: &Config, pairs: &[(&str, &str)]) -> anyhow::Result<Config> {
-        let mut c = c.clone();
-        models_card_edit(&mut c, &form(pairs))?;
-        Ok(c)
-    }
-
-    #[test]
-    fn card_object_filter_global_empty_and_list() {
-        let c = cfg();
-        let out = edit(&c, &[("object_filter.m", " Person, car ,")]).unwrap();
-        assert_eq!(
-            out.models[0].object_filter,
-            Some(vec!["Person".to_string(), "car".to_string()])
-        );
-        assert_eq!(out.models[1].object_filter, None);
-        // Empty = every class; `__global__` = no per-model filter.
-        let all = edit(&out, &[("object_filter.m", "")]).unwrap();
-        assert_eq!(all.models[0].object_filter, Some(vec![]));
-        let global = edit(&all, &[("object_filter.m", "__global__")]).unwrap();
-        assert_eq!(global.models[0].object_filter, None);
-        // A field for another model leaves this one alone; nothing named is refused.
-        assert_eq!(
-            edit(&out, &[("object_filter.n", "dog")]).unwrap().models[0].object_filter,
-            out.models[0].object_filter
-        );
-        assert!(edit(&c, &[("object_filter.m", " , ")]).is_err());
-        assert!(edit(&c, &[("object_filter.zzz", "dog")]).is_err());
-    }
-
-    #[test]
-    fn card_threshold_with_a_device_key_writes_that_profile() {
-        let c = cfg();
-        // A new profile under the canonical key; the model default stays.
-        let out = edit(&c, &[("threshold.m", "0.34"), ("threshold_key.m", "CPU")]).unwrap();
-        let m = &out.models[0];
-        assert_eq!(m.confidence_threshold, Some(0.38));
-        assert_eq!(
-            m.device_thresholds,
-            [
-                ("openvino:cpu".to_string(), 0.34),
-                ("ort:coreml".to_string(), 0.3)
-            ]
-            .into()
-        );
-        // Changing an existing one; another spelling of the same device replaces it.
-        let out = edit(
-            &c,
-            &[("threshold.m", "0.25"), ("threshold_key.m", " ORT:CoreML ")],
-        )
-        .unwrap();
-        assert_eq!(
-            out.models[0].device_thresholds,
-            [("ort:coreml".to_string(), 0.25)].into()
-        );
-        // Empty removes the profile (the device then uses the model default).
-        let out = edit(
-            &c,
-            &[("threshold.m", ""), ("threshold_key.m", "ort:coreml")],
-        )
-        .unwrap();
-        assert!(out.models[0].device_thresholds.is_empty());
-        assert_eq!(out.models[0].confidence_threshold, Some(0.38));
-        // Unchanged value: nothing changes.
-        let out = edit(
-            &c,
-            &[("threshold.m", "0.30"), ("threshold_key.m", "ort:coreml")],
-        )
-        .unwrap();
-        assert_eq!(out, c);
-        // `auto` and nonsense are not one device; bad values are named.
-        for key in ["auto", "vulkan"] {
-            let e = format!(
-                "{:#}",
-                edit(&c, &[("threshold.m", "0.3"), ("threshold_key.m", key)]).unwrap_err()
-            );
-            assert!(e.contains("is not one device"), "{e}");
-        }
-        let e = format!(
-            "{:#}",
-            edit(
-                &c,
-                &[("threshold.m", "abc"), ("threshold_key.m", "ort:cpu")]
-            )
-            .unwrap_err()
-        );
-        assert!(e.contains("'abc' is not a number"), "{e}");
-        let e = format!(
-            "{:#}",
-            edit(
-                &c,
-                &[("threshold.m", "1.5"), ("threshold_key.m", "ort:cpu")]
-            )
-            .unwrap_err()
-        );
-        assert!(e.contains("outside 0 to 1"), "{e}");
-        let e = format!(
-            "{:#}",
-            edit(
-                &c,
-                &[("threshold.zz", "0.3"), ("threshold_key.zz", "ort:cpu")]
-            )
-            .unwrap_err()
-        );
-        assert!(e.contains("not one of the configured models"), "{e}");
-    }
-
-    #[test]
-    fn card_threshold_without_a_key_writes_the_model_threshold() {
-        let c = cfg();
-        for pairs in [
-            vec![("threshold.n", "0.4")],
-            vec![("threshold.n", "0.4"), ("threshold_key.n", "  ")],
-        ] {
-            let out = edit(&c, &pairs).unwrap();
-            assert_eq!(out.models[1].confidence_threshold, Some(0.4));
-            assert!(out.models[1].device_thresholds.is_empty());
-        }
-        let out = edit(&c, &[("threshold.m", "")]).unwrap();
-        assert_eq!(out.models[0].confidence_threshold, None, "empty = global");
-        assert_eq!(
-            out.models[0].device_thresholds,
-            c.models[0].device_thresholds
-        );
-    }
-
-    #[test]
-    fn card_default_and_profile_removal() {
-        let mut c = cfg();
-        c.models[0]
-            .device_thresholds
-            .insert("openvino:gpu".into(), 0.2);
-        // The default for other devices; the profile field for the shown device in the same post.
-        let out = edit(
-            &c,
-            &[
-                ("threshold_default.m", "0.45"),
-                ("threshold.m", "0.30"),
-                ("threshold_key.m", "ort:coreml"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(out.models[0].confidence_threshold, Some(0.45));
-        assert_eq!(out.models[0].device_thresholds.len(), 2);
-        let out = edit(&c, &[("threshold_default.m", "")]).unwrap();
-        assert_eq!(out.models[0].confidence_threshold, None);
-        let e = format!(
-            "{:#}",
-            edit(&c, &[("threshold_default.m", "x")]).unwrap_err()
-        );
-        assert!(e.contains("default threshold for 'm'"), "{e}");
-        // Remove (repeatable, any spelling); a removal wins over the shown device's value.
-        let out = edit(
-            &c,
-            &[
-                ("threshold.m", "0.30"),
-                ("threshold_key.m", "ort:coreml"),
-                ("profile_remove.m", "ort:coreml"),
-                ("profile_remove.m", "GPU.0"),
-                ("profile_remove.m", ""),
-            ],
-        )
-        .unwrap();
-        assert!(out.models[0].device_thresholds.is_empty());
-        assert_eq!(out.models[0].confidence_threshold, Some(0.38));
-        // Removing a profile that does not exist changes nothing.
-        let out = edit(&c, &[("profile_remove.m", "ort:cpu")]).unwrap();
-        assert_eq!(out, c);
-    }
-
-    /// Saves benchmark results for `ipcam-general` beside `state`'s config: the overall best
-    /// 0.35 on ort:coreml, per device 0.30 on ort:coreml and 0.34 on openvino:cpu.
-    pub(in crate::server) fn write_profiled_bench(state: &AppState) {
-        let (mut results, _) = crate::benchmark::current::tests::advised_fixture();
-        let m = &mut results.models[0];
-        m.model = "ipcam-general".into();
-        let a = m.threshold.as_mut().unwrap();
-        let pick = |t: f32| {
-            let mut p = a.best.clone().unwrap();
-            p.threshold = t;
-            Some(p)
-        };
-        a.by_device = vec![
-            crate::benchmark::threshold::DevicePick {
-                device: "ort:coreml".into(),
-                best: pick(0.3),
-            },
-            crate::benchmark::threshold::DevicePick {
-                device: "openvino:cpu".into(),
-                best: pick(0.34),
-            },
-        ];
-        results
-            .save(&crate::benchmark::results_path(&state.config_path))
-            .unwrap();
-    }
-
-    #[test]
-    fn payload_carries_the_per_device_thresholds() {
-        let state = test_state_with(|c| {
-            let m = &mut c.models[0];
-            m.device = Some("openvino:cpu".into());
-            m.confidence_threshold = Some(0.38);
-            m.device_thresholds = [("openvino:cpu".to_string(), 0.3)].into();
-        });
-        write_profiled_bench(&state);
-        let j = payload(&state);
-        let m = &j["models"][0];
-        assert_eq!(m["deviceThresholds"], json!({"openvino:cpu": 0.3}), "{m}");
-        assert_eq!(m["thresholdKey"], "openvino:cpu");
-        assert_eq!(m["thresholdSource"], "profile for openvino:cpu");
-        assert_eq!(m["effectiveThreshold"], 0.3);
-        assert_eq!(
-            m["fallback"],
-            json!({"value": 0.38, "source": "model default", "text": "0.38 model default"})
-        );
-        let by = &m["bench"]["byDevice"];
-        assert_eq!(
-            by,
-            &json!([
-                {"device": "ort:coreml", "p50Ms": null, "best": 0.3},
-                {"device": "openvino:cpu", "p50Ms": null, "best": 0.34}
-            ]),
-            "{m}"
-        );
-        assert_eq!(m["bench"]["bestHere"], 0.34);
-        assert_eq!(m["bench"]["bestThreshold"], 0.35);
-        assert_eq!(m["bench"]["thresholdInUse"], false);
-        // The other model has no profile: global, no benchmark.
-        let n = &j["models"][1];
-        assert_eq!(n["deviceThresholds"], json!({}));
-        assert_eq!(n["fallback"]["source"], "global");
-        assert!(n["bench"].is_null());
-    }
-
-    fn config_get(etag: Option<&str>) -> axum::http::Request<axum::body::Body> {
-        let mut r =
-            axum::http::Request::get("/v1/config").header(header::ACCEPT, "application/json");
-        if let Some(e) = etag {
-            r = r.header(header::IF_NONE_MATCH, e);
-        }
-        r.body(axum::body::Body::empty()).unwrap()
-    }
-
-    /// RR-C2: a poll with nothing changed builds nothing (304 or the same 200 from the cache),
-    /// and every input of the answer invalidates it: a save, an edit on disk, a file error,
-    /// what runs, the benchmark file, a worker's state.
-    #[tokio::test]
-    async fn config_answer_is_cached_until_an_input_changes() {
-        let state = test_state();
-        let (s, h, first) = call(&state, config_get(None)).await;
-        assert_eq!(s, StatusCode::OK);
-        let etag = h[header::ETAG].to_str().unwrap().to_string();
-        assert_eq!(answers_built(&state), 1);
-        for _ in 0..3 {
-            let (s, h, b) = call(&state, config_get(Some(&etag))).await;
-            assert_eq!((s, b.len()), (StatusCode::NOT_MODIFIED, 0));
-            assert_eq!(h[header::ETAG].to_str().unwrap(), etag);
-        }
-        let (s, h, b) = call(&state, config_get(None)).await;
-        assert_eq!((s, &b), (StatusCode::OK, &first));
-        assert_eq!(h["x-config-revision"], "1");
-        assert_eq!(answers_built(&state), 1, "an unchanged poll builds nothing");
-        // The cached answer is what a fresh build gives.
-        assert_eq!(
-            serde_json::from_slice::<Value>(&b).unwrap(),
-            payload(&state)
-        );
-
-        let mut built = 1;
-        let mut etag = etag;
-        let mut changed = async |what: &str, state: &Arc<AppState>| {
-            let (s, h, _) = call(state, config_get(Some(&etag))).await;
-            assert_eq!(s, StatusCode::OK, "{what}: a new answer");
-            built += 1;
-            assert_eq!(answers_built(state), built, "{what}: built once");
-            let (s, _, _) = call(state, config_get(Some(h[header::ETAG].to_str().unwrap()))).await;
-            assert_eq!(s, StatusCode::NOT_MODIFIED, "{what}: then cached again");
-            assert_eq!(answers_built(state), built);
-            etag = h[header::ETAG].to_str().unwrap().to_string();
-        };
-        // A save (new revision).
-        super::super::save_config(&state, "test", |c| {
-            c.nms_iou = 0.45;
-            Ok(())
-        })
-        .unwrap();
-        changed("a save", &state).await;
-        // An edit on disk, picked up by the poll.
-        let mut other = Config::load(&state.config_path).unwrap();
-        other.port = 4321;
-        other.save(&state.config_path).unwrap();
-        changed("an edit on disk", &state).await;
-        // A file that does not validate: no new revision, but `fileError`.
-        std::fs::write(&state.config_path, "{ not json").unwrap();
-        changed("a file error", &state).await;
-        // What runs, swapped by an apply.
-        state.running.store(Arc::new(Config::default()));
-        changed("what runs", &state).await;
-        // The benchmark results.
-        write_profiled_bench(&state);
-        changed("the benchmark file", &state).await;
-        // A worker's state.
-        state.registry.workers()[0]
-            .state
-            .set_initializing("waiting for x");
-        changed("a worker's state", &state).await;
-    }
-
-    /// The minimal answer (a request that is not signed in) is cached as well, and follows the
-    /// store.
-    #[tokio::test]
-    async fn minimal_answer_is_cached() {
-        let state = test_state();
-        let remote = |etag: Option<&str>| anonymous(from_peer(config_get(etag), REMOTE));
-        let (s, h, b) = call(&state, remote(None)).await;
-        assert_eq!(s, StatusCode::OK);
-        let j: Value = serde_json::from_slice(&b).unwrap();
-        assert!(j.get("config").is_none(), "{j}");
-        let etag = h[header::ETAG].to_str().unwrap().to_string();
-        let (s, _, _) = call(&state, remote(Some(&etag))).await;
-        assert_eq!(s, StatusCode::NOT_MODIFIED);
-        assert_eq!(
-            answers_built(&state),
-            0,
-            "no full answer when not signed in"
-        );
-        super::super::save_config(&state, "test", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        let (s, _, b) = call(&state, remote(Some(&etag))).await;
-        assert_eq!(s, StatusCode::OK);
-        let j: Value = serde_json::from_slice(&b).unwrap();
-        assert_eq!(
-            (j["revision"].as_u64(), j["pendingCount"].as_u64()),
-            (Some(2), Some(1))
-        );
-    }
-
-    /// RR-C1 end to end: while a save from a page is inside its file write (holding
-    /// `apply_lock` and the store's writer lock), `GET /v1/config` (full and minimal) and the
-    /// request handlers' config reads answer with the previous config; after it, the new one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn config_poll_does_not_wait_for_a_save() {
-        const STEP: std::time::Duration = std::time::Duration::from_secs(20);
-        let state = test_state();
-        // Write the file once, so the parked save below is a change.
-        let (s, _, _) = call(&state, config_get(None)).await;
-        assert_eq!(s, StatusCode::OK);
-        let (entered_tx, entered) = std::sync::mpsc::channel();
-        let (release, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Mutex::new(release_rx);
-        state.config.set_write_hook(Some(Arc::new(move || {
-            entered_tx.send(()).unwrap();
-            release_rx
-                .lock_recover()
-                .recv_timeout(STEP)
-                .expect("released");
-        })));
-        let saver = {
-            let state = state.clone();
-            std::thread::spawn(move || {
-                super::super::save_config(&state, "config page", |c| {
-                    c.port = 4000;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        tokio::task::spawn_blocking(move || entered.recv_timeout(STEP))
-            .await
-            .unwrap()
-            .expect("the save reached its write");
-        assert!(
-            state.apply_lock.try_lock().is_err(),
-            "the save holds apply_lock"
-        );
-        let polls = async {
-            let full = call(&state, config_get(None)).await;
-            let minimal = call(&state, from_peer(config_get(None), REMOTE)).await;
-            (full, minimal, state.config_read().port)
-        };
-        let ((full, minimal, port), _) = (
-            tokio::time::timeout(STEP, polls)
-                .await
-                .expect("a poll waited for the save"),
-            (),
-        );
-        assert_eq!(full.0, StatusCode::OK);
-        let j: Value = serde_json::from_slice(&full.2).unwrap();
-        assert_eq!(j["revision"], 1);
-        assert_eq!(j["config"]["port"], crate::DEFAULT_PORT);
-        let j: Value = serde_json::from_slice(&minimal.2).unwrap();
-        assert_eq!(j["revision"], 1);
-        assert_eq!(port, crate::DEFAULT_PORT);
-        release.send(()).unwrap();
-        let msg = tokio::task::spawn_blocking(move || saver.join().unwrap())
-            .await
-            .unwrap();
-        assert!(msg.starts_with("Saved to "), "{msg}");
-        let (_, _, b) = call(&state, config_get(None)).await;
-        let j: Value = serde_json::from_slice(&b).unwrap();
-        assert_eq!(
-            (j["revision"].as_u64(), j["config"]["port"].as_u64()),
-            (Some(2), Some(4000))
-        );
-        state.config.set_write_hook(None);
-    }
-
-    /// Work and bytes per `GET /v1/config` poll (run with `--ignored --nocapture`).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "measurement"]
-    async fn measure_config_poll() {
-        use axum::body::Body;
-        use axum::http::Request;
-        let state = test_state();
-        write_profiled_bench(&state);
-        let get = |etag: Option<String>| {
-            let mut r = Request::get("/v1/config").header(header::ACCEPT, "application/json");
-            if let Some(e) = etag {
-                r = r.header(header::IF_NONE_MATCH, e);
-            }
-            r.body(Body::empty()).unwrap()
-        };
-        let (s, h, b) = call(&state, get(None)).await;
-        assert_eq!(s, StatusCode::OK);
-        let etag = h[header::ETAG].to_str().unwrap().to_string();
-        let n = 500;
-        let t = std::time::Instant::now();
-        let mut bytes = 0;
-        for _ in 0..n {
-            let (s, _, b) = call(&state, get(Some(etag.clone()))).await;
-            assert_eq!(s, StatusCode::NOT_MODIFIED);
-            bytes += b.len();
-        }
-        let per_304 = t.elapsed() / n;
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            let (s, _, _) = call(&state, get(None)).await;
-            assert_eq!(s, StatusCode::OK);
-        }
-        let per_200 = t.elapsed() / n;
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            std::hint::black_box(payload(&state).to_string());
-        }
-        let per_build = t.elapsed() / n;
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            let r = Request::get("/static/no-such-file")
-                .body(Body::empty())
-                .unwrap();
-            std::hint::black_box(call(&state, r).await);
-        }
-        let per_route = t.elapsed() / n;
-        println!(
-            "full body {} bytes; 304 poll {per_304:?} ({} body bytes); 200 poll {per_200:?}; \
-             build+stringify {per_build:?}; test router round trip alone {per_route:?}; \
-             answers built over {} polls: {}",
-            b.len(),
-            bytes / n as usize,
-            2 * n + 1,
-            answers_built(&state)
-        );
-    }
-
-    #[test]
-    fn threshold_cell_texts() {
-        let c = cfg();
-        let cell = ThresholdCell::new(&c.models[0], 0.5, "ort:coreml");
-        assert_eq!((cell.profile, cell.effective()), (Some(0.3), 0.3));
-        assert_eq!(cell.source_text(), "profile");
-        assert_eq!(cell.placeholder(), "0.38 model default");
-        let cell = ThresholdCell::new(&c.models[0], 0.5, "openvino:cpu");
-        assert_eq!(cell.source_text(), "model default 0.38");
-        let cell = ThresholdCell::new(&c.models[1], 0.5, "");
-        assert_eq!((cell.profile, cell.effective()), (None, 0.5));
-        assert_eq!(cell.source_text(), "global 0.50");
-        assert_eq!(device_key(Some("GPU")), "openvino:gpu");
-        assert_eq!(device_key(Some("auto")), "");
-        assert_eq!(device_key(None), "");
-    }
-}
+pub(super) mod tests;

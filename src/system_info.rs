@@ -48,6 +48,13 @@ fn cpu_name_impl() -> String {
     std::env::consts::ARCH.to_string()
 }
 
+/// Whether this process runs in a container of this project's image, which sets
+/// `BOP_IN_CONTAINER=1` for the service and for `docker exec` (`Dockerfile`,
+/// `deploy/docker-entrypoint.sh`). The one reader of that variable.
+pub fn in_container() -> bool {
+    std::env::var("BOP_IN_CONTAINER").is_ok_and(|v| v.trim() == "1")
+}
+
 /// The system commit limit and what is free of it now (Windows only; `None` elsewhere or when the
 /// query fails). Not cached: it changes with every program started.
 pub fn commit() -> Option<crate::backend::memory::Commit> {

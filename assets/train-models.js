@@ -104,7 +104,7 @@
         ask.setAttribute("role", "alertdialog"); ask.hidden = true;
         yes.type = "button"; no.type = "button";
         var acts = mk("div", "actions"); acts.appendChild(yes); acts.appendChild(no);
-        var why = String(s.low_confidence || "too little data to cross-validate").replace(/^low confidence:\s*/i, "").trim();
+        var why = String(s.low_confidence || "too little data").replace(/^low confidence:\s*/i, "").trim();
         ask.appendChild(mk("p", null, "The suggested threshold " + s.threshold.toFixed(2) + " is low confidence: " + why + (/[.!?]$/.test(why) ? "" : ".") + " Save it anyway?"));
         ask.appendChild(acts);
         form.insertBefore(ask, bar);

@@ -1,6 +1,6 @@
 [package]
 name = "blue-onyx-prism"
-version = "0.2.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT"
 description = "Blue Iris compatible object detection service on OpenVINO and ONNX Runtime, with hardware-based device selection"
@@ -85,7 +85,8 @@ base64 = "0.23"
 # probe the ONNX Runtime / CUDA libraries.
 libloading = "0.9"
 # ONNX Runtime (feature `onnxruntime`): the shared library is loaded at runtime (`load-dynamic`),
-# so nothing is linked or downloaded at build time. All `ort` code lives in src/backend/ort.rs.
+# so nothing is linked or downloaded at build time. All `ort` code lives in src/backend/ort.rs
+# and its tests.
 # No `api-NN` feature: any ONNX Runtime 1.17+ library loads (`setup-onnxruntime` pins 1.24.4).
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "tracing", "cuda", "tensorrt", "directml", "coreml", "half"] }
 # ort's `half` feature: f16 model outputs are read as `half::f16` and widened to f32, as the
@@ -110,8 +111,9 @@ netdev = { version = "=0.48.1", default-features = false, features = ["gateway"]
 # `hf-login` reads the Hugging Face token without echoing it.
 rpassword = "7.5.4"
 # The HTTPS listener (`tls`, `server::serve_on`): rustls with aws-lc-rs, the provider reqwest
-# already builds, installed explicitly. Both are already in the tree through reqwest.
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# already builds, passed explicitly. Both are already in the tree through reqwest. Pinned exactly: a
+# new version is a security change and is read before it is taken.
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The self-signed certificate of the HTTPS listener (`tls`): ECDSA P-256 through aws-lc-rs.
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
@@ -140,12 +142,16 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dx
 # The tray / menu bar app (`blue-onyx-prism-tray`, src/tray/): Windows and macOS only (Blue Iris
 # Linux hosts are headless; systemctl is the control there).
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = "0.26"
-tao = "0.37"
+tray-icon = "0.28"
+tao = "0.38"
 
 [target.'cfg(unix)'.dependencies]
 # `setpriority` for low-priority CLI benchmarks (`backend::priority`).
 libc = "0.2"
+# The soft limit of open files (`server::listen`), read without `unsafe`; already in the tree
+# through fs4, same version. `fs`: `fsync` without `unsafe` (`fsx::sync_file`; std's `sync_all`
+# also empties the drive's cache on macOS).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs"] }
 
 [dev-dependencies]
 # Router tests (`ServiceExt::oneshot`); already a transitive dependency of axum.
@@ -171,7 +177,8 @@ copyright = "Patrick Yu"
 section = "net"
 priority = "optional"
 revision = "1"
-depends = "$auto, systemd"
+# util-linux: `runuser`, which the install scriptlet does its work in the data root with.
+depends = "$auto, systemd, util-linux"
 extended-description = """\
 Object-detection HTTP service for Blue Iris (CodeProject.AI-compatible API) on OpenVINO and \
 ONNX Runtime. Installs a systemd service running as the blueonyx user; config and data live in \
@@ -182,7 +189,7 @@ assets = [
     ["target/release/blue-onyx-prism-benchmark", "opt/blue-onyx-prism/", "755"],
     ["LICENSE", "opt/blue-onyx-prism/", "644"],
     ["THIRD_PARTY_LICENSES.md", "opt/blue-onyx-prism/", "644"],
-    ["README.md", "opt/blue-onyx-prism/", "644"],
+    ["packaging/linux/build/README.md", "opt/blue-onyx-prism/", "644"],
     ["scripts/systemd_common.sh", "opt/blue-onyx-prism/scripts/", "644"],
     ["scripts/install_common.sh", "opt/blue-onyx-prism/scripts/", "644"],
     ["scripts/train_model.py", "opt/blue-onyx-prism/scripts/", "644"],
@@ -201,7 +208,7 @@ assets = [
     { source = "target/release/blue-onyx-prism-benchmark", dest = "/opt/blue-onyx-prism/blue-onyx-prism-benchmark", mode = "755" },
     { source = "LICENSE", dest = "/opt/blue-onyx-prism/LICENSE", mode = "644" },
     { source = "THIRD_PARTY_LICENSES.md", dest = "/opt/blue-onyx-prism/THIRD_PARTY_LICENSES.md", mode = "644" },
-    { source = "README.md", dest = "/opt/blue-onyx-prism/README.md", mode = "644" },
+    { source = "packaging/linux/build/README.md", dest = "/opt/blue-onyx-prism/README.md", mode = "644" },
     { source = "scripts/systemd_common.sh", dest = "/opt/blue-onyx-prism/scripts/systemd_common.sh", mode = "644" },
     { source = "scripts/install_common.sh", dest = "/opt/blue-onyx-prism/scripts/install_common.sh", mode = "644" },
     { source = "scripts/train_model.py", dest = "/opt/blue-onyx-prism/scripts/train_model.py", mode = "644" },
@@ -218,3 +225,4 @@ post_uninstall_script = "packaging/linux/rpm/post_uninstall.sh"
 
 [package.metadata.generate-rpm.requires]
 systemd = "*"
+util-linux = "*"

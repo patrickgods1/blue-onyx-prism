@@ -193,6 +193,8 @@ fn global_label(k: &str) -> String {
         "object_filter" => "Object filter".into(),
         "log_level" => "Log level".into(),
         "log_path" => "Log directory".into(),
+        "openvino_dir" => "OpenVINO folder".into(),
+        "onnxruntime_dir" => "ONNX Runtime folder".into(),
         "timezone" => "Time zone".into(),
         "log_format" => "Log file format".into(),
         "save_image_path" => "Save annotated images to".into(),
@@ -206,6 +208,7 @@ fn global_label(k: &str) -> String {
         "hardware_profile" => "Hardware profile".into(),
         "performance_hint" => "OpenVINO GPU performance hint".into(),
         "auto_download" => "Auto download".into(),
+        "check_updates" => "Check for updates".into(),
         "allow_large_downloads" => "Allow large downloads".into(),
         "default_model" => "Default model".into(),
         "previous_default" => "Revert record of the default model".into(),
@@ -391,7 +394,9 @@ pub struct Pending {
 }
 
 /// Globals only a process restart applies: the listeners are bound once per process (the
-/// HTTPS one with its certificate source), and the log file is opened once.
+/// HTTPS one with its certificate source), the log file is opened once, and a process keeps the
+/// OpenVINO folder (`backend::libs::openvino_folder_fixed`) and the ONNX Runtime library
+/// (`backend::ort`) it first used. A generation restart leaves them as they are (`runner`).
 pub const PROCESS_GLOBALS: &[&str] = &[
     "port",
     "bind_address",
@@ -400,7 +405,12 @@ pub const PROCESS_GLOBALS: &[&str] = &[
     "tls_key_path",
     "log_path",
     "log_format",
+    "openvino_dir",
+    "onnxruntime_dir",
 ];
+
+/// The two of them that wait for the next process only once this one is tied to a folder.
+const RUNTIME_FOLDERS: &[&str] = &["openvino_dir", "onnxruntime_dir"];
 
 impl Pending {
     pub fn count(&self) -> usize {
@@ -409,6 +419,29 @@ impl Pending {
 
     pub fn restart_needed(&self) -> bool {
         self.count() > 0
+    }
+
+    /// Whether *Restart server* applies any of these changes: all but `process`. The pages offer
+    /// that button only then.
+    pub fn server_restart_helps(&self) -> bool {
+        !self.global.is_empty() || !self.models.is_empty()
+    }
+
+    /// What is left to do for these changes, as a sentence after "Saved."; empty when there are
+    /// none.
+    pub fn what_to_do(&self) -> &'static str {
+        match (self.server_restart_helps(), !self.process.is_empty()) {
+            (false, false) => "",
+            (true, false) => "Restart the server to apply what still waits.",
+            (false, true) => {
+                "Restart the service or the program to apply what still waits; Restart server \
+                 does not apply it."
+            }
+            (true, true) => {
+                "Restart the server to apply what still waits, except settings that need a process \
+                 restart: they wait until the service or the program is restarted."
+            }
+        }
     }
 
     pub fn for_model(&self, name: &str) -> &[String] {
@@ -420,14 +453,14 @@ impl Pending {
 }
 
 /// Globals a restart does not need: the log level, the time zone ([`crate::clock::change`]),
-/// `allowed_hosts`,
-/// `allowed_networks` and `detection_clients` apply immediately (read per request,
-/// `allowed_networks` also per connection),
-/// the per-request settings go into every worker's live settings
-/// ([`crate::worker::LiveSettings`], through `ModelRegistry::apply_live`), `default_model`
+/// `allowed_hosts`, `allowed_networks` and `detection_clients` apply immediately (read per
+/// request, `allowed_networks` also per connection), the per-request settings go into every
+/// worker's live settings ([`crate::worker::LiveSettings`], through
+/// `ModelRegistry::apply_live`), `default_model`
 /// switches the registry's default at once, and the benchmark section is read when a
 /// benchmark starts. `max_image_pixels` is the process-wide decode ceiling, set again after
-/// every config change. Every other global is runtime-level and needs a restart.
+/// every config change; `check_updates` is read at each update check. Every other global is
+/// runtime-level and needs a restart.
 pub fn live_global(k: &str) -> bool {
     matches!(
         k,
@@ -447,6 +480,7 @@ pub fn live_global(k: &str) -> bool {
             | "save_image_max_age_days"
             | "save_image_max_mb"
             | "max_image_pixels"
+            | "check_updates"
             | "night_confidence_threshold"
             | "label_thresholds"
             | "night_label_thresholds"
@@ -514,24 +548,42 @@ pub fn applied_live(changes: &[FieldChange]) -> Vec<String> {
 /// `port`, `device`, `force_cpu`, `cache_dir`) of `running`: what this generation can apply
 /// without a restart. Models, live globals and the benchmark section come from `current`.
 pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
-    let runtime_level =
-        |k: &str| !matches!(k, "models" | "benchmark" | "default_model") && !live_global(k);
-    let mut obj = config_object(current);
-    let from_running = config_object(running);
-    // A runtime-level key written only while set (`performance_hint`, `ort_gpu_mem_limit_mb`)
-    // and set only in `current` is unset in this generation too.
-    obj.retain(|k, _| !runtime_level(k) || from_running.contains_key(k));
-    for (k, v) in from_running {
-        if runtime_level(&k) {
-            obj.insert(k, v);
-        }
-    }
+    overlay(current, running, |k| {
+        !matches!(k, "models" | "benchmark" | "default_model") && !live_global(k)
+    })
+}
+
+/// What a restart that fails goes back to: `running`, what the leaving generation runs (every
+/// change it applied is in it), with two kinds of settings that did not make the restart fail, and
+/// that taking back would lose:
+/// - the log level of `live`, the config in memory when the restart began: the Logs page saves it
+///   without applying the config, so it may not be in `running` yet. Nothing else of `live`: it can
+///   hold an edit of the file that nobody applied, and a `verify` that names a model only that edit
+///   has would make every later save fail;
+/// - those of `next`, the config it failed with, that wait for the next process
+///   ([`PROCESS_GLOBALS`]). Not so the runtime folders: one whose library does not load makes it
+///   fail.
+pub fn restart_fallback(running: &Config, live: &Config, next: &Config) -> Config {
+    let running = overlay(running, live, |k| k == "log_level");
+    overlay(&running, next, |k| {
+        PROCESS_GLOBALS.contains(&k) && !RUNTIME_FOLDERS.contains(&k)
+    })
+}
+
+/// `base` with the globals that `take` names as `from` has them.
+fn overlay(base: &Config, from: &Config, take: impl Fn(&str) -> bool) -> Config {
+    let mut obj = config_object(base);
+    let from = config_object(from);
+    // A key written only while set (`performance_hint`, `ort_gpu_mem_limit_mb`) and set only in
+    // `base` is unset then too.
+    obj.retain(|k, _| !take(k) || from.contains_key(k));
+    obj.extend(from.into_iter().filter(|(k, _)| take(k)));
     match serde_json::from_value::<Config>(Value::Object(obj)) {
         Ok(mut c) => {
             c.normalize();
             c
         }
-        Err(_) => current.clone(),
+        Err(_) => base.clone(),
     }
 }
 
@@ -595,8 +647,38 @@ pub fn keep_model_from(target: &mut Config, source: &Config, name: &str) {
     }
 }
 
-/// What a restart would apply, comparing the running config with the current one.
+/// What a restart would apply, comparing the running config with the current one. A changed runtime
+/// folder waits for a process restart only when this process keeps the one it has: *Restart server*
+/// looks in the new one otherwise (`runner::generation::Process::in_force`).
 pub fn pending(running: &Config, current: &Config) -> Pending {
+    pending_when(running, current, keeps_folder)
+}
+
+/// Whether this process keeps the runtime folder it has for `key`, one of [`RUNTIME_FOLDERS`].
+fn keeps_folder(key: &str) -> bool {
+    match key {
+        "openvino_dir" => crate::backend::libs::openvino_folder_fixed(),
+        _ => crate::backend::held_onnxruntime().is_some(),
+    }
+}
+
+/// Whether a change of the global `key` waits for a process restart in this process.
+pub(crate) fn needs_process(key: &str) -> bool {
+    needs_process_when(key, keeps_folder)
+}
+
+/// [`needs_process`], with `tied` as for [`pending_when`].
+pub(crate) fn needs_process_when(key: &str, tied: impl Fn(&str) -> bool) -> bool {
+    PROCESS_GLOBALS.contains(&key) && (!RUNTIME_FOLDERS.contains(&key) || tied(key))
+}
+
+/// [`pending`], with `tied` asked only for a runtime folder that changed: whether the process keeps
+/// the one it has.
+pub(crate) fn pending_when(
+    running: &Config,
+    current: &Config,
+    tied: impl Fn(&str) -> bool,
+) -> Pending {
     let mut out = Pending::default();
     let (a, b) = (flatten_all(running), flatten_all(current));
     let names = display_names(&[&b, &a]);
@@ -615,7 +697,7 @@ pub fn pending(running: &Config, current: &Config) -> Pending {
             value_text(k, x),
             value_text(k, y)
         );
-        if PROCESS_GLOBALS.contains(&g) {
+        if needs_process_when(g, &tied) {
             out.process
                 .push(format!("{text} (needs a process restart)"));
         } else {
@@ -685,580 +767,4 @@ pub fn pending(running: &Config, current: &Config) -> Pending {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cfg() -> Config {
-        let mut c = Config {
-            models: ["IPcam-general", "yolo26s"]
-                .iter()
-                .map(|n| ModelConfig {
-                    name: Some(n.to_string()),
-                    path: format!("models/{n}.onnx").into(),
-                    ..Default::default()
-                })
-                .collect(),
-            default_model: Some("IPcam-general".into()),
-            ..Default::default()
-        };
-        c.normalize();
-        c
-    }
-
-    #[test]
-    fn keys_round_trip() {
-        assert_eq!(parse_key("port"), Key::Global("port"));
-        assert_eq!(parse_key("benchmark.warmup"), Key::Bench("warmup"));
-        assert_eq!(parse_key("model::a.b:c"), Key::Presence("a.b:c"));
-        assert_eq!(
-            parse_key("model:device:a.b:c"),
-            Key::Model {
-                field: "device",
-                name: "a.b:c"
-            }
-        );
-        assert_eq!(
-            model_key("device", "IPcam-general.onnx"),
-            "model:device:ipcam-general"
-        );
-    }
-
-    #[test]
-    fn thresholds_flatten_as_two_decimals() {
-        let mut c = cfg();
-        c.models[0].confidence_threshold = Some(0.35);
-        c.confidence_threshold = 0.4;
-        let f = flatten_all(&c);
-        assert_eq!(
-            f["model:confidence_threshold:ipcam-general"].to_string(),
-            "0.35"
-        );
-        assert_eq!(f["confidence_threshold"].to_string(), "0.4");
-        assert_eq!(f["nms_iou"].to_string(), "0.5");
-    }
-
-    #[test]
-    fn change_summaries() {
-        let a = cfg();
-        let mut b = a.clone();
-        b.models[0].device = Some("openvino:cpu".into());
-        b.models[0].confidence_threshold = Some(0.35);
-        b.port = 4000;
-        let (changes, summary) = describe_changes(&a, &b);
-        assert_eq!(changes.len(), 3);
-        assert_eq!(
-            summary,
-            "IPcam-general device \u{2192} openvino:cpu, threshold \u{2192} 0.35; Port \u{2192} 4000"
-        );
-        b.models.push(ModelConfig {
-            name: Some("x".into()),
-            path: "x.onnx".into(),
-            ..Default::default()
-        });
-        let (_, summary) = describe_changes(&a, &b);
-        assert!(summary.contains("x added"), "{summary}");
-    }
-
-    /// QA-207: clearing the global `default_model` reads "first enabled" (the model that then
-    /// serves `/v1/vision/detection`), not "(none)"; setting it names the model.
-    #[test]
-    fn clearing_the_default_model_reads_first_enabled() {
-        let a = cfg();
-        assert!(a.default_model.is_some());
-        let mut b = a.clone();
-        b.default_model = None;
-        let (changes, summary) = describe_changes(&a, &b);
-        assert_eq!(changes.len(), 1, "{changes:?}");
-        assert_eq!(summary, "Default model \u{2192} first enabled");
-        let (_, summary) = describe_changes(&b, &a);
-        assert_eq!(summary, "Default model \u{2192} IPcam-general");
-        assert_eq!(applied_live(&changes), ["Default model"]);
-    }
-
-    #[test]
-    fn applied_live_lists_live_fields_only() {
-        let a = cfg();
-        let mut b = a.clone();
-        b.models[0].confidence_threshold = Some(0.35);
-        b.models[1].object_filter = Some(vec!["person".into()]);
-        b.models[1].lazy = true;
-        b.nms_iou = 0.6;
-        b.request_timeout_secs = 5;
-        b.port = 4000;
-        b.default_model = Some("yolo26s".into());
-        b.benchmark.warmup = 9;
-        let (changes, _) = describe_changes(&a, &b);
-        let live = applied_live(&changes);
-        for l in [
-            "IPcam-general \u{b7} threshold",
-            "yolo26s \u{b7} object filter",
-            "NMS IoU",
-            "Request timeout",
-            "Default model",
-        ] {
-            assert!(live.contains(&l.to_string()), "{l}: {live:?}");
-        }
-        assert_eq!(live.len(), 5, "{live:?}");
-    }
-
-    #[test]
-    fn overlay_keeps_runtime_level_globals() {
-        let running = cfg();
-        let mut current = running.clone();
-        current.port = 4000;
-        current.device = "openvino:cpu".into();
-        current.force_cpu = true;
-        current.worker_queue_size = 3;
-        current.confidence_threshold = 0.3;
-        current.request_timeout_secs = 7;
-        current.default_model = Some("yolo26s".into());
-        current.models[1].lazy = true;
-        current.benchmark.warmup = 9;
-        let o = runtime_overlay(&running, &current);
-        assert_eq!(
-            (o.port, o.device.as_str(), o.force_cpu, o.worker_queue_size),
-            (running.port, running.device.as_str(), false, 0)
-        );
-        assert_eq!(o.confidence_threshold, 0.3);
-        assert_eq!(o.request_timeout_secs, 7);
-        assert_eq!(o.default_model.as_deref(), Some("yolo26s"));
-        assert!(o.models[1].lazy);
-        assert_eq!(o.benchmark.warmup, 9);
-        // What stays pending is exactly the runtime-level part (the global device also shows
-        // on each model it moves).
-        let p = pending(&o, &current);
-        assert_eq!(p.global.len(), 3, "{p:?}");
-        assert_eq!(p.process.len(), 1, "{p:?}");
-        assert_eq!(p.for_model("yolo26s"), ["device: auto \u{2192} CPU"]);
-    }
-
-    #[test]
-    fn reloads_for_structural_model_changes_only() {
-        let running = cfg();
-        let mut next = running.clone();
-        assert!(model_reloads(&running, &next).is_empty());
-        // Live fields: no reload.
-        next.models[0].confidence_threshold = Some(0.35);
-        next.models[0].object_filter = Some(vec!["car".into()]);
-        assert!(model_reloads(&running, &next).is_empty());
-        // Device, lazy, a new model, a disabled one.
-        next.models[0].device = Some("openvino:cpu".into());
-        next.models[1].enabled = false;
-        next.models.push(ModelConfig {
-            name: Some("extra".into()),
-            path: "models/extra.onnx".into(),
-            ..Default::default()
-        });
-        next.models.push(ModelConfig {
-            name: Some("off".into()),
-            path: "models/off.onnx".into(),
-            enabled: false,
-            ..Default::default()
-        });
-        assert_eq!(
-            model_reloads(&running, &next),
-            ["IPcam-general", "yolo26s", "extra"]
-        );
-        // Removed from the config.
-        let mut gone = running.clone();
-        gone.models.remove(1);
-        assert_eq!(model_reloads(&running, &gone), ["yolo26s"]);
-        // A model whose reload did not happen keeps its running entry.
-        keep_model_from(&mut next, &running, "extra");
-        keep_model_from(&mut next, &running, "IPcam-general");
-        assert_eq!(model_reloads(&running, &next), ["yolo26s"]);
-        let mut back = gone.clone();
-        keep_model_from(&mut back, &running, "yolo26s");
-        assert!(model_reloads(&running, &back).is_empty());
-    }
-
-    #[test]
-    fn performance_hint_reloads_like_the_device() {
-        use crate::profile::PerformanceHint::{Latency, Throughput};
-        let running = cfg();
-        // A model's own hint: that model reloads, the other does not.
-        let mut next = running.clone();
-        next.models[1].performance_hint = Some(Throughput);
-        assert_eq!(model_reloads(&running, &next), ["yolo26s"]);
-        assert!(
-            !applied_live(&describe_changes(&running, &next).0)
-                .iter()
-                .any(|l| l.contains("hint"))
-        );
-        let p = pending(&running, &next);
-        assert_eq!(
-            p.for_model("yolo26s"),
-            ["performance hint: profile default \u{2192} throughput"]
-        );
-        assert!(p.for_model("IPcam-general").is_empty() && p.global.is_empty());
-        // The global hint is runtime-level (a restart), shown on every model it moves; a model
-        // with its own value is not moved.
-        assert!(!live_global("performance_hint"));
-        let mut global = next.clone();
-        global.performance_hint = Some(Latency);
-        let p = pending(&next, &global);
-        assert_eq!(p.global.len(), 1, "{p:?}");
-        assert!(
-            p.global[0].starts_with("OpenVINO GPU performance hint"),
-            "{p:?}"
-        );
-        assert_eq!(
-            p.for_model("IPcam-general"),
-            ["performance hint: profile default \u{2192} latency"]
-        );
-        assert!(p.for_model("yolo26s").is_empty(), "{p:?}");
-        // Through the runtime overlay the running global stays until the restart (also when
-        // only the new config writes the key), and so does any other key written only while set.
-        let overlay = runtime_overlay(&next, &global);
-        assert_eq!(overlay.performance_hint, None);
-        let mut capped = global.clone();
-        capped.ort_gpu_mem_limit_mb = Some(2048);
-        assert_eq!(runtime_overlay(&next, &capped).ort_gpu_mem_limit_mb, None);
-        assert_eq!(
-            runtime_overlay(&global, &next).performance_hint,
-            Some(Latency),
-            "unset in the new config: the running value stays"
-        );
-        assert!(model_reloads(&next, &overlay).is_empty());
-        // Same effective hint written explicitly: still a field change, so a reload.
-        let mut same = global.clone();
-        same.models[0].performance_hint = Some(Latency);
-        assert_eq!(model_reloads(&global, &same), ["IPcam-general"]);
-    }
-
-    #[test]
-    fn device_thresholds_apply_live() {
-        let running = cfg();
-        let mut next = running.clone();
-        next.models[0].device_thresholds =
-            BTreeMap::from([("ort:coreml".into(), 0.3), ("openvino:cpu".into(), 0.34)]);
-        next.normalize();
-        // No reload, nothing pending, listed as applied live.
-        assert!(model_reloads(&running, &next).is_empty());
-        assert!(!pending(&running, &next).restart_needed());
-        let (changes, summary) = describe_changes(&running, &next);
-        assert_eq!(changes.len(), 1, "{changes:?}");
-        assert_eq!(
-            changes[0].label,
-            "IPcam-general \u{b7} confidence per device"
-        );
-        assert_eq!(changes[0].from, "none");
-        assert_eq!(changes[0].to, "openvino:cpu 0.34, ort:coreml 0.3");
-        assert_eq!(
-            summary,
-            "IPcam-general confidence per device \u{2192} openvino:cpu 0.34, ort:coreml 0.3"
-        );
-        assert_eq!(
-            applied_live(&changes),
-            ["IPcam-general \u{b7} confidence per device"]
-        );
-        // Removing every profile is live too.
-        assert!(model_reloads(&next, &running).is_empty());
-        assert!(!pending(&next, &running).restart_needed());
-        let (changes, _) = describe_changes(&next, &running);
-        assert_eq!(changes[0].to, "none");
-    }
-
-    type Edit = Box<dyn Fn(&mut Config)>;
-
-    /// Phase 3 classification: live globals and per-model live fields are never pending;
-    /// every runtime-level global is, one reason each.
-    #[test]
-    fn pending_lists_only_runtime_level_fields() {
-        let running = cfg();
-        let live: Vec<Edit> = vec![
-            Box::new(|c| c.confidence_threshold = 0.3),
-            Box::new(|c| c.nms_iou = 0.6),
-            Box::new(|c| c.object_filter = vec!["person".into()]),
-            Box::new(|c| c.save_image_path = Some("shots".into())),
-            Box::new(|c| c.save_ref_image = true),
-            Box::new(|c| c.save_image_max_age_days = 7),
-            Box::new(|c| c.save_image_max_mb = 100),
-            Box::new(|c| c.request_timeout_secs = 3),
-            Box::new(|c| c.log_level = crate::config::LogLevel::Trace),
-            Box::new(|c| c.timezone = "America/Los_Angeles".parse().unwrap()),
-            Box::new(|c| c.allowed_hosts = vec!["nas.home.arpa".into()]),
-            Box::new(|c| c.max_image_pixels = 2_000_000),
-            Box::new(|c| c.default_model = Some("yolo26s".into())),
-            Box::new(|c| c.benchmark.repeat_per_image = 7),
-            Box::new(|c| c.models[0].confidence_threshold = Some(0.2)),
-            Box::new(|c| c.models[1].object_filter = Some(vec!["car".into()])),
-            Box::new(|c| {
-                c.models[0]
-                    .device_thresholds
-                    .insert("ort:coreml".into(), 0.3);
-            }),
-        ];
-        for (i, edit) in live.iter().enumerate() {
-            let mut c = running.clone();
-            edit(&mut c);
-            c.normalize();
-            assert_ne!(c, running, "edit {i} changes something");
-            let p = pending(&running, &c);
-            assert!(!p.restart_needed(), "edit {i} is live: {p:?}");
-        }
-        let runtime: Vec<(&str, Edit)> = vec![
-            ("port", Box::new(|c| c.port = 4000)),
-            ("https_port", Box::new(|c| c.https_port = 4001)),
-            (
-                "tls_cert_path",
-                Box::new(|c| c.tls_cert_path = Some("cert.pem".into())),
-            ),
-            (
-                "tls_key_path",
-                Box::new(|c| c.tls_key_path = Some("key.pem".into())),
-            ),
-            (
-                "bind_address",
-                Box::new(|c| c.bind_address = "127.0.0.1".parse().unwrap()),
-            ),
-            ("log_path", Box::new(|c| c.log_path = Some("logs".into()))),
-            (
-                "log_format",
-                Box::new(|c| c.log_format = crate::config::LogFormat::Json),
-            ),
-            (
-                "openvino_dir",
-                Box::new(|c| c.openvino_dir = Some("ov".into())),
-            ),
-            (
-                "onnxruntime_dir",
-                Box::new(|c| c.onnxruntime_dir = Some("ort".into())),
-            ),
-            ("cache_dir", Box::new(|c| c.cache_dir = "c2".into())),
-            ("intra_threads", Box::new(|c| c.intra_threads = 2)),
-            (
-                "download_dir",
-                Box::new(|c| c.download_dir = Some("dl".into())),
-            ),
-            ("models_dir", Box::new(|c| c.models_dir = "m2".into())),
-            ("worker_queue_size", Box::new(|c| c.worker_queue_size = 4)),
-            ("preprocess_threads", Box::new(|c| c.preprocess_threads = 2)),
-            ("inflight", Box::new(|c| c.inflight = 2)),
-            ("ort_sessions", Box::new(|c| c.ort_sessions = 2)),
-            (
-                "auto_download",
-                Box::new(|c| c.auto_download = !c.auto_download),
-            ),
-            (
-                "allow_large_downloads",
-                Box::new(|c| c.allow_large_downloads = !c.allow_large_downloads),
-            ),
-            ("gpu_index", Box::new(|c| c.gpu_index = 1)),
-        ];
-        for (k, edit) in &runtime {
-            assert!(!live_global(k), "{k}");
-            let mut c = running.clone();
-            edit(&mut c);
-            let p = pending(&running, &c);
-            assert_eq!(p.global.len() + p.process.len(), 1, "{k}: {p:?}");
-            assert!(p.models.is_empty(), "{k}: {p:?}");
-        }
-        // The global device and force_cpu also show on every model they move.
-        for edit in [
-            Box::new(|c: &mut Config| c.device = "openvino:cpu".into()) as Edit,
-            Box::new(|c: &mut Config| c.force_cpu = true),
-        ] {
-            let mut c = running.clone();
-            edit(&mut c);
-            let p = pending(&running, &c);
-            assert_eq!(p.global.len(), 1, "{p:?}");
-            assert_eq!(p.models.len(), 2, "{p:?}");
-        }
-        // Per-model structural changes stay pending until the model reloads.
-        let mut c = running.clone();
-        c.models[1].lazy = true;
-        c.models[0].enabled = false;
-        let p = pending(&running, &c);
-        assert_eq!(p.for_model("yolo26s"), ["lazy changed"]);
-        assert_eq!(p.for_model("IPcam-general"), ["disabled; still loaded"]);
-    }
-
-    #[test]
-    fn pending_restart_reasons() {
-        let running = cfg();
-        assert!(!pending(&running, &running).restart_needed());
-        let mut c = running.clone();
-        c.models[0].device = Some("openvino:cpu".into());
-        c.models[0].confidence_threshold = Some(0.35);
-        c.log_level = crate::config::LogLevel::Debug;
-        c.benchmark.warmup = 9;
-        let p = pending(&running, &c);
-        // The threshold applies live.
-        assert_eq!(
-            p.for_model("IPcam-general"),
-            ["device: auto \u{2192} openvino:cpu"]
-        );
-        assert!(p.global.is_empty(), "{:?}", p.global);
-        assert_eq!(p.count(), 1);
-        // Global changes and enable/disable.
-        c.port = 4000;
-        c.models[1].enabled = false;
-        c.log_path = Some("logs".into());
-        c.bind_address = "127.0.0.1".parse().unwrap();
-        // Applies at once: never pending.
-        c.allowed_hosts = vec!["nas.home.arpa".into()];
-        let p = pending(&running, &c);
-        assert!(p.global.is_empty(), "{:?}", p.global);
-        assert_eq!(p.for_model("yolo26s"), ["disabled; still loaded"]);
-        assert_eq!(p.process.len(), 3, "{:?}", p.process);
-        assert!(
-            p.process
-                .contains(&"Port: 32168 \u{2192} 4000 (needs a process restart)".to_string()),
-            "{:?}",
-            p.process
-        );
-        // A threshold that only differs below 0.01 is not pending.
-        let mut d = running.clone();
-        d.confidence_threshold = 0.5000001;
-        assert!(!pending(&running, &d).restart_needed());
-    }
-
-    #[test]
-    fn pending_reports_a_removed_or_added_optional_model_field() {
-        let mut running = cfg();
-        running.models[0].inflight = Some(2);
-        let current = cfg();
-        // `inflight` is not serialized when None: removing it must still show.
-        let p = pending(&running, &current);
-        assert_eq!(p.for_model("IPcam-general"), ["inflight changed"], "{p:?}");
-        let p = pending(&current, &running);
-        assert_eq!(p.for_model("IPcam-general"), ["inflight changed"], "{p:?}");
-        assert!(!pending(&running, &running).restart_needed());
-    }
-
-    #[test]
-    fn timezone_is_live() {
-        let running = cfg();
-        let mut c = running.clone();
-        c.timezone = "+08:00".parse().unwrap();
-        assert!(!pending(&running, &c).restart_needed());
-        assert!(live_global("timezone"));
-        assert_eq!(global_label("timezone"), "Time zone");
-    }
-
-    #[test]
-    fn log_format_needs_a_process_restart() {
-        let running = cfg();
-        let mut c = running.clone();
-        c.log_format = crate::config::LogFormat::Json;
-        let p = pending(&running, &c);
-        assert_eq!(
-            p.process,
-            ["Log file format: text \u{2192} json (needs a process restart)"]
-        );
-        assert!(!live_global("log_format"));
-    }
-
-    #[test]
-    fn night_rules_apply_live_without_a_reload() {
-        let old = cfg();
-        let mut new = old.clone();
-        new.night_confidence_threshold = Some(0.6);
-        new.static_suppression.enabled = true;
-        new.models[0].person_aspect = Some([0.2, 0.9]);
-        new.models[1].label_thresholds = Some(std::collections::BTreeMap::from([(
-            "person".to_string(),
-            0.7,
-        )]));
-        assert!(model_reloads(&old, &new).is_empty());
-        let p = pending(&old, &new);
-        assert!(p.global.is_empty() && p.process.is_empty(), "{p:?}");
-        assert!(p.models.is_empty(), "{p:?}");
-        let (changes, _) = describe_changes(&old, &new);
-        let live = applied_live(&changes);
-        assert_eq!(live.len(), 4, "{changes:?}");
-        assert!(
-            live.contains(&"Night / IR threshold".to_string()),
-            "{live:?}"
-        );
-        assert!(
-            live.contains(&"IPcam-general \u{b7} person aspect".to_string()),
-            "{live:?}"
-        );
-        let c = changes
-            .iter()
-            .find(|c| c.label == "IPcam-general \u{b7} person aspect")
-            .unwrap();
-        assert_eq!((c.from.as_str(), c.to.as_str()), ("global", "[0.2,0.9]"));
-    }
-
-    #[test]
-    fn night_model_applies_live_without_a_reload() {
-        let old = cfg();
-        let mut new = old.clone();
-        new.models[0].night_model = Some("yolo26s".into());
-        assert!(model_reloads(&old, &new).is_empty());
-        let p = pending(&old, &new);
-        assert!(p.models.is_empty() && p.global.is_empty(), "{p:?}");
-        let (changes, _) = describe_changes(&old, &new);
-        assert_eq!(
-            applied_live(&changes),
-            ["IPcam-general \u{b7} night model"],
-            "{changes:?}"
-        );
-    }
-
-    #[test]
-    fn verify_applies_live_without_a_reload() {
-        let old = cfg();
-        let mut new = old.clone();
-        new.models[0].verify = Some(crate::verify::VerifyConfig::with_model("yolo26s"));
-        new.verify = Some(crate::verify::VerifyConfig::with_model("yolo26s"));
-        assert!(model_reloads(&old, &new).is_empty());
-        let p = pending(&old, &new);
-        assert!(p.models.is_empty() && p.global.is_empty(), "{p:?}");
-        let (changes, _) = describe_changes(&old, &new);
-        let live = applied_live(&changes);
-        assert!(
-            live.contains(&"Verifier cascade".to_string())
-                && live.contains(&"IPcam-general \u{b7} verifier".to_string()),
-            "{live:?}"
-        );
-        let c = changes
-            .iter()
-            .find(|c| c.label == "IPcam-general \u{b7} verifier")
-            .unwrap();
-        assert_eq!(c.from, "global");
-    }
-
-    #[test]
-    fn collect_applies_live_without_a_restart() {
-        let old = cfg();
-        let mut new = old.clone();
-        new.collect.enabled = true;
-        new.collect.buckets.empty.enabled = false;
-        assert!(model_reloads(&old, &new).is_empty());
-        let p = pending(&old, &new);
-        assert!(!p.restart_needed(), "{p:?}");
-        let (changes, _) = describe_changes(&old, &new);
-        assert!(
-            applied_live(&changes).contains(&"Dataset collector".to_string()),
-            "{changes:?}"
-        );
-    }
-
-    #[test]
-    fn preprocess_applies_live_and_absent_means_global() {
-        use crate::model::enhance::Preprocess;
-        let old = cfg();
-        let mut new = old.clone();
-        new.preprocess = Some(Preprocess::Gamma(0.6));
-        new.models[0].night_preprocess = Some(Preprocess::CLAHE);
-        assert!(model_reloads(&old, &new).is_empty());
-        let p = pending(&old, &new);
-        assert!(p.models.is_empty() && p.global.is_empty(), "{p:?}");
-        let (changes, _) = describe_changes(&old, &new);
-        let live = applied_live(&changes);
-        assert!(
-            live.contains(&"Image preprocessing".to_string())
-                && live.contains(&"IPcam-general \u{b7} night preprocess".to_string()),
-            "{live:?}"
-        );
-        let c = changes
-            .iter()
-            .find(|c| c.label == "IPcam-general \u{b7} night preprocess")
-            .unwrap();
-        assert_eq!((c.from.as_str(), c.to.as_str()), ("global", "clahe"));
-    }
-}
+mod tests;

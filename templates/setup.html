@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}Create the first account{% endblock %}
 {% block content %}
 <h1>Create the first account</h1>
@@ -12,11 +13,12 @@
   <div class="actions"><button type="submit">Create the account</button></div>
 </form>
 <h2>Where the setup code comes from</h2>
-<p>Run this on the server (as the service's account) and type what it prints:</p>
-<pre class="example">{{ command }}</pre>
+<p>This command prints it. {{ command.note }}</p>
+{% call ui::command("setup-command", command.command) %}{% endcall %}
+<p>Then type the code it prints into the first field above.</p>
 <p class="muted">The code is in the server's private <code>auth</code> folder; it never leaves the server except through what you type here.</p>
 <h2>The certificate</h2>
-<p>This page is served over HTTPS with the server's own self-signed certificate. Before you type a password, compare the SHA-256 fingerprint your browser shows for it (the certificate's details) with the one the server prints, through this command or <code>setup-code</code> above:</p>
-<pre class="example">{{ fingerprint_command }}</pre>
+<p>This page is served over HTTPS with the server's own self-signed certificate. Before you type a password, compare the SHA-256 fingerprint your browser shows for it (the certificate's details) with the one the server prints, through the command above or this one, which you run the same way:</p>
+{% call ui::command("fingerprint-command", fingerprint_command.command) %}{% endcall %}
 <p class="muted">This page never shows a fingerprint itself: one shown by the page proves nothing, since a page put in between would show its own.</p>
 {% endblock %}

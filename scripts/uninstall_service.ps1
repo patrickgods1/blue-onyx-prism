@@ -12,7 +12,7 @@
     and never what it leads to) and the install folder, which holds only the program. A dir the
     config names outside the data root stays too. An install by an earlier version of
     install_service.ps1 (no --config) kept its data in the install folder, which stays as well
-    (README "Upgrading an archive install" says what to copy from it).
+    (docs/guides/install.md "Upgrading an archive install" says what to copy from it).
 #>
 param([int]$Port = 32168, [int]$HttpsPort = 32169)
 # First: modules only from this shell's own folder and Windows PowerShell's (as
@@ -113,7 +113,7 @@ if ($DataRoot) {
     # it, so it may hold links; only the link-safe delete (never into a link) of a newer release's
     # blue-onyx-prism-service.exe is named, never a delete by path.
     Write-Host "Done. Kept ${InstallDir}: the program and, from an install by an earlier version of install_service.ps1,"
-    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as README"
+    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as docs/guides/install.md"
     Write-Host """Upgrading an archive install"" says; to delete it afterwards (as administrator), with the new release's program:"
     Write-Host "  & '<new install dir>\blue-onyx-prism-service.exe' --remove-data-folder $(Get-Quoted $InstallDir)"
 }

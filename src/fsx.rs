@@ -1,6 +1,6 @@
 //! File-system helpers shared by every writer of the data root (audit 2026-11, Phase 0):
 //! the one atomic write, the one file-lock wait and the one rule for on-disk names built from
-//! user input. Std + fs4 + uuid only (a leaf: nothing else of the crate).
+//! user input. A leaf: std and small crates only, nothing else of this one.
 //!
 //! - [`write_atomic`] / [`write_atomic_with`] write `<dir>/.<name>.<uuid>.tmp` (the shape
 //!   [`is_temp_name`] recognises, so a sweep can remove one a crash left; [`temp_path`] makes
@@ -8,22 +8,33 @@
 //!   (`sync_all`), then renamed over the target, so a reader sees the old file or the new one,
 //!   never a mix. On Unix the target's mode (permission bits) is copied onto the temporary file
 //!   before a byte is written, so a `chmod 0640` an installer set survives the save, and the
-//!   folder is synced after the rename (best effort: the rename itself is then on the disk). On
-//!   Windows nothing is copied: the file's DACL is inherited from its folder (the temporary file
-//!   is made in the target's folder, so it gets what a new file there gets, e.g. `auth/`'s
-//!   protected DACL), and the read-only attribute cannot carry over because a rename onto a
-//!   read-only file fails (as it did before). [`Options::private`] instead makes the temporary
+//!   folder is synced after the rename (best effort: the rename itself is then on the disk). No
+//!   chmod is done when the new file has that mode already, because some mounts (another owner's,
+//!   FUSE, a network share) refuse every chmod; one that is needed and refused fails the write, as
+//!   the file would silently get other rights. On Windows nothing is copied: the file's DACL is
+//!   inherited from its folder (the temporary file is made in the target's folder, so it gets what
+//!   a new file there gets, e.g. `auth/`'s protected DACL), and the read-only attribute cannot
+//!   carry over because a rename onto a read-only file fails. [`Options::private`] instead makes the temporary
 //!   file 0600 from its creation (secrets). Any error removes the temporary file.
-//! - [`rename_retrying`] (and [`Options::rename_attempts`]) retries a rename while Windows
-//!   reports a sharing violation (an antivirus or the indexer holding the file for a moment).
+//! - [`link_or_copy`] / [`copy_new`] give a file a second place that must not exist yet: a copy onto
+//!   an existing name would write through a hard link into the file it is a second name of.
+//! - Every atomic write tries its rename again while Windows says that another program holds the
+//!   file; `UsedUp` says when, and why not always. [`rename_retrying`] (`rename_waiting`) is the wait
+//!   alone, for other renames.
+//! - `sync_written`, `sync_dir`: a file written by other means, and the names in a folder, to the disk.
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
 //!   doubling pauses, [`Pauses`]), optionally stopped early by the caller (a cancel flag).
-//!   Callers keep their own lock-file names, open flags, error texts and policies.
+//!   [`take_lock`] does it for a lock file: opens or creates it, waits, and says whether the lock is
+//!   held, busy or cannot work ([`FileLock`]). Callers keep their own lock-file names, waits,
+//!   process mutexes, error texts and policies.
+//! - `names_file`: whether a path still names an open file.
 //! - [`is_windows_reserved`] tells a Windows reserved device name (`CON`, `NUL`, `COM1`, ...),
 //!   which opens the device instead of a file when used as a file or folder name.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The temporary file [`write_atomic`] writes beside `path`: `<dir>/.<name>.<uuid>.tmp` (`uuid`
@@ -74,14 +85,12 @@ pub struct Options<'a> {
     /// for a moment), and the target's mode is not copied. On Windows the folder's DACL protects
     /// it (as for every file).
     pub private: bool,
-    /// How often the rename is tried while Windows reports a sharing violation, `rename_pause`
-    /// apart ([`rename_retrying`]); 0 or 1 = once.
-    pub rename_attempts: u32,
-    /// Pause between rename attempts.
-    pub rename_pause: Duration,
     /// Run on the complete, synced temporary file just before the rename (e.g. hand it to the
     /// folder's owner when running as root). An error stops the write.
     pub before_rename: Option<&'a Prepare<'a>>,
+    /// The place whose waits in vain this write counts with (`UsedUp`): the root of a tree whose
+    /// files are refused together. None: the target's folder.
+    pub place: Option<&'a Path>,
 }
 
 impl std::fmt::Debug for Options<'_> {
@@ -89,9 +98,8 @@ impl std::fmt::Debug for Options<'_> {
         f.debug_struct("Options")
             .field("create_parent", &self.create_parent)
             .field("private", &self.private)
-            .field("rename_attempts", &self.rename_attempts)
-            .field("rename_pause", &self.rename_pause)
             .field("before_rename", &self.before_rename.is_some())
+            .field("place", &self.place)
             .finish()
     }
 }
@@ -146,6 +154,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// [`write_atomic`] with [`Options`].
 pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Result<(), WriteError> {
+    write_on(&Real, path, bytes, opts)
+}
+
+/// What a write asks of the operating system where the answer depends on the system or the mount.
+/// The tests answer in its place: no Unix refuses a rename as in use, few folders refuse a chmod.
+trait System {
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)
+    }
+    /// Whether the rename error `e` may be another program holding the file.
+    fn in_use(&self, e: &std::io::Error) -> bool {
+        is_sharing_violation(e)
+    }
+    #[cfg(unix)]
+    fn set_mode(&self, f: &std::fs::File, mode: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))
+    }
+    fn sleep(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    /// The waits in vain so far.
+    fn used_up(&self) -> &UsedUp;
+}
+
+/// The operating system itself.
+struct Real;
+
+impl System for Real {
+    fn used_up(&self) -> &UsedUp {
+        static USED_UP: UsedUp = UsedUp::new();
+        &USED_UP
+    }
+}
+
+/// [`write_atomic_with`] on `sys`.
+fn write_on(
+    sys: &impl System,
+    path: &Path,
+    bytes: &[u8],
+    opts: &Options<'_>,
+) -> Result<(), WriteError> {
     let tmp = temp_path(path);
     let fail = |step: Step, source: std::io::Error| WriteError {
         step,
@@ -166,7 +219,7 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
     // From here on the temporary file exists: every failure removes it.
     let result = (|| {
         if !opts.private {
-            keep_permissions(&f, path).map_err(|e| (Step::Create, e))?;
+            keep_permissions(sys, &f, path).map_err(|e| (Step::Create, e))?;
         }
         f.write_all(bytes)
             .and_then(|()| f.sync_all())
@@ -175,8 +228,8 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
         if let Some(prepare) = opts.before_rename {
             prepare(&tmp).map_err(|e| (Step::Prepare, e))?;
         }
-        rename_retrying(&tmp, path, opts.rename_attempts, opts.rename_pause)
-            .map_err(|e| (Step::Rename, e))
+        let place = opts.place.unwrap_or_else(|| parent_of(path));
+        replace(sys, &tmp, path, place).map_err(|e| (Step::Rename, e))
     })();
     if let Err((step, e)) = result {
         let _ = std::fs::remove_file(&tmp);
@@ -186,62 +239,255 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
     Ok(())
 }
 
-/// Give the new file `f` the permission bits of the existing regular file `target` (Unix: the
-/// mode's rwx bits, never setuid/setgid/sticky). Nothing when there is no target, and on
-/// Windows (see the module docs).
-#[cfg(unix)]
-fn keep_permissions(f: &std::fs::File, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(target) {
-        Ok(m) if m.is_file() => f.set_permissions(std::fs::Permissions::from_mode(
-            m.permissions().mode() & 0o777,
-        )),
-        _ => Ok(()),
+/// Hard-link `src` to `dst`, else copy it ([`copy_new`]: another volume, a file system without hard
+/// links). `dst` must not exist: that is an error, and what is there stays.
+pub fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => copy_new(src, dst),
     }
 }
 
+/// Copy `src` to `dst`, which must not exist. `std::fs::copy` alone empties an existing `dst` before
+/// it reads `src`: with `dst` a hard link to `src`, that is the source itself. A copy that fails
+/// leaves no `dst`.
+pub fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    // Made here and only here, so what the copy then writes over is this empty file.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    std::fs::copy(src, dst).map(|_| ()).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })
+}
+
+/// Give the new file `f` the permission bits of the existing regular file `target` (Unix: the
+/// mode's rwx bits, never setuid/setgid/sticky), with no chmod when it has them already. Nothing
+/// when there is no target, and on Windows (see the module docs).
+#[cfg(unix)]
+fn keep_permissions(sys: &impl System, f: &std::fs::File, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let bits = |m: &std::fs::Metadata| m.permissions().mode() & 0o777;
+    let wanted = match std::fs::metadata(target) {
+        Ok(m) if m.is_file() => bits(&m),
+        _ => return Ok(()),
+    };
+    if f.metadata().is_ok_and(|m| bits(&m) == wanted) {
+        return Ok(());
+    }
+    sys.set_mode(f, wanted)
+}
+
 #[cfg(not(unix))]
-fn keep_permissions(_f: &std::fs::File, _target: &Path) -> std::io::Result<()> {
+fn keep_permissions(_sys: &impl System, _f: &std::fs::File, _target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
 /// Sync the folder `dir`, so a rename in it is on the disk (Unix; best effort: an error only
 /// means the rename may need the next sync). Windows has no folder sync through std.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
+    #[cfg(test)]
+    let _ = watch::add("folder", dir);
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) {}
+pub(crate) fn sync_dir(_dir: &Path) {
+    #[cfg(test)]
+    let _ = watch::add("folder", _dir);
+}
 
-/// [`Options::rename_attempts`] of writers that ride out a Windows sharing violation:
+/// Whether `e` says that this file or file system cannot be synced, not that a write failed: some
+/// network shares and FUSE mounts.
+pub(crate) fn cannot_sync(e: &std::io::Error) -> bool {
+    /// "Not supported" by its two names; std has a kind for one of them only.
+    #[cfg(unix)]
+    const CODES: [i32; 2] = [libc::ENOTSUP, libc::EOPNOTSUPP];
+    /// `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, a share's answers to a flush.
+    #[cfg(windows)]
+    const CODES: [i32; 2] = [1, 50];
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    ) || e.raw_os_error().is_some_and(|c| CODES.contains(&c))
+}
+
+/// The file's bytes to the disk. macOS: to the drive, whose own cache the folders' sync empties
+/// afterwards; asking for that at every file takes too long.
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    let f = std::fs::File::open(path)?;
+    Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(&f))?)
+}
+
+/// The file's bytes to the disk. Opened for reading, which also a copy of a read-only image allows.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// The file's bytes to the disk. Windows flushes only a file open for writing, which a read-only one
+/// (a copied image keeps that) never is. Tried again while a virus scanner holds the new file.
+#[cfg(windows)]
+pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.permissions().readonly() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let mut left = RENAME_ATTEMPTS;
+    loop {
+        match std::fs::OpenOptions::new().write(true).open(path) {
+            Ok(f) => return f.sync_all(),
+            Err(e) if left > 1 && is_sharing_violation(&e) => {
+                left -= 1;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The bytes of a file we just wrote to the disk ([`sync_file`]), before something names it: after a power
+/// cut a file can else have its name and size but not its contents. One that cannot be synced, or that
+/// another program keeps holding, is as good as its folder allows and no error.
+pub(crate) fn sync_written(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    watch::add("sync", path)?;
+    match sync_file(path) {
+        Err(e) if cannot_sync(&e) || is_sharing_violation(&e) => {
+            tracing::debug!("{} is not flushed to the disk: {e}", path.display());
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+/// How often a write tries its rename while Windows reports a sharing violation:
 /// [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`], one second at most.
 pub const RENAME_ATTEMPTS: u32 = 20;
 /// Pause between those attempts.
 pub const RENAME_PAUSE: Duration = Duration::from_millis(50);
 
+/// This many waits in vain at one place within [`USED_UP_REST`], and writes there try once.
+const USED_UP_LIMIT: usize = 3;
+/// How long after the last of them they do so.
+const USED_UP_REST: Duration = Duration::from_secs(60);
+
+/// When writes last waited in vain (used up [`RENAME_ATTEMPTS`]), by place ([`Options::place`]): the
+/// last [`USED_UP_LIMIT`] times of each.
+///
+/// Windows words a real refusal (a read-only file, one this account may not replace) as a file in
+/// use, "Access is denied". A job over thousands of files would wait a second for each, under the
+/// dataset's label lock. So after [`USED_UP_LIMIT`] waits in vain at one place within
+/// [`USED_UP_REST`], writes there try once until [`USED_UP_REST`] after the last of them. A write
+/// that succeeds changes nothing: it says nothing about the files that refuse. The place is not the
+/// whole process, so a dataset that refuses does not take the wait from the config file.
+struct UsedUp(Mutex<BTreeMap<PathBuf, Vec<Instant>>>);
+
+impl UsedUp {
+    const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    fn places(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Vec<Instant>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How often a write at `place` may try its rename.
+    fn attempts(&self, place: &Path, now: Instant) -> u32 {
+        match self.places().get(place).map(Vec::as_slice) {
+            Some(waits @ [first, .., last])
+                if waits.len() == USED_UP_LIMIT
+                    && resting(*first, *last)
+                    && resting(*last, now) =>
+            {
+                1
+            }
+            _ => RENAME_ATTEMPTS,
+        }
+    }
+
+    /// A write at `place` waited in vain. Places whose rest is over are dropped, so the list stays
+    /// small.
+    fn add(&self, place: &Path, now: Instant) {
+        let mut places = self.places();
+        places.retain(|_, waits| waits.last().is_some_and(|last| resting(*last, now)));
+        let waits = places.entry(place.to_path_buf()).or_default();
+        if waits.len() == USED_UP_LIMIT {
+            waits.remove(0);
+        }
+        waits.push(now);
+    }
+}
+
+/// Whether `now` is within [`USED_UP_REST`] of `then`.
+fn resting(then: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(then) < USED_UP_REST
+}
+
+/// Rename the temporary file `tmp` over `path`, waiting for a program that holds it for a moment
+/// unless too many writes at `place` did so in vain ([`UsedUp`]).
+fn replace(sys: &impl System, tmp: &Path, path: &Path, place: &Path) -> std::io::Result<()> {
+    let attempts = sys.used_up().attempts(place, sys.now());
+    let r = retry(
+        || sys.rename(tmp, path),
+        |e| sys.in_use(e),
+        attempts,
+        || sys.sleep(RENAME_PAUSE),
+    );
+    if attempts > 1 && r.as_ref().is_err_and(|e| sys.in_use(e)) {
+        sys.used_up().add(place, sys.now());
+    }
+    r
+}
+
 /// `rename(from, to)`, tried `attempts` times `pause` apart while the error is a Windows sharing
 /// violation ([`is_sharing_violation`]); any other error at once. Works for folders too: a
 /// folder whose new files a virus scanner or the search indexer still holds open is refused with
-/// ERROR_ACCESS_DENIED for a moment after they were written.
+/// ERROR_ACCESS_DENIED for a moment after they were written. The caller's own wait: it
+/// neither asks nor counts in `UsedUp`.
 pub fn rename_retrying(
     from: &Path,
     to: &Path,
     attempts: u32,
     pause: Duration,
 ) -> std::io::Result<()> {
+    retry(
+        || std::fs::rename(from, to),
+        is_sharing_violation,
+        attempts,
+        || std::thread::sleep(pause),
+    )
+}
+
+/// [`rename_retrying`] for [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`].
+pub(crate) fn rename_waiting(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_retrying(from, to, RENAME_ATTEMPTS, RENAME_PAUSE)?;
+    #[cfg(test)]
+    let _ = watch::add("rename", to);
+    Ok(())
+}
+
+/// `call`, tried `attempts` times (0 = once) with `pause` between them while `again` says so of its
+/// error.
+fn retry(
+    call: impl Fn() -> std::io::Result<()>,
+    again: impl Fn(&std::io::Error) -> bool,
+    attempts: u32,
+    pause: impl Fn(),
+) -> std::io::Result<()> {
     let mut left = attempts.max(1);
     loop {
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if left > 1 && is_sharing_violation(&e) => {
+        match call() {
+            Err(e) if left > 1 && again(&e) => {
                 left -= 1;
-                std::thread::sleep(pause);
+                pause();
             }
-            Err(e) => return Err(e),
+            r => return r,
         }
     }
 }
@@ -359,6 +605,100 @@ pub fn lock_wait_with(
     }
 }
 
+/// What [`take_lock`] got.
+#[derive(Debug)]
+pub enum FileLock {
+    /// Held until the guard is dropped.
+    Held(LockGuard),
+    /// Another holder kept it for the whole wait, or `keep_waiting` said stop.
+    Busy,
+    /// It cannot work here: a network share without locks, a read-only folder, no folder at all.
+    Broken(LockError),
+}
+
+/// Why a lock file cannot work ([`FileLock::Broken`]). Reads as `cannot be opened (<error>)` or
+/// `cannot be locked (<error>)`, to follow the file's name.
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error("cannot be opened ({0})")]
+    Open(std::io::Error),
+    /// Its folder is not there.
+    #[error("cannot be opened ({0})")]
+    NoFolder(std::io::Error),
+    #[error("cannot be locked ({0})")]
+    Lock(std::io::Error),
+}
+
+impl LockError {
+    /// Whether the lock file could not be made because its folder is not there: that says nothing of
+    /// locks in that folder.
+    pub fn no_folder(&self) -> bool {
+        matches!(self, Self::NoFolder(_))
+    }
+}
+
+/// An exclusive lock on a lock file, released on drop. A caller that takes a process mutex first
+/// declares the guard before it, so that the file goes first.
+#[derive(Debug)]
+pub struct LockGuard(std::fs::File);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        // Explicitly: a child spawned right now shares this open file until it execs, and closing
+        // alone would leave the lock held for that moment. An unlock acts on the shared open file.
+        if let Err(e) = fs4::FileExt::unlock(&self.0) {
+            tracing::debug!("releasing a file lock: {e}");
+        }
+    }
+}
+
+/// Take the zero-byte lock file `path` exclusively (created when missing, never deleted, its folder
+/// never made). A held lock is waited for at most `wait` with `pauses` between the tries, and while
+/// `keep_waiting` says yes. A lock file another account made is locked through a read handle.
+pub fn take_lock(
+    path: &Path,
+    wait: Duration,
+    pauses: Pauses,
+    keep_waiting: impl FnMut() -> bool,
+) -> FileLock {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    };
+    let opened = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let folder = path.parent().unwrap_or(Path::new(""));
+            if !(folder.as_os_str().is_empty() || folder.is_dir()) {
+                return FileLock::Broken(LockError::NoFolder(e));
+            }
+            // Again, now that the folder answered: a share may have come back in between. Not found in
+            // a folder that is there (a link to nowhere, a share that hides lock files) is final.
+            open()
+        }
+        r => r,
+    };
+    let file = match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::File::open(path).map_err(|_| e)
+        }
+        r => r,
+    };
+    let file = match file {
+        Ok(f) => f,
+        Err(e) => return FileLock::Broken(LockError::Open(e)),
+    };
+    let deadline = deadline_after(wait);
+    match lock_wait_with(&file, LockKind::Exclusive, deadline, pauses, keep_waiting) {
+        Ok(Waited::Held) => FileLock::Held(LockGuard(file)),
+        Ok(Waited::TimedOut | Waited::Stopped) => FileLock::Busy,
+        Err(e) => FileLock::Broken(LockError::Lock(e)),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------------------------
@@ -379,406 +719,47 @@ pub fn is_windows_reserved(stem: &str) -> bool {
     }
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn scratch() -> Scratch {
-        let d = std::env::temp_dir().join(format!("bop_fsx_{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&d).unwrap();
-        Scratch(d)
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut n: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        n.sort();
-        n
-    }
-
-    #[test]
-    fn temp_names_round_trip() {
-        for target in ["c.json", "runs.json", "a.b.c", ".hidden", "x"] {
-            let t = temp_path(&Path::new("/some/dir").join(target));
-            assert_eq!(t.parent(), Some(Path::new("/some/dir")));
-            let name = t.file_name().unwrap().to_str().unwrap();
-            assert!(is_temp_name(name), "{name}");
-            assert!(name.starts_with(&format!(".{target}.")), "{name}");
-        }
-        assert_ne!(temp_path(Path::new("a")), temp_path(Path::new("a")));
-        assert_eq!(temp_path(Path::new("bare")).parent(), Some(Path::new(".")));
-        let id = "0123456789abcdef0123456789ABCDEF";
-        assert!(is_temp_name(&format!(".c.json.{id}.tmp")));
-        for other in [
-            "c.json.tmp",
-            ".c.json.tmp",
-            &format!("..{id}.tmp"),
-            &format!(".c.{id}"),
-            &format!("c.{id}.tmp"),
-            ".c.0123.tmp",
-            &format!(".c.{}.tmp", "g".repeat(32)),
-            &format!(".c.{id}0.tmp"),
-            ".token.12345678-1234-1234-1234-123456789abc.tmp",
-            ".c.json.123.4.tmp",
-            ".c.tmp-1-2",
-        ] {
-            assert!(!is_temp_name(other), "{other}");
-        }
-    }
-
-    #[test]
-    fn writes_and_leaves_no_temp_file() {
-        let s = scratch();
-        let p = s.0.join("a.json");
-        write_atomic(&p, b"one").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"one");
-        write_atomic(&p, b"two, longer").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"two, longer");
-        assert_eq!(names(&s.0), ["a.json"]);
-    }
-
-    #[test]
-    fn a_failed_rename_leaves_no_temp_file() {
-        let s = scratch();
-        // The target is a non-empty folder: the rename fails.
-        let target = s.0.join("sub");
-        std::fs::create_dir_all(target.join("x")).unwrap();
-        let e = write_atomic_with(&target, b"x", &Options::default()).unwrap_err();
-        assert_eq!(e.step, Step::Rename);
-        assert!(!e.temp.exists());
-        assert_eq!(names(&s.0), ["sub"]);
-        assert!(write_atomic(&target, b"x").is_err());
-        assert_eq!(names(&s.0), ["sub"]);
-    }
-
-    #[test]
-    fn a_failed_prepare_leaves_the_old_file_and_no_temp_file() {
-        let s = scratch();
-        let p = s.0.join("a");
-        std::fs::write(&p, "old").unwrap();
-        let refuse = |_: &Path| -> std::io::Result<()> { Err(std::io::Error::other("no")) };
-        let opts = Options {
-            before_rename: Some(&refuse),
-            ..Options::default()
-        };
-        let e = write_atomic_with(&p, b"new", &opts).unwrap_err();
-        assert_eq!(e.step, Step::Prepare);
-        assert_eq!(e.to_string(), "no");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
-        assert_eq!(names(&s.0), ["a"]);
-        // The hook sees the complete temporary file.
-        let seen = std::sync::Mutex::new(Vec::new());
-        let look = |t: &Path| -> std::io::Result<()> {
-            seen.lock().unwrap().push(std::fs::read(t)?);
-            Ok(())
-        };
-        let opts = Options {
-            before_rename: Some(&look),
-            ..Options::default()
-        };
-        write_atomic_with(&p, b"new", &opts).unwrap();
-        assert_eq!(*seen.lock().unwrap(), [b"new".to_vec()]);
-    }
-
-    #[test]
-    fn a_missing_folder_is_created_only_when_asked() {
-        let s = scratch();
-        let p = s.0.join("x").join("y").join("f");
-        let e = write_atomic_with(&p, b"1", &Options::default()).unwrap_err();
-        assert_eq!(e.step, Step::Create);
-        assert!(!s.0.join("x").exists());
-        let opts = Options {
-            create_parent: true,
-            ..Options::default()
-        };
-        write_atomic_with(&p, b"1", &opts).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"1");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_targets_mode_is_kept() {
-        use std::os::unix::fs::PermissionsExt;
-        let s = scratch();
-        let p = s.0.join("c.json");
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        for m in [0o640, 0o600, 0o644, 0o400] {
-            std::fs::write(&p, "old").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m)).unwrap();
-            write_atomic(&p, b"new").unwrap();
-            assert_eq!(mode(&p), m, "{m:o}");
-            assert_eq!(std::fs::read(&p).unwrap(), b"new");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-            std::fs::remove_file(&p).unwrap();
-        }
-        // Special bits are never copied.
-        std::fs::write(&p, "old").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o1640)).unwrap();
-        write_atomic(&p, b"new").unwrap();
-        assert_eq!(mode(&p), 0o640);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_private_file_is_0600_from_its_first_byte() {
-        use std::os::unix::fs::PermissionsExt;
-        let s = scratch();
-        let p = s.0.join("secret");
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        let seen = std::sync::Mutex::new(None);
-        let look = |t: &Path| -> std::io::Result<()> {
-            *seen.lock().unwrap() = Some(mode(t));
-            Ok(())
-        };
-        let opts = Options {
-            private: true,
-            before_rename: Some(&look),
-            ..Options::default()
-        };
-        write_atomic_with(&p, b"s3cret", &opts).unwrap();
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(*seen.lock().unwrap(), Some(0o600));
-        // A wider existing file does not widen the new one.
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_atomic_with(&p, b"s3cret2", &opts).unwrap();
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(names(&s.0), ["secret"]);
-    }
-
-    /// Two writers of different sizes, 200 writes each, and a reader: every read is one whole
-    /// input, never a mix, and no temporary file stays.
-    #[test]
-    fn concurrent_writers_never_mix() {
-        let s = scratch();
-        let p = Arc::new(s.0.join("shared.json"));
-        let inputs: Arc<Vec<Vec<u8>>> = Arc::new(vec![
-            format!("[{}]", vec!["1"; 3000].join(",")).into_bytes(),
-            format!("[{}]", vec!["22"; 50].join(",")).into_bytes(),
-        ]);
-        write_atomic(&p, inputs.first().unwrap()).unwrap();
-        let done = Arc::new(AtomicBool::new(false));
-        let reader = {
-            let (p, inputs, done) = (p.clone(), inputs.clone(), done.clone());
-            std::thread::spawn(move || {
-                let mut reads = 0u32;
-                loop {
-                    let last = done.load(Ordering::Relaxed);
-                    match std::fs::read(&*p) {
-                        Ok(got) => {
-                            assert!(inputs.contains(&got), "a mixed file of {} bytes", got.len());
-                            let _: serde_json::Value = serde_json::from_slice(&got).unwrap();
-                            reads += 1;
-                        }
-                        // Windows refuses an open while a rename replaces the file.
-                        Err(e)
-                            if cfg!(windows)
-                                && e.kind() == std::io::ErrorKind::PermissionDenied => {}
-                        Err(e) => panic!("{e}"),
-                    }
-                    if last {
-                        break reads;
-                    }
-                }
-            })
-        };
-        let writers: Vec<_> = (0..2)
-            .map(|i| {
-                let (p, inputs) = (p.clone(), inputs.clone());
-                std::thread::spawn(move || {
-                    // A reader or the other writer can hold the target for a moment on Windows.
-                    let opts = Options {
-                        rename_attempts: RENAME_ATTEMPTS,
-                        rename_pause: Duration::from_millis(1),
-                        ..Options::default()
-                    };
-                    for _ in 0..200 {
-                        write_atomic_with(&p, inputs.get(i).unwrap(), &opts).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for w in writers {
-            w.join().unwrap();
-        }
-        done.store(true, Ordering::Relaxed);
-        let reads = reader.join().unwrap();
-        assert!(cfg!(windows) || reads > 0);
-        assert!(inputs.contains(&std::fs::read(&*p).unwrap()));
-        assert_eq!(names(&s.0), ["shared.json"]);
-    }
-
-    #[test]
-    fn rename_retrying_retries_only_sharing_violations() {
-        let s = scratch();
-        let started = Instant::now();
-        let e = rename_retrying(
-            &s.0.join("missing"),
-            &s.0.join("b"),
-            20,
-            Duration::from_millis(50),
-        )
-        .unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "not retried"
-        );
-        let err = |code| std::io::Error::from_raw_os_error(code);
-        assert_eq!(is_sharing_violation(&err(32)), cfg!(windows));
-        assert_eq!(is_sharing_violation(&err(5)), cfg!(windows));
-        assert!(!is_sharing_violation(&std::io::Error::other("x")));
-    }
-
-    fn lock_file(dir: &Path) -> std::fs::File {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join(".lock"))
-            .unwrap()
-    }
-
-    #[test]
-    fn lock_wait_takes_a_free_lock_at_once() {
-        let s = scratch();
-        let f = lock_file(&s.0);
-        let started = Instant::now();
-        let far = Instant::now() + Duration::from_secs(60);
-        assert!(lock_wait(&f, LockKind::Exclusive, far, Duration::from_secs(10)).unwrap());
-        assert!(started.elapsed() < Duration::from_secs(5));
-        // Held: another handle cannot have it, shared or exclusive.
-        let other = lock_file(&s.0);
-        for kind in [LockKind::Shared, LockKind::Exclusive] {
-            assert!(!lock_wait(&other, kind, Instant::now(), Duration::ZERO).unwrap());
-        }
-        fs4::FileExt::unlock(&f).unwrap();
-        // Shared locks share.
-        assert!(lock_wait(&f, LockKind::Shared, Instant::now(), Duration::ZERO).unwrap());
-        assert!(lock_wait(&other, LockKind::Shared, Instant::now(), Duration::ZERO).unwrap());
-    }
-
-    #[test]
-    fn lock_wait_times_out_while_held() {
-        let s = scratch();
-        let held = lock_file(&s.0);
-        fs4::FileExt::try_lock(&held).unwrap();
-        let f = lock_file(&s.0);
-        let started = Instant::now();
-        let deadline = started + Duration::from_millis(80);
-        assert!(!lock_wait(&f, LockKind::Exclusive, deadline, Duration::from_millis(5)).unwrap());
-        assert!(started.elapsed() >= Duration::from_millis(80));
-        let w = lock_wait_with(
-            &f,
-            LockKind::Shared,
-            deadline_after(Duration::ZERO),
-            Pauses::fixed(Duration::ZERO),
-            || true,
-        )
-        .unwrap();
-        assert_eq!(w, Waited::TimedOut);
-    }
-
-    #[test]
-    fn lock_wait_gets_a_lock_released_meanwhile() {
-        let s = scratch();
-        let held = lock_file(&s.0);
-        fs4::FileExt::try_lock(&held).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            fs4::FileExt::unlock(&held).unwrap();
-        });
-        let f = lock_file(&s.0);
-        let mut asked = 0;
-        let w = lock_wait_with(
-            &f,
-            LockKind::Exclusive,
-            deadline_after(Duration::from_secs(30)),
-            Pauses::doubling(Duration::from_micros(100), Duration::from_millis(5)),
-            || {
-                asked += 1;
-                true
-            },
-        )
-        .unwrap();
-        assert_eq!(w, Waited::Held);
-        assert!(asked > 1, "{asked}");
-        release.join().unwrap();
-    }
-
-    #[test]
-    fn lock_wait_stops_when_asked() {
-        let s = scratch();
-        let held = lock_file(&s.0);
-        fs4::FileExt::try_lock(&held).unwrap();
-        let f = lock_file(&s.0);
-        let mut asked = 0;
-        let w = lock_wait_with(
-            &f,
-            LockKind::Exclusive,
-            None,
-            Pauses::fixed(Duration::from_millis(1)),
-            || {
-                asked += 1;
-                asked < 3
-            },
-        )
-        .unwrap();
-        assert_eq!(w, Waited::Stopped);
-        assert_eq!(asked, 3);
-    }
-
-    #[test]
-    fn pauses_double_up_to_their_ceiling() {
-        let mut p = Pauses::doubling(Duration::from_millis(1), Duration::from_millis(5));
-        let got: Vec<u128> = (0..5).map(|_| p.take().as_millis()).collect();
-        assert_eq!(got, [1, 2, 4, 5, 5]);
-        let mut p = Pauses::fixed(Duration::from_millis(3));
-        assert_eq!(
-            (p.take(), p.take()),
-            (Duration::from_millis(3), Duration::from_millis(3))
-        );
-        let mut p = Pauses::doubling(Duration::from_secs(9), Duration::from_secs(1));
-        assert_eq!(p.take(), Duration::from_secs(1));
-        assert!(deadline_after(Duration::MAX).is_none());
-    }
-
-    /// The cases image.rs's `safe_stem` relied on (moved here with the rule).
-    #[test]
-    fn windows_reserved_names() {
-        for bad in [
-            "CON",
-            "con",
-            "Nul",
-            "Nul.png",
-            "aux",
-            "PRN.x.jpg",
-            "COM1",
-            "lpt9",
-            "COM0",
-            "con.",
-            "con..jpg",
-            "LPT0.txt",
-        ] {
-            assert!(is_windows_reserved(bad), "{bad:?}");
-        }
-        for ok in [
-            "CONSOLE", "COM10", "LPTX", "con_od", "NULL", "", "x.con", "COM", "cam1", "acon",
-        ] {
-            assert!(!is_windows_reserved(ok), "{ok:?}");
-        }
+/// Whether `path` still names the open `file` (it may be removed, replaced by a new one, or
+/// lie under the mount of a drive that came later): same device and file number on Unix, the volume
+/// serial and file index on Windows. False when the path is gone.
+#[cfg(unix)]
+pub(crate) fn names_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
     }
 }
+
+#[cfg(windows)]
+pub(crate) fn names_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_READ_ATTRIBUTES`; the lock holder may have the file open for more.
+    const READ_ATTRIBUTES: u32 = 0x80;
+    let Ok(other) = std::fs::OpenOptions::new()
+        .access_mode(READ_ATTRIBUTES)
+        .open(path)
+    else {
+        return false;
+    };
+    match (
+        winapi_util::file::information(file),
+        winapi_util::file::information(&other),
+    ) {
+        (Ok(a), Ok(b)) => {
+            a.volume_serial_number() == b.volume_serial_number() && a.file_index() == b.file_index()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn names_file(_file: &std::fs::File, _path: &Path) -> bool {
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
+#[cfg(test)]
+pub(crate) mod watch;

@@ -178,3 +178,25 @@ fn every_term_button_follows_its_word() {
         bad.join("\n")
     );
 }
+
+/// `docs/reference/glossary.md` is generated from `assets/glossary.js` by
+/// `scripts/docs/gen_glossary.mjs`; `--check` exits 1 when the page on disk differs.
+#[test]
+fn the_glossary_page_matches_the_script() {
+    if !have_node() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/docs/gen_glossary.mjs");
+    run_node_ok(
+        r#"
+const { spawnSync } = require('child_process');
+const r = spawnSync('node', [process.argv[2], '--check'], { encoding: 'utf8' });
+if (r.status !== 0) {
+  console.error(r.stdout + r.stderr);
+  process.exit(1);
+}
+console.log('ok');
+"#,
+        &[script.as_os_str()],
+    );
+}

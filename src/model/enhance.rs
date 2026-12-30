@@ -705,7 +705,7 @@ mod tests {
 
     /// `cargo test --release --lib enhance::tests::bench_1080p -- --ignored --nocapture`
     #[test]
-    #[ignore]
+    #[ignore = "slow: 1080p frames"]
     fn bench_1080p() {
         let (w, h) = (1920u32, 1080u32);
         let colour = RgbImage {

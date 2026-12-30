@@ -457,6 +457,34 @@ mod tests {
         assert_eq!(truncate_text("日本".into(), 2), "… [truncated 6 bytes]");
     }
 
+    /// The targets a log line names on purpose keep their text when their module moves: people
+    /// search logs for them, and tests read them. Every other line's target is its module's path
+    /// and may change.
+    #[test]
+    fn named_targets_keep_their_text() {
+        for (target, text) in [
+            (
+                crate::resources::export::CHILD_LOG_TARGET,
+                "blue_onyx_prism::resources::export::child",
+            ),
+            (
+                crate::training::service::CHILD_LOG_TARGET,
+                "blue_onyx_prism::training::child",
+            ),
+            (
+                crate::cli::log_files::TARGET,
+                "blue_onyx_prism::cli::log_files",
+            ),
+            (crate::panic::TARGET, "panic"),
+            (
+                crate::worker::ORDER_TARGET,
+                "blue_onyx_prism::worker::order",
+            ),
+        ] {
+            assert_eq!(target, text);
+        }
+    }
+
     // QA-087
     #[test]
     fn a_cursor_at_u64_max_returns_nothing_and_does_not_overflow() {

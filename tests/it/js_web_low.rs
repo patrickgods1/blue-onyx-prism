@@ -269,7 +269,7 @@ function el(extra) {
     getAttribute: () => null, addEventListener() {}, querySelector: () => null, querySelectorAll: () => []}, extra);
 }
 const preview = el();
-const importForm = el({elements: {path: el({value: '/videos'})}});
+const importForm = el({elements: {path: el({value: '/videos'}), out_dir: el({value: ' /my frames '})}});
 const els = {'import-form': importForm, 'import-preview': preview};
 const sent = [];
 const document = {getElementById: id => els[id] || null, querySelector: () => null, querySelectorAll: () => [],
@@ -296,6 +296,7 @@ vm.runInContext(fs.readFileSync(process.argv[4], 'utf8'), sandbox);   // train-i
 (async () => {
   for (let i = 0; i < 6; i++) await tick();
   assert.strictEqual(sent.length, 1);
+  assert.ok(sent[0].endsWith('&out_dir=%2Fmy%20frames'), 'the videos in that folder are skipped: ' + sent[0]);
   assert.ok(/HTTP 502/.test(preview.textContent), preview.textContent);
   assert.ok(!/Unexpected token/.test(preview.textContent), preview.textContent);
   assert.strictEqual(preview.hidden, false, 'the user sees that the check failed');

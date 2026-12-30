@@ -7,7 +7,7 @@
 //!   runs' in the models folder and in every install folder a run record names, the scratch
 //!   folders of review exports that crashed, and model exports' staging and work folders,
 //!   [`export_leftovers`]), the work folders of crashed jobs, old log files. Each has a Clear
-//!   ([`super::sweep::clear`]).
+//!   ([`super::sweep::clear()`]).
 //! - Your data: the dataset and review folders, each review export (with Remove), unfinished
 //!   review exports no sweep removes (no busy marker: an older version's, or a finished export
 //!   whose final move failed), training runs, the checkpoints failed runs keep for a retry, run
@@ -19,22 +19,30 @@
 //!   exports have a Remove on this card.
 //!
 //! Parts (`Item::parts`) are listed under their row and already counted in its size; so are
-//! the checkpoints row (in Training runs) and a review folder inside the dataset folder, or the
-//! reverse (noted "included in ..."): `data_bytes` counts each byte once.
+//! the checkpoints row (in Training runs) and a row whose folders lie inside another row's (noted
+//! "included in ..."). The one rule for what counts where, files with a name in several rows
+//! included, is [`count`]'s: `data_bytes` counts each byte once, the dataset's row holds an exported
+//! image, the export's row says what removing it frees. A dataset, review, training or models folder
+//! that is not available (its drive is gone) has no size ([`Item::bytes`] is None), and is in no total.
 //!
-//! Sizes are bytes deleting a thing frees ([`crate::training::retry::disk_use`]: an export's frames
-//! are hard links to the dataset's, so they count where they are not shared). Measuring walks
-//! every file, so [`measure`] runs off the request thread and its result is kept for [`FRESH`].
+//! A safe row's size is what clearing it frees ([`crate::training::retry::disk_use`]), and is in no
+//! data row. Measuring walks every file, so [`measure`] runs off the request thread and its result is
+//! kept for [`FRESH`].
 
 use super::sweep::{self, Settings};
 use super::{caches, size_of};
+use crate::collect::config::{Absent, CollectSettings, folder_problem};
+use crate::collect::labels::export::export_when;
 use crate::resources::catalog::format_size;
 use crate::sync::LockExt;
-use crate::training::service::RunRecord;
+use crate::training::service::{self, RunRecord};
+use count::{Disk, Kind, Used};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod count;
 
 /// How long a measurement is served before it is taken again.
 pub const FRESH: Duration = Duration::from_secs(60);
@@ -47,7 +55,8 @@ pub struct Item {
     pub id: String,
     pub title: String,
     pub path: String,
-    pub bytes: u64,
+    /// None: not known, the folder is not available.
+    pub bytes: Option<u64>,
     pub size: String,
     pub note: String,
     /// `clear`, `remove` or None.
@@ -57,15 +66,28 @@ pub struct Item {
     pub parts: Vec<Part>,
     /// A "your data" row the service builds or downloads again when it needs it (the export
     /// toolchain, the training environment, runtimes this config does not load:
-    /// [`rebuilt_row`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
+    /// [`rebuilt_item`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rebuilt: bool,
+    /// The folders a "your data" row counts that are there, as [`count::real`] writes them
+    /// ([`note_nested`]). One that is gone holds nothing, and could not be compared with the others:
+    /// its path cannot be resolved.
+    #[serde(skip)]
+    dirs: Vec<PathBuf>,
 }
 
-/// Whether the "your data" row `id` is rebuilt or downloaded again when needed: a tools row
-/// (`tools-export`, `tools-train`) or a runtime this config does not load (`runtime:*`).
-fn rebuilt_row(id: &str) -> bool {
-    id.starts_with("tools-") || id.starts_with("runtime:")
+/// A "your data" row of what is rebuilt or downloaded again when needed ([`Item::rebuilt`]), with
+/// what `dirs` hold.
+fn rebuilt_item(
+    disk: &mut Disk,
+    (id, title): (String, String),
+    path: &Path,
+    dirs: &[PathBuf],
+) -> (Item, Used) {
+    let used = disk.read(dirs, Kind::Rebuilt);
+    let mut item = Item::new(id, title, path, used.held).dirs(dirs);
+    item.rebuilt = true;
+    (item, used)
 }
 
 /// One entry listed under a row ([`Item::parts`]).
@@ -108,13 +130,33 @@ impl Item {
             id: id.into(),
             title: title.into(),
             path: path_text(path),
-            bytes,
+            bytes: Some(bytes),
             size: format_size(bytes),
             note: String::new(),
             action: None,
             parts: Vec::new(),
             rebuilt: false,
+            dirs: Vec::new(),
         }
+    }
+
+    /// A row whose folder is not available, with why.
+    fn unknown(id: &str, title: &str, path: &Path, why: &str) -> Self {
+        Self {
+            bytes: None,
+            size: "unknown".into(),
+            note: format!("{why} Its size is not in the total."),
+            ..Self::new(id, title, path, 0)
+        }
+    }
+
+    fn dirs(mut self, dirs: &[PathBuf]) -> Self {
+        self.dirs = dirs
+            .iter()
+            .filter(|d| d.exists())
+            .map(|d| count::real(d))
+            .collect();
+        self
     }
 
     fn note(mut self, n: impl Into<String>) -> Self {
@@ -139,7 +181,8 @@ pub struct Report {
     pub safe: Vec<Item>,
     pub data: Vec<Item>,
     pub safe_bytes: u64,
-    /// Every "your data" row (rows inside another row counted once), the rebuilt ones included.
+    /// Every byte of the "your data" rows once ([`count`]), the rebuilt ones included. Not their
+    /// sum: a file with a name in two rows can be in both or, freed by neither alone, in none.
     pub data_bytes: u64,
     /// Of [`Self::data_bytes`], the rows rebuilt or downloaded again when needed
     /// ([`Item::rebuilt`]): the card's total says the rest is data and this much is not.
@@ -175,44 +218,58 @@ pub fn cache_title(name: &str) -> String {
     }
 }
 
-/// Training run folders and failed runs' checkpoints, from the run records.
-fn run_items(runs: &[RunRecord], out: &mut Vec<Item>, training_dir: &Path) {
-    let mut total = 0u64;
-    let mut counted = 0usize;
-    let mut checkpoints = 0u64;
-    let mut failed = 0usize;
-    for r in runs.iter().filter(|r| !r.state.is_busy()) {
-        let all = crate::training::retry::disk_use(&r.run_dir);
-        if all == 0 {
-            continue;
-        }
-        total += all;
-        counted += 1;
-        if r.state == crate::training::service::RunState::Failed {
-            let w = crate::training::retry::disk_use(&crate::training::retry::work_dir(&r.run_dir));
-            if w > 0 {
-                checkpoints += w;
-                failed += 1;
-            }
-        }
+/// What a row made from the dataset shares with others ([`Used`]), for its note; empty when nothing.
+fn shared_note(u: &Used) -> String {
+    let mut out = String::new();
+    if u.in_dataset > 0 {
+        out.push_str(&format!(
+            "; {} more is images it shares with the dataset (hard links), counted there",
+            format_size(u.in_dataset)
+        ));
     }
+    if u.elsewhere > 0 {
+        out.push_str(&format!(
+            "; {} more also has a name in another export, run or folder (hard links): the total \
+             counts it once, and it is freed with the last of them",
+            format_size(u.elsewhere)
+        ));
+    }
+    out
+}
+
+/// Training run folders and failed runs' checkpoints, from the run records.
+fn run_items(runs: &[RunRecord], disk: &mut Disk, out: &mut Vec<Item>, training_dir: &Path) {
+    let ended: Vec<&RunRecord> = runs.iter().filter(|r| !r.state.is_busy()).collect();
+    let dirs: Vec<PathBuf> = ended.iter().map(|r| r.run_dir.clone()).collect();
+    let used = disk.read(&dirs, Kind::Data);
+    let counted = used.dirs.iter().filter(|d| d.held > 0).count();
     out.push(
-        Item::new("runs", "Training runs", training_dir, total).note(format!(
-            "{counted} finished run folder(s) (datasets, logs, checkpoints); remove a run on the \
-             Train area's Trained models tab"
-        )),
+        Item::new("runs", "Training runs", training_dir, used.freed)
+            .note(format!(
+                "{counted} finished run folder(s) (datasets, logs, checkpoints); remove a run on \
+                 the Train area's Trained models tab{}",
+                shared_note(&used)
+            ))
+            .dirs(&dirs),
     );
-    if failed > 0 {
+    let failed: Vec<u64> = ended
+        .iter()
+        .filter(|r| r.state == crate::training::service::RunState::Failed)
+        .map(|r| crate::training::retry::disk_use(&crate::training::retry::work_dir(&r.run_dir)))
+        .filter(|w| *w > 0)
+        .collect();
+    if !failed.is_empty() {
         out.push(
             Item::new(
                 "checkpoints",
                 "Checkpoints of failed runs",
                 training_dir,
-                checkpoints,
+                failed.iter().sum(),
             )
             .note(format!(
-                "{failed} failed run(s) keep their work folder so Retry export can make the model \
-                 without training again; never deleted automatically (included in Training runs)"
+                "{} failed run(s) keep their work folder so Retry export can make the model \
+                 without training again; never deleted automatically (included in Training runs)",
+                failed.len()
             )),
         );
     }
@@ -335,36 +392,39 @@ fn staging_item(
 fn unfinished_item(
     unfinished: &[sweep::ExportScratch],
     listed: &[PathBuf],
+    disk: &mut Disk,
     training: &Path,
 ) -> Option<Item> {
-    let shown: Vec<&PathBuf> = unfinished
+    let shown: Vec<PathBuf> = unfinished
         .iter()
-        .map(|x| &x.path)
+        .map(|x| x.path.clone())
         .filter(|p| !listed.iter().any(|e| p.parent() == Some(e.as_path())))
         .collect();
     if shown.is_empty() {
         return None;
     }
-    let bytes: u64 = shown.iter().map(|p| size_of(p)).sum();
+    let used = disk.read(&shown, Kind::Data);
     Some(
         Item::new(
             "unfinished-exports",
             "Unfinished review exports (kept)",
             training,
-            bytes,
+            used.freed,
         )
+        .dirs(&shown)
         .note(format!(
             "{} hidden folder(s) of exports that never got into place: left by an older version, \
              or complete but not moved (the export said where); never deleted automatically. Move \
              one into place or delete it by hand: their frames are hard links to the dataset's, so \
-             they keep the bytes of frames the dataset has since deleted. {}",
+             they keep the bytes of frames the dataset has since deleted. {}{}",
             shown.len(),
             shown
                 .iter()
                 .take(5)
                 .map(|p| path_text(p))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            shared_note(&used)
         )),
     )
 }
@@ -431,8 +491,8 @@ fn is_export_staging(name: &str) -> bool {
 /// ([`crate::resources::export::sweep_leftovers`]): the staging folders of `models` whose export
 /// crashed (busy marker unlocked), or that have no marker while the export lock is free, and
 /// the folders of `tools/export-work` while the export lock is free. Looked at without waiting:
-/// the export lock is tried once, only when something needs it.
-fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
+/// the export lock is looked at once, only when something needs it.
+pub(super) fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     let dirs_in = |dir: &Path, keep: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -457,7 +517,11 @@ fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
     }
     let work = dirs_in(&paths.work, &|_| true);
     if (!unmarked.is_empty() || !work.is_empty())
-        && matches!(sweep::try_export_lock(paths, Duration::ZERO), Ok(Some(_)))
+        && paths.tools.is_dir()
+        && matches!(
+            crate::resources::export::lock_held_now(&paths.lock_file()),
+            Ok(false)
+        )
     {
         out.extend(unmarked);
         out.extend(work);
@@ -469,7 +533,7 @@ fn export_leftovers(paths: &crate::resources::export::Paths) -> Vec<PathBuf> {
 /// with their folders as parts. Their Remove is elsewhere (the Resources card's model exports,
 /// the Train tab); the uv cache is a "safe to clear" row of its own and the export work folders
 /// are counted with the leftover staging.
-fn tools_items(config: &crate::config::Config, out: &mut Vec<Item>) {
+fn tools_items(config: &crate::config::Config, disk: &mut Disk, out: &mut Vec<Item>) {
     let train = crate::resources::export::train::TrainPaths::for_config(config);
     let e = crate::resources::export::Paths::for_config(config);
     let mut export_parts: Vec<(&str, PathBuf)> = vec![
@@ -501,21 +565,22 @@ fn tools_items(config: &crate::config::Config, out: &mut Vec<Item>) {
         ("Training settings and caches", train.config.clone()),
         ("Training scripts", train.scripts.clone()),
     ];
-    let row = |id: &str, title: &str, parts: Vec<(&str, PathBuf)>, note: &str| -> Option<Item> {
-        let parts: Vec<Part> = parts
+    let mut row = |id: &str, title: &str, parts: Vec<(&str, PathBuf)>, note: &str| {
+        let (titles, dirs): (Vec<&str>, Vec<PathBuf>) = parts
             .into_iter()
             .filter(|(_, p)| std::fs::symlink_metadata(p).is_ok())
-            .map(|(t, p)| Part::new(t, &p, size_of(&p)))
-            .collect();
-        if parts.is_empty() {
+            .unzip();
+        if dirs.is_empty() {
             return None;
         }
-        let bytes = parts.iter().map(|p| p.bytes).sum();
-        Some(
-            Item::new(id, title, &e.tools, bytes)
-                .note(note)
-                .parts(parts),
-        )
+        let (item, used) = rebuilt_item(disk, (id.into(), title.into()), &e.tools, &dirs);
+        let parts = titles
+            .into_iter()
+            .zip(&dirs)
+            .zip(&used.dirs)
+            .map(|((t, p), bytes)| Part::new(t, p, bytes.held))
+            .collect();
+        Some(item.note(note).parts(parts))
     };
     out.extend(row(
         "tools-export",
@@ -536,50 +601,85 @@ fn tools_items(config: &crate::config::Config, out: &mut Vec<Item>) {
 }
 
 /// The report-only row of folders under `training` with a run's files that no record of `runs`
-/// names ([`crate::training::service::unlisted_run_dirs`], also listed by `train list`).
-fn unlisted_runs_item(training: &Path, runs: &[RunRecord]) -> Option<Item> {
-    let dirs = crate::training::service::unlisted_run_dirs(training, runs);
+/// names ([`service::unlisted_runs`], also listed by `train list`). It says that they can go only when
+/// every record of `runs.json` is known.
+fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> Option<Item> {
+    let known = crate::training::task::read_known(&training.join(service::RUNS_FILE));
+    let service::Unlisted { dirs, unknown } = service::unlisted_runs(training, runs, &known);
     if dirs.is_empty() {
         return None;
     }
+    let used = disk.read(&dirs, Kind::Data);
     let parts: Vec<Part> = dirs
         .iter()
-        .map(|d| {
+        .zip(&used.dirs)
+        .map(|(d, bytes)| {
             let name = d
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Part::new(name, d, crate::training::retry::disk_use(d))
+            Part::new(name, d, bytes.freed)
         })
         .collect();
-    Some(
-        Item::new(
-            "unlisted-runs",
+    let (title, what) = match unknown {
+        Some(why) => (
+            "Run folders without a known record",
+            format!(
+                "that the Train area does not show: {why}. Nothing deletes them. Keep them until that \
+                 is solved, they may be finished runs, with their checkpoints"
+            ),
+        ),
+        None => (
             "Run folders no record names",
-            training,
-            parts.iter().map(|p| p.bytes).sum(),
-        )
-        .note(format!(
-            "{} folder(s) with a run's log or history that runs.json does not list (an earlier \
-             version lost their record); the Train area does not show them and nothing deletes \
-             them: delete them by hand if you do not need them (`blue-onyx-prism train list` \
-             lists them too)",
-            dirs.len()
-        ))
-        .parts(parts),
+            "with no record in runs.json: a finished run whose record was not saved, a run you \
+             removed from the list, or one an earlier version lost. Look at the Jobs tab first. \
+             Nothing deletes them: delete by hand only what you do not need"
+                .to_string(),
+        ),
+    };
+    Some(
+        Item::new("unlisted-runs", title, training, used.freed)
+            .note(format!(
+                "{} folder(s) with a run's log or history {what} (`blue-onyx-prism train list` lists \
+                 them too){}",
+                dirs.len(),
+                shared_note(&used)
+            ))
+            .parts(parts)
+            .dirs(&dirs),
     )
 }
 
-/// Whether folder `inner` is `outer` or lies inside it (as written made absolute, or once
-/// resolved: a symlinked or differently spelled path).
-fn dir_within(inner: &Path, outer: &Path) -> bool {
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    abs(inner).starts_with(abs(outer))
-        || inner
-            .canonicalize()
-            .ok()
-            .zip(outer.canonicalize().ok())
-            .is_some_and(|(i, o)| i.starts_with(o))
+/// Notes on each row whose folders all lie inside another row's that they are "included in" it. Of
+/// two rows of one folder the later one is the inner.
+fn note_nested(rows: &mut [Item]) {
+    let inside = |inner: (usize, &Item), outer: (usize, &Item)| {
+        inner.0 != outer.0
+            && !inner.1.dirs.is_empty()
+            && inner.1.dirs.iter().all(|d| {
+                outer
+                    .1
+                    .dirs
+                    .iter()
+                    .any(|o| d.starts_with(o) && (d != o || outer.0 < inner.0))
+            })
+    };
+    let notes: Vec<Option<String>> = rows
+        .iter()
+        .enumerate()
+        .map(|row| {
+            let outer = rows.iter().enumerate().find(|o| inside(row, *o))?.1;
+            Some(format!("included in {}", outer.title))
+        })
+        .collect();
+    for (row, note) in rows.iter_mut().zip(notes) {
+        let Some(note) = note else { continue };
+        if row.note.is_empty() {
+            row.note = note;
+        } else {
+            row.note = format!("{note}; {}", row.note);
+        }
+    }
 }
 
 /// Whether `a` and `b` name the same folder (as written, or once resolved).
@@ -596,7 +696,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// folder other than the loaded one, `cuda-libs` while a build other than CUDA loads, and the
 /// files of the old flat layout. Never deleted automatically (the user may switch back); the
 /// flavors and `cuda-libs` have a Remove on the Resources card.
-fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
+fn runtime_items(ort_root: &Path, library: Option<&Path>, disk: &mut Disk) -> Vec<Item> {
     use crate::backend::libs;
     let in_use = library.and_then(Path::parent);
     let loads = in_use.map_or_else(
@@ -605,6 +705,9 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
     );
     let remove = "kept so switching back needs no download; Remove it on the Resources card \
                   (runtimes), refused while a running process has it loaded";
+    let mut held = |id: String, title: String, at: &Path, dirs: &[PathBuf]| {
+        rebuilt_item(disk, (id, title), at, dirs).0
+    };
     let mut out = Vec::new();
     for flavor in libs::ORT_FLAVOR_DIRS {
         let dir = ort_root.join(flavor);
@@ -612,11 +715,11 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
             continue;
         }
         out.push(
-            Item::new(
+            held(
                 format!("runtime:onnxruntime-{flavor}"),
                 format!("ONNX Runtime ({flavor} build), not loaded by this config"),
                 &dir,
-                size_of(&dir),
+                std::slice::from_ref(&dir),
             )
             .note(format!("{loads}; {remove}")),
         );
@@ -633,11 +736,11 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
     });
     if cuda_libs.is_dir() && other_build {
         out.push(
-            Item::new(
-                "runtime:cuda-libs",
-                "NVIDIA CUDA libraries, not used by this config",
+            held(
+                "runtime:cuda-libs".into(),
+                "NVIDIA CUDA libraries, not used by this config".into(),
                 &cuda_libs,
-                size_of(&cuda_libs),
+                std::slice::from_ref(&cuda_libs),
             )
             .note(format!(
                 "only the CUDA build of ONNX Runtime uses them, and {loads}; {remove}"
@@ -665,11 +768,11 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
             .collect();
         names.sort();
         out.push(
-            Item::new(
-                "runtime:onnxruntime-flat",
-                "ONNX Runtime files of the old flat layout, not loaded by this config",
+            held(
+                "runtime:onnxruntime-flat".into(),
+                "ONNX Runtime files of the old flat layout, not loaded by this config".into(),
                 ort_root,
-                flat.iter().map(|p| size_of(p)).sum(),
+                &flat,
             )
             .note(format!(
                 "left by a version before the per-build folders; {loads}. No Remove: delete \
@@ -681,14 +784,62 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
     out
 }
 
+/// The rows of the dataset folder and of the folder under review ([`Settings::dataset_dirs`]). One
+/// that is not available ([`folder_problem`]) is not measured: 0 B would say
+/// that the frames are gone.
+fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
+    let config = s.config();
+    let mut out = Vec::new();
+    for (i, dir) in s.dataset_dirs().iter().enumerate() {
+        let (id, title, problem) = if i == 0 {
+            (
+                "dataset",
+                "Dataset folder (frames, their details files, labels, indexes, review files)",
+                CollectSettings::for_config(config).folder_problem(),
+            )
+        } else {
+            (
+                "review-folder",
+                "Folder under review",
+                config.collect.review_folder_problem(dir),
+            )
+        };
+        out.push(match problem {
+            Some(why) => Item::unknown(id, title, dir, &why),
+            None => {
+                let dirs = std::slice::from_ref(dir);
+                Item::new(id, title, dir, disk.read(dirs, Kind::Dataset).held).dirs(dirs)
+            }
+        });
+    }
+    out
+}
+
+/// [`folder_problem`] of the models folder `dir`: in the data folder it is not made yet
+/// when it is not there; anywhere else it may be on a drive that is gone. How the setting is written
+/// does not tell: the Config page saves a full path for a folder in the data folder too.
+fn chosen_folder_problem(config: &crate::config::Config, what: &str, dir: &Path) -> Option<String> {
+    let in_root = config.relative_to_data_root(dir);
+    let leads_out = in_root.components().any(|c| c == Component::ParentDir);
+    let absent = if in_root.is_absolute() || leads_out {
+        Absent::MakeInParent
+    } else {
+        Absent::Make
+    };
+    folder_problem(what, dir, absent)
+}
+
 /// Measure the card for `s`, with the training runs `runs` (their folders are skipped while
 /// busy).
 pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
     let started = Instant::now();
     let now = SystemTime::now();
     let mut safe = Vec::new();
+    // The folders of the safe rows, in no data row ([`Disk::without`]).
+    let mut safe_dirs: Vec<PathBuf> = Vec::new();
     if let Some(root) = s.cache_root() {
         for c in caches::infos(&root) {
+            safe_dirs.push(c.path.clone());
             let mut note = match c.last_used {
                 Some(t) => format!("last used {}", days_ago(t, now)),
                 None => "not used since this version started recording".into(),
@@ -723,6 +874,7 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
     let config = s.config();
     let export_paths = crate::resources::export::Paths::for_config(config);
     if std::fs::symlink_metadata(&export_paths.uv_cache).is_ok_and(|m| m.is_dir()) {
+        safe_dirs.push(export_paths.uv_cache.clone());
         safe.push(
             Item::new(
                 "uv-cache",
@@ -743,13 +895,6 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
     let training = s.training_dir();
     let staging = sweep::leftover_staging_all(s);
     let model_exports = export_leftovers(&export_paths);
-    // Only what lies in the models folder is inside the Models row below.
-    let staging_bytes: u64 = staging
-        .iter()
-        .chain(&model_exports)
-        .filter(|p| p.parent() == Some(models.as_path()))
-        .map(|p| size_of(p))
-        .sum();
     let (crashed_exports, unfinished_exports): (Vec<_>, Vec<_>) = sweep::export_scratch(s)
         .into_iter()
         .partition(|x| x.crashed);
@@ -782,8 +927,10 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
                 .action("clear"),
         );
     }
+    let mut old_logs = Vec::new();
     if let Some(dir) = s.log_dir() {
-        let old = sweep::old_logs(&dir, now);
+        old_logs = sweep::old_logs(&dir, now);
+        let old = &old_logs;
         if !old.is_empty() {
             let bytes: u64 = old.iter().map(|p| size_of(p)).sum();
             safe.push(
@@ -797,36 +944,20 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
         }
     }
 
-    let mut data = Vec::new();
-    // Rows already counted in another row: left out of `data_bytes`.
-    let mut counted_elsewhere: Vec<&str> = vec!["checkpoints"];
-    let dataset_dirs = s.dataset_dirs();
-    let dataset_title = |i: usize| {
-        if i == 0 {
-            (
-                "dataset",
-                "Dataset folder (frames, their details files, labels, indexes, review files)",
-            )
-        } else {
-            ("review-folder", "Folder under review")
-        }
-    };
-    for (i, dir) in dataset_dirs.iter().enumerate() {
-        let (id, title) = dataset_title(i);
-        let mut item = Item::new(id, title, dir, crate::training::retry::disk_use(dir));
-        // A review folder inside the dataset folder (or the reverse) is in both walks (QA-079).
-        if let Some(outer) = dataset_dirs
+    let mut disk = Disk::without(
+        safe_dirs
             .iter()
-            .enumerate()
-            .position(|(j, o)| j != i && dir_within(dir, o) && (j < i || !dir_within(o, dir)))
-        {
-            item = item.note(format!("included in {}", dataset_title(outer).1));
-            counted_elsewhere.push(id);
-        }
-        data.push(item);
-    }
+            .chain(&staging)
+            .chain(&model_exports)
+            .chain(&old_logs)
+            .chain(crashed_exports.iter().map(|x| &x.path))
+            .chain(crashed.iter().map(|w| &w.dir))
+            .map(PathBuf::as_path),
+    );
+    // The dataset's rows first: the others say what they share with it ([`Disk::read`]).
+    let mut data = dataset_items(s, &mut disk);
     let listed = exports(&training);
-    if let Some(item) = unfinished_item(&unfinished_exports, &listed, &training) {
+    if let Some(item) = unfinished_item(&unfinished_exports, &listed, &mut disk, &training) {
         data.push(item);
     }
     for e in listed {
@@ -834,65 +965,77 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let dirs = [e];
+        let used = disk.read(&dirs, Kind::Data);
+        let [e] = &dirs;
         data.push(
             Item::new(
                 format!("export:{name}"),
                 // A frame-stamp name (a time) is shown as one, in the configured zone.
-                format!(
-                    "Export {}",
-                    crate::clock::parse_frame_stamp(&name)
-                        .map_or_else(|| name.clone(), crate::clock::display)
-                ),
-                &e,
-                crate::training::retry::disk_use(&e),
+                format!("Export {}", export_when(&name)),
+                e,
+                used.freed,
             )
-            .note("frames shared with the dataset as hard links count where they are not shared")
+            .note(format!(
+                "the size is what removing it frees{}",
+                shared_note(&used)
+            ))
+            .dirs(&dirs)
             .action("remove"),
         );
     }
-    run_items(runs, &mut data, &training);
-    data.extend(unlisted_runs_item(&training, runs));
-    data.push(Item::new(
-        "models",
-        "Models",
-        &models,
-        crate::training::retry::disk_use(&models).saturating_sub(staging_bytes),
-    ));
-    tools_items(config, &mut data);
+    match crate::training::folder_problem(config) {
+        Some(why) => data.push(Item::unknown("runs", "Training runs", &training, &why)),
+        None => {
+            run_items(runs, &mut disk, &mut data, &training);
+            data.extend(unlisted_runs_item(&training, runs, &mut disk));
+        }
+    }
+    data.push(
+        match chosen_folder_problem(config, "The models folder", &models) {
+            Some(why) => Item::unknown("models", "Models", &models, &why),
+            None => {
+                let dirs = std::slice::from_ref(&models);
+                Item::new(
+                    "models",
+                    "Models",
+                    &models,
+                    disk.read(dirs, Kind::Data).held,
+                )
+                .dirs(dirs)
+            }
+        },
+    );
+    tools_items(config, &mut disk, &mut data);
     let ort_root = config.data_root().join(crate::backend::libs::ORT_DIR_NAME);
-    let library =
-        crate::backend::libs::find_onnxruntime_with(config.onnxruntime_dir.as_deref(), &ort_root)
-            .library;
-    data.extend(runtime_items(&ort_root, library.as_deref()));
+    // The one in use, whatever the config names since.
+    let library = config.ort_options().lookup().library;
+    data.extend(runtime_items(&ort_root, library.as_deref(), &mut disk));
     let kept = sweep::kept_all(s);
     if !kept.is_empty() {
-        let bytes: u64 = kept.iter().map(|w| size_of(&w.dir)).sum();
+        let dirs: Vec<PathBuf> = kept.into_iter().map(|w| w.dir).collect();
+        let used = disk.read(&dirs, Kind::Data);
         data.push(
-            Item::new("kept-work", "Kept job work folders", &training, bytes).note(format!(
-                "{} folder(s) kept on purpose (an import's keep work, auto-label proposals that \
-                 could not be saved) or left by an older version: {}",
-                kept.len(),
-                kept.iter()
-                    .take(5)
-                    .map(|w| path_text(&w.dir))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+            Item::new("kept-work", "Kept job work folders", &training, used.freed)
+                .note(format!(
+                    "{} folder(s) kept on purpose (an import's keep work, auto-label proposals \
+                     that could not be saved) or left by an older version: {}{}",
+                    dirs.len(),
+                    dirs.iter()
+                        .take(5)
+                        .map(|d| path_text(d))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    shared_note(&used)
+                ))
+                .dirs(&dirs),
         );
     }
-    for i in &mut data {
-        i.rebuilt = rebuilt_row(&i.id);
-    }
-    let counted = |i: &&Item| !counted_elsewhere.contains(&i.id.as_str());
+    note_nested(&mut data);
     Report {
-        safe_bytes: safe.iter().map(|i| i.bytes).sum(),
-        data_bytes: data.iter().filter(counted).map(|i| i.bytes).sum(),
-        rebuilt_bytes: data
-            .iter()
-            .filter(counted)
-            .filter(|i| i.rebuilt)
-            .map(|i| i.bytes)
-            .sum(),
+        safe_bytes: safe.iter().filter_map(|i| i.bytes).sum(),
+        data_bytes: disk.total(),
+        rebuilt_bytes: disk.rebuilt(),
         safe,
         data,
         free_bytes: crate::retention::free_bytes(&s.config().data_root()),
@@ -1093,565 +1236,4 @@ pub fn invalidate() {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cache_titles() {
-        assert_eq!(cache_title("openvino-gpu-f16"), "OpenVINO cache (GPU, f16)");
-        assert_eq!(cache_title("openvino-cpu-f32"), "OpenVINO cache (CPU, f32)");
-        assert!(cache_title("coreml").starts_with("CoreML"));
-        assert!(cache_title("tensorrt").starts_with("TensorRT"));
-    }
-
-    #[test]
-    fn ages_read_as_days() {
-        let now = UNIX_EPOCH + Duration::from_secs(100 * 86_400);
-        assert_eq!(days_ago(100 * 86_400 - 5, now), "today");
-        assert_eq!(days_ago(99 * 86_400 - 5, now), "yesterday");
-        assert_eq!(days_ago(88 * 86_400, now), "12 days ago");
-        assert_eq!(days_ago(200 * 86_400, now), "today", "a future time");
-    }
-
-    #[test]
-    fn a_report_counts_only_for_the_folders_it_measured() {
-        let settings = |tag: &str| {
-            let root =
-                std::env::temp_dir().join(format!("bop-usage-{tag}-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&root).unwrap();
-            let mut c = crate::config::Config {
-                download_dir: Some(root.clone()),
-                cache_dir: root.join("cache").display().to_string(),
-                ..Default::default()
-            };
-            c.models.clear();
-            (root, Settings::for_config(&c))
-        };
-        let (ra, a) = settings("a");
-        let (rb, b) = settings("b");
-        assert_ne!(key_of(&a), key_of(&b));
-        let long = Duration::from_secs(60);
-        // Other tests share the process-wide cache: wait for each answer to be complete.
-        let (first, running) = current(a.clone(), Vec::new(), long);
-        assert!(!running);
-        let first = first.unwrap();
-        let (other, running) = current(b, Vec::new(), long);
-        assert!(!running);
-        let other = other.unwrap();
-        assert!(!Arc::ptr_eq(&first, &other), "b got a's report");
-        // a measures again rather than reusing b's report.
-        let (again, _) = current(a, Vec::new(), long);
-        assert!(!Arc::ptr_eq(&again.unwrap(), &other));
-        for r in [ra, rb] {
-            std::fs::remove_dir_all(r).ok();
-        }
-    }
-
-    /// A caller that keeps measuring other folders never starves ours: each set of folders keeps
-    /// its own report (with one shared slot this failed 10 of 10 runs; on Linux CI two tests of
-    /// this module starved each other that way until their 60 s waits ran out).
-    #[test]
-    fn a_look_gets_its_report_while_others_measure() {
-        let settings = |tag: &str| {
-            let root =
-                std::env::temp_dir().join(format!("bop-usage-{tag}-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&root).unwrap();
-            let mut c = crate::config::Config {
-                download_dir: Some(root.clone()),
-                cache_dir: root.join("cache").display().to_string(),
-                ..Default::default()
-            };
-            c.models.clear();
-            (root, Settings::for_config(&c))
-        };
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (other_root, other) = settings("other");
-        let st = stop.clone();
-        let t = std::thread::spawn(move || {
-            while !st.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = current(other.clone(), Vec::new(), Duration::ZERO);
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
-        std::thread::sleep(Duration::from_millis(50));
-        let (mine_root, mine) = settings("mine");
-        let (r, running) = current(mine, Vec::new(), Duration::from_secs(30));
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        t.join().unwrap();
-        assert!(
-            r.is_some() && !running,
-            "starved (still running: {running})"
-        );
-        for root in [other_root, mine_root] {
-            std::fs::remove_dir_all(root).ok();
-        }
-    }
-
-    /// Audit 2026-11 phase 1: a panic while measuring must not leave the card "measuring" for
-    /// good; the next look measures again.
-    #[test]
-    fn a_panic_while_measuring_lets_the_next_look_measure_again() {
-        let root = std::env::temp_dir().join(format!("bop-usage-panic-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
-            cache_dir: root.join("cache").display().to_string(),
-            ..Default::default()
-        };
-        c.models.clear();
-        let s = Settings::for_config(&c);
-        *PANIC_FOR.lock().unwrap() = Some(c.data_root());
-        // Other tests share the cache and may be measuring their own folders: wait for ours.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !PANICKED.load(std::sync::atomic::Ordering::SeqCst) {
-            let (r, _) = current(s.clone(), Vec::new(), Duration::ZERO);
-            assert!(r.is_none(), "nothing measured yet");
-            assert!(Instant::now() < deadline, "the measurement never started");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        while CACHE.lock_recover().running {
-            assert!(
-                Instant::now() < deadline,
-                "still running long after the measuring thread panicked"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        *PANIC_FOR.lock().unwrap() = None;
-        let (r, running) = current(s, Vec::new(), Duration::from_secs(60));
-        assert!(r.is_some() && !running);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// QA-076: a measurement that was running when a Clear forgot the cache stores nothing, so
-    /// the next look measures again rather than showing the cleared sizes as fresh.
-    #[test]
-    fn a_measurement_running_across_a_clear_is_not_kept() {
-        let root = std::env::temp_dir().join(format!("bop-usage-epoch-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let s = settings_at(&root);
-        let (entered_tx, entered) = std::sync::mpsc::channel();
-        let (release, release_rx) = std::sync::mpsc::channel();
-        let (done_tx, done) = std::sync::mpsc::channel();
-        *HOLD_FOR.lock_recover() = Some(Hold {
-            root: s.config().data_root(),
-            entered: entered_tx,
-            release: release_rx,
-            done: done_tx,
-        });
-        // Other tests share the cache and may be measuring their own folders: look until ours
-        // starts (and is held before it measures).
-        let step = Duration::from_secs(60);
-        let deadline = Instant::now() + step;
-        loop {
-            let _ = current(s.clone(), Vec::new(), Duration::ZERO);
-            if entered.recv_timeout(Duration::from_millis(10)).is_ok() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "the measurement never started");
-        }
-        invalidate();
-        release.send(()).unwrap();
-        done.recv_timeout(step).expect("the measurement ended");
-        let key = key_of(&s);
-        assert!(
-            CACHE.lock_recover().last.iter().all(|l| l.key != key),
-            "a report measured before the Clear was kept"
-        );
-        // The next look measures again.
-        let (r, running) = current(s, Vec::new(), step);
-        assert!(r.is_some() && !running);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn the_card_splits_safe_from_data() {
-        let root = std::env::temp_dir().join(format!("bop-usage-{}", uuid::Uuid::new_v4()));
-        let put = |p: &Path, n: usize| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, vec![0u8; n]).unwrap();
-        };
-        let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
-            cache_dir: root.join("cache").display().to_string(),
-            ..Default::default()
-        };
-        c.models.clear();
-        let s = Settings::for_config(&c);
-        put(&root.join("cache/openvino-cpu-f16/blob"), 1000);
-        put(&s.models_dir().join("m.onnx"), 300);
-        put(&s.models_dir().join(".m.train-staging/x.onnx"), 50);
-        let t = s.training_dir();
-        put(&t.join("exports/e1/classes.txt"), 10);
-        put(&t.join("imports/20261107-1/frames/a.jpg"), 70);
-        std::fs::write(
-            super::super::busy::marker_of(&t.join("imports/20261107-1")),
-            b"1",
-        )
-        .unwrap();
-        let r = measure(&s, &[]);
-        let ids = |v: &[Item]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
-        assert_eq!(
-            ids(&r.safe),
-            ["cache:openvino-cpu-f16", "staging", "work"],
-            "{r:?}"
-        );
-        assert!(ids(&r.data).contains(&"export:e1".to_string()));
-        let models = r.data.iter().find(|i| i.id == "models").unwrap();
-        assert_eq!(
-            models.bytes, 300,
-            "staging is counted under safe, not twice"
-        );
-        let e = r.data.iter().find(|i| i.id == "export:e1").unwrap();
-        assert_eq!((e.bytes, e.action), (10, Some("remove")));
-        assert!(r.safe.iter().all(|i| i.action == Some("clear")));
-        assert!(
-            r.data
-                .iter()
-                .all(|i| i.action.is_none() || i.id.starts_with("export:"))
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// QA-079: a review folder inside the dataset folder (or the reverse) keeps its row, noted
-    /// as included in the other, and its bytes count once in `data_bytes`.
-    #[test]
-    fn a_nested_review_folder_is_counted_once() {
-        let root = std::env::temp_dir().join(format!("bop-usage-nest-{}", uuid::Uuid::new_v4()));
-        let put = |p: &Path, n: usize| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, vec![0u8; n]).unwrap();
-        };
-        let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
-            cache_dir: root.join("cache").display().to_string(),
-            ..Default::default()
-        };
-        c.models.clear();
-        put(&root.join("ds/day/cam/a.jpg"), 1000);
-        put(&root.join("ds/review/day/cam/b.jpg"), 300);
-        let total = |r: &Report, id: &str| r.data.iter().find(|i| i.id == id).unwrap().clone();
-        for (dir, review, inner, outer_title) in [
-            ("ds", "ds/review", "review-folder", "Dataset"),
-            ("ds/review", "ds", "dataset", "Folder under review"),
-        ] {
-            c.collect.dir = Some(root.join(dir));
-            c.collect.review_dir = Some(root.join(review));
-            let s = Settings::for_config(&c);
-            assert_eq!(s.dataset_dirs().len(), 2);
-            let r = measure(&s, &[]);
-            let outer_id = if inner == "dataset" {
-                "review-folder"
-            } else {
-                "dataset"
-            };
-            let (inner_row, outer_row) = (total(&r, inner), total(&r, outer_id));
-            assert_eq!((outer_row.bytes, inner_row.bytes), (1300, 300), "{r:?}");
-            assert!(
-                inner_row
-                    .note
-                    .starts_with(&format!("included in {outer_title}")),
-                "{}",
-                inner_row.note
-            );
-            assert!(outer_row.note.is_empty(), "{}", outer_row.note);
-            let rest: u64 = r
-                .data
-                .iter()
-                .filter(|i| i.id != "dataset" && i.id != "review-folder")
-                .map(|i| i.bytes)
-                .sum();
-            assert_eq!(r.data_bytes, 1300 + rest, "the review folder counts once");
-        }
-        // Side by side: both count.
-        c.collect.dir = Some(root.join("ds/day"));
-        c.collect.review_dir = Some(root.join("ds/review"));
-        let r = measure(&Settings::for_config(&c), &[]);
-        assert!(r.data.iter().all(|i| !i.note.starts_with("included in")));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Audit 2026-11 phase 2: a crashed review export's scratch folder is safe to clear (in the
-    /// staging row); one without a marker is the user's to look at, listed with its size.
-    #[test]
-    fn export_scratch_rows_split_crashed_from_kept() {
-        let root = std::env::temp_dir().join(format!("bop-usage-scratch-{}", uuid::Uuid::new_v4()));
-        let put = |p: &Path, n: usize| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, vec![0u8; n]).unwrap();
-        };
-        let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
-            cache_dir: String::new(),
-            ..Default::default()
-        };
-        c.models.clear();
-        let s = Settings::for_config(&c);
-        let ex = s.training_dir().join("exports");
-        let id = |i: u128| format!("{i:032x}");
-        let crashed = ex.join(format!(".a.building-{}", id(1)));
-        let kept = ex.join(format!(".b.building-{}", id(2)));
-        put(&crashed.join("export/images/a.jpg"), 40);
-        std::fs::write(super::super::busy::marker_of(&crashed), b"1").unwrap();
-        put(&kept.join("export/images/a.jpg"), 25);
-        put(&ex.join("e1/classes.txt"), 10);
-        let r = measure(&s, &[]);
-        let staging = r.safe.iter().find(|i| i.id == "staging").unwrap();
-        assert_eq!(
-            (staging.bytes, staging.title.as_str()),
-            (40, "Unfinished review exports")
-        );
-        assert!(
-            staging.note.contains(&*crashed.to_string_lossy()),
-            "{}",
-            staging.note
-        );
-        let unfinished = r
-            .data
-            .iter()
-            .find(|i| i.id == "unfinished-exports")
-            .unwrap();
-        assert_eq!(unfinished.bytes, 25);
-        assert_eq!(unfinished.action, None, "never removed from the card");
-        assert!(unfinished.note.contains(&*kept.to_string_lossy()));
-        assert_eq!(r.data_bytes, r.data.iter().map(|i| i.bytes).sum::<u64>());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    fn put(p: &Path, n: usize) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, vec![0u8; n]).unwrap();
-    }
-
-    fn settings_at(root: &Path) -> Settings {
-        let mut c = crate::config::Config {
-            download_dir: Some(root.to_path_buf()),
-            cache_dir: root.join("cache").display().to_string(),
-            ..Default::default()
-        };
-        c.models.clear();
-        Settings::for_config(&c)
-    }
-
-    /// Audit 2026-11 phase 4: the uv cache is a "safe to clear" row of its own, model export
-    /// leftovers are counted in the staging row (and not again under Models), and the tools/
-    /// folders are "your data" rows with their folders as parts, the uv cache and the export
-    /// work folders in neither.
-    #[test]
-    fn tools_rows_and_export_leftovers_are_counted_once() {
-        let root = std::env::temp_dir().join(format!("bop-usage-tools-{}", uuid::Uuid::new_v4()));
-        let s = settings_at(&root);
-        let e = crate::resources::export::Paths::for_config(s.config());
-        let t = crate::resources::export::train::TrainPaths::for_config(s.config());
-        put(&e.uv_cache.join("wheels-v5/a.whl"), 100);
-        put(&e.env.join("lib/x.py"), 20);
-        put(&e.python_installs.join("bin/python"), 30);
-        put(&t.export.env.join("lib/y.py"), 40);
-        put(&t.weights.join("sam3/w.pt"), 50);
-        put(&e.work.join("yolo26s/tmp.onnx"), 7);
-        let crashed = e.models.join(".yolo26s.export-staging");
-        put(&crashed.join("yolo26s.onnx"), 9);
-        // Empty: the Models row counts the few bytes of a real marker beside the folder.
-        std::fs::write(super::super::busy::marker_of(&crashed), b"").unwrap();
-        put(&e.models.join("m.onnx"), 300);
-        let r = measure(&s, &[]);
-        let uv = r.safe.iter().find(|i| i.id == "uv-cache").unwrap();
-        assert_eq!((uv.bytes, uv.action), (100, Some("clear")));
-        let staging = r.safe.iter().find(|i| i.id == "staging").unwrap();
-        assert_eq!(staging.bytes, 16, "the crashed staging and the work folder");
-        assert_eq!(staging.title, "Leftover model export folders");
-        let models = r.data.iter().find(|i| i.id == "models").unwrap();
-        assert_eq!(
-            models.bytes, 300,
-            "export staging is counted under safe only"
-        );
-        let export = r.data.iter().find(|i| i.id == "tools-export").unwrap();
-        assert_eq!(
-            export.bytes, 50,
-            "env + python, not the uv cache or the work folders"
-        );
-        assert_eq!(export.action, None);
-        assert!(
-            export.note.contains("Remove export toolchain"),
-            "{}",
-            export.note
-        );
-        assert_eq!(export.parts.len(), 2, "{:?}", export.parts);
-        let train = r.data.iter().find(|i| i.id == "tools-train").unwrap();
-        assert_eq!((train.bytes, train.action), (90, None));
-        assert!(train.note.contains("Remove training environment"));
-        assert!(train.parts.iter().all(|p| !p.path.contains("uv-cache")));
-        assert_eq!(r.safe_bytes, r.safe.iter().map(|i| i.bytes).sum::<u64>());
-        // The tools rows are rebuilt when needed: counted in `rebuilt_bytes` apart from the
-        // data, still in `data_bytes` (its meaning is unchanged); the Models row is data.
-        assert!(export.rebuilt && train.rebuilt && !models.rebuilt);
-        assert_eq!(r.rebuilt_bytes, 50 + 90);
-        assert!(r.data_bytes >= r.rebuilt_bytes + 300);
-        let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["rebuilt_bytes"], 140);
-        let row = |id: &str| {
-            json["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|i| i["id"] == id)
-                .cloned()
-                .unwrap()
-        };
-        assert_eq!(row("tools-train")["rebuilt"], true);
-        assert!(row("models").get("rebuilt").is_none(), "false is left out");
-        assert!(rebuilt_row("runtime:onnxruntime-cuda") && rebuilt_row("runtime:cuda-libs"));
-        assert!(!rebuilt_row("dataset") && !rebuilt_row("runs") && !rebuilt_row("export:x"));
-
-        // A running export (its staging held, the export lock held) is no leftover.
-        let held = super::super::busy::Busy::hold(&crashed);
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(e.lock_file())
-            .unwrap();
-        fs4::FileExt::try_lock(&lock).unwrap();
-        assert!(export_leftovers(&e).is_empty());
-        fs4::FileExt::unlock(&lock).unwrap();
-        drop(held);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Run folders no record names are listed (report only) with their sizes; a recorded run is
-    /// not.
-    #[test]
-    fn run_folders_no_record_names_are_listed() {
-        let root =
-            std::env::temp_dir().join(format!("bop-usage-unlisted-{}", uuid::Uuid::new_v4()));
-        let s = settings_at(&root);
-        let training = s.training_dir();
-        put(&training.join("20261101-lost/train.log"), 11);
-        put(&training.join("20261101-lost/work/last.pt"), 22);
-        put(&training.join("exports/e1/classes.txt"), 1);
-        let r = measure(&s, &[]);
-        let row = r.data.iter().find(|i| i.id == "unlisted-runs").unwrap();
-        assert_eq!((row.bytes, row.action), (33, None));
-        assert_eq!(row.parts.len(), 1);
-        assert_eq!(row.parts[0].title, "20261101-lost");
-        assert!(row.note.contains("train list"), "{}", row.note);
-        assert!(unlisted_runs_item(&root.join("nope"), &[]).is_none());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// ONNX Runtime builds this config does not load are listed, report only, and the loaded one
-    /// is not; `cuda-libs` only while another build loads; the old flat layout's files only
-    /// when the library is not loaded from there.
-    #[test]
-    fn runtimes_this_config_does_not_load_are_listed() {
-        let root = std::env::temp_dir().join(format!("bop-usage-ort-{}", uuid::Uuid::new_v4()));
-        let ort = root.join("onnxruntime");
-        let lib = crate::backend::libs::ort_library_file_name();
-        put(&ort.join("cpu").join(lib), 10);
-        put(&ort.join("cuda").join(lib), 20);
-        put(&ort.join("cuda-libs/libcudart.so.12"), 30);
-        let ids = |v: &[Item]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
-
-        // The CPU build loads: CUDA and its libraries are unused.
-        let items = runtime_items(&ort, Some(&ort.join("cpu").join(lib)));
-        assert_eq!(
-            ids(&items),
-            ["runtime:onnxruntime-cuda", "runtime:cuda-libs"],
-            "{items:?}"
-        );
-        assert_eq!(items[0].bytes, 20);
-        assert_eq!(items[1].bytes, 30);
-        assert!(items.iter().all(|i| i.action.is_none()));
-        assert!(
-            items[0].note.contains("Resources card"),
-            "{}",
-            items[0].note
-        );
-
-        // The CUDA build loads: the CPU one is unused, the CUDA libraries are not.
-        let items = runtime_items(&ort, Some(&ort.join("cuda").join(lib)));
-        assert_eq!(ids(&items), ["runtime:onnxruntime-cpu"]);
-
-        // A library of the old flat layout in the root, not loaded: listed with its files.
-        put(&ort.join(lib), 5);
-        put(&ort.join("flavor.txt"), 4);
-        put(&ort.join("active.txt"), 4);
-        let items = runtime_items(&ort, Some(&ort.join("cuda").join(lib)));
-        let flat = items
-            .iter()
-            .find(|i| i.id == "runtime:onnxruntime-flat")
-            .unwrap();
-        assert_eq!(flat.bytes, 9, "the library and flavor.txt, not active.txt");
-        // Loaded from the root itself: nothing of the flat layout is listed.
-        let items = runtime_items(&ort, Some(&ort.join(lib)));
-        assert!(!ids(&items).contains(&"runtime:onnxruntime-flat".to_string()));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The compiled models of an OpenVINO or TensorRT cache are parts of its row (from
-    /// [`caches::compiled_entries`]; a hand-built list here), superseded ones first and named in
-    /// the row's note.
-    #[test]
-    fn compiled_entries_are_listed_under_their_cache() {
-        assert!(has_compiled_entries("openvino-gpu-f16"));
-        assert!(has_compiled_entries("tensorrt"));
-        assert!(!has_compiled_entries("coreml"));
-        let entries = vec![
-            caches::CompiledUse {
-                path: PathBuf::from("cache").join("openvino-gpu-f16").join("a"),
-                model: Some(PathBuf::from("models").join("yolo.onnx")),
-                bytes: 2_000,
-                superseded: false,
-            },
-            caches::CompiledUse {
-                path: PathBuf::from("cache").join("openvino-gpu-f16").join("b"),
-                model: Some(PathBuf::from("models").join("old.onnx")),
-                bytes: 1_000,
-                superseded: true,
-            },
-            caches::CompiledUse {
-                path: PathBuf::from("cache").join("openvino-gpu-f16").join("c"),
-                model: None,
-                bytes: 3_000,
-                superseded: false,
-            },
-        ];
-        let parts = compiled_parts(&entries);
-        let titles: Vec<&str> = parts.iter().map(|p| p.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            [
-                "old.onnx",
-                "compiled model (its model file is not recorded)",
-                "yolo.onnx"
-            ]
-        );
-        assert!(parts[0].note.starts_with("superseded"), "{}", parts[0].note);
-        assert_eq!(parts[0].size, format_size(1_000));
-        assert!(parts[2].note.contains("yolo.onnx"));
-        let note = superseded_note(&entries);
-        assert!(note.contains("1 superseded compiled model(s)"), "{note}");
-        assert_eq!(superseded_note(&entries[..1]), "");
-        assert!(compiled_parts(&[]).is_empty());
-    }
-
-    /// The card writes a path one way: no verbatim prefix, and on Windows no forward slash.
-    #[test]
-    fn paths_are_written_one_way() {
-        if cfg!(windows) {
-            assert_eq!(path_text(Path::new(r"\\?\D:\data\cache")), r"D:\data\cache");
-            assert_eq!(
-                path_text(&Path::new("D:/data").join("cache")),
-                r"D:\data\cache"
-            );
-            assert_eq!(
-                path_text(Path::new(r"\\?\UNC\nas\share/x")),
-                r"\\nas\share\x"
-            );
-        } else {
-            assert_eq!(path_text(Path::new("/srv/data/cache")), "/srv/data/cache");
-        }
-        let p = Part::new("t", Path::new(r"\\?\C:\x"), 1);
-        assert!(!p.path.starts_with(r"\\?\"), "{}", p.path);
-    }
-}
+mod tests;

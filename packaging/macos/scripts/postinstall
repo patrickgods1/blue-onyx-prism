@@ -20,11 +20,12 @@ fi
 # shellcheck source=scripts/launchd_common.sh
 . "$COMMON"
 
+# The preinstall only asked the daemon to stop: wait until it has exited before anything is done in
+# its folders.
+trap bop_start_again EXIT
+bop_stop_service
 bop_create_account
-# Kept data of an earlier _blueonyx with another id, anywhere in the tree. Before
-# bop_create_dirs, which corrects the top folders only and would hide a mismatch there.
-bop_own_kept_dirs
-bop_create_dirs
+bop_prepare_dirs
 bop_install_newsyslog
 bop_seed_config
 bop_install_plist "$PLIST_DST"

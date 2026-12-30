@@ -2,7 +2,8 @@
 // of the folder's label files that route keeps 60 s, so a load within the minute walks nothing
 // and a save shows within it; the route also reads both reports and the trained models' list,
 // kept a few seconds): pure, node-tested (tests/it/js_rules.rs), `globalThis.DatasetOpen`; and
-// the export report's lines on the camera days held out for good, `globalThis.DatasetHeldout`.
+// the export report's lines on the camera days held out for good, `globalThis.DatasetHeldout`; and
+// what the X-AnyLabeling import says, `globalThis.DatasetImport`.
 (function () {
   'use strict';
   var plural = PrismFmt.plural; // dom.js (loaded first on the page; the node tests load it first too)
@@ -37,7 +38,7 @@
       var added = h.added || [];
       var days = plural(h.listed || 0, 'camera day', 'camera days') + ' held out for good';
       if (h.custom_split) {
-        out.push(days + '; held out here too. Other split settings add none (only the default split does).');
+        out.push(days + '; held out here too. Other split settings add none.');
       } else if (added.length) {
         var named = added.slice(0, LISTED).map(function (d) {
           return d.camera + ' ' + d.date + ' (' + (REASONS[d.reason] || d.reason) + ')';
@@ -50,6 +51,54 @@
       (h.short || []).forEach(function (s) {
         out.push(s.camera + ': ' + s.held + ' of ' + s.wanted + ' held-out days; ' + s.why);
       });
+      return out;
+    }
+  };
+
+  // The X-AnyLabeling import's report ({imported, same, untouched, unchecked, unmatched, clashes:
+  // [{file, frame, revision, why}], notes, errors, warnings}).
+  var SHOWN = 50;
+  var WHY = {
+    changed_since_export: 'its labels changed since the export',
+    changed_since_listed: 'its label file was saved again since it was listed',
+    no_record: 'no usable record of its export, so it is not known what changed since'
+  };
+  var files = function (n) { return plural(n, 'file'); };
+  globalThis.DatasetImport = {
+    // The status lines.
+    lines: function (r) {
+      var left = [
+        r.same && files(r.same) + ' already the same as in Review',
+        r.untouched && files(r.untouched) + ' with nothing new since the export or the last import',
+        r.unchecked && files(r.unchecked) + ' not checked in X-AnyLabeling',
+        r.unmatched && files(r.unmatched) + ' without a frame in the dataset'
+      ].filter(Boolean);
+      var out = ['Imported ' + plural(r.imported, 'frame') + '.'];
+      if (left.length) out.push('Left alone: ' + left.join(', ') + '.');
+      var n = (r.clashes || []).length;
+      if (n) out.push(files(n) + ' not imported because Review may hold newer work: listed below.');
+      return out;
+    },
+    // The problems under them. The page shows the first ones only, so what concerns the whole
+    // folder goes before the lists by file.
+    problems: function (r) {
+      return (r.notes || []).concat(r.errors || [], r.warnings || []);
+    },
+    // The entries of the list of clashes, at most SHOWN of them and how many more there are.
+    listed: function (clashes) {
+      var out = clashes.slice(0, SHOWN).map(function (c) { return c.frame + ': ' + (WHY[c.why] || c.why); });
+      if (clashes.length > SHOWN) out.push('and ' + (clashes.length - SHOWN) + ' more');
+      return out;
+    },
+    // The question before "Import anyway", which sends all of them, listed or not.
+    question: function (clashes, dir) {
+      return 'Replace the work done in Review on ' + plural(clashes.length, 'frame') +
+        ' with what the X-AnyLabeling files in ' + dir + ' say? This cannot be undone.';
+    },
+    // The request's `anyway`: file -> the revision it was listed at.
+    anyway: function (clashes) {
+      var out = {};
+      clashes.forEach(function (c) { out[c.file] = c.revision; });
       return out;
     }
   };
@@ -178,24 +227,68 @@
     }).catch(function (e) { report(box, [e.message]); });
   });
 
+  // The files the last answered import left alone because Review may hold newer work, and the request
+  // that found them ("Import anyway" goes to the same folder, whatever the form says by then). Hidden
+  // while a request runs; one that fails changes nothing here, so they show again.
+  var clashes = [], clashedIn = null;
+  function showClashes(list, body) {
+    clashes = list;
+    clashedIn = body;
+    var ul = $('rv-import-clash-list');
+    PrismDom.clear(ul);
+    globalThis.DatasetImport.listed(list).forEach(function (t) { ul.appendChild(el('li', null, t)); });
+    $('rv-import-clashes').hidden = !list.length;
+  }
+
+  // One import at a time from this page. The button is not `disabled` meanwhile: that would drop the
+  // keyboard's focus from it.
+  var importing = false;
+  function setImporting(on) {
+    importing = on;
+    $('rv-import').querySelector('button[type=submit]').setAttribute('aria-disabled', String(on));
+  }
+  function runImport(body) {
+    if (importing) return;
+    var box = $('rv-import-msg');
+    $('rv-import-clashes').hidden = true;
+    setImporting(true);
+    report(box, ['Importing...']);
+    var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
+    var sent = postJson('/v1/review/import', body);
+    sent.then(unfollow, unfollow);
+    sent.then(function (j) {
+      setImporting(false);
+      var r = j.report;
+      report(box, globalThis.DatasetImport.lines(r), globalThis.DatasetImport.problems(r));
+      showClashes(r.clashes || [], body);
+      counted();
+      return refreshCards();
+    }).catch(function (e) {
+      setImporting(false);
+      report(box, [e.message]);
+      $('rv-import-clashes').hidden = !clashes.length;
+    });
+  }
+
   $('rv-import').addEventListener('submit', function (ev) {
     ev.preventDefault();
     var f = ev.target;
-    var box = $('rv-import-msg');
-    report(box, ['Importing...']);
-    var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
-    var sent = postJson('/v1/review/import', {
+    runImport({
       dir: f.elements.dir.value.trim(),
       treat_unchecked_as_reviewed: f.elements.treat_unchecked_as_reviewed.checked
     });
-    sent.then(unfollow, unfollow);
-    sent.then(function (j) {
-      var r = j.report;
-      report(box, ['Imported ' + r.imported + ' frame(s); ' + r.unchecked + ' unchecked file(s) left alone; ' +
-        r.unmatched + ' file(s) name no frame of the dataset.'], (r.errors || []).concat(r.warnings || []));
-      counted();
-      return refreshCards();
-    }).catch(function (e) { report(box, [e.message]); });
+  });
+
+  $('rv-import-anyway').addEventListener('click', function () {
+    if (!clashes.length || !window.confirm(globalThis.DatasetImport.question(clashes, clashedIn.dir))) return;
+    var body = {
+      dir: clashedIn.dir,
+      treat_unchecked_as_reviewed: clashedIn.treat_unchecked_as_reviewed,
+      anyway: globalThis.DatasetImport.anyway(clashes)
+    };
+    // The button goes with its list: the keyboard and a screen reader continue at the result.
+    $('rv-import-msg').focus();
+    runImport(body);
   });
 
   // What a class save rejected on its own (`auto_rejected` of POST /v1/review/classes), or ''.
@@ -210,14 +303,11 @@
     return text;
   }
 
-  // `r` = reviewed_with_unwanted {frames, boxes, classes}: asks whether to reject the accepted
+  // `r` = reviewed_with_unwanted {frames, boxes, drawn, classes}: asks whether to reject the accepted
   // boxes of unwanted classes on reviewed frames too and appends the outcome to `box`.
   function askReviewedUnwanted(r, box) {
     if (!r || !(r.frames > 0)) return Promise.resolve();
-    var text = r.frames + ' reviewed frame(s) have ' + r.boxes + ' accepted box(es) of ' +
-      (r.classes || []).join(', ') + '. Reject those too? They are kept as evidence (reason other_class) ' +
-      'and the frames stay reviewed; Cancel keeps them as training labels.';
-    if (!window.confirm(text)) {
+    if (!window.confirm(TrainArea.unwantedQuestion(r))) {
       box.appendChild(el('div', null, 'Reviewed frames left as they are (' + r.frames + ' with boxes of ' +
         (r.classes || []).join(', ') + ').'));
       return Promise.resolve();
@@ -279,6 +369,8 @@
       if (auto) lines.push(auto);
       box.className = 'form-msg ok-text';
       report(box, lines);
+      // Saved, but the folder under review is missing: what was left undone, and how to do it later.
+      if (j.note) box.appendChild(el('div', 'error-text', j.note));
       return askReviewedUnwanted(j.reviewed_with_unwanted, box).then(counted);
     }).catch(function (e) { box.textContent = e.message; box.className = 'form-msg error-text'; });
   });

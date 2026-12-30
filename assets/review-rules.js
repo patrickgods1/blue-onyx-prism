@@ -2,7 +2,8 @@
 // go as duplicates and which suggestions stand, so what reaches the exports. Pure: no page, no
 // browser API, no state of its own; everything comes in as an argument. `tests/it/js_rules.rs` runs
 // this file in Node against its Rust twins (labels/stacks.rs, labels/overlaps.rs, labels/repeats.rs,
-// labels/refine.rs, labels::resolve_pending), so a change here needs the same change there.
+// labels/refine.rs, labels::resolve_pending, LabelBox::relabelled_from), so a change here needs the
+// same change there.
 (function () {
   'use strict';
 
@@ -60,14 +61,15 @@
 
   // Stacked boxes: the boxes (not rejected, not unwanted) of one object, IoU >= STACK_IOU and a
   // label of the same object, grouped as NMS would. A group of 2 or more keeps one: a drawn box,
-  // else a reviewer-edited one, else an accepted one, else a pending one (a hint saving rejects
-  // last: as keeper it would leave the object with no box), then the highest score. `overlaps`:
-  // pairs of live boxes of one object outside a stack, IoU >= OVERLAP_IOU or the smaller
-  // >= NESTED_SHARE inside the larger; those are the reviewer's, no rule picks.
+  // else a reviewer-edited one (moved, or given another class: relabelledFrom), else an accepted one,
+  // else a pending one (a hint saving rejects last: as keeper it would leave the object with no box),
+  // then the highest score. `overlaps`: pairs of live boxes of one object outside a stack, IoU >=
+  // OVERLAP_IOU or the smaller >= NESTED_SHARE inside the larger; those are the reviewer's, no rule
+  // picks.
   // {groups: [{members, keeper}], of: {index: group}, overlaps: [[i, j]], near: {index: partner}}.
   // Twin of labels/stacks.rs (`stacks`, `rank`, `overlaps`): keep the two in step. Three differences:
   // a live box of no listed class counts here (the page shows it, a save refuses it until it is
-  // relabelled), the server skips it; the page knows no aliases, so a box whose label is only an
+  // relabelled), the server skips it; `isUnwanted` knows no aliases, so a box whose label is only an
   // alias of a hidden class counts here too; and numbers here are f64, the server's f32, so a value
   // on a threshold to within rounding can fall on either side.
   function dupGroups(bs, classes, hidden) {
@@ -88,7 +90,7 @@
     var rank = function (k) {
       var b = bs[k], tier;
       if (b.state === 'added') tier = 40;
-      else if (b.state === 'accepted') tier = (b.orig_bbox || b.model_label) ? 30 : 20;
+      else if (b.state === 'accepted') tier = (b.orig_bbox || relabelledFrom(b) !== null) ? 30 : 20;
       else tier = resolved(b) === 'rejected' ? 0 : 10;
       return tier + (b.score != null ? b.score : 0);
     };
@@ -148,8 +150,9 @@
   // A saved box that is no verdict on an object, left out of the session's box count and
   // acceptance: a duplicate or a too-small box, a dismissal nobody judged, a parked spot's
   // automatic accept, and a box of a "don't want" class the save rejected unseen (`other_class`).
-  // Neither this nor the balance's kept share (labels/queue.rs `proposed_label`, which also leaves
-  // out the rejects nobody judged) counts a parked spot's accept as a reviewer's decision.
+  // Neither this nor the balance's kept share (labels/queue/frame_classes.rs `proposed_label`,
+  // which also leaves out the rejects nobody judged) counts a parked spot's accept as a reviewer's
+  // decision.
   function noVerdict(b) {
     return b.reject_reason === 'duplicate' || b.reject_reason === 'too_small' ||
       isDismissal(b.reason) || b.reason === 'parked_spot' || b.reason === 'other_class';
@@ -331,7 +334,7 @@
   // `classes` means every label is wanted, compared as written.
 
   var f32 = Math.fround;
-  var MATCH_IOU = 0.5, COVER_IOU = 0.3, COVER_INSIDE = 0.5;   // labels/mod.rs
+  var MATCH_IOU = 0.5, COVER_IOU = 0.3, COVER_INSIDE = 0.5;   // labels/model.rs
   var MAX_BOXES = 500, MAX_LABEL_LEN = 64, REFINE_REASON = 'refine';
   var MATCH32 = f32(MATCH_IOU), COVER_IOU32 = f32(COVER_IOU), COVER_INSIDE32 = f32(COVER_INSIDE);
   var OVERLAP32 = f32(OVERLAP_IOU), NESTED32 = f32(NESTED_SHARE);
@@ -373,6 +376,17 @@
   function sameClass(a, b) {
     var c = cocoClass(a);
     return sameAscii(a, b) || (c !== null && cocoClass(b) === c);
+  }
+
+  // The class the model gave (trimmed), when the box now has another one; null without a name, with a
+  // blank one, and for another spelling of the same class (`motorbike` on a `motorcycle` box), which
+  // the pre-fill or a labelers run wrote and nobody decided. With a class list that holds both
+  // spellings, a person's change between them reads as a respelling too. Twin of
+  // LabelBox::relabelled_from (labels/model.rs).
+  function relabelledFrom(b) {
+    if (b.model_label == null) return null;
+    var m = rtrim(b.model_label);
+    return m && !sameClass(m, rtrim(b.label)) ? m : null;
   }
 
   // The class of `classes` a label is: the same name, else ignoring case, else through the aliases
@@ -562,7 +576,7 @@
         var to = refineClassOf(s.label, classes, hidden);
         if (to === null) return null;
         t = targetBox(f, s, function (b) {
-          return b.model_label == null && !oneObject(boxClass(b, classes, hidden), to);
+          return relabelledFrom(b) === null && !oneObject(boxClass(b, classes, hidden), to);
         });
         break;
       }
@@ -1021,6 +1035,43 @@
     return shown ? 'counts' : 'frame';
   }
 
+  // What the page does with an event while a save holds the frame (`on`: the save and the next
+  // frame's load, review-lock.js), or when the key or press behind it began under a save (`stale`:
+  // an arrow still held, a button let go on the next frame): an edit then would be lost, or land on
+  // the frame that comes next.
+  //   'pass'     everyone gets it;
+  //   'browser'  the page does not, the browser does what it does with it (scroll, focus, shortcuts);
+  //   'page'     the page does, the browser does not;
+  //   'block'    nobody does.
+  // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt, hold (a key that only sets what the page does
+  // while it is down: Space to pan, `h` to hide the boxes; it may still be down on the next frame,
+  // where a drag must pan and not draw)}. `place`: 'dialog' (a dialog is open: the keys
+  // are its own, the sign-in one opens during a save), 'link' (in or on a link: leaving stays
+  // possible), 'slider' (every slider here changes the view only), 'field' (any other select or
+  // input), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup, pointerup,
+  // pointercancel) always passes, or a drag or a held key would stick; so does what edits nothing
+  // (moves, the wheel).
+  // A control never shows a value the page did not hear of: what would change it is stopped before
+  // it does (a select's keys and its opening, `beforeinput` for text, a paste too).
+  var LOCK_STOPS = ['keydown', 'pointerdown', 'mousedown', 'click', 'dblclick', 'beforeinput', 'input', 'change', 'submit'];
+  function lockRule(on, stale, ev) {
+    if (!on && !stale) return 'pass';
+    if (LOCK_STOPS.indexOf(ev.type) < 0 || ev.place === 'dialog') return 'pass';
+    if (ev.type !== 'keydown') {
+      if (ev.place === 'link' || ev.place === 'slider') return 'pass';
+      // A finger may still scroll. The mousedown after it is blocked: the focus stays, no select opens.
+      return ev.type === 'pointerdown' ? 'browser' : 'block';
+    }
+    if (ev.hold) return 'page';
+    var k = ev.key || '';
+    // A select opens with these, and on Windows changes with those (elsewhere they scroll).
+    if (ev.place === 'field' && (k === 'F4' || (ev.alt && /^Arrow/.test(k)) || /^(Home|End|Page(Up|Down))$/.test(k))) return 'block';
+    if (ev.alt) return 'browser';
+    if (ev.ctrl) return /^[sz]$/i.test(k) ? 'block' : 'browser';
+    if (k === 'Enter' || k === ' ') return ev.place === 'link' || ev.place === 'shell' ? 'browser' : 'block';
+    return k.length === 1 || /^(Arrow(Up|Down|Left|Right)|Delete|Backspace)$/.test(k) ? 'block' : 'browser';
+  }
+
   globalThis.ReviewRules = {
     STACK_IOU: STACK_IOU,
     OVERLAP_IOU: OVERLAP_IOU,
@@ -1033,6 +1084,7 @@
     isUnwanted: isUnwanted,
     iou: iou,
     sameObject: sameObject,
+    relabelledFrom: relabelledFrom,
     insideShare: insideShare,
     dupGroups: dupGroups,
     dupDrops: dupDrops,
@@ -1082,6 +1134,8 @@
     rangeOrder: rangeOrder,
     refineForSave: refineForSave,
     nextPlan: nextPlan,
-    nextLanding: nextLanding
+    nextLanding: nextLanding,
+    LOCK_STOPS: LOCK_STOPS,
+    lockRule: lockRule
   };
 }());

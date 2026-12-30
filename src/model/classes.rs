@@ -1,4 +1,8 @@
 //! Class-name loading from YAML label files.
+//!
+//! A classes file can be any file a config names, and what goes wrong with it reaches pages and
+//! logs: an error says where the problem is (line, or the entry counted from 1) and never repeats
+//! what the file holds, which is why the YAML parser's own message is not kept ([`parse_yaml`]).
 
 use std::path::Path;
 
@@ -20,9 +24,18 @@ pub fn load_class_names(path: &Path) -> Result<Vec<String>> {
     parse_class_names(&text).with_context(|| format!("parsing class names in {}", path.display()))
 }
 
+/// `text` as YAML. The parser's message quotes the text (a repeated key, an unknown tag), so only
+/// its position is kept.
+pub fn parse_yaml(text: &str) -> Result<Value> {
+    serde_yaml_ng::from_str(text).map_err(|e| match e.location() {
+        Some(l) => anyhow::anyhow!("invalid YAML at line {} column {}", l.line(), l.column()),
+        None => anyhow::anyhow!("invalid YAML"),
+    })
+}
+
 /// Parse class names from YAML text (see [`load_class_names`]).
 pub fn parse_class_names(text: &str) -> Result<Vec<String>> {
-    let root: Value = serde_yaml_ng::from_str(text).context("invalid YAML")?;
+    let root = parse_yaml(text)?;
     let names = match &root {
         Value::Sequence(_) => &root,
         Value::Mapping(m) => m
@@ -33,42 +46,44 @@ pub fn parse_class_names(text: &str) -> Result<Vec<String>> {
         _ => anyhow::bail!("expected a mapping with a `names` key or a list"),
     };
     match names {
-        Value::Sequence(seq) => seq.iter().map(scalar_to_string).collect(),
+        Value::Sequence(seq) => (1..)
+            .zip(seq)
+            .map(|(at, v)| scalar_to_string(at, v))
+            .collect(),
         Value::Mapping(map) => {
-            let mut pairs = map
-                .iter()
-                .map(|(k, v)| {
+            let mut pairs = (1usize..)
+                .zip(map)
+                .map(|(at, (k, v))| {
                     let idx = match k {
                         Value::Number(n) => n.as_u64(),
                         Value::String(s) => s.trim().parse::<u64>().ok(),
                         _ => None,
                     }
                     .with_context(|| {
-                        format!("class map key {k:?} is not a non-negative integer")
+                        format!("class map entry {at}: the key is not a non-negative integer")
                     })?;
                     if idx > MAX_CLASS_MAP_INDEX {
                         anyhow::bail!(
-                            "class map key {idx} is above the {MAX_CLASS_MAP_INDEX} limit"
+                            "class map entry {at}: the key is above the {MAX_CLASS_MAP_INDEX} limit"
                         );
                     }
-                    Ok((idx, scalar_to_string(v)?))
+                    Ok((idx, at, scalar_to_string(at, v)?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            pairs.sort_by_key(|(i, _)| *i);
+            pairs.sort_by_key(|(i, at, _)| (*i, *at));
             // The key is the class id the model outputs: fill gaps (`{0: a, 1: b, 3: d}`) with
             // `class_{i}` so later names keep their index instead of shifting down.
-            let len = pairs.last().map_or(0, |(i, _)| *i + 1);
+            let len = pairs.last().map_or(0, |(i, _, _)| *i + 1);
             let len = usize::try_from(len).context("class map key does not fit in memory")?;
             let mut names: Vec<Option<String>> = vec![None; len];
-            for (i, n) in pairs {
+            for (i, at, n) in pairs {
                 let slot = usize::try_from(i).ok().and_then(|i| names.get_mut(i));
                 match slot {
-                    Some(Some(prev)) => anyhow::bail!(
-                        "class map key {i} appears twice ({prev:?} and {n:?}); keep one name per \
-                         class id"
+                    Some(Some(_)) => anyhow::bail!(
+                        "class map entry {at}: its key appears twice; keep one name per class id"
                     ),
                     Some(slot) => *slot = Some(n),
-                    None => anyhow::bail!("class map key {i} is out of range"),
+                    None => anyhow::bail!("class map entry {at}: the key is out of range"),
                 }
             }
             Ok(names
@@ -77,16 +92,17 @@ pub fn parse_class_names(text: &str) -> Result<Vec<String>> {
                 .map(|(i, n)| n.unwrap_or_else(|| format!("class_{i}")))
                 .collect())
         }
-        other => anyhow::bail!("`names` must be a list or an index map, got {other:?}"),
+        _ => anyhow::bail!("`names` must be a list or an index map"),
     }
 }
 
-fn scalar_to_string(v: &Value) -> Result<String> {
+/// The class name `v`, entry `at` (from 1) of the list or map.
+fn scalar_to_string(at: usize, v: &Value) -> Result<String> {
     Ok(match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
-        other => anyhow::bail!("class name {other:?} is not a scalar"),
+        _ => anyhow::bail!("class name {at} is not a scalar"),
     })
 }
 
@@ -159,8 +175,51 @@ mod tests {
         let e = parse_class_names("names:\n  0: a\n  99999999999: b\n")
             .unwrap_err()
             .to_string();
-        assert!(e.contains("99999999999"), "{e}");
+        assert!(e.contains("above the 65535 limit"), "{e}");
+        assert!(!e.contains("99999999999"), "{e}");
         assert!(parse_class_names("names:\n  65535: a\n").is_ok());
+    }
+
+    /// Whatever the file holds, an error says where and what is wrong, never what stands there.
+    #[test]
+    fn class_file_errors_never_quote_the_file() {
+        let dir = crate::test_dirs::TempDir::new("classes-quote");
+        let p = dir.join("c.yaml");
+        for text in [
+            "s3cr3t: 1\ns3cr3t: 2\n",
+            "a: {b: {s3cr3t: 1, s3cr3t: 2}}\n",
+            "names: {s3cr3t: a}\n",
+            "names: {-7734: a}\n",
+            "names: {77349999: a}\n",
+            "names: {7734: s3cr3t, '7734': b}\n",
+            "names: s3cr3t\n",
+            "names: !s3cr3t [a]\n",
+            "names: [{token: s3cr3t}]\n",
+            "names: {0: [s3cr3t]}\n",
+            "names: {0: !s3cr3t a}\n",
+            "names: *s3cr3t\n",
+            "names: [a, s3cr3t\n",
+            "s3cr3t: \"s3cr3t\n",
+            "%s3cr3t\n--- a\n",
+            "a: !!int s3cr3t\n",
+            "<<: s3cr3t\nnames: 1\n",
+            "password = s3cr3t\n",
+        ] {
+            std::fs::write(&p, text).unwrap();
+            let e = load_class_names(&p).unwrap_err();
+            for shown in [format!("{e:#}"), format!("{e:?}")] {
+                assert!(
+                    !shown.contains("s3cr3t") && !shown.contains("7734"),
+                    "{text:?}: {shown}"
+                );
+            }
+        }
+        // Broken YAML still says where to look.
+        let e = format!(
+            "{:#}",
+            parse_class_names("names:\n  - a\n  b: [\n").unwrap_err()
+        );
+        assert!(e.contains("line "), "{e}");
     }
 
     #[test]

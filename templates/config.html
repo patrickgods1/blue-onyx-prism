@@ -12,8 +12,8 @@
 </nav>
 <div id="at-restart" class="anchor"></div>
 <form method="post" action="/config/restart?back=restart" id="pending-box" class="pending-bar" role="status" data-ajax{% if pending.is_empty() %} hidden{% endif %}>
-  <div class="inline-row"><strong>Saved but not running yet.</strong> <span class="muted">A restart applies it; the server keeps answering meanwhile. Port and log directory changes need a process restart.</span>
-  <button type="submit" class="danger small" data-restart>Restart server</button></div>
+  <div class="inline-row"><strong>Saved but not running yet.</strong> <span class="muted"><em>Restart server</em> applies these while the server keeps answering, except those marked “needs a process restart”: they wait until the service or the program is restarted.</span>
+  <button type="submit" class="danger small" data-restart{% if !restart_helps %} hidden{% endif %}>Restart server</button></div>
   <ul id="pending-list">{% for p in pending %}<li>{{ p }}</li>{% endfor %}</ul>
 </form>
 <div id="live-banner" class="live-banner" role="status" aria-live="polite" hidden></div>
@@ -71,7 +71,7 @@
   <div class="actions action-bar">
     <button type="submit" name="action" value="save">Save models</button>
     <button type="submit" name="action" value="restart" class="danger">Save models and restart</button>
-    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if pending.is_empty() %} hidden{% endif %}>Restart now</button>
+    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if !restart_helps %} hidden{% endif %}>Restart now</button>
     <span class="unsaved-note" hidden>Unsaved changes</span>
     <span class="form-msg" aria-live="polite"></span>
   </div>
@@ -94,7 +94,7 @@
     </label>
     <label>Classes YAML (optional) <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="classes" placeholder="default: &lt;model&gt;.yaml beside it" autocomplete="off"><button type="button" class="browse secondary" data-browse="classes" data-target="classes" hidden>Browse&hellip;</button></span></label>
     <div class="actions"><button type="submit">Add to config</button></div>
-    <details class="help"><summary>Which files work</summary><p>A <code>.onnx</code> / <code>.xml</code> file, or the directory holding one, on the machine running the service (Browse&hellip; lists that machine's folders, not the browser's); relative paths are under <code>{{ data_root }}</code>. Fine-tuned RF-DETR: choose <code>rfdetr</code>. Classes: a YAML with a names list (default: <code>&lt;model&gt;.yaml</code> beside it, then COCO-80). Restart to load.</p></details>
+    <details class="help"><summary>Which files work</summary><p>A <code>.onnx</code> / <code>.xml</code> file, or the directory holding one, on the machine running the service (Browse&hellip; lists that machine's folders, not the browser's); relative paths are under <code>{{ data_root }}</code>. A fine-tuned RF-DETR from elsewhere: choose <code>rfdetr</code>; <code>auto</code> knows one trained here by the files beside it. Classes: a YAML with a names list (default: <code>&lt;model&gt;.yaml</code> beside it, then COCO-80). Restart to load.</p></details>
   </form>
   </div>
 
@@ -138,7 +138,7 @@
   {% call notices("resources") %}{% endcall %}
   <p class="muted">Pinned, SHA-256 checked downloads for this platform: runtimes, GPU libraries, models and benchmark image sets. Live JSON: <a href="/v1/resources"><code>/v1/resources</code></a>.</p>
   <details class="help"><summary>How downloads and exports work</summary>
-  <p>With <em>auto download</em> on (<a href="#tab-server">Server</a> tab), whatever the config needs is fetched at startup. A new runtime is used from the next start (the server restarts by itself when a model waits for it). Some models are not downloadable as ONNX (licenses per recipe under <a href="#res-models-export">About exports</a>): use Export in the <a href="#res-models-export">exported models</a> section, or export by hand with <code>scripts/export_model.py --out-dir "{{ models_dir }}"</code> (see the README); other model files show up under <a href="#local-models">Local models</a>. The NVIDIA CUDA/cuDNN libraries (for <code>ort:cuda</code> without a CUDA 12 / cuDNN 9 install) are covered by NVIDIA's license.</p>
+  <p>With <em>auto download</em> on (<a href="#tab-server">Server</a> tab), whatever the config needs is fetched at startup. The server restarts by itself to load a new runtime when a model needs it; a second build of ONNX Runtime is used only after the service or the program is restarted. Some models are not downloadable as ONNX (licenses per recipe under <a href="#res-models-export">About exports</a>): use Export in the <a href="#res-models-export">exported models</a> section, or export by hand with <code>scripts/export_model.py --out-dir "{{ models_dir }}"</code> (see docs/guides/models.md); other model files show up under <a href="#local-models">Local models</a>. The NVIDIA CUDA/cuDNN libraries (for <code>ort:cuda</code> without a CUDA 12 / cuDNN 9 install) are covered by NVIDIA's license.</p>
   </details>
   {% if !resources_enabled %}<p class="muted">This server has no download manager; use <code>blue-onyx-prism fetch</code>.</p>{% endif %}
   {% if !resource_groups.is_empty() %}<p class="res-filter-row" hidden><label class="inline-label">Filter <input autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search" type="search" id="res-filter" placeholder="name, id or state" autocomplete="off" aria-label="Filter resources"></label> <span id="res-filter-count" class="muted small" role="status"></span></p>{% endif %}
@@ -214,7 +214,7 @@
 {% call notices("server") %}{% endcall %}
 <form method="post" action="/config#at-server" class="card" id="server">
   <h2>Server</h2>
-  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: {% call ui::applies("now") %}{% endcall %}, {% call ui::applies("restart") %}{% endcall %} (a server restart: the <em>Restart server</em> button), or {% call ui::applies("process") %}{% endcall %} (the port and the log directory).</p>
+  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: {% call ui::applies("now") %}{% endcall %}, {% call ui::applies("restart") %}{% endcall %} (a server restart: the <em>Restart server</em> button), or {% call ui::applies("process") %}{% endcall %} (restart the service or the program).</p>
   <input type="hidden" name="download_settings" value="1">
   <input type="hidden" name="inference_settings" value="1">
   <input type="hidden" name="image_settings" value="1">
@@ -237,7 +237,7 @@
     <label><span class="field-label">Request timeout (s) {{ self.badge("request_timeout_secs")|safe }}</span> <input inputmode="numeric" type="number" name="request_timeout_secs" min="1" value="{{ c.request_timeout_secs }}" required></label>
     <label><span class="field-label">Worker queue size (0 = auto) {{ self.badge("worker_queue_size")|safe }}</span> <input inputmode="numeric" type="number" name="worker_queue_size" min="0" value="{{ c.worker_queue_size }}" required></label>
     <div class="field"><span class="field-label"><label for="cfg-allowed-hosts">Allowed host names</label> {{ self.badge("allowed_hosts")|safe }}</span><input autocapitalize="none" autocorrect="off" type="text" name="allowed_hosts" id="cfg-allowed-hosts" value="{{ c.allowed_hosts }}" placeholder="nas.local, prism.example.com" autocomplete="off" spellcheck="false" aria-describedby="cfg-allowed-hosts-line">
-      <details class="more-line"><summary id="cfg-allowed-hosts-line">Names this page may be opened under besides IP addresses and localhost, comma separated, no port. <span class="more-word" aria-hidden="true">More</span></summary><p>Any other name is refused, which stops a web page from reaching this server through DNS rebinding {% call ui::term("dns_rebinding", "DNS rebinding") %}{% endcall %}. A browser on another machine that opens the server by name needs that name here to sign in.</p></details></div>
+      <details class="more-line"><summary id="cfg-allowed-hosts-line">Names this page may be opened under besides IP addresses and localhost, comma separated, no port. <span class="more-word" aria-hidden="true">More</span></summary><p>Any other name is refused, which stops a web page from reaching this server through DNS rebinding {% call ui::term("dns_rebinding", "DNS rebinding") %}{% endcall %}. A browser on another machine that opens the server by name needs that name here to sign in, and so does a web page that sends images to the detection API by name. Blue Iris and scripts do not.</p></details></div>
     <label><span>TLS certificate file</span> <input type="text" data-view="tls_cert_path" readonly value="{{ c.tls_cert_path }}" placeholder="generated: a self-signed certificate in the data root's auth folder"> <span class="muted">(config file only, with <code>tls_key_path</code>; <code>blue-onyx-prism tls-fingerprint</code> prints the fingerprint to compare with the browser's)</span></label>
     <label><span>Allowed networks</span> <input type="text" data-view="allowed_networks" readonly value="{{ c.allowed_networks }}" placeholder="none: this machine and the local network only"> <span class="muted">(config file only: this server answers loopback, link-local addresses and the subnets of this machine's network adapters, never its default gateways, and refuses every other client; <code>allowed_networks</code> in the config file adds networks, such as a VPN's)</span></label>
     <label><span>Detection clients</span> <input type="text" data-view="detection_clients" readonly value="{{ c.detection_clients }}" placeholder="default: &quot;this machine&quot; (&quot;lan&quot; in a container)"> <span class="muted">(config file only: who may call the detection API that Blue Iris uses: <code>"this machine"</code>, <code>"lan"</code> or a list such as <code>["this machine", "192.168.1.20"]</code>; the Test page works from any signed-in browser)</span></label>
@@ -255,16 +255,16 @@
     <label>CPU threads (0 = default) <input inputmode="numeric" type="number" name="intra_threads" min="0" value="{{ c.intra_threads }}" required></label>
     <label>Cache dir (empty disables) <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="cache_dir" value="{{ c.cache_dir }}"><button type="button" class="browse secondary" data-browse="folder" data-target="cache_dir" data-title="Choose the cache folder" hidden>Browse&hellip;</button></span></label>
     <label class="check"><input type="checkbox" name="force_cpu" id="force-cpu"{% if c.force_cpu %} checked{% endif %}> Force CPU (overrides every device setting)</label>
-    <p class="muted">"will download" options are fetched on save (models serve on what they can meanwhile; the server restarts once to load a new runtime when it is installed). Unavailable options are greyed out with the reason. Per-model devices: the Models tab. Live list: <a href="/v1/devices"><code>/v1/devices</code></a>.</p>
+    <p class="muted">"will download" options are fetched on save (models serve on what they can meanwhile; the server restarts by itself to load a new runtime, except a second build of ONNX Runtime, which needs a restart of the service or the program). Unavailable options are greyed out with the reason. Per-model devices: the Models tab. Live list: <a href="/v1/devices"><code>/v1/devices</code></a>.</p>
   </fieldset>
 
   <fieldset class="group" id="folders">
-    <legend>Folders {{ self.badge("download_dir,models_dir,onnxruntime_dir,openvino_dir")|safe }}</legend>
-    <label><span>Models folder (empty = <code>models</code> under the data root)</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="models_dir" value="{{ c.models_dir }}" placeholder="models"><button type="button" class="browse secondary" data-browse="folder" data-target="models_dir" data-title="Choose the models folder" hidden>Browse&hellip;</button></span></label>
-    <label>Download folder (data root; empty = the program folder) <input type="text" data-view="download_dir" readonly value="{{ c.download_dir }}" placeholder="{{ exe_dir }}"></label>
-    <label><span>ONNX Runtime folder (empty = <code>ORT_DYLIB_PATH</code>, else <code>onnxruntime/</code> in the data root)</span> <input type="text" data-view="onnxruntime_dir" readonly value="{{ c.onnxruntime_dir }}" placeholder="automatic"></label>
-    <label><span>OpenVINO folder (empty = <code>openvino/</code> in the data root, else the system)</span> <input type="text" data-view="openvino_dir" readonly value="{{ c.openvino_dir }}" placeholder="automatic"></label>
-    <details class="more-line muted" id="folders-more"><summary>The download, ONNX Runtime and OpenVINO folders are read-only here: change them in the config file, then restart. <span class="more-word" aria-hidden="true">More</span></summary>
+    <legend>Folders</legend>
+    <label><span class="field-label">Models folder (empty = <code>models</code> under the data root) {{ self.badge("models_dir")|safe }}</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="models_dir" value="{{ c.models_dir }}" placeholder="models"><button type="button" class="browse secondary" data-browse="folder" data-target="models_dir" data-title="Choose the models folder" hidden>Browse&hellip;</button></span></label>
+    <label><span class="field-label">Download folder (data root; empty = the program folder) {{ self.badge("download_dir")|safe }}</span> <input type="text" data-view="download_dir" readonly value="{{ c.download_dir }}" placeholder="{{ exe_dir }}"></label>
+    <label><span class="field-label">ONNX Runtime folder (empty = <code>ORT_DYLIB_PATH</code>, else <code>onnxruntime/</code> in the data root) {{ self.badge("onnxruntime_dir")|safe }}</span> <input type="text" data-view="onnxruntime_dir" readonly value="{{ c.onnxruntime_dir }}" placeholder="automatic"></label>
+    <label><span class="field-label">OpenVINO folder (empty = <code>openvino/</code> in the data root, else the system) {{ self.badge("openvino_dir")|safe }}</span> <input type="text" data-view="openvino_dir" readonly value="{{ c.openvino_dir }}" placeholder="automatic"></label>
+    <details class="more-line muted" id="folders-more"><summary>The download, ONNX Runtime and OpenVINO folders are read-only here: change them in the config file, then restart the service or the program. <span class="more-word" aria-hidden="true">More</span></summary>
     <p>They decide which libraries the service loads, so anyone who can reach this page could otherwise run their own code as the service. The config file is <code>{{ config_path }}</code> (or use <code>--onnxruntime-dir</code> / <code>--openvino-dir</code>).</p>
     <p>The data root (now <code>{{ data_root }}</code>) holds downloaded runtimes and models; relative model paths and the models folder (now <code>{{ models_dir }}</code>) are under it. Relative download, ONNX Runtime and OpenVINO folders are under the program folder <code>{{ exe_dir }}</code>. Changing the download or models folder does not move files already downloaded: move them yourself, or download them again. System folders are refused here.</p></details>
   </fieldset>
@@ -288,11 +288,11 @@
     <input type="hidden" name="night_settings" value="1">
     <label>Night / IR threshold (empty = off) <input type="number" name="night_confidence_threshold" min="0" max="1" step="0.01" value="{{ c.night_confidence_threshold }}" placeholder="off"></label>
     <label>Night / IR person threshold (empty = off) <input type="number" name="night_person_threshold" min="0" max="1" step="0.01" value="{{ c.night_person_threshold }}" placeholder="off"></label>
-    <label>Person width/height min <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
-    <label>Person width/height max <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
+    <label>Person width/height min, day and night <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
+    <label>Person width/height max, day and night <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
     <label class="check"><input type="checkbox" name="drop_person_on_plant"{% if c.drop_person_on_plant %} checked{% endif %}> Drop a person box that overlaps a potted plant box</label>
-    <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
-    <p class="muted">Night / IR rules apply to dark or monochrome (IR) frames and only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
+    <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression, day and night</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
+    <p class="muted">Only the two thresholds are for night: they act on dark or black-and-white (IR) images. The other rules act by day too (the plant rule not, if the config file has <code>night_only</code> for it). A person lying, sitting or crouching is wider than a standing one, so a small width/height max can lose them in daylight. All of these only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
   </fieldset>
 
   <fieldset class="group" id="logging">
@@ -337,7 +337,7 @@
   </div>
   {% endif %}
   {% if accounts.token %}
-  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use <code>blue-onyx-prism user add|remove|unlock|reset-password</code> on the server.</p>
+  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use the command at the end of this card on the server: it can end with <code>user add NAME</code>, <code>user remove NAME</code> or <code>user unlock NAME</code> too.</p>
   {% else if accounts.closed.is_none() %}
   <div class="acct-forms">
   <form method="post" action="/v1/accounts/password#accounts" class="acct-form" id="acct-password">
@@ -354,7 +354,7 @@
   <form method="post" action="/v1/accounts/add#accounts" class="acct-form" id="acct-add">
     <fieldset class="group">
       <legend>Add an account</legend>
-      <label>Username <input type="text" name="name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required> <span class="muted">(1 to 32 of a-z, 0-9, '.', '_' and '-')</span></label>
+      <label>Username <input type="text" name="name" value="{{ accounts.typed_name }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required> <span class="muted">(1 to 32 of a-z, 0-9, '.', '_' and '-')</span></label>
       <label>Its password <input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="512" required></label>
       <label>Its password again <input type="password" name="password2" autocomplete="new-password" minlength="15" maxlength="512" required></label>
       <label>Your current password <input type="password" name="current" autocomplete="current-password" maxlength="512" required></label>
@@ -385,19 +385,22 @@
   </form>
   </div>
   {% endif %}
-  <p class="muted acct-reset">A forgotten password is reset on the server (as the service's account): <code>{{ accounts.reset_command }}</code></p>
+  <div class="acct-reset">
+    <p class="muted">A forgotten password is reset on the server with this command; put the account's name in place of <code>NAME</code>. {{ accounts.reset_command.note }}</p>
+    {% call ui::command("reset-command", accounts.reset_command.command) %}{% endcall %}
+  </div>
 </section>
 {% if let Some(t) = token_panel %}
 <div class="card" id="admin-token">
   <h2>API token</h2>
   {% call notices("admin-token") %}{% endcall %}
-  <p>Scripts and Prometheus use the admin API with this token instead of an account: send <code>Authorization: Bearer &lt;token&gt;</code> to the HTTPS port (never the plain port, which refuses it). It is stored in <code>{{ t.path }}</code>; this page does not show it. Read it on the server with:</p>
-  <p><code>{{ t.command }}</code></p>
-  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file <code>blue-onyx-prism tls-fingerprint</code> names) rather than turning verification off.</p>
+  <p>Scripts and Prometheus use the admin API with this token instead of an account: send <code>Authorization: Bearer &lt;token&gt;</code> to the HTTPS port (never the plain port, which refuses it). It is stored in <code>{{ t.path }}</code>; this page does not show it. This command prints it. {{ t.command.note }}</p>
+  {% call ui::command("token-command", t.command.command) %}{% endcall %}
+  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file that the command above names when it ends with <code>tls-fingerprint</code> instead of <code>admin-token</code>) rather than turning verification off.</p>
   {% if t.can_rotate %}
   <form method="post" action="/v1/admin-token/rotate#admin-token" class="inline"><button type="submit" class="danger small" data-confirm="Replace the API token? The old one stops working at once, so scripts and Prometheus need the new one.">Rotate token</button></form>
   {% else %}
-  <p class="muted">Rotating it is possible from a browser on the server itself, or with <code>blue-onyx-prism admin-token --rotate</code> there.</p>
+  <p class="muted">Rotating it is possible from a browser on the server itself, or with the command above and <code>--rotate</code> at its end.</p>
   {% endif %}
 </div>
 {% endif %}

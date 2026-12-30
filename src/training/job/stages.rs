@@ -1,13 +1,16 @@
 //! The stages of one run ([`stages`], the driver behind [`super::run_training`]), one function
 //! each, in order: the run's checks and its log, lock and busy marker, then [`setup_env`],
 //! [`self_check`], either [`export_retry`] (an export-only run) or [`fetch_weights`],
-//! [`assemble_dataset`], [`train_settings`] and [`train_attempts`] (the trainer, restarted on
-//! running out of memory by [`super::attempt::next_attempt`]), and then [`Finish::run`] (install,
-//! register, benchmark). Every stage reports through `report` and records the stage a failure
-//! happens in through `current` ([`enter`]); both are passed apart, as `&mut`.
+//! [`assemble_dataset`], [`train_settings`] and [`train_attempts`] (both in `stages/attempts.rs`: the
+//! trainer, restarted on running out of memory by [`super::attempt::next_attempt`]), and then
+//! [`Finish::run`] (install, register, benchmark). Every stage reports through `report` and records
+//! the stage a failure happens in through `current` ([`enter`]); both are passed apart, as `&mut`.
 
-use super::attempt::{self, Ended, Tries};
 use super::*;
+
+mod attempts;
+
+use attempts::{train_attempts, train_settings};
 
 /// What every stage reads: the job and the run's seams (never the report, which the stages take
 /// apart, as `&mut`).
@@ -83,10 +86,12 @@ fn common_args(
 }
 
 /// An empty `staging` folder: whatever an earlier attempt left there removed. The caller holds
-/// its busy guard ([`crate::storage::Busy`]).
+/// its busy guard ([`crate::storage::Busy`]). Only in an install folder that is there: made with its
+/// whole path, it would be in the place of a drive that went during the training.
 fn reset_staging(staging: &Path) -> Result<()> {
     manager::remove_any(staging)?;
-    std::fs::create_dir_all(staging).with_context(|| format!("creating {}", staging.display()))
+    crate::collect::layout::create_folder(staging)
+        .with_context(|| format!("creating {}", staging.display()))
 }
 
 /// `<models>/.<name>.train-staging`.
@@ -119,11 +124,16 @@ pub(super) fn stages(
         fetcher,
         cancel,
     };
-    if models.join(format!("{}.onnx", job.name)).exists() {
-        bail!(
-            "{} already exists; choose another model name",
-            models.join(format!("{}.onnx", job.name)).display()
-        );
+    // The drive may have gone since the run was queued.
+    if let Some(why) = install_folder_problem(job) {
+        bail!("{why}");
+    }
+    if let Some(what) = in_the_way(models, &job.name, Some(&job.id))? {
+        // An export keeps its run's name.
+        if job.export_only.is_some() {
+            bail!("{what}");
+        }
+        bail!("{what}, or choose another model name");
     }
     if hooks.config_has_model(&job.name) {
         bail!(
@@ -214,6 +224,8 @@ pub(super) fn stages(
 
     // 5. Train (the script also exports and checks the ONNX).
     let settings = train_settings(job, &prepared, &mut log, report, current);
+    // Before the busy marker, which would make the folder with its whole path.
+    make_install_folder(job)?;
     let staging = staging_dir(models, &job.name);
     // Held until this returns, then removed (also on the early errors that skip their own
     // cleanup): a crash leaves it to the storage sweep ([`crate::storage::sweep`]).
@@ -428,6 +440,13 @@ fn export_retry(
     let (paths, models) = (&job.paths, job.install_dir());
     let data_dir = job.run_dir.join("data");
     let prepared = dataset::read_prepared(&data_dir)?;
+    let work = super::super::retry::work_dir(&job.run_dir);
+    // The script reads its own scratch back (RF-DETR's copy of the checkpoint), and a link in its
+    // place would make it load another file: it starts without any.
+    for scratch in ["export", "rfdetr-export-weights"] {
+        manager::remove_any(&work.join(scratch))?;
+    }
+    make_install_folder(job)?;
     let staging = staging_dir(models, &job.name);
     // Held until this returns, then removed: a crash leaves it to the storage sweep.
     let _staging = crate::storage::Busy::hold(&staging).remove_target_on_drop();
@@ -442,7 +461,7 @@ fn export_retry(
     let dirs = Dirs {
         data: data_dir,
         staging,
-        work: super::super::retry::work_dir(&job.run_dir),
+        work,
     };
     let mut args = common_args(
         &job.request.recipe,
@@ -452,8 +471,15 @@ fn export_retry(
         None,
         Vec::new(),
     );
+    // Last, just before the script loads it: the environment's setup above can take minutes.
+    let Some(kept) = &retry.kept else {
+        bail!("this export was not checked against the training ledger; queue it again");
+    };
+    let trainer = job.request.recipe.family.trainer();
+    let checkpoint = kept.verify(trainer, &dirs.work, s.cancel);
+    check(s.cancel)?;
     args.push("--export-only".into());
-    args.push(retry.checkpoint.clone().into_os_string());
+    args.push(checkpoint?.into_os_string());
     let cmd = env::train_python_cmd(
         paths,
         job.platform,
@@ -628,430 +654,6 @@ fn assemble_dataset(
     Ok((opts, prepared))
 }
 
-/// What the training command trains with beyond the request's recipe ([`train_settings`]).
-struct TrainSettings {
-    /// The recipe with the patience the validation split's size calls for.
-    recipe: TrainRecipe,
-    /// The patience was doubled for a small validation split.
-    patience_doubled: bool,
-    /// RF-DETR's epochs of a lowered learning rate at a stop point (0 = none).
-    anneal: u32,
-    lr: Option<super::super::recipe::LearningRate>,
-    /// The family's convergence rule (one for every trainer, `Convergence` in the script).
-    rec: super::super::recipe::Recommended,
-}
-
-/// Stage 5's start: the patience, anneal and learning rate the dataset calls for, written to the
-/// log (early stopping off is reported too).
-fn train_settings(
-    job: &TrainJob,
-    prepared: &Prepared,
-    log: &mut Log,
-    report: &mut dyn FnMut(TrainReport<'_>),
-    current: &mut Option<TrainStage>,
-) -> TrainSettings {
-    let recipe = &job.request.recipe;
-    enter(
-        current,
-        report,
-        TrainStage::Train,
-        0,
-        "starting the trainer",
-    );
-    // A small validation split: a recommended patience doubles (its metrics are noisy).
-    let (patience, convergence_line) = recipe.convergence_patience(prepared.valid_images);
-    let patience_doubled = patience != recipe.patience;
-    let recipe = TrainRecipe {
-        patience,
-        ..recipe.clone()
-    };
-    // RF-DETR: at a stop point the learning rate is lowered over a few more epochs first.
-    let anneal = recipe.anneal_epochs();
-    let anneal_text = if anneal > 0 {
-        format!(
-            "; at a stop point the learning rate is lowered over {anneal} more epochs, then \
-             training stops"
-        )
-    } else {
-        String::new()
-    };
-    log.line(&format!("# {convergence_line}{anneal_text}"));
-    if let Some(seed) = job.request.train_seed {
-        log.line(&format!(
-            "# training seed {seed} (the frames are the same for every seed)"
-        ));
-    }
-    // RF-DETR on a small training split: a lower learning rate than rfdetr's default. Unique
-    // frames: balancing repeats do not make a dataset larger.
-    let lr = recipe.effective_lr(prepared.train_frames);
-    log.line(&format!("# {}", recipe.lr_line(prepared.train_frames)));
-    if !recipe.early_stopping() {
-        let w = format!(
-            "early stopping is off (patience {} of {} epochs): every epoch runs; the best one is \
-             still exported",
-            recipe.patience, recipe.epochs
-        );
-        log.line(&format!("# {w}"));
-        report(TrainReport::Line(&w));
-    }
-    TrainSettings {
-        rec: super::super::recipe::recommended(recipe.family),
-        recipe,
-        patience_doubled,
-        anneal,
-        lr,
-    }
-}
-
-/// The training command's arguments at `batch` and `workers`: [`common_args`] with the base
-/// weights and the training's settings, then the learning rate, the convergence stop, the stop
-/// file and RF-DETR's multi-scale choice.
-fn train_args(
-    job: &TrainJob,
-    t: &TrainSettings,
-    scripts: &Scripts,
-    dirs: &Dirs,
-    weights: &Path,
-    (batch, workers): (u32, u32),
-) -> Vec<OsString> {
-    let recipe = &t.recipe;
-    let family = recipe.family;
-    // RF-DETR's multi-scale training (`auto`: on when the estimate fits batch 4 with it).
-    let multi_scale = recipe.multi_scale_on(job.accelerator.memory_mb(), job.accelerator.target());
-    let between: Vec<OsString> = vec![
-        "--epochs".into(),
-        recipe.epochs.to_string().into(),
-        "--batch".into(),
-        batch.to_string().into(),
-        "--device".into(),
-        job.accelerator.device_arg().into(),
-        "--workers".into(),
-        workers.to_string().into(),
-        "--seed".into(),
-        job.request
-            .trainer_seed(job.options.seed)
-            .to_string()
-            .into(),
-        "--aug-dark".into(),
-        recipe.augment.dark.to_string().into(),
-        "--aug-noise".into(),
-        recipe.augment.noise.to_string().into(),
-        "--aug-gray".into(),
-        recipe.augment.gray.to_string().into(),
-    ];
-    let mut args = common_args(recipe, &job.name, scripts, dirs, Some(weights), between);
-    if let Some(lr) = t.lr {
-        args.push("--lr".into());
-        args.push(lr.lr.to_string().into());
-        if let Some(e) = lr.encoder {
-            args.push("--lr-encoder".into());
-            args.push(e.to_string().into());
-        }
-    }
-    // Only when set: the script resolves each trainer's own default.
-    if let Some(s) = recipe.lr_schedule {
-        args.push("--lr-scheduler".into());
-        args.push(s.as_str().into());
-    }
-    if let Some(f) = recipe.lr_min_factor {
-        args.push("--lr-min-factor".into());
-        args.push(f.to_string().into());
-    }
-    if !recipe.select_metric.is_default() {
-        args.push("--select-metric".into());
-        args.push(recipe.select_metric.id().into());
-    }
-    // The convergence stop (one rule for every trainer, `Convergence` in the script).
-    let rec = &t.rec;
-    for (k, v) in [
-        ("--patience", recipe.patience.to_string()),
-        ("--min-epochs", rec.min_epochs.to_string()),
-        ("--min-delta", rec.min_delta.to_string()),
-        ("--smooth", rec.smooth.to_string()),
-        ("--anneal", t.anneal.to_string()),
-    ] {
-        args.push(k.into());
-        args.push(v.into());
-    }
-    args.push("--stop-file".into());
-    args.push(stop_file(&job.run_dir).into_os_string());
-    if family == TrainFamily::Rfdetr {
-        args.push("--multi-scale".into());
-        args.push(if multi_scale { "on" } else { "off" }.into());
-    }
-    args
-}
-
-/// The data loader workers of the first attempt: the automatic count ([`Workers::Auto`]: the
-/// limit of the memory free now, then what earlier runs of this machine and key taught,
-/// [`super::super::workers::learned`], never above that limit) or the configured one, each
-/// logged. Returns (workers, the commit seen when choosing, the automatic limit).
-fn first_workers(
-    job: &TrainJob,
-    recipe: &TrainRecipe,
-    machine: &super::super::workers::Machine,
-    log: &mut Log,
-) -> (u32, Option<super::super::Commit>, Option<u32>) {
-    match job.workers {
-        Workers::Auto => {
-            let c = super::super::workers_now(recipe.family.trainer());
-            log.line(&format!("# {}", c.describe()));
-            let (n, why) = super::super::workers::learned(
-                machine,
-                &super::super::workers::WorkerKey::of(recipe),
-                &job.past_runs,
-                c.workers,
-            );
-            let line = super::super::workers::sentence(n, &why, c.workers);
-            log.line(&format!("# {line}"));
-            tracing::info!("training {}: {line}", job.name);
-            (n, c.commit, Some(c.workers))
-        }
-        Workers::Fixed(n) => {
-            log.line(&format!("# {}", super::super::workers::forced_sentence(n)));
-            (n, None, None)
-        }
-    }
-}
-
-/// Stage 5: the trainer, run until an attempt ends without a restart ([`attempt::next_attempt`]:
-/// out of memory early, it restarts with fewer workers or a smaller batch, the user's Finish
-/// request carried over), then its resources reported. Returns the recipe at the batch that
-/// trained and the script's `done` report; a failure removes `staging` and says why.
-#[allow(clippy::too_many_arguments)]
-fn train_attempts(
-    s: &Seams<'_>,
-    t: &TrainSettings,
-    scripts: &Scripts,
-    dirs: &Dirs,
-    wdir: &Path,
-    opts: &dataset::Options,
-    log: &mut Log,
-    report: &mut dyn FnMut(TrainReport<'_>),
-) -> Result<(TrainRecipe, Option<TrainEvent>)> {
-    let job = s.job;
-    let paths = &job.paths;
-    let recipe = &t.recipe;
-    let family = recipe.family;
-    let base = s.base;
-    let weights = match family.trainer() {
-        catalog::Trainer::Transformers => wdir.to_path_buf(),
-        _ => wdir.join(
-            base.parts
-                .first()
-                .ok_or_else(|| anyhow!("{} has no file", base.id))?
-                .file_name,
-        ),
-    };
-    let machine = super::super::workers::Machine::now(&job.accelerator);
-    let (workers, start_commit, limit) = first_workers(job, recipe, &machine, log);
-    let loaders = super::super::worker_loaders(family.trainer());
-    // The latest attempt that ran out of host memory (the fewest workers): its workers and
-    // median speed.
-    let mut host_oom_at: Option<(u32, Option<f64>)> = None;
-    let mut at = Tries {
-        batch: recipe.batch,
-        workers,
-        gpu_retries: 0,
-        host_retries: 0,
-    };
-    let mut note: Option<String> = None;
-    // A finish request of an earlier run does not end this one at its first epoch. Removed once:
-    // one made during an attempt that is retried carries over to the retry (QA-103).
-    let stop = stop_file(&job.run_dir);
-    if let Err(e) = std::fs::remove_file(&stop)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        bail!("cannot remove the old stop request {}: {e}", stop.display());
-    }
-    let (res, done, usage, attempt) = loop {
-        let mut cmd = env::train_python_cmd(
-            paths,
-            job.platform,
-            Stage::Export,
-            &job.run_dir,
-            job.timeout,
-            train_args(job, t, scripts, dirs, &weights, (at.batch, at.workers)),
-        );
-        if matches!(job.accelerator, Accelerator::Mps { .. }) {
-            for (k, v) in MPS_WATERMARKS {
-                // A value in the service's own environment wins (e.g. 0.0 = no limit).
-                if std::env::var_os(k).is_none() {
-                    cmd.env.push((k.to_string(), v.into()));
-                }
-            }
-        }
-        let started = Instant::now();
-        let mut tp = TrainProgress {
-            note: note.clone(),
-            patience: recipe.patience,
-            min_delta: t.rec.min_delta_f64(),
-            min_epochs: t.rec.min_epochs,
-            smooth: t.rec.smooth,
-            batch_size: Some(at.batch),
-            imgsz: Some(recipe.imgsz),
-            settings: Some(progress::RunSettings {
-                lr: t.lr.map(|l| l.lr),
-                lr_encoder: t.lr.and_then(|l| l.encoder),
-                lr_schedule: recipe.effective_lr_schedule(),
-                lr_min_factor: recipe.effective_lr_min_factor(),
-                select_metric: recipe.select_metric,
-                epochs: recipe.epochs,
-                patience: recipe.patience,
-                patience_doubled: t.patience_doubled,
-                batch: recipe.batch,
-                workers: Some(at.workers),
-                loaders: Some(loaders),
-                seed: job.request.train_seed,
-                scene: Some(job.request.scene.as_str().to_string()),
-                gpu: Some(job.accelerator.name().to_string()),
-                ignore: Some(opts.ignore),
-                negative_share: Some(opts.negative_share),
-                static_cap: Some(
-                    opts.static_cap
-                        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
-                ),
-            }),
-            ..TrainProgress::default()
-        };
-        let mut done: Option<TrainEvent> = None;
-        // Commit, RAM and page-ins from here to the export (the baseline is read first).
-        let sampler = super::super::workers::sampler::Sampler::start();
-        let res = s.runner.run(
-            &cmd,
-            &mut |l| {
-                log.line(l);
-                match progress::parse_line(l) {
-                    Some(ev @ TrainEvent::Done { .. }) => done = Some(ev),
-                    Some(ev) => {
-                        tp.apply(&ev, started.elapsed().as_secs_f64());
-                        if tp.phase.is_some() {
-                            sampler.stop();
-                        }
-                        let pct = super::super::estimate::to_u64(tp.fraction() * 100.0).min(100);
-                        let d = tp.describe();
-                        report(TrainReport::Stage {
-                            stage: TrainStage::Train,
-                            percent: u8::try_from(pct).unwrap_or(100),
-                            detail: &d,
-                        });
-                        report(TrainReport::Progress(&tp));
-                    }
-                    None => report(TrainReport::Line(l)),
-                }
-            },
-            s.cancel,
-        );
-        let usage = sampler.finish();
-        let speed = (
-            super::super::workers::median_metric(&tp.history, "img_s"),
-            super::super::workers::median_metric(&tp.history, "data_wait"),
-        );
-        let lines = res.as_ref().err().and_then(|e| {
-            e.downcast_ref::<crate::resources::export::ChildFailed>()
-                .map(|c| c.lines.as_slice())
-        });
-        let end = Ended {
-            host_oom: lines.is_some_and(|l| host_out_of_memory_line(l).is_some()),
-            gpu_oom: lines.is_some_and(|l| out_of_memory_line(l).is_some()),
-            cancelled: s.cancel.load(Ordering::Relaxed),
-            keep: keeps_checkpoints(&tp, family.trainer(), &dirs.work),
-            epochs: tp.history.len(),
-        };
-        if end.host_oom {
-            // Each restart halves the workers: the latest such attempt has the fewest.
-            host_oom_at = Some((at.workers, speed.0));
-        }
-        if let Some(retry) = attempt::next_attempt(&end, &at) {
-            at = retry.next(at);
-            let msg = retry.message();
-            tracing::warn!("training {}: {msg}", job.id);
-            log.line(&format!("# {msg}"));
-            report(TrainReport::Line(&msg));
-            if let Some(b) = retry.new_batch() {
-                report(TrainReport::Batch(b));
-            }
-            report(TrainReport::Stage {
-                stage: TrainStage::Train,
-                percent: 0,
-                detail: &msg,
-            });
-            // The stop file lives under `work`, which the retry starts without.
-            let finish = std::fs::read(&stop).ok();
-            let _ = manager::remove_any(&dirs.work);
-            reset_staging(&dirs.staging)?;
-            if let Some(request) = finish {
-                // QA-103: the user's Finish now holds for the retry, which stops after its first
-                // epoch and exports it, rather than training to the end.
-                stop.parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&stop, request))
-                    .with_context(|| format!("keeping the stop request {}", stop.display()))?;
-                let line = "finish requested: the retry stops after its first epoch";
-                log.line(&format!("# {line}"));
-                report(TrainReport::Line(line));
-            }
-            note = Some(msg);
-            continue;
-        }
-        break (res, done, usage, speed);
-    };
-    let workers = at.workers;
-    let resources = super::super::workers::RunResources {
-        workers,
-        loaders,
-        forced: matches!(job.workers, Workers::Fixed(_)),
-        limit,
-        machine,
-        img_s: attempt.0,
-        data_wait: attempt.1,
-        commit_start: usage.commit_start,
-        commit_peak: usage.commit_peak,
-        commit_limit_at_peak: usage.commit_limit_at_peak,
-        ram_start: usage.ram_start,
-        ram_min: usage.ram_min,
-        page_ins_peak: usage.page_ins_peak,
-        samples: usage.samples,
-        host_oom: host_oom_at.map(|(n, _)| n),
-        // The measured attempt's own speed is `img_s`.
-        host_oom_img_s: host_oom_at
-            .filter(|(n, _)| *n != workers)
-            .and_then(|(_, v)| v),
-    };
-    log.line(&format!("# {}", resources.describe()));
-    report(TrainReport::Resources(&resources));
-    let finished_recipe = TrainRecipe {
-        batch: at.batch,
-        ..recipe.clone()
-    };
-    if let Err(e) = res {
-        let _ = manager::remove_any(&dirs.staging);
-        if super::super::import::disk::is_disk_full(&e) {
-            return Err(explain_full_disk(e, &job.run_dir));
-        }
-        if let Some(why) = e
-            .downcast_ref::<crate::resources::export::ChildFailed>()
-            .and_then(|c| {
-                let host = HostMemory {
-                    windows: job.platform.os == "windows",
-                    workers,
-                    commit: start_commit,
-                };
-                classify_train_failure(&c.lines, &finished_recipe, &host)
-            })
-        {
-            return Err(e.context(why));
-        }
-        return Err(env::explain_train_failure(
-            e,
-            paths,
-            job.platform,
-            TRAINING_TASK,
-        ));
-    }
-    Ok((finished_recipe, done))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,5 +736,9 @@ mod tests {
         std::fs::write(staging.join("left.onnx"), b"x").unwrap();
         reset_staging(&staging).unwrap();
         assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        // The drive of the install folder went during the training: nothing is made in its place.
+        let gone = t.join("drive");
+        reset_staging(&staging_dir(&gone.join("models"), "night")).unwrap_err();
+        assert!(!gone.exists());
     }
 }

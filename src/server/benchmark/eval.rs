@@ -3,15 +3,19 @@
 //!
 //! - `GET /v1/benchmark/compare?set=&scene=&goal=&tune_for=&classes=&budget=`: every combo on
 //!   one image set judged for the goal ([`crate::benchmark::eval::compare`]); `goal=` etc. try a
-//!   goal without saving it;
+//!   goal without saving it; `picks=1` adds `picks`, per row its Tune view's suggestion on that set
+//!   for that goal ([`tune::Pick`]: the Tune page's table), and `picksNote`, a sentence, when the
+//!   results are of other hardware;
 //! - `GET /v1/benchmark/tune?model=&device=&set=&goal=&tune_for=&classes=`: one combo's 0.01
 //!   grid, suggested pick, interval, targets and the saved value
 //!   ([`crate::benchmark::eval::tune`]);
 //! - `GET /v1/benchmark/tune/images?model=&device=&set=&threshold=&kind=miss|fa|all&camera=
 //!   &scene=&offset=&limit=`: the frames for the Tune strips and the Images page, worst first;
 //! - `POST /v1/benchmark/goal` (form: `optimize_for` (or `goal`), `tune_for`, `classes`,
-//!   `speed_budget_ms` (or `budget`); absent = unchanged, `classes=all` / `budget=none` clear):
-//!   validates and saves `benchmark.goal` through `save_config`, answers the new ranking.
+//!   `speed_budget_ms` (or `budget`); absent = unchanged, `classes=all` / `budget=none` clear;
+//!   `accuracy_weight`, the grade's): validates and saves `benchmark.goal` and the weight in one
+//!   `save_config`, answers the new ranking. A weight also re-grades the saved results
+//!   ([`super::run::rescore_saved`]).
 //!
 //! Answers are cached in memory ([`VIEWS`], at most [`CACHE_ENTRIES`], each dropped after
 //! [`crate::benchmark::search::CACHE_IDLE`] unread) per (results, stored predictions and labels
@@ -20,9 +24,11 @@
 
 use crate::benchmark::combos::{Inputs, Parts};
 use crate::benchmark::current::ModelNow;
-use crate::benchmark::eval::{Goal, compare, tune};
+use crate::benchmark::eval::{Goal, Optimize, compare, tune};
+use crate::benchmark::report::HardwareSummary;
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::search::{CACHE_IDLE, IdleCache, StoredPreds, preds_path};
+use crate::benchmark::service::{RunRequest, parse_accuracy_weight};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
 use crate::server::answer::{Answer, Refused, json_fail};
@@ -84,23 +90,21 @@ fn stamp_of(state: &AppState, revision: u64, now: &HashMap<String, ModelNow>) ->
 
 /// Load what the views read, seen through `cfg` and the models' state `now` (the snapshot the
 /// caller keyed its answer by, [`stamp_of`]: the key and the value come from one state); 404
-/// without results or stored predictions.
+/// without results or stored predictions, 500 with the reason when they do not load.
 pub(super) fn load(
     state: &AppState,
     cfg: Config,
     now: HashMap<String, ModelNow>,
 ) -> Result<Loaded, Refused> {
-    let mut results = BenchmarkResults::load_or_warn(&results_path(&state.config_path))
+    let (mut results, preds) = super::load_saved(state)
+        .map_err(|(what, e)| super::not_loaded(what, &e))?
         .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
-    let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| Refused::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
-        .filter(|p| !p.runs.is_empty())
-        .ok_or_else(|| {
-            Refused::new(
-                StatusCode::NOT_FOUND,
-                "no stored predictions: run a benchmark first",
-            )
-        })?;
+    let preds = preds.filter(|p| !p.runs.is_empty()).ok_or_else(|| {
+        Refused::new(
+            StatusCode::NOT_FOUND,
+            "no stored predictions: run a benchmark first",
+        )
+    })?;
     crate::benchmark::current::rebase(&mut results, Some(&preds), &now);
     crate::benchmark::trained_on::backfill(&mut results, &cfg);
     let parts = Parts::of(&results, &cfg);
@@ -142,6 +146,74 @@ impl Loaded {
             },
         )
     }
+
+    /// The Tune view of `model` on `device` (None: the one the view chooses), with what the config
+    /// says of it: the saved confidence, and whether a threshold can be saved under its name.
+    fn tune(
+        &self,
+        goal: &Goal,
+        model: &str,
+        device: Option<&str>,
+        set: Option<&str>,
+    ) -> anyhow::Result<tune::TuneView> {
+        let mut view = tune::build_for(
+            &self.results,
+            &self.preds,
+            tune::Request {
+                model,
+                device,
+                set,
+                goal,
+                weights: self.cfg.benchmark.weights,
+                saved: None,
+            },
+            &self.parts,
+        )?;
+        view.saved = saved_of(&self.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
+            threshold: t,
+            source: s,
+        });
+        if let Some(why) = no_model_of(&self.cfg, &view.model) {
+            view.savable = false;
+            view.not_savable = Some(format!("not savable: {why}"));
+        }
+        Ok(view)
+    }
+
+    /// The suggestion of every row of `view`, from its Tune view on the same set and goal. A goal
+    /// that only ranks (AP50, the grade, ...) is asked with its tuning objective alone: the picks are
+    /// the same, without the intervals of the ranking, which no pick holds.
+    fn picks(&self, view: &compare::CompareView, goal: &Goal) -> Vec<tune::Pick> {
+        let set = view.set.as_ref().map(|s| s.id.as_str());
+        let goal = &Goal {
+            optimize_for: Optimize::Threshold(goal.tuning()),
+            ..goal.clone()
+        };
+        view.rows
+            .iter()
+            .map(|r| match self.tune(goal, &r.model, Some(&r.device), set) {
+                Ok(v) => tune::Pick::of(&v),
+                Err(e) => tune::Pick::failed(&r.model, &r.device, &format!("{e:#}")),
+            })
+            .collect()
+    }
+}
+
+/// Why no threshold can be saved under the result name `result`: it is another model's As served or
+/// variant result, or no model of the config. None: it is a configured model.
+fn no_model_of(cfg: &Config, result: &str) -> Option<String> {
+    if cfg.model(result).is_some() {
+        return None;
+    }
+    use crate::benchmark::variant;
+    Some(match variant::owner(cfg, result) {
+        Some(m) => {
+            let (name, kind) = (m.effective_name(), variant::is_served(result));
+            let kind = if kind { "As served" } else { "variant" };
+            format!("this is a result of {name} ({kind}); save the threshold on {name} itself")
+        }
+        None => "this model is no longer in the config".to_string(),
+    })
 }
 
 /// The saved goal with what the query tries.
@@ -215,16 +287,26 @@ fn compare_blocking(
             format!("scene '{s}': use all, day, night or ir"),
         ));
     }
+    let picks = field_in(m, "picks") == Some("1");
     let now = now_of(state, &cfg);
     let key = format!(
-        "compare|{}|{}|{set:?}|{scene:?}",
+        "compare|{}|{}|{set:?}|{scene:?}|{picks}",
         stamp_of(state, revision, &now),
         goal.key()
     );
     cached(key, || {
         let l = load(state, cfg, now)?;
         let view = l.compare(&goal, set.as_deref(), scene.as_deref());
-        Ok(serde_json::json!({ "success": true, "compare": view }))
+        let mut answer = serde_json::json!({ "success": true, "compare": view });
+        if picks && let Some(o) = answer.as_object_mut() {
+            o.insert("picks".into(), serde_json::json!(l.picks(&view, &goal)));
+            let here = HardwareSummary::current();
+            if let Some(d) = l.results.hardware.difference(&here) {
+                let note = format!("Note: {}.", HardwareSummary::picked_elsewhere(&d));
+                o.insert("picksNote".into(), note.into());
+            }
+        }
+        Ok(answer)
     })
 }
 
@@ -264,25 +346,9 @@ fn tune_blocking(
     );
     cached(key, || {
         let l = load(state, cfg, now)?;
-        let probe = tune::build(
-            &l.results,
-            &l.preds,
-            tune::Request {
-                model: &model,
-                device: device.as_deref(),
-                set: set.as_deref(),
-                goal: &goal,
-                weights: l.cfg.benchmark.weights,
-                saved: None,
-            },
-        )
-        .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
-        // The saved value of the device the view chose.
-        let mut view = probe;
-        view.saved = saved_of(&l.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
-            threshold: t,
-            source: s,
-        });
+        let view = l
+            .tune(&goal, &model, device.as_deref(), set.as_deref())
+            .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
         Ok(serde_json::json!({ "success": true, "tune": view }))
     })
 }
@@ -413,9 +479,15 @@ fn goal_blocking(state: &AppState, form: &[(String, String)]) -> Response {
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
+    let weight = field_in(&m, "accuracy_weight").map(parse_accuracy_weight);
+    let weights = match weight.transpose() {
+        Ok(w) => w,
+        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
     let saved = goal.clone();
-    let message = match save_config(state, "benchmark goal", move |c| {
+    let mut message = match save_config(state, "benchmark goal", move |c| {
         c.benchmark.set_goal(saved);
+        c.benchmark.weights = weights.unwrap_or(c.benchmark.weights);
         Ok(())
     }) {
         Ok(msg) => msg,
@@ -423,6 +495,10 @@ fn goal_blocking(state: &AppState, form: &[(String, String)]) -> Response {
     };
     // The config the save just published.
     let (_, cfg) = state.config.snapshot();
+    if weights.is_some() {
+        let req = RunRequest::defaults(&cfg.benchmark);
+        message.push_str(&super::run::rescore_saved(state, &req).1);
+    }
     let now = now_of(state, &cfg);
     let ranking = load(state, cfg, now)
         .ok()
@@ -437,204 +513,4 @@ fn goal_blocking(state: &AppState, form: &[(String, String)]) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::{call, get, post, state};
-    use super::*;
-
-    /// The synthetic results of the evaluation tests beside the state's config.
-    fn with_results(st: &AppState) {
-        let (r, p) = crate::benchmark::eval::tests::fixture(10, 10);
-        r.save(&results_path(&st.config_path)).unwrap();
-        p.save(&preds_path(&st.config_path)).unwrap();
-    }
-
-    /// R4: a model reload on another device, or a new running threshold, is another cache key
-    /// for the Compare and Tune views (files and config unchanged).
-    #[test]
-    fn the_view_stamp_follows_the_models_now() {
-        let st = state();
-        let one = |running: Option<f32>, device: &str| {
-            let mut now = HashMap::new();
-            now.insert(
-                "ipcam-general".to_string(),
-                ModelNow::new(0.5, running, Some(device.into())),
-            );
-            now.insert(
-                "dfine-s".to_string(),
-                ModelNow::new(0.4, None, Some("ort:cpu".into())),
-            );
-            now
-        };
-        let base = stamp_of(&st, 7, &one(Some(0.5), "openvino:gpu"));
-        assert_eq!(base, stamp_of(&st, 7, &one(Some(0.5), "openvino:gpu")));
-        assert_ne!(
-            base,
-            stamp_of(&st, 7, &one(Some(0.5), "openvino:cpu")),
-            "fallback"
-        );
-        assert_ne!(
-            base,
-            stamp_of(&st, 7, &one(Some(0.35), "openvino:gpu")),
-            "threshold"
-        );
-        assert_ne!(
-            base,
-            stamp_of(&st, 7, &one(None, "openvino:gpu")),
-            "unloaded"
-        );
-    }
-
-    #[tokio::test]
-    async fn compare_tune_images_and_goal_answer_their_shapes() {
-        let st = state();
-        // Nothing yet: 404 with a message.
-        let (s, v) = call(&st, get("/v1/benchmark/compare")).await;
-        assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
-        assert!(
-            v["message"]
-                .as_str()
-                .unwrap()
-                .contains("no benchmark results")
-        );
-        with_results(&st);
-        let (s, v) = call(&st, get("/v1/benchmark/compare")).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        let rows = v["compare"]["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["model"], "ipcam-general");
-        assert_eq!(rows[0]["rank"], 1);
-        assert!(rows[0]["metric"]["low"].is_number());
-        assert_eq!(v["compare"]["set"]["id"], "own");
-        // Trying a goal does not save it.
-        let (s, v) = call(
-            &st,
-            get("/v1/benchmark/compare?goal=ap50&budget=100&scene=day"),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        assert_eq!(v["compare"]["goal"]["metric"], "AP50");
-        assert_eq!(v["compare"]["set"]["scene"], "day");
-        assert_eq!(v["compare"]["rows"][2]["flags"]["tooSlow"], true);
-        assert_eq!(
-            st.config_read().benchmark.goal,
-            crate::benchmark::eval::Goal::default()
-        );
-        for bad in ["goal=f3", "scene=dusk", "budget=-2", "tune_for=ap50"] {
-            let (s, v) = call(&st, get(&format!("/v1/benchmark/compare?{bad}"))).await;
-            assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
-        }
-        // Tune.
-        let (s, v) = call(&st, get("/v1/benchmark/tune?model=dfine-s")).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        let t = &v["tune"];
-        assert_eq!(t["grid"].as_array().unwrap().len(), 96);
-        assert_eq!(t["device"], "ort:coreml");
-        assert_eq!(t["saved"]["source"], "global");
-        assert!(t["suggested"]["threshold"].is_number());
-        assert_eq!(t["savable"], true);
-        let (s, _) = call(&st, get("/v1/benchmark/tune")).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
-        let (s, _) = call(&st, get("/v1/benchmark/tune?model=nobody")).await;
-        assert_eq!(s, StatusCode::NOT_FOUND);
-        // Example frames.
-        let (s, v) = call(
-            &st,
-            get("/v1/benchmark/tune/images?model=dfine-s&threshold=0.5&kind=fa&limit=3"),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        let frames = v["images"]["frames"].as_array().unwrap();
-        assert_eq!(frames.len(), 3);
-        assert!(frames[0]["preds"][0]["bbox"].is_array());
-        for bad in [
-            "threshold=2",
-            "threshold=x",
-            "kind=both&threshold=0.5",
-            "limit=x&threshold=0.5",
-        ] {
-            let (s, _) = call(
-                &st,
-                get(&format!("/v1/benchmark/tune/images?model=dfine-s&{bad}")),
-            )
-            .await;
-            assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
-        }
-        // Saving a goal: validated, written with the legacy keys, the new ranking answered.
-        let (s, v) = call(
-            &st,
-            post("/v1/benchmark/goal", "optimize_for=recall&tune_for=f1"),
-        )
-        .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
-        let (s, v) = call(
-            &st,
-            post(
-                "/v1/benchmark/goal",
-                "optimize_for=f2&classes=person&speed_budget_ms=250",
-            ),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        assert_eq!(v["goal"]["metric"], "F2");
-        assert_eq!(v["ranking"]["rows"][0]["model"], "ipcam-general");
-        let b = st.config_read().benchmark.clone();
-        assert_eq!(b.goal.classes, ["person"]);
-        assert_eq!(b.goal.speed_budget_ms, Some(250.0));
-        assert_eq!(
-            b.threshold_objective,
-            crate::benchmark::threshold::Objective::F2
-        );
-        let text = std::fs::read_to_string(&st.config_path).unwrap();
-        assert!(
-            text.contains(r#""optimize_for": "f2""#) || text.contains(r#""optimize_for":"f2""#),
-            "{text}"
-        );
-        // The saved goal is the compare default now; `none` clears the budget.
-        let (_, v) = call(&st, get("/v1/benchmark/compare")).await;
-        assert_eq!(v["compare"]["goal"]["metric"], "F2");
-        let (s, _) = call(&st, post("/v1/benchmark/goal", "budget=none")).await;
-        assert_eq!(s, StatusCode::OK);
-        assert_eq!(st.config_read().benchmark.goal.speed_budget_ms, None);
-        assert_eq!(st.config_read().benchmark.goal.classes, ["person"]);
-    }
-
-    /// The answers are bounded, keyed, and dropped once unread for the idle time (RA-098).
-    #[test]
-    fn the_cache_is_bounded_keyed_and_idle_dropped() {
-        let c: &'static ViewCache = Box::leak(Box::new(IdleCache::with_capacity(
-            CACHE_IDLE,
-            CACHE_ENTRIES,
-        )));
-        for i in 0..(CACHE_ENTRIES + 5) {
-            c.put(format!("k{i}"), Arc::new(serde_json::json!(i)));
-        }
-        assert_eq!(c.len(), CACHE_ENTRIES);
-        assert!(c.get(&"k0".to_string()).is_none(), "the oldest went first");
-        assert_eq!(
-            c.get(&format!("k{}", CACHE_ENTRIES + 4)).as_deref(),
-            Some(&serde_json::json!(CACHE_ENTRIES + 4))
-        );
-        c.put("k20".into(), Arc::new(serde_json::json!("new")));
-        assert_eq!(
-            c.get(&"k20".to_string()).as_deref(),
-            Some(&serde_json::json!("new"))
-        );
-        assert_eq!(c.len(), CACHE_ENTRIES);
-        // Computed once while it is read, then gone once nobody asked for the idle time.
-        let made = std::cell::Cell::new(0);
-        let make = || {
-            made.set(made.get() + 1);
-            Ok(serde_json::json!("answer"))
-        };
-        let a = cached_in(c, "view".into(), make).unwrap();
-        let b = cached_in(c, "view".into(), make).unwrap();
-        assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(made.get(), 1);
-        let later = std::time::Instant::now() + CACHE_IDLE;
-        assert!(!c.sweep_at(later), "every entry idle: the sweeper ends");
-        assert!(c.is_empty());
-        assert_eq!(Arc::strong_count(&a), 2, "only the two handles here");
-        cached_in(c, "view".into(), make).unwrap();
-        assert_eq!(made.get(), 2, "computed again");
-    }
-}
+mod tests;

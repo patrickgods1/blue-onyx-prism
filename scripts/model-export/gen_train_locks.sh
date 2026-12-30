@@ -27,15 +27,9 @@
 # (without roboflow), so uv never sees its ranges (torchmetrics, hotcoco, vernier, ...).
 set -eu
 UV="$1"
-EXCLUDE_NEWER="${2:-2026-11-02T00:00:00Z}"
-# The pins bumped in #187 (released by 2026-11-21; hotcoco 1.2.1 and vernier 0.6.0 because rfdetr
-# 1.12.1's `train` extra needs them) and filelock 4.3.1 (OSV advisories fixed in 4.3.0; 4.3.2 is
-# from 2026-11-27).
-EXCLUDE_NEWER_PACKAGES="${EXCLUDE_NEWER_PACKAGES-ultralytics=2026-11-24T00:00:00Z onnxslim=2026-11-24T00:00:00Z
-  onnxruntime=2026-11-24T00:00:00Z transformers=2026-11-24T00:00:00Z pyyaml=2026-11-24T00:00:00Z
-  accelerate=2026-11-24T00:00:00Z rfdetr=2026-11-24T00:00:00Z peft=2026-11-24T00:00:00Z
-  hotcoco=2026-11-24T00:00:00Z faster-coco-eval=2026-11-24T00:00:00Z vernier=2026-11-24T00:00:00Z
-  simplejpeg=2026-11-24T00:00:00Z av=2026-11-24T00:00:00Z filelock=2026-11-24T00:00:00Z}"
+EXCLUDE_NEWER="${2:-2026-12-05T00:00:00Z}"
+# None now: every pin is from before the timestamp.
+EXCLUDE_NEWER_PACKAGES="${EXCLUDE_NEWER_PACKAGES-}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 IN="$DIR/../requirements-model-train.txt"
 OUT="$DIR/locks"
@@ -51,7 +45,7 @@ compile() { # <python-platform> <output> [extra args]
   for p in $EXCLUDE_NEWER_PACKAGES; do set -- "$@" --exclude-newer-package "$p"; done
   f="$TMP/fresh-$(basename "$o")"
   MACOSX_DEPLOYMENT_TARGET=14.0 UV_NO_CONFIG=1 UV_CACHE_DIR="$TMP/cache" "$UV" pip compile "$IN" \
-    --python-version 3.11 --python-platform "$t" --generate-hashes --only-binary :all: \
+    --python-version 3.13 --python-platform "$t" --generate-hashes --only-binary :all: \
     --exclude-newer "$EXCLUDE_NEWER" --no-header --no-annotate -q -o "$f" "$@"
   cp "$f" "$o"
 }

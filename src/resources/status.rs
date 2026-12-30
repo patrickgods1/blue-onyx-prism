@@ -7,27 +7,29 @@
 //! - **Remove** deletes an install we made (a `.installed.json` manifest names it, and its folder
 //!   holds nothing else: `manager::exclusively_ours`; an install merged into a folder with other
 //!   files is left for the user to tidy by hand). It refuses
-//!   while the resource downloads, when this process has the runtime loaded (OpenVINO, the
-//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "in use"), and when an
-//!   enabled model of the config uses the model files. Disabled config entries using them are
+//!   while the resource downloads, when this process or another has the runtime loaded (OpenVINO, the
+//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "in use"; another process is noticed only
+//!   by the removal, which takes `manager::ExclusiveUse`), when an enabled model of the config uses the
+//!   model files, and when the model file is the user's own. Disabled config entries using them are
 //!   dropped with them (`actions::Removed::config_entries`, saved by the server's config writer).
 //!   A runtime's downloaded update waiting for the next start that loads it (`.<name>.pending`)
 //!   is shown with its size ([`ResourceRow::pending_bytes`]) and removed with the install, or
 //!   alone when the install it was meant for is gone.
 //! - **Add to config** appends an installed catalog model to `models` with the same rules as
 //!   `download-models --add-to-config`, or a model file found in `models_dir` that no config
-//!   entry references (id `local:<file>`, see [`local_models`]; family `auto`).
+//!   entry references (id `local:<file>`, see [`local_models`]).
 //!
 //! - **Export** (Ultralytics YOLO, RF-DETR L, DEIMv2; [`super::actions::export`]): queues a
 //!   user-confirmed export on the [`super::export`] exporter (the toolchain download needs
 //!   `confirm_large` unless `allow_large_downloads`); **Cancel** stops it. Remove deletes
-//!   everything of that one export (`export::export_leftovers`: files, IR of earlier versions,
-//!   weights, work files, CoreML rewrites), also when only leftovers are on disk; removing `tool:uv` removes the whole export toolchain (including the DEIMv2
-//!   source, which has no row of its own). That removal is refused while an export runs, and
+//!   everything of that one export (`export::export_leftovers`: files, weights, work files, CoreML
+//!   rewrites) but not a model or class file that is the user's own, nor a class file that another model
+//!   needs, also when only leftovers are on disk; removing `tool:uv` removes the whole export toolchain
+//!   (including the DEIMv2 source, which has no row of its own). Both removals are refused while an export runs, and
 //!   while a training, import, auto-label or environment setup (this service's queue or a
 //!   command in another process) holds `tools/.train.lock` or `tools/.model-export.lock`
 //!   (`export::tools_in_use`, a look at the locks; the removal takes both,
-//!   `export::remove_toolchain`).
+//!   `export::hold_tools`).
 //!
 //! Rows carry a `group` ([`group_of`]) so the UI shows Runtimes, GPU libraries and Models
 //! (by family) as separate tables ([`grouped`]).
@@ -35,7 +37,7 @@
 use super::catalog::{self, Flavor, Platform, Resource, ResourceKind};
 use super::export::{self, ExportState};
 use super::manager::{self, State, Status};
-use super::provision::{Provision, Provisioner};
+use super::provision::{Loaded, Provision, Provisioner};
 use super::resolve::{self, Installed, Resolution};
 use crate::config::Config;
 use serde::Serialize;
@@ -53,6 +55,18 @@ pub struct ResourcesCtx {
     pub openvino_loaded: bool,
     /// ONNX Runtime flavor loaded in this process.
     pub ort_loaded: Option<Flavor>,
+}
+
+impl ResourcesCtx {
+    /// The runtimes this process has loaded.
+    pub(crate) fn loaded(&self) -> Loaded {
+        Loaded {
+            openvino: self.openvino_loaded,
+            ort: self.ort_loaded,
+            ort_held: self.ort_loaded.is_some() || crate::backend::held_onnxruntime().is_some(),
+            cuda_libs: crate::backend::libs::cuda_libs_tried(),
+        }
+    }
 }
 
 impl std::fmt::Debug for ResourcesCtx {
@@ -100,7 +114,7 @@ pub struct ResourceRow {
     pub blocking: Vec<String>,
     /// The ONNX Runtime flavor marked active (`active.txt`) or loaded.
     pub active: bool,
-    /// Loaded by this process right now (cannot be removed before a restart).
+    /// Loaded by this process right now, ours (it cannot be removed then) or one of the user's.
     pub loaded: bool,
     /// Remove is possible now.
     pub removable: bool,
@@ -434,7 +448,8 @@ pub struct LocalModel {
     pub also: Option<String>,
     pub size: u64,
     pub size_text: String,
-    /// Always `auto` (picked from the model's outputs at load).
+    /// `rfdetr` when a record beside the file says a trained one ([`crate::model::record`]), else
+    /// `auto` (picked when it loads).
     pub family: &'static str,
     /// Full path.
     pub path: String,
@@ -534,7 +549,12 @@ pub fn local_models(ctx: Option<&ResourcesCtx>, config: &Config) -> Vec<LocalMod
             also: other.and_then(|o| o.file_name().map(|n| n.to_string_lossy().to_string())),
             size,
             size_text: catalog::format_size(size),
-            family: "auto",
+            // Read for each page: a damaged record is logged when the model loads.
+            family: if crate::model::record::trained_rfdetr(main).0 {
+                "rfdetr"
+            } else {
+                "auto"
+            },
             path: main.display().to_string(),
             note: if is_onnx {
                 "ONNX: runs on OpenVINO and ONNX Runtime (CoreML, CUDA, DirectML, CPU)"
@@ -608,6 +628,47 @@ pub(super) fn model_installed(res: &Resource, dir: &Path) -> bool {
     manager::is_installed(res, dir) || res.parts.iter().all(|p| dir.join(p.file_name).is_file())
 }
 
+/// The user's own model in `dir` that has the name of the catalog model `res` and lacks its class
+/// file, so `res` is not installed ([`model_installed`]) and a download of it is refused.
+pub(super) fn own_model(res: &Resource, dir: &Path) -> Option<PathBuf> {
+    let part = res
+        .parts
+        .first()
+        .filter(|_| res.kind == ResourceKind::Model)?;
+    let file = dir.join(part.file_name);
+    (!model_installed(res, dir) && manager::is_own_model(res, dir, &file)).then_some(file)
+}
+
+/// The model file in `dir` under the name of the catalog model or export `res`, when its size says that it
+/// is the user's own, or no manifest tells of an export. A manifest without sizes (of a download before
+/// 0.3.0, of an export before 0.3.1) cannot tell: there, as for a file of the catalog's size, only the hash
+/// does, which `actions::remove` asks and no page.
+pub(super) fn own_by_size(res: &Resource, dir: &Path) -> Option<PathBuf> {
+    let (name, _) = manager::model_file(res)?;
+    let file = dir.join(&name);
+    let cannot_tell = manager::only_hash_tells(res, dir, &name);
+    (!cannot_tell && manager::is_own_model(res, dir, &file)).then_some(file)
+}
+
+/// What the row of a catalog model or export `res`, and Remove (`stays`: ", and stays"), say of a file
+/// under its name that we neither downloaded nor exported.
+pub(super) fn own_file(res: &Resource, file: &Path, stays: &str) -> String {
+    format!(
+        "{} is your own file, or a damaged {}{stays}; delete it by hand if you do not need it",
+        file.display(),
+        manager::how(res)
+    )
+}
+
+/// How to remove a runtime this server holds: every start loads what is installed, whichever models are
+/// enabled, so nothing pressed on a page lets go of it.
+pub(super) fn remove_by_hand(dir: &Path) -> String {
+    format!(
+        "stop the service, delete the folder {} by hand, and start it again",
+        dir.display()
+    )
+}
+
 pub(super) fn is_installed(res: &Resource, installed: &Installed, config: &Config) -> bool {
     match res.kind {
         ResourceKind::Model => model_installed(res, &target_dir(config, res)),
@@ -656,10 +717,7 @@ fn not_ours_reason(res: &Resource, config: &Config) -> String {
 /// The downloaded update of the runtime `res` waiting beside its install for the next start
 /// that loads it (`manager::pending_dir`, its manifest names `res`), with its size on disk.
 pub(super) fn pending_update(res: &Resource, config: &Config) -> Option<(PathBuf, u64)> {
-    if !matches!(
-        res.kind,
-        ResourceKind::OpenVinoRuntime | ResourceKind::OnnxRuntime(_) | ResourceKind::CudaLibs
-    ) {
+    if !res.kind.is_runtime() {
         return None;
     }
     let p = manager::pending_dir(&target_dir(config, res)).filter(|p| p.is_dir())?;
@@ -668,17 +726,13 @@ pub(super) fn pending_update(res: &Resource, config: &Config) -> Option<(PathBuf
     Some((p, bytes))
 }
 
-/// Config models (enabled or not) whose file is part of `res` (for an export also its IR, which
-/// Remove deletes too), as `(name, enabled)` in config order. Compared while the files exist
-/// ([`same_file`] also matches another spelling of the same file).
+/// Config models (enabled or not) whose file is part of `res`, as `(name, enabled)` in config order.
+/// Compared while the files exist ([`same_file`] also matches another spelling of the same file).
 pub(super) fn config_entries_using(res: &Resource, config: &Config) -> Vec<(String, bool)> {
     if !res.kind.is_model() {
         return Vec::new();
     }
-    let mut files = model_paths(res, config);
-    if let Some((xml, _)) = export::ir_files(res) {
-        files.push(target_dir(config, res).join(xml));
-    }
+    let files = model_paths(res, config);
     config
         .models
         .iter()
@@ -699,6 +753,13 @@ fn models_using(res: &Resource, config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// `file` is in the folder `dir`, in any spelling of the two; as written too, as a file that is gone has
+/// no canonical path.
+pub(crate) fn is_inside(file: &Path, dir: &Path) -> bool {
+    let real = file.canonicalize().ok().zip(dir.canonicalize().ok());
+    file.starts_with(dir) || real.is_some_and(|(file, dir)| file.starts_with(dir))
+}
+
 /// Why `res` cannot be removed right now (None = it can).
 pub(super) fn remove_blocked(
     ctx: Option<&ResourcesCtx>,
@@ -709,7 +770,16 @@ pub(super) fn remove_blocked(
     if status.is_some_and(|s| !s.state.is_final()) {
         return Some("downloading; wait until it finishes".into());
     }
-    let restart = "in use: loaded by this server; stop the service, then remove it";
+    let restart = || {
+        let by_hand = remove_by_hand(&target_dir(config, res));
+        Some(format!("in use: loaded by this server; {by_hand}"))
+    };
+    // The loaded library is ours: not the user's (`openvino_dir`, a variable) or the system's. So is one
+    // that this process marked in use, as at a restart of the server beside a loaded one: the mark stays.
+    let ours_loaded = |lib: Option<PathBuf>| {
+        let dir = target_dir(config, res);
+        lib.is_none_or(|lib| is_inside(&lib, &dir)) || manager::loaded_here(&dir)
+    };
     let exporting = ctx
         .and_then(|c| c.provisioner.exporter())
         .is_some_and(|e| e.busy());
@@ -733,6 +803,9 @@ pub(super) fn remove_blocked(
             return Some("being exported; cancel it first".into());
         }
         ResourceKind::Model | ResourceKind::ExportModel => {
+            if let Some(own) = own_by_size(res, &target_dir(config, res)) {
+                return Some(own_file(res, &own, ""));
+            }
             let users = models_using(res, config);
             if !users.is_empty() {
                 return Some(format!(
@@ -740,18 +813,30 @@ pub(super) fn remove_blocked(
                     users.join(", ")
                 ));
             }
+            // An export or a training may read its weights.
+            if res.kind == ResourceKind::ExportModel
+                && let Some(why) = export::tools_in_use(&export::Paths::for_config(config))
+            {
+                return Some(why);
+            }
         }
-        ResourceKind::OpenVinoRuntime if ctx.is_some_and(|c| c.openvino_loaded) => {
-            return Some(restart.into());
+        ResourceKind::OpenVinoRuntime
+            if ctx.is_some_and(|c| c.openvino_loaded)
+                && ours_loaded(crate::backend::libs::loaded_openvino_c()) =>
+        {
+            return restart();
         }
-        ResourceKind::OnnxRuntime(f) if ctx.is_some_and(|c| c.ort_loaded == Some(f)) => {
-            return Some(restart.into());
+        ResourceKind::OnnxRuntime(f)
+            if ctx.is_some_and(|c| c.ort_loaded == Some(f))
+                && ours_loaded(crate::backend::held_onnxruntime()) =>
+        {
+            return restart();
         }
         ResourceKind::CudaLibs
             if crate::backend::libs::cuda_libs_preloaded()
                 .is_some_and(|d| d == target_dir(config, res)) =>
         {
-            return Some(restart.into());
+            return restart();
         }
         _ => {}
     }
@@ -772,13 +857,12 @@ pub(super) fn status_of<'a>(statuses: &'a [Status], id: &str) -> Option<&'a Stat
 
 /// Rows for `/v1/resources` and the Resources card.
 pub fn rows(ctx: Option<&ResourcesCtx>, config: &Config) -> Vec<ResourceRow> {
-    let hw = crate::backend::detect::hardware();
     let statuses: Vec<Status> = ctx
         .and_then(|c| c.provisioner.manager())
         .map(|m| m.statuses())
         .unwrap_or_default();
     let installed = installed_snapshot(ctx, config);
-    let res: Resolution = resolve::needed(config, hw, &installed);
+    let res: Resolution = resolve::needed_here(config, &installed);
     // Once per call, not per export row (RS-14).
     let platform = Platform::current();
     let paths = export::Paths::for_config(config);
@@ -887,6 +971,10 @@ fn download_row(
         need.is_some(),
         optional,
     );
+    let dir = target_dir(config, r);
+    // Under the catalog model's name, so there is nothing to download: `actions::download` refuses.
+    let own = own_model(r, &dir).filter(|_| state == RowState::Available);
+    let state = own.as_ref().map_or(state, |_| RowState::Installed);
     let flavor = r.flavor();
     let loaded = match r.kind {
         ResourceKind::OpenVinoRuntime => on_disk && ctx.is_some_and(|c| c.openvino_loaded),
@@ -918,18 +1006,32 @@ fn download_row(
             update_note(r, need, loaded)
         ),
         (_, RowState::Installed) if staged => format!(
-            "installed {}; {} is downloaded ({}) and replaces it at the next start that \
-             loads it (restart the service to use it; Delete files… deletes both)",
+            "installed {}; {} is downloaded ({}); {} to use it (Delete files… deletes both)",
             installed.installed_version(r.id).unwrap_or("?"),
             r.version,
-            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b))
+            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b)),
+            manager::next_start()
         ),
         (_, s) => s.as_str().to_string(),
     };
-    let state_text = with_pending(state_text, pending.as_ref(), on_disk, staged);
+    let state_text = own.map_or(state_text, |own| resolve::own_model_note(&own));
+    let waits =
+        !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
+    // Not in an elevated server: it never puts one in place, so there it can still be deleted.
+    let repair = waits && !crate::backend::load_guard::checks_folders();
+    let state_text = if waits {
+        format!(
+            "downloaded, but the old, damaged copy is still in place; {} to use it",
+            manager::next_start()
+        )
+    } else {
+        with_pending(state_text, pending.as_ref(), on_disk, staged)
+    };
     // A pending update alone can be removed too (RA resources-11).
     let present = on_disk || pending.is_some();
-    let blocked = if present {
+    let blocked = if repair {
+        Some("the repaired copy is put in place at the next start".into())
+    } else if present {
         remove_blocked(ctx, r, config, status)
     } else {
         Some("not installed".into())
@@ -1042,7 +1144,7 @@ pub fn export_confirm(res: &Resource, toolchain_ready: bool, p: Platform) -> Str
         format!("Downloads the {} weights ({size}).", res.title)
     } else {
         format!(
-            "Sets up the export toolchain once (uv, Python 3.11, PyTorch CPU, Ultralytics and \
+            "Sets up the export toolchain once (uv, Python 3.13, PyTorch CPU, Ultralytics and \
              transformers: {}) and downloads the {} weights ({size}).",
             toolchain_cost(p).unwrap_or_else(|| "large".into()),
             res.title,
@@ -1091,7 +1193,6 @@ fn export_row(
     };
     if r.kind == ResourceKind::Tool {
         let dl = status_of(statuses, r.id).filter(|s| !s.state.is_final());
-        let exporting = exporter.as_ref().is_some_and(|e| e.busy());
         row.target = paths.tools.display().to_string();
         row.size_note = toolchain_cost(platform).map(|c| format!("with Python env: {c}"));
         if let Some(s) = dl {
@@ -1116,7 +1217,7 @@ fn export_row(
                 _ => "partly installed (an export was interrupted); the next export completes it"
                     .into(),
             };
-            let blocked = exporting.then(|| "an export is running".to_string());
+            let blocked = remove_blocked(ctx, r, config, None);
             row.removable = blocked.is_none();
             row.remove_blocked = blocked;
             row.confirm = Some(format!(
@@ -1195,16 +1296,19 @@ fn export_row(
             .first()
             .is_some_and(|onnx| configured.contains(onnx));
     } else if !row.busy {
-        // An outdated export, an interrupted one, or files of an earlier version (IR, weights).
+        // An outdated export, an interrupted one, or weights alone.
         let left = export::export_leftovers(r, paths, config.cache_dir_path().as_deref());
         if !left.is_empty() {
             let blocked = remove_blocked(ctx, r, config, None);
             row.removable = blocked.is_none();
             row.remove_blocked = blocked;
             row.state_text.push_str(&format!(
-                "; {} leftover file(s) of an earlier export on disk (Delete files… deletes them)",
+                "; {} leftover file(s) of an earlier export on disk",
                 left.len()
             ));
+            if row.removable {
+                row.state_text.push_str(" (Delete files… deletes them)");
+            }
         }
     }
     if let Some(why) = unsupported
@@ -1217,337 +1321,4 @@ fn export_row(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(id: &'static str, group: &'static str, state: &'static str) -> ResourceRow {
-        let any = catalog::all().next().unwrap();
-        ResourceRow {
-            id,
-            title: id,
-            description: "",
-            kind: "model",
-            group,
-            version: "1",
-            license: "MIT",
-            size: 1,
-            size_text: "1 B".into(),
-            state: RowState::ALL
-                .into_iter()
-                .find(|s| s.as_str() == state)
-                .unwrap(),
-            state_text: state.into(),
-            target: String::new(),
-            ..ResourceRow::base(any, &Config::default())
-        }
-    }
-
-    /// The states serialize as the page and its JS spell them (QA-129), and the busy ones are
-    /// those of a download or an export in progress.
-    #[test]
-    fn row_states_serialize_as_before() {
-        let spelled = [
-            "installed",
-            "downloading",
-            "queued",
-            "verifying",
-            "extracting",
-            "failed",
-            "needed",
-            "needs-export",
-            "optional",
-            "available",
-            "unavailable",
-            "exporting",
-        ];
-        for (s, want) in RowState::ALL.into_iter().zip(spelled) {
-            assert_eq!(serde_json::to_value(s).unwrap(), want);
-            assert_eq!(s.as_str(), want);
-            assert_eq!(s.to_string(), want);
-            assert!(s == want);
-        }
-        let busy: Vec<&str> = RowState::ALL
-            .into_iter()
-            .filter(|s| s.is_busy())
-            .map(RowState::as_str)
-            .collect();
-        assert_eq!(
-            busy,
-            [
-                "downloading",
-                "queued",
-                "verifying",
-                "extracting",
-                "exporting"
-            ]
-        );
-    }
-
-    /// The download state from the manager's status and the disk: a failed update shows (the
-    /// installed one still works), a failed download of what is installed does not.
-    #[test]
-    fn download_state_orders_the_manager_then_the_disk() {
-        let busy = State::Downloading {
-            bytes: 50,
-            total: 100,
-        };
-        assert_eq!(
-            download_state(Some(&busy), true, false, true, true),
-            (RowState::Downloading, Some(50), None, None)
-        );
-        let failed = State::Failed {
-            error: "boom".into(),
-            retry_at: None,
-            attempts: 1,
-        };
-        assert_eq!(
-            download_state(Some(&failed), false, false, false, false),
-            (RowState::Failed, None, Some("boom".into()), None)
-        );
-        assert_eq!(
-            download_state(Some(&failed), true, true, false, false).0,
-            RowState::Failed
-        );
-        assert_eq!(
-            download_state(Some(&failed), true, false, false, false).0,
-            RowState::Installed
-        );
-        assert_eq!(
-            download_state(None, false, false, true, true).0,
-            RowState::Needed
-        );
-        assert_eq!(
-            download_state(None, false, false, false, true).0,
-            RowState::Optional
-        );
-        assert_eq!(
-            download_state(None, false, false, false, false).0,
-            RowState::Available
-        );
-    }
-
-    /// RA resources-11: a staged update is reported with its size: beside an install as an
-    /// earlier download (Remove deletes both), alone as waiting for an install that is gone; the
-    /// catalog's version already named by the installed text adds nothing.
-    #[test]
-    fn a_pending_update_is_reported_with_its_size() {
-        let p = (PathBuf::from("rt/.cpu.pending"), 3_000_000);
-        let alone = with_pending("available".into(), Some(&p), false, false);
-        assert!(
-            alone.starts_with("available; a downloaded update (3"),
-            "{alone}"
-        );
-        assert!(
-            alone.contains("install that is gone; Delete files… deletes it"),
-            "{alone}"
-        );
-        let beside = with_pending("installed".into(), Some(&p), true, false);
-        assert!(beside.contains("earlier downloaded update"), "{beside}");
-        assert!(beside.contains(".cpu.pending"), "{beside}");
-        assert_eq!(
-            with_pending("installed x".into(), Some(&p), true, true),
-            "installed x"
-        );
-        assert_eq!(
-            with_pending("available".into(), None, false, false),
-            "available"
-        );
-    }
-
-    /// `pending_update`: only a runtime's `.pending` whose manifest names it, with its size.
-    #[test]
-    fn pending_update_is_ours_only() {
-        let root = std::env::temp_dir().join(format!("bop-status-pend-{}", uuid::Uuid::new_v4()));
-        let c = Config {
-            download_dir: Some(root.clone()),
-            ..Default::default()
-        };
-        let res = catalog::all()
-            .find(|r| r.kind == ResourceKind::OpenVinoRuntime)
-            .unwrap();
-        let pending = manager::pending_dir(&target_dir(&c, res)).unwrap();
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(pending.join("lib.bin"), vec![0u8; 5000]).unwrap();
-        assert_eq!(pending_update(res, &c), None, "no manifest: not ours");
-        let m = manager::Manifest {
-            id: res.id.into(),
-            version: "9".into(),
-            sha256: Vec::new(),
-            files: vec!["lib.bin".into()],
-        };
-        std::fs::write(
-            pending.join(manager::MANIFEST_FILE),
-            serde_json::to_vec(&m).unwrap(),
-        )
-        .unwrap();
-        let (p, bytes) = pending_update(res, &c).unwrap();
-        assert_eq!(p, pending);
-        assert!(bytes >= 5000, "{bytes}");
-        assert!(ours(res, &c), "a pending of ours makes it ours to remove");
-        let model = catalog::model("dfine-m").unwrap();
-        assert_eq!(pending_update(model, &c), None);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// QA-025: Remove deletes a runtime's whole folder, so only a folder that is our install
-    /// alone is ours; one that also holds the user's files, or whose manifest says the install
-    /// was merged into it, is left for the user, with a reason that says so.
-    #[test]
-    fn a_merged_install_is_not_ours_to_remove() {
-        let root = crate::test_dirs::TempDir::new("status-merged");
-        let c = Config {
-            download_dir: Some(root.to_path_buf()),
-            ..Default::default()
-        };
-        let res = catalog::all()
-            .find(|r| r.kind == ResourceKind::OpenVinoRuntime)
-            .unwrap();
-        let dir = target_dir(&c, res);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("lib.bin"), b"ours").unwrap();
-        let manifest = |merged: bool| {
-            let mut v = serde_json::to_value(manager::Manifest {
-                id: res.id.into(),
-                version: "9".into(),
-                sha256: Vec::new(),
-                files: vec!["lib.bin".into()],
-            })
-            .unwrap();
-            if merged {
-                v["merged"] = true.into();
-            }
-            std::fs::write(
-                dir.join(manager::MANIFEST_FILE),
-                serde_json::to_vec(&v).unwrap(),
-            )
-            .unwrap();
-        };
-        manifest(false);
-        assert!(ours(res, &c));
-        assert_eq!(remove_blocked(None, res, &c, None), None);
-        manifest(true);
-        assert!(!ours(res, &c), "merged into a folder that was there");
-        manifest(false);
-        std::fs::write(dir.join("keep.txt"), b"mine").unwrap();
-        assert!(!ours(res, &c), "the user's file beside ours");
-        let why = remove_blocked(None, res, &c, None).unwrap();
-        assert!(why.contains("did not install"), "{why}");
-        // A pending update beside it does not make the user's folder ours to remove.
-        let pending = manager::pending_dir(&dir).unwrap();
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(pending.join("lib.bin"), b"v2").unwrap();
-        std::fs::copy(
-            dir.join(manager::MANIFEST_FILE),
-            pending.join(manager::MANIFEST_FILE),
-        )
-        .unwrap();
-        assert!(pending_update(res, &c).is_some());
-        assert!(!ours(res, &c));
-    }
-
-    /// The "update available" tail: an update blocks nobody and says when it is used.
-    #[test]
-    fn update_note_says_when_the_update_is_used() {
-        let ov = catalog::openvino_runtime("windows", "x86_64").unwrap();
-        let model = catalog::model("IPcam-general.onnx").unwrap();
-        let need = |r: &'static Resource, blocking: &[&str], after_restart: bool| resolve::Need {
-            resource: r,
-            reason: "x".into(),
-            blocking_models: blocking.iter().map(|s| s.to_string()).collect(),
-            device: None,
-            after_restart,
-            update_from: Some("old".into()),
-            unusable: None,
-            model_dir: None,
-        };
-        assert_eq!(
-            update_note(ov, Some(&need(ov, &[], true)), false),
-            "; used at the next start"
-        );
-        assert_eq!(update_note(ov, None, true), "; used at the next start");
-        assert_eq!(update_note(ov, None, false), "");
-        assert_eq!(
-            update_note(model, Some(&need(model, &[], true)), false),
-            "; used the next time the model loads"
-        );
-        // An ONNX Runtime flavor a model waits for (the CUDA build without its GPU's kernels).
-        assert_eq!(
-            update_note(ov, Some(&need(ov, &["a"], true)), true),
-            "; needed by a, used at the next start"
-        );
-        assert_eq!(
-            update_note(ov, Some(&need(ov, &["a"], false)), false),
-            "; needed by a"
-        );
-        // The installed build cannot run the device: the card says why first.
-        let mut cannot = need(ov, &["a"], true);
-        cannot.unusable = Some("no kernels for 6.1".into());
-        assert_eq!(
-            update_note(ov, Some(&cannot), false),
-            "; cannot run here: no kernels for 6.1; needed by a, used at the next start"
-        );
-    }
-
-    #[test]
-    fn groups_open_only_with_rows_that_need_attention() {
-        let mut busy = row("d", "models-rt-detr", "downloading");
-        busy.busy = true;
-        let mut update = row("u", "models-d-fine", "installed");
-        update.update_available = Some("2");
-        let rows = vec![
-            row("a", "models-yolov5", "available"),
-            row("b", "models-yolov5", "available"),
-            row("rt", "runtimes", "needed"),
-            busy,
-            update,
-            row("f", "bench-images", "failed"),
-            row("x", EXPORT_GROUP, "available"),
-        ];
-        let g = grouped(rows, Some("toolchain once".into()));
-        let by = |k: &str| g.iter().find(|g| g.key == k).unwrap();
-        assert!(!by("models-yolov5").open);
-        assert_eq!(by("models-yolov5").summary, "2 resources");
-        assert!(by("runtimes").open);
-        assert_eq!(by("runtimes").summary, "1 resource \u{b7} 1 needed");
-        assert!(by("models-rt-detr").open);
-        assert_eq!(
-            by("models-rt-detr").summary,
-            "1 resource \u{b7} 1 in progress"
-        );
-        assert!(by("models-d-fine").open);
-        assert_eq!(
-            by("models-d-fine").summary,
-            "1 resource \u{b7} 1 installed \u{b7} 1 update"
-        );
-        assert!(by("bench-images").open);
-        assert_eq!(by("bench-images").summary, "1 resource \u{b7} 1 failed");
-        // The toolchain line goes to the export group only.
-        assert!(!by(EXPORT_GROUP).open);
-        assert_eq!(by(EXPORT_GROUP).note.as_deref(), Some("toolchain once"));
-        assert!(by("runtimes").note.is_none());
-        // Empty groups are dropped, the display order kept.
-        let keys: Vec<_> = g.iter().map(|g| g.key).collect();
-        assert_eq!(
-            keys,
-            [
-                "runtimes",
-                "models-yolov5",
-                "models-rt-detr",
-                "models-d-fine",
-                EXPORT_GROUP,
-                "bench-images"
-            ]
-        );
-    }
-
-    #[test]
-    fn export_note_states_the_toolchain_cost_once() {
-        let t = export_note_text(false, Some("~375 MB download, ~1.3 GB on disk"));
-        assert!(
-            t.contains("once (~375 MB download, ~1.3 GB on disk)"),
-            "{t}"
-        );
-        assert!(export_note_text(false, None).contains("once (large)"));
-        assert!(export_note_text(true, None).starts_with("Export toolchain installed"));
-    }
-}
+mod tests;

@@ -4,8 +4,8 @@
 <h2>Blue Onyx Prism</h2>
 <p>Object detection for Blue Iris (CodeProject.AI-compatible API), running as a background service.</p>
 <p>This installer puts the program in <code>/usr/local/blue-onyx-prism</code>, its data in
-<code>/usr/local/var/blue-onyx-prism</code> and its logs in <code>/var/log/blue-onyx-prism</code>,
-creates the hidden service account <code>_blueonyx</code> and starts the service at boot.</p>
+<code>/usr/local/var/blue-onyx-prism</code> and its logs in <code>/var/log/blue-onyx-prism</code>
+(and <code>/var/log/blue-onyx-prism-launchd</code>, what it prints before logging starts), creates the hidden service account <code>_blueonyx</code> and starts the service at boot.</p>
 <p>The inference runtimes (OpenVINO, ONNX Runtime) and the default model are downloaded by the
 service on first start, so the machine needs internet access then. An existing configuration is kept.</p>
 </body></html>

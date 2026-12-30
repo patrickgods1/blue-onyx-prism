@@ -3,9 +3,9 @@
 //! Two shapes, on purpose: [`json_fail`] (`{success: false, message}`) is what the page routes
 //! (review, refine, training, benchmark, ...) answer and what their scripts read; [`json_error`]
 //! (`{success: false, message, error}`) is the server core's refusals (sign-in, network and host
-//! rules, fallback, panics, static files), the Config page's live errors, `/v1/logs` and the
-//! benchmark history routes, whose callers read `error`. Both carry `message`, so a client that
-//! reads `message` reads either.
+//! rules, fallback, panics, static files), the Config page's live errors, `/v1/logs`, the benchmark
+//! history routes and a `/v1/train/switch-preview` that cannot be read, whose callers read `error`.
+//! Both carry `message`, so a client that reads `message` reads either.
 //!
 //! [`Refused`] is a refusal not built yet: a route returning [`Answer`] checks with `?`; one
 //! that answers elsewhere (an HTML page, [`json_error`]) takes its [`Refused::into_parts`].

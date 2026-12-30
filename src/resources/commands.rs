@@ -53,6 +53,9 @@ pub fn fetch_jobs(
             if let Some(e) = &m.error {
                 notes.push(format!("model '{}': {e}", m.model));
             }
+            if let Some(n) = &m.note {
+                notes.push(format!("model '{}': {n}", m.model));
+            }
         }
         for n in &r.optional {
             notes.push(format!(
@@ -220,50 +223,109 @@ pub fn export_model(config: &Config, res: &'static Resource, allow_large: bool) 
     Ok(())
 }
 
+/// Why `fetch` of what the config needs leaves our OpenVINO out: `OPENVINO_INSTALL_DIR` names one here.
+/// The service may have another environment than this shell.
+fn variable_note(config: &Config, root: &Path, req: &FetchRequest) -> Option<String> {
+    use crate::backend::libs;
+    let for_config = req.for_config || (req.resources.is_empty() && !req.all_for_platform);
+    let ours = root.join(libs::BUNDLED_DIR_NAME);
+    libs::openvino_dir_instead_of(&ours)
+        .filter(|dir| {
+            for_config && config.usable_openvino_dir().is_none() && libs::holds_openvino(dir)
+        })
+        .map(|dir| {
+            format!(
+                "{} names {}, so OpenVINO would not be downloaded; if the service does not have \
+                 this variable, unset it and run this again",
+                libs::ENV_INSTALL_DIR,
+                dir.display()
+            )
+        })
+}
+
 /// Run `fetch`: resolve, download with progress bars, mark the wanted ORT flavor active, then run
-/// the model exports that were named.
+/// the model exports that were named. What it does is said on stdout.
 pub fn fetch(config: &Config, req: &FetchRequest) -> Result<()> {
+    fetch_saying(config, req, &|line| println!("{line}"))
+}
+
+/// [`fetch`], with what it does said through `say`, line by line: for a command whose stdout is for
+/// something else. (A model export that was named still says its own on stdout.)
+pub fn fetch_saying(config: &Config, req: &FetchRequest, say: &dyn Fn(&str)) -> Result<()> {
     let root = resolve::download_root(config);
     let hw = crate::backend::detect::hardware();
     let installed = resolve::detect_installed(config, &root, None);
     let exports = requested_exports(req, &hw.os, &hw.arch);
     let (jobs, notes) = fetch_jobs(config, hw, &installed, &root, req)?;
-    for n in &notes {
-        println!("note: {n}");
+    for n in notes.iter().chain(&variable_note(config, &root, req)) {
+        say(&format!("note: {n}"));
     }
+    let mut end = Ok(());
     if jobs.is_empty() {
         if exports.is_empty() {
-            println!("Nothing to download.");
+            say("Nothing to download.");
         }
     } else {
         let total: u64 = jobs.iter().map(|j| j.resource.size()).sum();
-        println!(
+        say(&format!(
             "Fetching {} resource(s), up to {}:",
             jobs.len(),
             catalog::format_size(total)
-        );
+        ));
         for j in &jobs {
-            println!("  {} -> {}", j.resource.describe(), j.target.display());
+            say(&format!(
+                "  {} -> {}",
+                j.resource.describe(),
+                j.target.display()
+            ));
         }
         let mut opts = ManagerOptions::new(&root);
         opts.on_progress = Some(manager::cli_progress());
-        manager::install_all(opts, jobs.clone())?;
-        for j in &jobs {
+        let (statuses, ended) = manager::install_each(opts, jobs.clone());
+        end = ended;
+        let came = |j: &&Job| {
+            let mut all = statuses.iter();
+            all.any(|s| s.key == j.key() && s.state == manager::State::Installed)
+        };
+        for j in jobs.iter().filter(came) {
             if let Some(note) = super::extract::install_note(j.resource) {
-                println!("note: {note}");
+                say(&format!("note: {note}"));
             }
         }
     }
+    // A download that failed does not keep the rest from being done.
+    both(end, after_downloads(config, req, hw, &root, exports, say))
+}
+
+/// The errors of two steps of a command, the second of which ran although the first had failed.
+pub fn both(first: Result<()>, second: Result<()>) -> Result<()> {
+    match (first, second) {
+        (Err(a), Err(b)) => bail!("{a:#}; {b:#}"),
+        (a, b) => a.and(b),
+    }
+}
+
+/// The rest of [`fetch`]: the active flavor and the `exports` that were named.
+fn after_downloads(
+    config: &Config,
+    req: &FetchRequest,
+    hw: &HardwareInfo,
+    root: &Path,
+    exports: Vec<&'static Resource>,
+    say: &dyn Fn(&str),
+) -> Result<()> {
     // The config's ORT flavor may already be installed but inactive.
     if req.for_config || (req.resources.is_empty() && !req.all_for_platform) {
-        let installed = resolve::detect_installed(config, &root, None);
+        let installed = resolve::detect_installed(config, root, None);
         let cfg = Config {
             allow_large_downloads: req.allow_large || config.allow_large_downloads,
             ..config.clone()
         };
         let r = resolve::needed(&cfg, hw, &installed);
-        if let Some(f) = manager::apply_ort_activation(&r, &root)? {
-            println!("ONNX Runtime flavor '{f}' marked active (used from the next start)");
+        if let Some(f) = manager::apply_ort_activation(&r, root)? {
+            say(&format!(
+                "ONNX Runtime flavor '{f}' marked active (used from the next start)"
+            ));
         }
     }
     let allow_large = req.allow_large || config.allow_large_downloads;
@@ -300,6 +362,9 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
             }
             _ => {}
         }
+        if let Some(n) = &m.note {
+            let _ = writeln!(out, "model '{}': {n}", m.model);
+        }
     }
     // An installed version that cannot run its device (`Need::unusable`) counts as missing.
     let (updates, missing): (Vec<&resolve::Need>, Vec<&resolve::Need>) =
@@ -311,7 +376,13 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
         ""
     };
     if r.needs.is_empty() {
-        let _ = writeln!(out, "Everything the config needs is installed.");
+        let _ = match r.models.iter().filter(|m| m.error.is_some()).count() {
+            0 => writeln!(out, "Everything the config needs is installed."),
+            n => writeln!(
+                out,
+                "Nothing to download; {n} model(s) cannot run as configured (see above)."
+            ),
+        };
     }
     if !missing.is_empty() {
         let _ = writeln!(
@@ -345,7 +416,8 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
         let _ = writeln!(
             out,
             "{} update(s) ({}); the installed versions keep working until they are replaced, \
-             and a loaded runtime uses its update after a restart; run `{}`{how}.",
+             and a loaded runtime uses its update once the service or the program is restarted; \
+             run `{}`{how}.",
             updates.len(),
             size(&updates),
             resolve::FETCH_FOR_CONFIG,
@@ -397,6 +469,9 @@ fn state_of(res: &Resource, r: &Resolution, installed: &Installed, config: &Conf
     }
     if r.optional.iter().any(|n| n.id() == res.id) {
         return "optional (large, --allow-large)".to_string();
+    }
+    if super::status::own_model(res, &super::status::target_dir(config, res)).is_some() {
+        return "your own file".to_string();
     }
     "available".to_string()
 }
@@ -521,66 +596,4 @@ pub fn check_urls() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One canned answer per connection.
-    fn answering(head: &'static str) -> String {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/file", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut s) = stream else { continue };
-                let mut buf = Vec::new();
-                let mut b = [0u8; 1];
-                while !buf.ends_with(b"\r\n\r\n") {
-                    if s.read(&mut b).map_or(true, |n| n == 0) {
-                        break;
-                    }
-                    buf.push(b[0]);
-                }
-                let _ = write!(s, "HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
-            }
-        });
-        url
-    }
-
-    fn ask(url: &str, gated: bool) -> Result<Remote> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(remote_size(&reqwest::Client::new(), url, gated))
-    }
-
-    /// The weekly check holds no token: for a gated part the expected refusal is fine, and only
-    /// that one; every other part stays strict.
-    #[test]
-    fn a_gated_refusal_counts_for_gated_parts_only() {
-        let refused = answering("401 Unauthorized\r\nX-Error-Code: GatedRepo\r\nContent-Length: 0");
-        assert_eq!(ask(&refused, true).unwrap(), Remote::Gated);
-        assert!(ask(&refused, false).is_err());
-
-        // A plain 401 (no such repo, say) and a 403 are failures for a gated part too.
-        let plain = answering("401 Unauthorized\r\nContent-Length: 0");
-        assert!(ask(&plain, true).is_err());
-        let forbidden = answering("403 Forbidden\r\nX-Error-Code: GatedRepo\r\nContent-Length: 0");
-        assert!(ask(&forbidden, true).is_err());
-        let other =
-            answering("401 Unauthorized\r\nX-Error-Code: RepoNotFound\r\nContent-Length: 0");
-        assert!(ask(&other, true).is_err());
-
-        // A gated part that opens up is sized like any other.
-        let open =
-            answering("206 Partial Content\r\nContent-Range: bytes 0-0/1234\r\nContent-Length: 0");
-        assert_eq!(ask(&open, true).unwrap(), Remote::Size(1234));
-    }
-
-    #[test]
-    fn the_check_covers_the_gated_pins() {
-        for g in catalog::GATED {
-            assert!(url_check_resources().any(|r| r.id == g.id), "{}", g.id);
-        }
-    }
-}
+mod tests;

@@ -198,9 +198,9 @@ const GPU_OOM: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -267,7 +267,7 @@ stage Register 100 added night-rfdetr-nano-test
 stage Benchmark 0 waiting for the benchmark runner
 stage Benchmark 50 comparing with the default model
 stage Benchmark 100 done
-ok night-rfdetr-nano-test registered \"added night-rfdetr-nano-test\" benchmark Some(BenchSummary { datasets: [], device: None, ms_p50: Some(12.0), ap50: Some(0.61), ap50_95: None, images: 0, threshold: None, person_recall: None, vehicle_recall: None, empty_frames: None, empty_frame_alerts: None, by_scene: {}, in_scope: None, heldout_fingerprint: None, trained_on_share: None, random: None, ap_basis: None, person_free_frames: None, person_false_alerts: None, recall_cells: RecallCells { by_scene: {}, by_camera: {}, by_camera_scene: [] } }) error None
+ok night-rfdetr-nano-test registered \"added night-rfdetr-nano-test\" benchmark Some(BenchSummary { datasets: [], device: None, ms_p50: Some(12.0), ap50: Some(0.61), ap50_95: None, images: 0, threshold: None, person_recall: None, vehicle_recall: None, empty_frames: None, empty_frame_alerts: None, by_scene: {}, in_scope: None, heldout_fingerprint: None, heldout_labels: None, trained_on_share: None, random: None, ap_basis: None, person_free_frames: None, person_false_alerts: None, recall_cells: RecallCells { by_scene: {}, by_camera: {}, by_camera_scene: [] } }) error None
 cmd SelfCheck -X faulthandler -X utf8 -u -I <T>/tools/train-work/train_model.py --self-check --trainer rfdetr --device mps
 cmd Export -X faulthandler -X utf8 -u -I <T>/tools/train-work/train_model.py --trainer rfdetr --family rfdetr --size nano --name night-rfdetr-nano-test --weights <T>/tools/train-weights/rfdetr-nano/rf-detr-nano.pth --data <T>/training/run1/data --imgsz 384 --epochs 2 --batch 16 --device mps --workers 0 --seed 2 --aug-dark 0.5 --aug-noise 0.3 --aug-gray 0.5 --out-dir <T>/models/.night-rfdetr-nano-test.train-staging --work <T>/training/run1/work --export-script <T>/tools/train-work/export_model.py --lr 0.00005 --lr-encoder 0.000075 --patience 2 --min-epochs 10 --min-delta 0.001 --smooth 3 --anneal 0 --stop-file <T>/training/run1/work/stop-request --multi-scale on
 cmd Export -X faulthandler -X utf8 -u -I <T>/tools/train-work/train_model.py --trainer rfdetr --family rfdetr --size nano --name night-rfdetr-nano-test --weights <T>/tools/train-weights/rfdetr-nano/rf-detr-nano.pth --data <T>/training/run1/data --imgsz 384 --epochs 2 --batch 8 --device mps --workers 0 --seed 2 --aug-dark 0.5 --aug-noise 0.3 --aug-gray 0.5 --out-dir <T>/models/.night-rfdetr-nano-test.train-staging --work <T>/training/run1/work --export-script <T>/tools/train-work/export_model.py --lr 0.00005 --lr-encoder 0.000075 --patience 2 --min-epochs 10 --min-delta 0.001 --smooth 3 --anneal 0 --stop-file <T>/training/run1/work/stop-request --multi-scale on
@@ -314,9 +314,9 @@ const HOST_OOM_RUN: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -439,9 +439,9 @@ const FAILED_EXPORT: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -513,7 +513,7 @@ const EXPORT_RETRY: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 5 downloading uv: uv is installed
-stage Setup 16 installing Python 3.11: reusing the Python environment
+stage Setup 16 installing Python 3.13: reusing the Python environment
 stage Setup 98 installing the pinned Python packages: packages already installed
 stage Setup 100 checking the Visual C++ runtime: not needed on macos
 stage SelfCheck 0 importing PyTorch and the trainer
@@ -531,7 +531,7 @@ stage Register 100 added night-yolo26n-test
 stage Benchmark 0 waiting for the benchmark runner
 stage Benchmark 50 comparing with the default model
 stage Benchmark 100 done
-ok night-yolo26n-test registered \"added night-yolo26n-test\" benchmark Some(BenchSummary { datasets: [], device: None, ms_p50: Some(12.0), ap50: Some(0.61), ap50_95: None, images: 0, threshold: None, person_recall: None, vehicle_recall: None, empty_frames: None, empty_frame_alerts: None, by_scene: {}, in_scope: None, heldout_fingerprint: None, trained_on_share: None, random: None, ap_basis: None, person_free_frames: None, person_false_alerts: None, recall_cells: RecallCells { by_scene: {}, by_camera: {}, by_camera_scene: [] } }) error None
+ok night-yolo26n-test registered \"added night-yolo26n-test\" benchmark Some(BenchSummary { datasets: [], device: None, ms_p50: Some(12.0), ap50: Some(0.61), ap50_95: None, images: 0, threshold: None, person_recall: None, vehicle_recall: None, empty_frames: None, empty_frame_alerts: None, by_scene: {}, in_scope: None, heldout_fingerprint: None, heldout_labels: None, trained_on_share: None, random: None, ap_basis: None, person_free_frames: None, person_false_alerts: None, recall_cells: RecallCells { by_scene: {}, by_camera: {}, by_camera_scene: [] } }) error None
 cmd SelfCheck -X faulthandler -X utf8 -u -I <T>/tools/train-work/train_model.py --self-check --trainer ultralytics --device mps
 cmd Export -X faulthandler -X utf8 -u -I <T>/tools/train-work/train_model.py --trainer ultralytics --family yolo26 --size n --name night-yolo26n-test --data <T>/training/run1/data --imgsz 640 --out-dir <T>/models/.night-yolo26n-test.train-staging --work <T>/training/run1/work --export-script <T>/tools/train-work/export_model.py --export-only <T>/training/run1/work/run/weights/best.pt
 log Resolved 48 packages in 3ms

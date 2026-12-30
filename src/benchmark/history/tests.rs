@@ -38,6 +38,7 @@ fn entry(run_id: &str, devices: Vec<DeviceSnap>) -> HistoryEntry {
             metric: "ap50".into(),
             reference: None,
             labels: Labels::Human,
+            label_prints: BTreeMap::new(),
         },
         hardware_key: "windows/x86_64/i5/#0 UHD 630".into(),
         hardware: HardwareSummary {
@@ -754,10 +755,8 @@ fn labels_and_reference_from_the_datasets() {
     assert_eq!(super::reference_of_desc("ground truth"), None);
 }
 
-fn temp_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-hist-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn temp_dir() -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new("hist")
 }
 
 #[test]
@@ -808,7 +807,6 @@ fn file_round_trip_and_lenient_load() {
             .len(),
         1
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A `models` that is not an object is no empty history: the file is moved aside, not saved over.
@@ -835,7 +833,6 @@ fn a_models_value_that_is_not_an_object_is_moved_aside() {
     // null is the same as absent.
     std::fs::write(&path, r#"{"version":1,"models":null}"#).unwrap();
     assert!(History::load(&path).unwrap().unwrap().models.is_empty());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The `benchmark-history.json.bad-*` files in `dir`, sorted.
@@ -1048,7 +1045,6 @@ fn record_seeds_appends_once_per_model_and_skips_failures() {
         "{}",
         w[0]
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1409,9 +1405,11 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
         high: Some(high),
         confidence: Some(0.4),
         low_confidence: false,
+        object_days: None,
         frames: 500,
         objects: 400,
         classes: Vec::new(),
+        accuracy_weight: None,
     };
     let with = |goal: Option<GoalSnap>, live: Option<f64>| DeviceSnap {
         goal,
@@ -1462,6 +1460,60 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
     assert_eq!(e.devices[0].live_requests_per_min, Some(3.5));
 }
 
+/// Two grades weighted differently are figures of two goals: they are not compared, and the reason
+/// says the weights. An entry of an older version, which does not say its weight, compares as before.
+#[test]
+fn grades_with_other_weights_do_not_compare() {
+    let with = |value: f64, weight: Option<f64>| {
+        let mut goal = serde_json::json!({
+            "optimize_for": "grade", "tuning": "f1", "value": value, "low": value - 0.1,
+            "high": value + 0.1, "object_days": 6, "frames": 500, "objects": 400
+        });
+        if let Some(w) = weight {
+            goal["accuracy_weight"] = w.into();
+        }
+        DeviceSnap {
+            goal: Some(serde_json::from_value(goal).unwrap()),
+            ..snap("ort:cpu", 20.0, Some(0.8), 400)
+        }
+    };
+    let c = goal_change("d", &with(2.0, Some(0.6)), &with(3.0, Some(0.8))).unwrap();
+    assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+    assert_eq!(
+        c.why,
+        "another goal (Grade with accuracy weight 0.60 -> Grade with accuracy weight 0.80)"
+    );
+    // Two decimals do not tell these apart.
+    for (a, b, want) in [
+        (0.667, 0.67, "0.667 -> Grade with accuracy weight 0.670"),
+        (
+            0.600002,
+            0.6,
+            "0.600002 -> Grade with accuracy weight 0.600000",
+        ),
+    ] {
+        let c = goal_change("d", &with(2.0, Some(a)), &with(3.0, Some(b))).unwrap();
+        assert_eq!(
+            c.why,
+            format!("another goal (Grade with accuracy weight {want})")
+        );
+    }
+    // 0.6 of 1, and 0.3 / (0.3 + 0.2): the same share.
+    let same = 0.3 / (0.3 + 0.2);
+    for (a, b) in [
+        (Some(0.6), Some(same)),
+        (None, Some(0.8)),
+        (Some(0.6), None),
+        (None, None),
+    ] {
+        let c = goal_change("d", &with(2.0, a), &with(3.0, b)).unwrap();
+        assert_eq!(c.verdict, Verdict::Better, "{a:?} {b:?}: {}", c.why);
+    }
+    // Nothing is written for an entry that has none.
+    let text = serde_json::to_string(&with(2.0, None)).unwrap();
+    assert!(!text.contains("accuracy_weight"), "{text}");
+}
+
 /// The burst p95 is recorded from a run's burst test (none without one, or when it measured
 /// nothing); two runs compare it as a speed only under the same load.
 #[test]
@@ -1495,6 +1547,8 @@ fn the_burst_p95_is_recorded_and_compares_under_the_same_load() {
     let with = |p95: Option<f64>, load: &str| DeviceSnap {
         burst_p95_ms: p95,
         burst_load: p95.map(|_| load.to_string()),
+        burst_requests: p95.map(|_| 96),
+        burst_refused: p95.map(|_| 0),
         ..snap("ort:cpu", 20.0, Some(0.8), 400)
     };
     let m = |a: &DeviceSnap, b: &DeviceSnap| {
@@ -1517,4 +1571,446 @@ fn the_burst_p95_is_recorded_and_compares_under_the_same_load() {
     // An entry of an older version has none.
     let old: DeviceSnap = serde_json::from_str(r#"{"device":"ort:cpu"}"#).unwrap();
     assert!(old.burst_p95_ms.is_none() && old.burst_load.is_none());
+}
+
+/// A snapshot of the rule before 0.3.1 (one camera day: every resample the same draw, so `low ==
+/// high`) counts as no interval; without low confidence the two equal bounds are a real result.
+#[test]
+fn an_old_one_day_interval_is_no_interval() {
+    use crate::benchmark::eval::tune::GoalSnap;
+    let with = |value: f64, low_confidence: bool| DeviceSnap {
+        goal: Some(GoalSnap {
+            optimize_for: "f1".into(),
+            tuning: "f1".into(),
+            value,
+            low: Some(value),
+            high: Some(value),
+            confidence: Some(0.4),
+            low_confidence,
+            object_days: None,
+            frames: 50,
+            objects: 40,
+            classes: Vec::new(),
+            accuracy_weight: None,
+        }),
+        ..snap("ort:cpu", 20.0, Some(0.8), 400)
+    };
+    for (a, b) in [(true, true), (true, false), (false, true)] {
+        let c = goal_change("d", &with(0.9, a), &with(0.5, b)).unwrap();
+        assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+        assert!(c.why.contains("not judged"), "{}", c.why);
+        assert_eq!((c.before, c.after), (Some(0.9), Some(0.5)));
+    }
+    let c = goal_change("d", &with(0.9, false), &with(0.5, false)).unwrap();
+    assert_eq!(c.verdict, Verdict::Worse, "{}", c.why);
+    // The sentence above the table never calls such a pair about as accurate: an interval of an
+    // older version, and none as a new run saves it.
+    let entry = |goal_value: f64, interval: bool| {
+        let mut e = HistoryEntry::from(&model(vec![dev("ort:cpu", 10.0, scene())], None));
+        let mut g = with(goal_value, true).goal;
+        if let Some(g) = g.as_mut().filter(|_| !interval) {
+            (g.low, g.high) = (None, None);
+        }
+        e.devices[0].goal = g;
+        e
+    };
+    for (a, b) in [(true, true), (true, false), (false, false)] {
+        let c = compare(&entry(0.9, a), &entry(0.5, b));
+        assert!(c.comparable, "{:?}", c.reasons);
+        assert!(!c.summary.contains("accura"), "{}", c.summary);
+        assert!(
+            c.summary.contains("the goal metric is not judged"),
+            "{}",
+            c.summary
+        );
+    }
+}
+
+/// Three camera days at the same score have an interval without width that is a real one: an entry
+/// that says how many days hold objects keeps it, and a later 0.61 is worse.
+#[test]
+fn an_interval_without_width_counts_when_the_days_are_known() {
+    let entry = |value: f64, low: f64, high: f64, days: Option<usize>| {
+        let mut v = serde_json::json!({
+            "optimize_for": "f1", "tuning": "f1", "value": value, "low": low, "high": high,
+            "low_confidence": true, "frames": 30, "objects": 40
+        });
+        if let Some(d) = days {
+            v["object_days"] = d.into();
+        }
+        let mut e = HistoryEntry::from(&model(vec![dev("ort:cpu", 10.0, scene())], None));
+        e.devices[0].goal = Some(serde_json::from_value(v).unwrap());
+        // As the file gives it back.
+        serde_json::from_str::<HistoryEntry>(&serde_json::to_string(&e).unwrap()).unwrap()
+    };
+    let later = entry(0.61, 0.55, 0.70, Some(3));
+    let goal = |a: &HistoryEntry| {
+        let c = compare(a, &later);
+        c.metrics.into_iter().find(|m| m.metric == "goal").unwrap()
+    };
+    let c = goal(&entry(1.0, 1.0, 1.0, Some(3)));
+    assert_eq!(c.verdict, Verdict::Worse, "{}", c.why);
+    let c = goal(&entry(1.0, 1.0, 1.0, None));
+    assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+}
+
+/// B2 in the history: refused burst requests decide before the p95 of the answered ones, under
+/// the same load only; an entry of an older version did not record them.
+#[test]
+fn refused_burst_requests_are_compared() {
+    use crate::benchmark::burst::BurstResult;
+    let run = |cameras: usize, requests: usize, answered: usize, p95: f64| -> DeviceSnap {
+        let mut d = dev("ort:cpu", 10.0, scene());
+        let mut b = BurstResult {
+            cameras,
+            images: 4,
+            interval_ms: 500,
+            bursts: 3,
+            requests,
+            answered,
+            ..BurstResult::default()
+        };
+        b.latency_ms.p95 = p95;
+        d.run.as_mut().unwrap().burst = Some(b);
+        HistoryEntry::from(&model(vec![d], None)).devices[0].clone()
+    };
+    // As 0.3.0 wrote it: the load and the p95 of the answered requests, no counts.
+    let old = |cameras: usize, p95: f64| -> DeviceSnap {
+        let mut v = serde_json::to_value(run(cameras, 96, 96, p95)).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("burst_requests");
+        o.remove("burst_refused");
+        serde_json::from_value(v).unwrap()
+    };
+    let nothing = || snap("ort:cpu", 10.0, None, 0);
+    use Verdict::*;
+    for (what, a, b, want) in [
+        (
+            "only the later refuses",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 48, 200.0),
+            Some((
+                Worse,
+                "the later run refused 48 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
+        ),
+        (
+            "only the earlier refuses",
+            run(8, 96, 48, 200.0),
+            run(8, 96, 96, 400.0),
+            Some((
+                Better,
+                "the earlier run refused 48 of 96 burst requests (over 5%), the later 0 of 96",
+            )),
+        ),
+        (
+            "the later answers nothing",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 0, 0.0),
+            Some((
+                Worse,
+                "the later run refused 96 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
+        ),
+        (
+            "both refuse",
+            run(8, 96, 48, 400.0),
+            run(8, 96, 40, 200.0),
+            Some((
+                NotComparable,
+                "both runs refused over 5% of the burst requests (the earlier 48 of 96, the later \
+                 56 of 96)",
+            )),
+        ),
+        (
+            "both answer nothing",
+            run(8, 96, 0, 0.0),
+            run(8, 96, 0, 0.0),
+            Some((NotComparable, "both runs")),
+        ),
+        (
+            "neither refuses, slower",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 96, 800.0),
+            Some((Worse, "100% slower (more than the 5% / 0.5 ms noise floor)")),
+        ),
+        (
+            "within 5%, but some refused",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 93, 800.0),
+            Some((
+                Worse,
+                "noise floor); refused burst requests: the earlier run 0 of 96, the later 3 of 96",
+            )),
+        ),
+        (
+            "another load",
+            run(8, 96, 96, 400.0),
+            run(10, 120, 0, 0.0),
+            Some((NotComparable, "another load")),
+        ),
+        (
+            "an older earlier run",
+            old(8, 400.0),
+            run(8, 96, 96, 800.0),
+            Some((
+                NotComparable,
+                "the earlier run did not record refused requests",
+            )),
+        ),
+        (
+            "an older later run",
+            run(8, 96, 96, 400.0),
+            old(8, 800.0),
+            Some((
+                NotComparable,
+                "the later run did not record refused requests",
+            )),
+        ),
+        (
+            "two older runs",
+            old(8, 400.0),
+            old(8, 800.0),
+            Some((
+                NotComparable,
+                "the two runs did not record refused requests",
+            )),
+        ),
+        (
+            "no burst in the earlier run",
+            nothing(),
+            run(8, 96, 0, 0.0),
+            Some((NotComparable, "no burst result in the earlier run")),
+        ),
+        (
+            "no burst in the later run",
+            run(8, 96, 0, 0.0),
+            nothing(),
+            Some((NotComparable, "no burst result in the later run")),
+        ),
+        (
+            "a burst that sent nothing in the later run",
+            run(8, 96, 96, 400.0),
+            run(8, 0, 0, 0.0),
+            Some((NotComparable, "no burst result in the later run")),
+        ),
+        ("nothing was sent", run(8, 0, 0, 0.0), nothing(), None),
+        ("no burst at all", nothing(), nothing(), None),
+    ] {
+        let c = compare(&entry("r1", vec![a.clone()]), &entry("r2", vec![b.clone()]));
+        // The line above the table says it too (N55), and nothing without a verdict.
+        let line = match want {
+            Some((Better, _)) => Some("better in the burst test"),
+            Some((Worse, _)) => Some("worse in the burst test"),
+            _ => None,
+        };
+        let said = c.summary.split("; ").find(|s| s.contains("burst"));
+        assert_eq!(said, line, "{what}: {}", c.summary);
+        let got = c.metrics.into_iter().find(|c| c.metric == "burst_p95_ms");
+        let Some((verdict, why)) = want else {
+            assert!(got.is_none(), "{what}: {got:?}");
+            continue;
+        };
+        let c = got.unwrap_or_else(|| panic!("{what}: no burst change"));
+        assert_eq!(c.verdict, verdict, "{what}: {}", c.why);
+        assert!(c.why.contains(why), "{what}: {}", c.why);
+        assert_eq!(
+            (c.before, c.after),
+            (a.burst_p95_ms, b.burst_p95_ms),
+            "{what}: the values stay shown"
+        );
+    }
+    let none = run(8, 96, 0, 0.0);
+    assert_eq!(none.burst_load.as_deref(), Some("8 x 4 x 500 ms"));
+    assert_eq!(none.burst_p95_ms, None, "nothing was answered: no p95");
+}
+
+/// Before 0.3.1 every frame of a held-out or exported set was a group of its own, so the 95%
+/// intervals of those entries are too narrow to call a run better or worse. Entries on Your
+/// cameras and on the built-in sets keep their verdict, and so do two entries that say on how many
+/// camera days their objects are.
+#[test]
+fn an_old_entry_on_a_held_out_set_is_not_judged() {
+    use crate::benchmark::eval::tune::GoalSnap;
+    let run = |id: &str, set: &str, value: f64, object_days: Option<usize>| {
+        let goal = GoalSnap {
+            optimize_for: "f1".into(),
+            tuning: "f1".into(),
+            value,
+            low: Some(value - 0.02),
+            high: Some(value + 0.02),
+            confidence: Some(0.4),
+            low_confidence: false,
+            object_days,
+            frames: 500,
+            objects: 400,
+            classes: Vec::new(),
+            accuracy_weight: None,
+        };
+        let mut e = entry(
+            id,
+            vec![DeviceSnap {
+                goal: Some(goal),
+                ..snap("ort:cpu", 20.0, Some(0.8), 400)
+            }],
+        );
+        e.settings.datasets = vec!["coco-cctv".into(), set.into()];
+        e
+    };
+    for (set, old, new, want) in [
+        ("cameras", None, None, Verdict::Better),
+        ("sample", None, Some(6), Verdict::Better),
+        ("exdark-ir", None, Some(6), Verdict::Better),
+        ("dir:/data/heldout", None, None, Verdict::NotComparable),
+        ("dir:/data/heldout", None, Some(6), Verdict::NotComparable),
+        ("dir:/data/heldout", Some(6), Some(6), Verdict::Better),
+    ] {
+        let c = compare(&run("r1", set, 0.7, old), &run("r2", set, 0.9, new));
+        let goal = c.metrics.iter().find(|m| m.metric == "goal").unwrap();
+        assert_eq!(goal.verdict, want, "{set} {old:?} {new:?}: {}", goal.why);
+        assert_eq!((goal.before, goal.after), (Some(0.7), Some(0.9)));
+        if want == Verdict::NotComparable {
+            assert!(
+                goal.why
+                    .contains("Where the frames name their camera and day")
+                    && goal.why.contains("not judged"),
+                "{}",
+                goal.why
+            );
+            assert!(
+                c.summary.contains("the goal metric is not judged"),
+                "{}",
+                c.summary
+            );
+        }
+    }
+}
+
+/// A run with every metric, on labels of the fingerprint `print` (none: a version before 0.3.1).
+fn labelled(id: &str, p50: f64, score: f64, alerts: usize, print: Option<&str>) -> HistoryEntry {
+    let goal = serde_json::json!({"optimize_for": "f1", "value": score, "low": score - 0.01,
+        "high": score + 0.01, "object_days": 6, "frames": 500, "objects": 400});
+    let mut e = entry(
+        id,
+        vec![DeviceSnap {
+            ap50: Some(score),
+            ap50_95: Some(score),
+            roc_auc: Some(score),
+            precision: Some(score),
+            f1: Some(score),
+            tp: Some(300),
+            fp: Some(100),
+            frames: Some(500),
+            person_free_frames: Some(200),
+            person_false_alerts: Some(alerts),
+            goal: Some(serde_json::from_value(goal).unwrap()),
+            live_requests_per_min: Some(1.0),
+            burst_p95_ms: Some(p50 * 4.0),
+            burst_load: Some("8 x 4 x 500 ms".into()),
+            burst_requests: Some(96),
+            burst_refused: Some(0),
+            ..snap("openvino:cpu", p50, Some(score), 400)
+        }],
+    );
+    e.threshold = Some(thr(score as f32, None, Some(score)));
+    if let Some(p) = print {
+        e.settings.label_prints = [("coco-cctv".to_string(), p.to_string())].into();
+    }
+    e
+}
+
+/// N155: after a change of the labels a better score is no better model. What rests on labels keeps
+/// its values and is not judged, speed is judged, and the runs still compare.
+#[test]
+fn other_labels_leave_accuracy_unjudged_and_speed_judged() {
+    let before = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    let after = labelled("r2", 50.0, 0.9, 10, Some("b"));
+    let c = compare(&before, &after);
+    assert!(c.comparable && c.reasons.is_empty());
+    assert_eq!(
+        c.summary,
+        "50% faster; better in the burst test; accuracy not judged: the images or their labels \
+         changed; confidence 0.60 -> 0.90, not judged"
+    );
+    let speed = ["p50_ms", "infer_p50_ms", "fps", "burst_p95_ms"];
+    for m in &c.metrics {
+        let want = match m.metric.as_str() {
+            s if speed.contains(&s) => Verdict::Better,
+            "live_requests_per_min" => Verdict::Same,
+            _ => Verdict::NotComparable,
+        };
+        assert_eq!(m.verdict, want, "{}: {}", m.metric, m.why);
+        assert!(m.before.is_some() && m.after.is_some() && m.delta.is_some());
+        if want == Verdict::NotComparable {
+            assert!(m.why.starts_with(LABELS_CHANGED), "{}", m.why);
+        }
+    }
+    assert_eq!(c.metrics.len(), 14, "every metric is in this test");
+    // Fewer labels found: not "less accurate" either.
+    let worse = compare(&after, &labelled("r3", 50.0, 0.5, 90, Some("c")));
+    assert!(
+        worse.summary.contains("accuracy not judged"),
+        "{}",
+        worse.summary
+    );
+    // The baseline is chosen as ever: the newest comparable run, also on other labels.
+    let c = compare_with_history(&[labelled("r0", 90.0, 0.5, 60, Some("b")), before], &after);
+    assert_eq!(c.baseline.unwrap().run_id, "r1");
+}
+
+/// The same labels, or labels not known of one run, or of a dataset only one run has: as before.
+#[test]
+fn the_same_or_unknown_labels_are_judged() {
+    let a = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    for print in [Some("a"), None] {
+        let c = compare(&a, &labelled("r2", 100.0, 0.9, 10, print));
+        assert!(c.summary.contains("more accurate"), "{}", c.summary);
+        assert_eq!(metric(&c, "threshold").verdict, Verdict::Better);
+        assert_eq!(metric(&c, "goal").verdict, Verdict::Better);
+    }
+    let mut other_set = labelled("r2", 100.0, 0.9, 10, None);
+    other_set.settings.label_prints = [("another".to_string(), "b".to_string())].into();
+    assert!(!labels_changed(&a, &other_set));
+}
+
+/// A reason that says more stays: another goal, a value one run does not have.
+#[test]
+fn other_labels_keep_a_closer_reason() {
+    let a = labelled("r1", 100.0, 0.6, 60, Some("a"));
+    let mut b = labelled("r2", 100.0, 0.9, 10, Some("b"));
+    let mut goal = serde_json::to_value(b.devices[0].goal.as_ref().unwrap()).unwrap();
+    goal["optimize_for"] = "f2".into();
+    b.devices[0].goal = Some(serde_json::from_value(goal).unwrap());
+    b.devices[0].ap50 = None;
+    b.threshold.as_mut().unwrap().objective = "f2".into();
+    let c = compare(&a, &b);
+    assert_eq!(metric(&c, "goal").why, "another goal (F1 -> F2)");
+    assert_eq!(metric(&c, "ap50").why, "no AP50 in the later run");
+    assert!(metric(&c, "threshold").why.contains("goal changed"));
+    assert!(c.summary.ends_with("another goal"), "{}", c.summary);
+    assert!(c.summary.contains("accuracy not judged"), "{}", c.summary);
+}
+
+/// The fingerprint goes from the result into its entry and through the file; an entry without one
+/// (0.3.0) loads and is written without the key.
+#[test]
+fn label_prints_reach_the_entry_and_its_file() {
+    let mut m = model(vec![dev("openvino:cpu", 10.0, scene())], None);
+    m.label_prints = [("cameras".to_string(), "p1".to_string())].into();
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(v["label_prints"]["cameras"], "p1");
+    let e = HistoryEntry::from(&m);
+    assert_eq!(e.settings.label_prints, m.label_prints);
+    let dir = temp_dir();
+    let path = dir.join(HISTORY_FILE);
+    let mut h = History::default();
+    let name = e.model.clone();
+    h.append(e);
+    h.save(&path).unwrap();
+    let back = History::load(&path).unwrap().unwrap();
+    assert_eq!(back.entries(&name)[0].settings.label_prints, m.label_prints);
+    let old = serde_json::to_value(entry("r1", vec![])).unwrap();
+    assert!(old["settings"].get("label_prints").is_none());
+    let old: HistoryEntry = serde_json::from_value(old).unwrap();
+    assert!(old.settings.label_prints.is_empty());
 }

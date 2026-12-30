@@ -1,4 +1,4 @@
-//! Learned data loader worker counts (docs/TRAINING.md, "Learned worker count").
+//! Learned data loader worker counts (docs/training/train.md, "Learned worker count").
 //!
 //! [`super::workers_for`] gives a safe start from the cores and the memory free when a run starts,
 //! not the best count: on a GTX 1070 Ti / i5-8600K box it allowed 4, and 4 were no faster than 2
@@ -20,7 +20,10 @@
 //!   another [`Machine`] starts over);
 //! - never above the limit when the run starts. `training.workers` always wins (the job never asks
 //!   here then), and such forced runs still count as measurements.
+//!
+//! `memory` has the limit itself: what the cores and the memory of the host allow.
 
+pub(super) mod memory;
 pub mod sampler;
 
 use super::capability::Accelerator;
@@ -36,7 +39,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 /// waited 35% with 0 workers and 15% with 2.
 pub const DATA_WAIT_SHARE: f64 = 0.10;
 /// How much faster (images per second) more workers must be to be worth their memory: repeats of
-/// one setting varied by about 4% in `img_s` (docs/TRAINING.md, the M1 table).
+/// one setting varied by about 4% in `img_s` (docs/research/training-m1-2026-10.md, "Speed and memory on an M1 (measured)").
 pub const FASTER_BY: f64 = 0.05;
 
 /// The machine a measurement holds for: another CPU, core count, RAM size or GPU starts over
@@ -235,19 +238,11 @@ fn pct(share: f64) -> String {
 
 /// The median of `metric` over `history`'s epochs (finite values only); None without one.
 pub fn median_metric(history: &[super::progress::EpochPoint], metric: &str) -> Option<f64> {
-    let mut v: Vec<f64> = history
+    let values = history
         .iter()
         .filter_map(|p| p.metrics.get(metric).copied())
-        .filter(|x| x.is_finite())
-        .collect();
-    v.sort_by(f64::total_cmp);
-    let mid = v.len() / 2;
-    let upper = *v.get(mid)?;
-    Some(if v.len() % 2 == 1 {
-        upper
-    } else {
-        (v.get(mid.checked_sub(1)?)? + upper) / 2.0
-    })
+        .filter(|x| x.is_finite());
+    super::estimate::median(values.collect())
 }
 
 /// One measured worker count.

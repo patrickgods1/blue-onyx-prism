@@ -16,7 +16,7 @@
 //!   whitelisted files in the same directory, and never followed when writing;
 //! - decompressed data is counted while streaming (never trusted from headers), against
 //!   `MAX_ENTRY_BYTES` per file and `MAX_TOTAL_BYTES` per archive;
-//! - every archive is extracted into a staging directory (`super::manager::run_job`) that is
+//! - every archive is extracted into a staging directory (`run_job` in `super::manager`) that is
 //!   renamed into place only after every entry passed and the install was checked
 //!   (`finalize`); a failure removes the staging directory;
 //! - nothing from an archive is executed here. The `uv` binary and the DEIMv2 sources are run
@@ -300,13 +300,10 @@ fn extract_impl(
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let windows = target.windows();
     let flavor = flavor.unwrap_or(Flavor::Cpu);
+    let wanted = wanted_by(layout, flavor, target)?;
     let b = &mut budget;
     match layout {
         Layout::OpenVino => {
-            let sel = selection_for(target.os)?;
-            let wanted = |e: &str| {
-                strip_top(e).and_then(|r| sel.wanted(&r).or_else(|| openvino_license_wanted(&r)))
-            };
             let link = |rel: &str, t: &str, hard: bool| {
                 let name = same_dir_link_target(rel, t, hard)?;
                 let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
@@ -315,7 +312,6 @@ fn extract_impl(
             drive(kind, archive, dest, wanted, link, b)
         }
         Layout::OrtRelease | Layout::NugetOrt | Layout::NugetDirectMl => {
-            let wanted = |e: &str| ort_wanted(layout, flavor, target, e);
             // Flat destination: the link must name a same-directory, whitelisted library.
             let link = |rel: &str, t: &str, hard: bool| {
                 let tn = same_dir_link_target(&format!("x/{rel}"), t, hard)?;
@@ -325,15 +321,71 @@ fn extract_impl(
             };
             drive(kind, archive, dest, wanted, link, b)
         }
-        Layout::NvidiaWheel => {
-            let wanted = |e: &str| wheel_wanted(windows, e);
+        Layout::NvidiaWheel | Layout::Uv | Layout::SourceTree | Layout::VcRuntime => {
             drive(kind, archive, dest, wanted, no_links, b)
         }
-        Layout::Uv => drive(kind, archive, dest, |e| uv_wanted(windows, e), no_links, b),
-        Layout::SourceTree => drive(kind, archive, dest, source_wanted, no_links, b),
-        Layout::VcRuntime => drive(kind, archive, dest, vc_runtime_wanted, no_links, b),
         Layout::File => anyhow::bail!("{} is not an archive", archive.display()),
     }
+}
+
+/// Where an archive entry of a part goes below the destination; None for one that is not extracted.
+type Wanted<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
+/// The whitelist of `layout`, for [`extract_impl`] and [`unpacked_size`] alike.
+fn wanted_by(layout: Layout, flavor: Flavor, target: Target<'_>) -> Result<Wanted<'_>> {
+    let windows = target.windows();
+    let wanted: Wanted<'_> = match layout {
+        Layout::OpenVino => {
+            let sel = selection_for(target.os)?;
+            Box::new(move |e: &str| {
+                strip_top(e).and_then(|r| sel.wanted(&r).or_else(|| openvino_license_wanted(&r)))
+            })
+        }
+        Layout::OrtRelease | Layout::NugetOrt | Layout::NugetDirectMl => {
+            Box::new(move |e: &str| ort_wanted(layout, flavor, target, e))
+        }
+        Layout::NvidiaWheel => Box::new(move |e: &str| wheel_wanted(windows, e)),
+        Layout::Uv => Box::new(move |e: &str| uv_wanted(windows, e)),
+        Layout::SourceTree => Box::new(source_wanted),
+        Layout::VcRuntime => Box::new(vc_runtime_wanted),
+        Layout::File => Box::new(|_: &str| None),
+    };
+    Ok(wanted)
+}
+
+/// Unpacked size of a tar.gz as a multiple of the archive: it is only known by unpacking it. What is
+/// extracted from the pinned ones (OpenVINO 2026.5, uv 0.13.13) is 1.8 to 2.3 times the archive.
+const TAR_GZ_FACTOR: u64 = 3;
+
+/// Bytes [`extract_part_until`] will write for this `archive`, to compare with the free disk space:
+/// what a zip states for its whitelisted files, an estimate for a tar.gz ([`TAR_GZ_FACTOR`]). No
+/// protection against a hostile archive: that is [`Limits`], counted while unpacking.
+pub(crate) fn unpacked_size(
+    archive: &Path,
+    kind: ArchiveKind,
+    layout: Layout,
+    flavor: Option<Flavor>,
+    target: Target<'_>,
+) -> Result<u64> {
+    if kind == ArchiveKind::TarGz {
+        let packed = std::fs::metadata(archive)
+            .with_context(|| format!("opening archive {}", archive.display()))?
+            .len();
+        return Ok(packed.saturating_mul(TAR_GZ_FACTOR));
+    }
+    let wanted = wanted_by(layout, flavor.unwrap_or(Flavor::Cpu), target)?;
+    let zip = open_zip(archive)?;
+    let mut bytes = 0u64;
+    for i in 0..zip.len() {
+        let meta = zip
+            .by_index_data(i)
+            .with_context(|| format!("reading zip entry #{i} of {}", archive.display()))?;
+        // A name that cannot be read fails the extraction, which says so.
+        if !meta.is_dir() && !meta.is_symlink() && meta.name().is_ok_and(|n| wanted(&n).is_some()) {
+            bytes = bytes.saturating_add(meta.size());
+        }
+    }
+    Ok(bytes)
 }
 
 /// Run the driver of `kind`: [`extract_zip`] (which never recreates links) or [`extract_tgz`]
@@ -441,9 +493,10 @@ fn uv_check(windows: bool, dest: &Path, got: &BTreeSet<String>) -> Result<Vec<St
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::private_dir::nofollow;
         let path = dest.join(name);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        nofollow::open_read(&path)
+            .and_then(|f| nofollow::set_mode(&f, 0o755))
             .with_context(|| format!("making {} executable", path.display()))?;
     }
     #[cfg(not(unix))]
@@ -494,7 +547,8 @@ pub(crate) fn finalize(
 }
 
 fn write_marker(dest: &Path, name: &str, value: &str, got: &mut BTreeSet<String>) -> Result<()> {
-    std::fs::write(dest.join(name), format!("{value}\n"))
+    crate::private_dir::nofollow::create_new(&dest.join(name))
+        .and_then(|mut f| f.write_all(format!("{value}\n").as_bytes()))
         .with_context(|| format!("writing {}", dest.join(name).display()))?;
     got.insert(name.to_string());
     Ok(())
@@ -581,8 +635,8 @@ pub(crate) fn write_entry(
         name.push(".partial");
         name
     });
-    let mut f =
-        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let mut f = crate::private_dir::nofollow::create_new(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
     let allowance = budget.allowance();
     // One byte more than allowed: reaching it proves the entry is too large.
     let mut stoppable = StopRead {
@@ -613,7 +667,8 @@ pub(crate) fn write_entry(
     if out.symlink_metadata().is_ok() {
         std::fs::remove_file(&out).with_context(|| format!("replacing {}", out.display()))?;
     }
-    std::fs::rename(&tmp, &out).with_context(|| format!("renaming to {}", out.display()))?;
+    crate::fsx::rename_waiting(&tmp, &out)
+        .with_context(|| format!("renaming to {}", out.display()))?;
     Ok(n)
 }
 
@@ -672,6 +727,13 @@ fn components(entry: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
+fn open_zip(archive: &Path) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>> {
+    let file = std::fs::File::open(archive)
+        .with_context(|| format!("opening archive {}", archive.display()))?;
+    zip::ZipArchive::new(std::io::BufReader::new(file))
+        .with_context(|| format!("reading zip {}", archive.display()))
+}
+
 /// Zip driver: regular files whose name `wanted` maps to a destination path. Symlink entries
 /// are never recreated (no zip in the catalog has any); directories are implied by the files.
 fn extract_zip(
@@ -680,10 +742,7 @@ fn extract_zip(
     wanted: impl Fn(&str) -> Option<String>,
     budget: &mut Budget<'_>,
 ) -> Result<BTreeSet<String>> {
-    let file = std::fs::File::open(archive)
-        .with_context(|| format!("opening archive {}", archive.display()))?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
-        .with_context(|| format!("reading zip {}", archive.display()))?;
+    let mut zip = open_zip(archive)?;
     let mut got = BTreeSet::new();
     for i in 0..zip.len() {
         budget.check_stop()?;
@@ -793,658 +852,4 @@ fn extract_tgz(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::test_util::*;
-    use super::*;
-
-    #[test]
-    fn link_targets() {
-        let rel = "runtime/lib/arm64/Release/libopenvino.2640.dylib";
-        // Symlinks: bare same-dir names only.
-        assert_eq!(
-            same_dir_link_target(rel, "libopenvino.2026.4.0.dylib", false).as_deref(),
-            Some("libopenvino.2026.4.0.dylib")
-        );
-        assert_eq!(same_dir_link_target(rel, "../x.dylib", false), None);
-        assert_eq!(same_dir_link_target(rel, "/usr/lib/x.dylib", false), None);
-        // Hard links: full archive path, mapped through strip_top and required in the same dir.
-        assert_eq!(
-            same_dir_link_target(
-                rel,
-                "openvino_toolkit_macos_12_6_2026.4.0_arm64/runtime/lib/arm64/Release/libopenvino.2026.4.0.dylib",
-                true
-            )
-            .as_deref(),
-            Some("libopenvino.2026.4.0.dylib")
-        );
-        assert_eq!(
-            same_dir_link_target(rel, "top/runtime/3rdparty/tbb/lib/libtbb.12.dylib", true),
-            None
-        );
-        assert_eq!(
-            same_dir_link_target(rel, "top/runtime/lib/arm64/Release/../../../../evil", true),
-            None
-        );
-    }
-
-    /// Only wanted regular files are opened and extracted; directory entries and unwanted
-    /// files are skipped on their metadata.
-    #[test]
-    fn zip_extracts_only_wanted_files() {
-        let dir = TempDir::new("zip-filter");
-        let archive = dir.join("a.zip");
-        {
-            let f = std::fs::File::create(&archive).unwrap();
-            let mut z = zip::ZipWriter::new(f);
-            let opts = zip::write::SimpleFileOptions::default();
-            z.add_directory("lib/", opts).unwrap();
-            z.start_file("lib/skip.txt", opts).unwrap();
-            z.write_all(b"skip").unwrap();
-            z.start_file("lib/keep.bin", opts).unwrap();
-            z.write_all(b"keep").unwrap();
-            z.finish().unwrap();
-        }
-        let dest = dir.join("out");
-        std::fs::create_dir_all(&dest).unwrap();
-        let mut budget = Budget::new(Limits::default(), None);
-        let got = extract_zip(
-            &archive,
-            &dest,
-            |name| {
-                assert!(!name.ends_with('/'), "directory entry offered: {name}");
-                name.strip_prefix("lib/")
-                    .filter(|n| n.ends_with(".bin"))
-                    .map(str::to_string)
-            },
-            &mut budget,
-        )
-        .unwrap();
-        assert_eq!(budget.used, 4);
-        assert_eq!(got, BTreeSet::from(["keep.bin".to_string()]));
-        assert_eq!(std::fs::read(dest.join("keep.bin")).unwrap(), b"keep");
-        assert!(!dest.join("skip.txt").exists());
-        assert!(!dest.join("lib").exists());
-    }
-
-    /// Build a small tar.gz with a library, a symlink to it, a link escaping the directory and
-    /// a non-whitelisted file, and extract it with the ORT release layout.
-    #[test]
-    fn tgz_links_and_whitelist() {
-        let dir = TempDir::new("extract");
-        let archive = dir.join("a.tgz");
-        {
-            let f = std::fs::File::create(&archive).unwrap();
-            let gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
-            let mut tar = tar::Builder::new(gz);
-            let mut add = |path: &str, data: &[u8]| {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(data.len() as u64);
-                h.set_mode(0o644);
-                h.set_cksum();
-                tar.append_data(&mut h, path, data).unwrap();
-            };
-            add("ort-1/lib/libonnxruntime.so.1.24.4", b"lib");
-            add("ort-1/lib/libcustom.so", b"no");
-            add("ort-1/include/onnxruntime_c_api.h", b"no");
-            let mut link = |path: &str, target: &str| {
-                let mut h = tar::Header::new_gnu();
-                h.set_entry_type(tar::EntryType::Symlink);
-                h.set_size(0);
-                h.set_mode(0o777);
-                tar.append_link(&mut h, path, target).unwrap();
-            };
-            link("ort-1/lib/libonnxruntime.so", "libonnxruntime.so.1.24.4");
-            link(
-                "ort-1/lib/libonnxruntime_providers_shared.so",
-                "../../etc/passwd",
-            );
-            tar.into_inner().unwrap().finish().unwrap();
-        }
-        let dest = dir.join("out");
-        let got = extract_part(
-            &archive,
-            ArchiveKind::TarGz,
-            Layout::OrtRelease,
-            Some(Flavor::Cpu),
-            Target {
-                os: "linux",
-                arch: "x86_64",
-            },
-            &dest,
-        )
-        .unwrap();
-        assert_eq!(got, set(&["libonnxruntime.so", "libonnxruntime.so.1.24.4"]));
-        assert_eq!(
-            std::fs::read(dest.join("libonnxruntime.so")).unwrap(),
-            b"lib"
-        );
-        assert!(!dest.join("libcustom.so").exists());
-        assert!(!dest.join("libonnxruntime_providers_shared.so").exists());
-    }
-
-    #[test]
-    fn uv_archives_extract_only_the_binary() {
-        assert_eq!(
-            uv_wanted(false, "uv-aarch64-apple-darwin/uv").as_deref(),
-            Some("uv")
-        );
-        assert_eq!(uv_wanted(false, "uv-aarch64-apple-darwin/uvx"), None);
-        assert_eq!(
-            uv_wanted(false, "a/b/uv"),
-            None,
-            "only top level or one folder deep"
-        );
-        assert_eq!(uv_wanted(false, "../uv"), None);
-        assert_eq!(uv_wanted(true, "uv.exe").as_deref(), Some("uv.exe"));
-        assert_eq!(uv_wanted(true, "uvw.exe"), None);
-        assert_eq!(uv_wanted(true, "uv"), None);
-
-        let dir = TempDir::new("uv");
-        let mac = crate::resources::catalog::uv_for("macos", "aarch64").unwrap();
-        // tar.gz with uv + uvx in a top folder.
-        let archive = dir.join("uv.tgz");
-        {
-            let f = std::fs::File::create(&archive).unwrap();
-            let gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
-            let mut tar = tar::Builder::new(gz);
-            for name in ["uv-aarch64-apple-darwin/uv", "uv-aarch64-apple-darwin/uvx"] {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(4);
-                h.set_mode(0o644);
-                h.set_cksum();
-                tar.append_data(&mut h, name, &b"\x7fELF"[..]).unwrap();
-            }
-            tar.into_inner().unwrap().finish().unwrap();
-        }
-        let t = Target {
-            os: "macos",
-            arch: "aarch64",
-        };
-        let dest = dir.join("out");
-        let mut got =
-            extract_part(&archive, ArchiveKind::TarGz, Layout::Uv, None, t, &dest).unwrap();
-        assert_eq!(got.iter().collect::<Vec<_>>(), ["uv"]);
-        assert!(!dest.join("uvx").exists());
-        finalize(mac, "0.12.19", t, &dest, &mut got).unwrap();
-        assert!(got.contains("VERSION"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dest.join("uv"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o755);
-        }
-        // Windows zip: uv.exe at the top; an archive without it is refused.
-        let win = crate::resources::catalog::uv_for("windows", "x86_64").unwrap();
-        let wt = Target {
-            os: "windows",
-            arch: "x86_64",
-        };
-        let zip = dir.join("uv.zip");
-        zip_with(
-            &zip,
-            &[("uv.exe", b"MZ"), ("uvx.exe", b"MZ"), ("uvw.exe", b"MZ")],
-        );
-        let wdest = dir.join("win");
-        let mut got = extract_part(&zip, ArchiveKind::Zip, Layout::Uv, None, wt, &wdest).unwrap();
-        assert_eq!(got.iter().collect::<Vec<_>>(), ["uv.exe"]);
-        finalize(win, "0.12.19", wt, &wdest, &mut got).unwrap();
-        zip_with(&zip, &[("uvx.exe", b"MZ")]);
-        let empty = dir.join("empty");
-        let mut got = extract_part(&zip, ArchiveKind::Zip, Layout::Uv, None, wt, &empty).unwrap();
-        assert!(finalize(win, "0.12.19", wt, &empty, &mut got).is_err());
-    }
-
-    #[test]
-    fn source_tree_whitelist() {
-        let w = source_wanted;
-        assert_eq!(
-            w("DEIMv2-abc/engine/deim/postprocessor.py").as_deref(),
-            Some("engine/deim/postprocessor.py")
-        );
-        assert_eq!(
-            w("DEIMv2-abc/engine/backbone/dinov3/layers/block.py").as_deref(),
-            Some("engine/backbone/dinov3/layers/block.py")
-        );
-        assert_eq!(w("DEIMv2-abc/LICENSE").as_deref(), Some("LICENSE"));
-        assert_eq!(
-            w("DEIMv2-abc/configs/deimv2/deimv2_hgnetv2_pico_coco.yml").as_deref(),
-            Some("configs/deimv2/deimv2_hgnetv2_pico_coco.yml")
-        );
-        for bad in [
-            "pax_global_header",
-            "DEIMv2-abc/",
-            "DEIMv2-abc/train.py",
-            "DEIMv2-abc/tools/deployment/export_onnx.py",
-            "DEIMv2-abc/engine/data/x.yml",
-            "DEIMv2-abc/configs/x.py",
-            "DEIMv2-abc/configs/deimv2/x.yaml.sh",
-            "DEIMv2-abc/engine/../../x.py",
-            "DEIMv2-abc/engine/.hidden/x.py",
-            "DEIMv2-abc/engine/a b.py",
-            "DEIMv2-abc/engine/x.py.sh",
-            "DEIMv2-abc/example.jpg",
-            "C:/x/engine/x.py",
-        ] {
-            assert_eq!(w(bad), None, "{bad}");
-        }
-
-        // A real tar.gz: only the whitelisted files land, paths kept.
-        let dir = TempDir::new("src");
-        let archive = dir.join("src.tar.gz");
-        {
-            let f = std::fs::File::create(&archive).unwrap();
-            let gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
-            let mut tar = tar::Builder::new(gz);
-            for (name, body) in [
-                ("top/engine/__init__.py", "from . import data\n"),
-                ("top/engine/deim/deim.py", "x = 1\n"),
-                ("top/configs/base/deimv2.yml", "a: 1\n"),
-                ("top/train.py", "import os\n"),
-                ("top/LICENSE", "Apache\n"),
-            ] {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(body.len() as u64);
-                h.set_mode(0o644);
-                h.set_cksum();
-                tar.append_data(&mut h, name, body.as_bytes()).unwrap();
-            }
-            tar.into_inner().unwrap().finish().unwrap();
-        }
-        let dest = dir.join("out");
-        let t = Target {
-            os: "linux",
-            arch: "x86_64",
-        };
-        let mut got = extract_part(
-            &archive,
-            ArchiveKind::TarGz,
-            Layout::SourceTree,
-            None,
-            t,
-            &dest,
-        )
-        .unwrap();
-        assert_eq!(
-            got.iter().map(String::as_str).collect::<Vec<_>>(),
-            [
-                "LICENSE",
-                "configs/base/deimv2.yml",
-                "engine/__init__.py",
-                "engine/deim/deim.py"
-            ]
-        );
-        assert!(dest.join("engine/deim/deim.py").is_file());
-        assert!(!dest.join("train.py").exists());
-        let src = crate::resources::catalog::deimv2_source().unwrap();
-        finalize(src, src.version, t, &dest, &mut got).unwrap();
-        assert!(dest.join("VERSION").is_file());
-        let mut empty = BTreeSet::new();
-        assert!(finalize(src, src.version, t, &dir.join("none"), &mut empty).is_err());
-    }
-
-    /// The `msvc-runtime` wheel: only the pinned DLL paths are written (flat), and every one must
-    /// match its pinned SHA-256.
-    #[test]
-    fn vc_runtime_wheel_extracts_only_pinned_dlls() {
-        use crate::resources::catalog::{VC_RUNTIME_DLLS, vc_runtime_for};
-        let data = "msvc_runtime-14.44.35112.data/data";
-        assert_eq!(
-            vc_runtime_wanted(&format!("{data}/msvcp140.dll")).as_deref(),
-            Some("msvcp140.dll")
-        );
-        assert_eq!(
-            vc_runtime_wanted(&format!("{data}\\Scripts\\vcruntime140_1.dll")).as_deref(),
-            Some("vcruntime140_1.dll")
-        );
-        for refused in [
-            format!("{data}/Scripts/msvcp140.dll"),
-            format!("{data}/vcamp140.dll"),
-            format!("{data}/vccorlib140.dll"),
-            "msvc_runtime.cp311-win_amd64.pyd".to_string(),
-            "msvc_runtime-14.44.35112.dist-info/licenses/LICENSE".to_string(),
-            "msvcp140.dll".to_string(),
-            format!("other/{data}/msvcp140.dll"),
-        ] {
-            assert_eq!(vc_runtime_wanted(&refused), None, "{refused}");
-        }
-
-        let dir = TempDir::new("vc-runtime");
-        let wheel = dir.join("msvc.whl");
-        let mut entries: Vec<(String, Vec<u8>)> = VC_RUNTIME_DLLS
-            .iter()
-            .map(|(name, path, _)| (path.to_string(), format!("MZ {name}").into_bytes()))
-            .collect();
-        for extra in [
-            "msvc_runtime.cp311-win_amd64.pyd",
-            "msvc_runtime-14.44.35112.data/data/vcamp140.dll",
-            "msvc_runtime-14.44.35112.data/data/Scripts/msvcp140.dll",
-        ] {
-            entries.push((extra.to_string(), b"MZ extra".to_vec()));
-        }
-        let refs: Vec<(&str, &[u8])> = entries
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.as_slice()))
-            .collect();
-        zip_with(&wheel, &refs);
-        let wt = Target {
-            os: "windows",
-            arch: "x86_64",
-        };
-        let dest = dir.join("out");
-        let mut got =
-            extract_part(&wheel, ArchiveKind::Zip, Layout::VcRuntime, None, wt, &dest).unwrap();
-        let names: BTreeSet<String> = VC_RUNTIME_DLLS
-            .iter()
-            .map(|(n, _, _)| n.to_string())
-            .collect();
-        assert_eq!(got, names);
-        assert_eq!(
-            std::fs::read(dest.join("msvcp140.dll")).unwrap(),
-            b"MZ msvcp140.dll",
-            "the data/ copy, not the Scripts/ duplicate"
-        );
-        assert!(!dest.join("vcamp140.dll").exists());
-        assert!(!dest.join("Scripts").exists());
-        // Synthetic bytes: the per-file pins refuse them.
-        let res = vc_runtime_for("windows", "x86_64").unwrap();
-        let e = finalize(res, res.version, wt, &dest, &mut got).unwrap_err();
-        assert!(format!("{e:#}").contains("pinned"), "{e:#}");
-        // A wheel without one of the DLLs is refused too.
-        zip_with(&wheel, &refs[1..]);
-        let short = dir.join("short");
-        let mut got = extract_part(
-            &wheel,
-            ArchiveKind::Zip,
-            Layout::VcRuntime,
-            None,
-            wt,
-            &short,
-        )
-        .unwrap();
-        let e = finalize(res, res.version, wt, &short, &mut got).unwrap_err();
-        assert!(format!("{e:#}").contains("has no concrt140.dll"), "{e:#}");
-    }
-
-    #[test]
-    fn hostile_paths_are_refused() {
-        for (entry, why) in [
-            ("/etc/passwd", "absolute path"),
-            ("C:/Windows/evil.dll", "drive letter"),
-            ("lib/../../x", "`..`"),
-            ("..", "`..`"),
-            ("nvidia/..\\evil/lib/libevil.so.1", "`..`"),
-        ] {
-            assert!(
-                format!("{}", check_entry_path(entry).unwrap_err()).contains(why),
-                "{entry}"
-            );
-        }
-        assert!(check_entry_path("ort-1/lib/libonnxruntime.so").is_ok());
-        assert!(check_entry_path("./lib/x").is_ok());
-        assert!(check_entry_path("a..b/c...").is_ok());
-        assert!(check_entry_mode("x", Some(0o755)).is_ok());
-        assert!(check_entry_mode("x", None).is_ok());
-        assert!(check_entry_mode("x", Some(0o4755)).is_err());
-        assert!(check_entry_mode("x", Some(0o2644)).is_err());
-    }
-
-    #[test]
-    fn tgz_refuses_dotdot_absolute_and_setuid_entries() {
-        let dir = TempDir::new("tgz-refuse");
-        let good = TarEntry::File("ort-1/lib/libonnxruntime.so", b"lib", 0o644);
-        // `..` in any entry, wanted or not, fails the whole archive and leaves nothing.
-        let a = dir.join("dotdot.tgz");
-        tgz_with(
-            &a,
-            &[
-                good,
-                TarEntry::File("ort-1/lib/../../evil.txt", b"x", 0o644),
-            ],
-        );
-        let dest = dir.join("dotdot");
-        refused(ort_tgz(&a, &dest, Limits::default()), "`..`");
-        assert!(!dir.join("evil.txt").exists());
-        // Absolute path.
-        let a = dir.join("abs.tgz");
-        tgz_with(&a, &[TarEntry::File("/tmp/evil.txt", b"x", 0o644)]);
-        refused(ort_tgz(&a, &dir.join("abs"), Limits::default()), "absolute");
-        // setuid / setgid on a wanted file.
-        for (name, mode) in [("suid.tgz", 0o4755), ("sgid.tgz", 0o2755)] {
-            let a = dir.join(name);
-            tgz_with(
-                &a,
-                &[TarEntry::File("ort-1/lib/libonnxruntime.so", b"lib", mode)],
-            );
-            let dest = dir.join(format!("{name}.out"));
-            refused(ort_tgz(&a, &dest, Limits::default()), "setuid/setgid");
-            assert!(!dest.join("libonnxruntime.so").exists());
-        }
-        // A plain archive still extracts, with the mode ignored.
-        let a = dir.join("ok.tgz");
-        tgz_with(
-            &a,
-            &[TarEntry::File("ort-1/lib/libonnxruntime.so", b"lib", 0o755)],
-        );
-        assert_eq!(
-            ort_tgz(&a, &dir.join("ok"), Limits::default()).unwrap(),
-            set(&["libonnxruntime.so"])
-        );
-    }
-
-    #[test]
-    fn tgz_links_outside_the_whitelist_are_not_created() {
-        let dir = TempDir::new("tgz-links");
-        let a = dir.join("links.tgz");
-        tgz_with(
-            &a,
-            &[
-                TarEntry::File("ort-1/lib/libonnxruntime.so.1", b"lib", 0o644),
-                // Symlink out of the tree, symlink to an absolute path.
-                TarEntry::Symlink("ort-1/lib/libonnxruntime.so", "../../../etc/passwd"),
-                TarEntry::Symlink(
-                    "ort-1/lib/libonnxruntime_providers_shared.so",
-                    "/etc/passwd",
-                ),
-                // Hard link to a file in another directory of the archive.
-                TarEntry::Hardlink(
-                    "ort-1/lib/libonnxruntime_providers_cuda.so",
-                    "ort-1/include/onnxruntime_c_api.h",
-                ),
-            ],
-        );
-        let dest = dir.join("out");
-        let got = ort_tgz(&a, &dest, Limits::default()).unwrap();
-        assert_eq!(got, set(&["libonnxruntime.so.1"]));
-        for no in [
-            "libonnxruntime.so",
-            "libonnxruntime_providers_shared.so",
-            "libonnxruntime_providers_cuda.so",
-        ] {
-            assert!(dest.join(no).symlink_metadata().is_err(), "{no}");
-        }
-        // A same-directory link to a whitelisted file is fine.
-        let a = dir.join("ok.tgz");
-        tgz_with(
-            &a,
-            &[
-                TarEntry::File("ort-1/lib/libonnxruntime.so.1", b"lib", 0o644),
-                TarEntry::Symlink("ort-1/lib/libonnxruntime.so", "libonnxruntime.so.1"),
-                TarEntry::Hardlink(
-                    "ort-1/lib/libonnxruntime_providers_shared.so",
-                    "ort-1/lib/libonnxruntime.so.1",
-                ),
-            ],
-        );
-        let dest = dir.join("ok");
-        let got = ort_tgz(&a, &dest, Limits::default()).unwrap();
-        // The symlink is recreated; the flat ORT layout never recreates hard links (only the
-        // OpenVINO layout maps them, within one directory).
-        assert_eq!(got, set(&["libonnxruntime.so", "libonnxruntime.so.1"]));
-        assert_eq!(
-            std::fs::read(dest.join("libonnxruntime.so")).unwrap(),
-            b"lib"
-        );
-        assert!(
-            dest.join("libonnxruntime_providers_shared.so")
-                .symlink_metadata()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn zip_refuses_dotdot_absolute_and_setuid_entries() {
-        let dir = TempDir::new("zip-refuse");
-        let good: (&str, &[u8], Option<u32>) =
-            ("nvidia/cudnn/lib/libcudnn.so.9", b"cudnn", Some(0o644));
-        let a = dir.join("dotdot.whl");
-        zip_with_modes(&a, &[good, ("nvidia/../evil/lib/libevil.so.1", b"x", None)]);
-        let dest = dir.join("dotdot");
-        refused(wheel_zip(&a, &dest, Limits::default()), "`..`");
-        assert!(!dest.join("libcudnn.so.9").exists() || !dir.join("evil").exists());
-        let a = dir.join("abs.whl");
-        zip_with_modes(&a, &[("/nvidia/cudnn/lib/libcudnn.so.9", b"x", None)]);
-        refused(
-            wheel_zip(&a, &dir.join("abs"), Limits::default()),
-            "absolute",
-        );
-        let a = dir.join("suid.whl");
-        zip_with_modes(
-            &a,
-            &[("nvidia/cudnn/lib/libcudnn.so.9", b"x", Some(0o4755))],
-        );
-        // The zip reader itself strips the special bits from `unix_mode()`, and no entry
-        // mode is ever applied to a written file: the file lands as a plain file.
-        let dest = dir.join("suid");
-        assert_eq!(
-            wheel_zip(&a, &dest, Limits::default()).unwrap(),
-            set(&["libcudnn.so.9"])
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dest.join("libcudnn.so.9"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o6000, 0, "{mode:o}");
-        }
-        // An unwanted entry's mode does not matter; a symlink entry is skipped.
-        let a = dir.join("ok.whl");
-        zip_with_modes(
-            &a,
-            &[
-                good,
-                ("nvidia/cudnn/include/tool", b"x", Some(0o4755)),
-                (
-                    "nvidia/cudnn/lib/libcudnn_link.so.9",
-                    b"libcudnn.so.9",
-                    Some(0o120777),
-                ),
-            ],
-        );
-        let dest = dir.join("ok");
-        assert_eq!(
-            wheel_zip(&a, &dest, Limits::default()).unwrap(),
-            set(&["libcudnn.so.9"])
-        );
-        assert!(dest.join("libcudnn_link.so.9").symlink_metadata().is_err());
-    }
-
-    #[test]
-    fn decompressed_size_ceilings_are_enforced_while_streaming() {
-        let dir = TempDir::new("limits");
-        let big = vec![0u8; 10_000];
-        let small = Limits {
-            entry_bytes: 4_000,
-            total_bytes: 1 << 20,
-        };
-        // Per-file ceiling, tar.gz: the file is removed and nothing is installed.
-        let a = dir.join("big.tgz");
-        tgz_with(
-            &a,
-            &[TarEntry::File("ort-1/lib/libonnxruntime.so", &big, 0o644)],
-        );
-        let dest = dir.join("tgz");
-        refused(ort_tgz(&a, &dest, small), "per file");
-        assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
-        // Per-file ceiling, zip, with a header that lies (the zip writer stores the real
-        // size; the check counts bytes while streaming regardless).
-        let a = dir.join("big.whl");
-        zip_with_modes(&a, &[("nvidia/cudnn/lib/libcudnn.so.9", &big, None)]);
-        refused(wheel_zip(&a, &dir.join("zip"), small), "per file");
-        // Exactly the ceiling is fine.
-        let exact = Limits {
-            entry_bytes: big.len() as u64,
-            total_bytes: 1 << 20,
-        };
-        assert_eq!(
-            wheel_zip(&a, &dir.join("exact"), exact).unwrap(),
-            set(&["libcudnn.so.9"])
-        );
-        // Total ceiling across files.
-        let a = dir.join("many.whl");
-        zip_with_modes(
-            &a,
-            &[
-                ("nvidia/cudnn/lib/libcudnn.so.9", &big, None),
-                ("nvidia/cublas/lib/libcublas.so.12", &big, None),
-                ("nvidia/cufft/lib/libcufft.so.11", &big, None),
-            ],
-        );
-        let total = Limits {
-            entry_bytes: 1 << 20,
-            total_bytes: 25_000,
-        };
-        refused(wheel_zip(&a, &dir.join("total"), total), "archive total");
-        let roomy = Limits {
-            entry_bytes: 1 << 20,
-            total_bytes: 30_000,
-        };
-        assert_eq!(wheel_zip(&a, &dir.join("roomy"), roomy).unwrap().len(), 3);
-        // The defaults are generous enough for every pinned archive.
-        const { assert!(MAX_ENTRY_BYTES >= 2 << 30 && MAX_TOTAL_BYTES >= MAX_ENTRY_BYTES) };
-    }
-
-    /// RS-13: the temp file is `<full name>.partial`, not `with_extension` (which would cut a
-    /// versioned soname at its last dot), and it is gone once the entry is in place.
-    #[test]
-    fn write_entry_keeps_the_full_name_for_the_partial_file() {
-        let dir = TempDir::new("partial-name");
-        struct Probe<'a> {
-            dir: &'a Path,
-            seen: bool,
-        }
-        impl Read for Probe<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                if self.seen {
-                    return Ok(0);
-                }
-                self.seen = true;
-                assert!(self.dir.join("libonnxruntime.so.1.24.4.partial").is_file());
-                assert!(!self.dir.join("libonnxruntime.so.1.24.partial").exists());
-                buf[..3].copy_from_slice(b"lib");
-                Ok(3)
-            }
-        }
-        let mut probe = Probe {
-            dir: &dir,
-            seen: false,
-        };
-        let mut budget = Budget::new(Limits::default(), None);
-        let n = write_entry(&dir, "libonnxruntime.so.1.24.4", &mut probe, &mut budget).unwrap();
-        assert!(probe.seen);
-        assert_eq!(n, 3);
-        assert_eq!(
-            std::fs::read(dir.join("libonnxruntime.so.1.24.4")).unwrap(),
-            b"lib"
-        );
-        let names: Vec<_> = std::fs::read_dir(&*dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["libonnxruntime.so.1.24.4"]);
-    }
-}
+mod tests;

@@ -1,5 +1,5 @@
-//! The write-stall and body-idle deadlines on in-memory pipes and streamed bodies (short
-//! timeouts; the real-socket tests are in `listen/tests.rs`).
+//! The write-stall and body deadlines on in-memory pipes and streamed bodies (short timeouts; the
+//! other real-socket tests are in `listen/tests.rs`).
 
 use super::*;
 use axum::Router;
@@ -165,4 +165,142 @@ async fn a_whole_body_passes_untouched() {
         send(Body::from("hello")).await,
         (StatusCode::OK, "5".into())
     );
+}
+
+/// A route that reads its whole body under a `SHORT` total deadline and then takes its time, as a
+/// sign-in does over its hash.
+fn total_app() -> Router {
+    Router::new()
+        .route(
+            "/up",
+            post(
+                |body: Result<Bytes, axum::extract::rejection::BytesRejection>| async move {
+                    let Ok(body) = body else {
+                        return (StatusCode::UNAUTHORIZED, "wrong".to_string());
+                    };
+                    tokio::time::sleep(SHORT * 2).await;
+                    (StatusCode::OK, body.len().to_string())
+                },
+            ),
+        )
+        .route_layer(axum::middleware::from_fn(|req: Request, next: Next| {
+            with_total_deadline(req, next, SHORT)
+        }))
+}
+
+/// S4: over a real socket, a body that keeps trickling in, each part well inside any idle window,
+/// is cut at the total deadline with a 408, and the connection closes.
+#[tokio::test]
+async fn a_trickling_body_is_cut_at_the_total_deadline_and_frees_the_connection() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, total_app()).await });
+    let (mut read, mut write) = tokio::net::TcpStream::connect(addr)
+        .await
+        .unwrap()
+        .into_split();
+    write
+        .write_all(b"POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n")
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let drip = tokio::spawn(async move {
+        while write.write_all(b"x").await.is_ok() {
+            tokio::time::sleep(SHORT / 5).await;
+        }
+    });
+    let mut got = Vec::new();
+    let mut buf = [0u8; 1024];
+    // Until the server closes: an end of file, or a reset for the bytes it did not read.
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(n @ 1..) = read.read(&mut buf).await {
+            got.extend_from_slice(&buf[..n]);
+        }
+    })
+    .await;
+    let took = started.elapsed();
+    drip.abort();
+    server.abort();
+    assert!(closed.is_ok(), "the connection stayed open");
+    let got = String::from_utf8_lossy(&got);
+    assert!(got.starts_with("HTTP/1.1 408"), "{got}");
+    assert!(got.contains("did not arrive within"), "{got}");
+    assert!(took >= SHORT && took < Duration::from_secs(5), "{took:?}");
+}
+
+/// S4: a body in time is the handler's, sizes included, and what the handler does after it (twice
+/// the deadline here) is not counted.
+#[tokio::test]
+async fn work_after_the_body_is_not_counted() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let feeder = tokio::spawn(async move {
+        for _ in 0..3 {
+            tx.send(&b"xyz"[..]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let req = axum::http::Request::post("/up").body(streamed(rx)).unwrap();
+    let r = total_app().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(r.into_body(), 64).await.unwrap();
+    assert_eq!(&bytes[..], b"9");
+    feeder.await.unwrap();
+}
+
+/// S4: the real router puts the total deadline on the sign-in routes: a byte every 400 ms ends at
+/// [`BODY_TOTAL_TIMEOUT`] (a test of that many seconds, both routes at once), while a sign-in
+/// whose body comes in parts goes through.
+#[tokio::test]
+async fn the_sign_in_routes_cut_a_slow_drip_and_take_a_normal_body() {
+    use crate::server::test_util::{
+        LOCAL, TEST_PASSWORD, TEST_USER, anonymous, from_peer, test_state, urlencode,
+    };
+    let app = crate::server::router(test_state());
+    let post = |uri: &str, body: Body| {
+        let req = axum::http::Request::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .unwrap();
+        app.clone().oneshot(anonymous(from_peer(req, LOCAL)))
+    };
+    let good = format!(
+        "username={}&password={}",
+        urlencode(TEST_USER),
+        urlencode(TEST_PASSWORD)
+    );
+    let parts = good
+        .as_bytes()
+        .chunks(8)
+        .map(|c| Ok::<_, io::Error>(Bytes::copy_from_slice(c)))
+        .collect::<Vec<_>>();
+    let r = post(
+        "/login",
+        Body::from_stream(futures_util::stream::iter(parts)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        r.status().is_success() || r.status() == StatusCode::SEE_OTHER,
+        "{r:?}"
+    );
+    let drip = |uri: &'static str| {
+        let dripping = Body::from_stream(futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Some((Ok::<_, io::Error>(Bytes::from_static(b"u")), ()))
+        }));
+        let answered = post(uri, dripping);
+        async move {
+            let started = Instant::now();
+            let r = tokio::time::timeout(BODY_TOTAL_TIMEOUT * 3 / 2, answered)
+                .await
+                .unwrap_or_else(|_| panic!("{uri}: still reading"))
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::REQUEST_TIMEOUT, "{uri}");
+            assert_eq!(r.headers()["connection"], "close", "{uri}");
+            assert!(started.elapsed() >= BODY_TOTAL_TIMEOUT, "{uri}");
+        }
+    };
+    tokio::join!(drip("/login"), drip("/setup"));
 }

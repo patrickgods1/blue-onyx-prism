@@ -5,16 +5,19 @@
 //! A cancel or a failure of the script after some crops keeps them: the finished crops are written
 //! like a finished run's (no cancel checks in the write stage) and a rerun skips the pairs with an
 //! answer. A cancel returns `Ok` with a "stopped by Cancel" summary; a failure returns its error, with
-//! how many crops were kept.
+//! how many crops were kept. A folder under review that went while the check ran is an error naming
+//! it, with how many frames got their suggestions: never a finished run in which every frame failed.
 //!
 //! The work folder is held busy while the check runs ([`crate::storage::Busy`]) and removed when
 //! it ends; a removal that fails (a file still open) leaves it with its marker to the next storage
 //! sweep.
 
+use super::super::autolabel::preview::unread_text;
 use super::OverlapsRequest;
 use super::select::{self, Selection};
 use super::write::{self, Written};
 use super::zoom::{self, CropResult};
+use crate::collect::config::{Absent, review_folder_problem};
 use crate::collect::labels::bulk::Wanted;
 use crate::resources::catalog::Platform;
 use crate::resources::export::train::TrainPaths;
@@ -22,7 +25,7 @@ use crate::training::capability::Accelerator;
 use crate::training::commit::{self, Headroom};
 use crate::training::pyenv::{check, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskReport};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,6 +46,8 @@ pub struct OverlapsJob {
     pub id: String,
     pub request: OverlapsRequest,
     pub dataset_dir: PathBuf,
+    /// What it means when that folder is not there.
+    pub dataset_absent: Absent,
     /// `collect.classes`, all of them: the zoom must see a truck even when trucks are hidden, or a
     /// car pair would lose its detection.
     pub classes: Vec<String>,
@@ -110,16 +115,26 @@ impl OverlapsJob {
         }
     }
 
-    /// Stage 1: the work of this run ([`select::select`]).
+    /// Why the folder under review is not available now, if it is not.
+    fn folder_problem(&self) -> Option<String> {
+        review_folder_problem(&self.dataset_dir, self.dataset_absent)
+    }
+
+    /// Stage 1: the work of this run ([`select::select`]); fails when the folder went since the plan,
+    /// also during the walk.
     pub fn select(&self) -> Result<Selection> {
-        select::select(
+        let s = select::select(
             &self.dataset_dir,
             &self.request.frames,
             &Wanted {
                 classes: &self.classes,
                 hidden: &self.hidden,
             },
-        )
+        )?;
+        match self.folder_problem() {
+            Some(p) => bail!("{p}"),
+            None => Ok(s),
+        }
     }
 
     /// Stage 2: the environment, the script's own check and the weights; the script and the weights
@@ -181,6 +196,9 @@ impl OverlapsJob {
         // 1. Pairs.
         self.step(report, 1, 0, &self.request.frames.describe());
         rep.selection = self.select()?;
+        let unread = unread_text(rep.selection.unreadable);
+        rep.warnings.extend(unread.clone());
+        let unread = unread.map_or_else(String::new, |t| format!("; {t}"));
         let s = &rep.selection;
         self.step(
             report,
@@ -202,7 +220,7 @@ impl OverlapsJob {
             let summary = format!(
                 "nothing to check: no open overlap without an answer on these frames ({} pairs \
                  answered before, {} frames skipped or checked by a reviewer){full}; add again=1 \
-                 to look at answered pairs afresh",
+                 to look at answered pairs afresh{unread}",
                 s.answered, s.passed_over
             );
             return Ok(TaskOutcome {
@@ -248,6 +266,7 @@ impl OverlapsJob {
             hidden: &self.hidden,
         };
         let frames = std::mem::take(&mut rep.selection.frames);
+        let warned = rep.warnings.len();
         rep.written = write::write_frames(
             &self.dataset_dir,
             &frames,
@@ -260,6 +279,20 @@ impl OverlapsJob {
                 self.step(report, 4, pct, &format!("{i} of {n} frames"));
             },
         );
+        // A drive that went is no run of frames that are gone.
+        if rep.warnings.len() > warned
+            && let Some(mut why) = self.folder_problem()
+        {
+            if rep.written.frames > 0 {
+                why.push_str(&format!(
+                    " The suggestions of {} frame(s) were written before it went.",
+                    rep.written.frames
+                ));
+            }
+            // A cancelled check drops the error.
+            tracing::warn!("overlap check: {why}");
+            bail!("{why}");
+        }
         rep.cancelled = stopped;
         rep.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         let w = &rep.written;
@@ -294,8 +327,11 @@ impl OverlapsJob {
             n(w.unclear),
             n(w.frames),
         ));
-        if !rep.warnings.is_empty() {
-            summary.push_str(&format!("; {} warnings", rep.warnings.len()));
+        summary.push_str(&unread);
+        // Beside the files that could not be read, just said.
+        let warnings = rep.warnings.len() - usize::from(!unread.is_empty());
+        if warnings > 0 {
+            summary.push_str(&format!("; {warnings} warnings"));
         }
         if let Some(e) = failed {
             return Err(e.context(format!(
@@ -332,16 +368,7 @@ impl Task for OverlapsJob {
         // Until this returns, a storage sweep leaves `work` alone; after a crash it removes it
         // ([`crate::storage::sweep`]), and so it does when the removal below fails.
         let busy = crate::storage::Busy::hold(&self.work);
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-        );
-        let r = commit::noted(r, overridden);
+        let r = commit::noting(report, |report| self.stages(ctx, report, cancel));
         busy.finish_removing();
         r
     }

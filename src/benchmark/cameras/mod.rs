@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 pub const ID: &str = "cameras";
 /// Its title on the pages.
 pub const TITLE: &str = "Your cameras";
-/// Fewer camera days than this: the figures are low confidence (the plan's rule, shared with the
-/// threshold pick of a later phase).
+/// Fewer camera days than this: the figures are low confidence (also those of the threshold pick,
+/// [`crate::benchmark::eval::assess::MIN_GROUPS`]).
 pub const MIN_CAMERA_DAYS: usize = 4;
 /// Fewer labelled objects than this: the figures are low confidence.
 pub const MIN_OBJECTS: usize = 50;
@@ -256,8 +256,8 @@ impl Load {
     }
 }
 
-/// The camera day of the tags of an image (`camera:<c>`, `date:<d>`) as `<camera>/<date>`: its
-/// cross-validation group. None for an image without both (built-in sets: folded by image).
+/// The camera day of the tags of an image (`camera:<c>`, `date:<d>`) as `<camera>/<date>`; None for
+/// an image without both. What images are grouped by: [`super::report::ImageInfo::group_key`].
 pub fn group_of(tags: &[String]) -> Option<String> {
     let find = |p: &str| tags.iter().find_map(|t| t.strip_prefix(p));
     Some(format!("{}/{}", find("camera:")?, find("date:")?))
@@ -278,16 +278,29 @@ fn listed_days(dir: &Path, warnings: &mut Vec<String>) -> BTreeSet<Group> {
 }
 
 /// The export's split of `frames`, read-only: the default split plus the listed held-out days
-/// ([`crate::collect::labels::heldout::decide`] without growing the list).
-fn apply_split(dir: &Path, frames: &mut [ExportFrame], warnings: &mut Vec<String>) {
+/// ([`crate::collect::labels::heldout::decide`] without growing the list; `label_days` of the
+/// selection). What the training runs saw is not asked here: where every day was trained on and none is
+/// held out, an export holds none out, and the lowest-hash day is still tagged as held out.
+fn apply_split(
+    dir: &Path,
+    frames: &mut [ExportFrame],
+    label_days: &BTreeSet<Group>,
+    warnings: &mut Vec<String>,
+) {
+    use crate::collect::labels::heldout;
     let groups: BTreeSet<Group> = frames
         .iter()
         .map(|f| (f.rel.camera.clone(), f.rel.date.clone()))
         .collect();
     let listed = listed_days(dir, warnings);
-    let splits =
-        crate::collect::labels::heldout::decide(&groups, &SplitConfig::default(), &listed, None)
-            .splits;
+    let splits = heldout::decide(
+        &groups,
+        label_days,
+        &SplitConfig::default(),
+        &listed,
+        heldout::Growth::Nothing("the list is only read here"),
+    )
+    .splits;
     for f in frames {
         f.split = splits
             .get(&(f.rel.camera.clone(), f.rel.date.clone()))
@@ -309,7 +322,7 @@ pub(crate) fn select(src: &Source) -> Result<(Vec<ExportFrame>, export::Selectio
         &ClassFilter::default(),
     );
     let mut frames = std::mem::take(&mut sel.frames);
-    apply_split(&src.dir, &mut frames, &mut sel.warnings);
+    apply_split(&src.dir, &mut frames, &sel.label_days, &mut sel.warnings);
     for f in &mut frames {
         f.floor = src.size_floor;
     }

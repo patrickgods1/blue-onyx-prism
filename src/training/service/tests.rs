@@ -1,9 +1,14 @@
 //! Tests of the training queue's pause / resume and of a cancelled task that kept partial work,
 //! over a fake task whose one "helper process" blocks until cancelled.
 
+use super::enqueue::THREAD_GONE;
+use super::records::{DETAIL_CHARS, LOG_LINE_CHARS, LOG_TAIL, detail_text};
+use super::store::{Key, goes_over, guest_refusal};
 use super::*;
 use crate::resources::catalog::Resource;
 use crate::resources::export::{Cancelled, Cmd, Stage};
+use crate::training::task::{self, Task, TaskContext, TaskReport};
+use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
 /// One helper that runs until cancelled; records the pause flag it is handed.
@@ -135,7 +140,7 @@ fn state(svc: &TrainingService, id: &str) -> RunState {
 /// which is what `cancel` meets when it loses that race.
 #[test]
 fn a_cancel_that_read_queued_just_before_the_start_is_not_lost() {
-    let dir = std::env::temp_dir().join(format!("bop-cancel-race-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("cancel-race");
     let svc = TrainingService::start(
         Arc::new(HoldRunner::default()),
         Arc::new(NoFetch),
@@ -164,12 +169,11 @@ fn a_cancel_that_read_queued_just_before_the_start_is_not_lost() {
         "a stale entry would cancel a later job of that id"
     );
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_running_task_pauses_resumes_keeps_its_place_and_cancels_while_paused() {
-    let dir = std::env::temp_dir().join(format!("bop-train-pause-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-pause");
     let runner = Arc::new(HoldRunner::default());
     let svc = TrainingService::start(
         runner.clone(),
@@ -258,7 +262,6 @@ fn a_running_task_pauses_resumes_keeps_its_place_and_cancels_while_paused() {
     assert_eq!(r.describe(), "cancelled");
     assert!(!svc.pause(&second), "a finished job is not paused");
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -416,7 +419,7 @@ fn a_task_after_a_done_or_removed_one_runs() {
 
 #[test]
 fn cancelling_a_task_cancels_the_queued_tasks_that_follow_it() {
-    let dir = std::env::temp_dir().join(format!("bop-train-after-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-after");
     let runner = Arc::new(HoldRunner::default());
     let svc = TrainingService::start(
         runner.clone(),
@@ -467,7 +470,6 @@ fn cancelling_a_task_cancels_the_queued_tasks_that_follow_it() {
         "only the unrelated task ran"
     );
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -541,8 +543,7 @@ fn the_run_records_the_balance_summary_of_its_dataset() {
 
 #[test]
 fn a_damaged_runs_file_is_moved_aside_before_anything_overwrites_it() {
-    let dir = std::env::temp_dir().join(format!("bop-runs-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("runs");
     let store = dir.join(RUNS_FILE);
     std::fs::write(&store, b"[{\"id\":\"cut off by a cra").unwrap();
     let tasks = task::tasks_file(&store);
@@ -582,7 +583,6 @@ fn a_damaged_runs_file_is_moved_aside_before_anything_overwrites_it() {
         b"not json"
     );
     assert_eq!(task::load_records(&tasks).len(), 1, "the new history");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A damaged file nothing could move aside (a read-only folder that later comes back): this
@@ -591,8 +591,7 @@ fn a_damaged_runs_file_is_moved_aside_before_anything_overwrites_it() {
 #[test]
 fn a_file_that_could_not_be_moved_aside_is_not_written_over() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("bop-runs-held-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("runs-held");
     let store = dir.join(RUNS_FILE);
     let tasks = task::tasks_file(&store);
     std::fs::write(&store, b"damaged runs").unwrap();
@@ -602,7 +601,6 @@ fn a_file_that_could_not_be_moved_aside_is_not_written_over() {
     if std::fs::File::create(dir.join("probe")).is_ok() {
         // Root ignores the mode: nothing to test here.
         let _ = set(0o755);
-        let _ = std::fs::remove_dir_all(&dir);
         return;
     }
     let svc = TrainingService::start(
@@ -624,7 +622,6 @@ fn a_file_that_could_not_be_moved_aside_is_not_written_over() {
     svc.shutdown();
     assert_eq!(std::fs::read(&store).unwrap(), b"damaged runs");
     assert_eq!(std::fs::read(&tasks).unwrap(), b"damaged tasks");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `enqueue_task_unless` decides under the task list's lock: eight starts at once of a job that
@@ -632,7 +629,7 @@ fn a_file_that_could_not_be_moved_aside_is_not_written_over() {
 /// words, and the queue's own refusal (a repeated id) stays a failure.
 #[test]
 fn a_rule_checked_under_the_queues_lock_lets_one_of_many_concurrent_starts_through() {
-    let dir = std::env::temp_dir().join(format!("bop-enqueue-unless-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("enqueue-unless");
     let svc = TrainingService::start(
         Arc::new(HoldRunner::default()),
         Arc::new(NoFetch),
@@ -683,7 +680,6 @@ fn a_rule_checked_under_the_queues_lock_lets_one_of_many_concurrent_starts_throu
     assert!(svc.cancel(queued[0]));
     svc.wait_task(queued[0], Duration::from_secs(10)).unwrap();
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A task that panics in its run (a bug in an import, an auto-label, a progress parser).
@@ -718,7 +714,7 @@ impl Task for PanicTask {
 /// is cleared (so the queue is not busy and the next job runs), and the queue's files say so.
 #[test]
 fn a_panicking_task_fails_and_the_queue_goes_on() {
-    let dir = std::env::temp_dir().join(format!("bop-train-panic-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-panic");
     let svc = TrainingService::start(
         Arc::new(HoldRunner::default()),
         Arc::new(NoFetch),
@@ -761,7 +757,6 @@ fn a_panicking_task_fails_and_the_queue_goes_on() {
         RunState::Done
     );
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The outer catch: a panic outside the job's own (here in a task's `after` rule) still fails
@@ -837,7 +832,7 @@ fn a_stopped_queue_refuses_jobs_and_a_lost_thread_leaves_no_queued_record() {
         STOPPED
     );
 
-    let dir = std::env::temp_dir().join(format!("bop-train-gone-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-gone");
     let svc = TrainingService::start(
         Arc::new(HoldRunner::default()),
         Arc::new(NoFetch),
@@ -857,7 +852,6 @@ fn a_stopped_queue_refuses_jobs_and_a_lost_thread_leaves_no_queued_record() {
     assert_eq!(back[0].state, RunState::Failed);
     assert_eq!(back[0].error.as_deref(), Some(THREAD_GONE));
     assert_eq!(ran.load(Ordering::Relaxed), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The stop for exit: the running task's helper is stopped and the task, like the queued one,
@@ -865,7 +859,7 @@ fn a_stopped_queue_refuses_jobs_and_a_lost_thread_leaves_no_queued_record() {
 /// and the queue never writes its files again.
 #[test]
 fn stop_for_exit_interrupts_the_running_and_queued_jobs() {
-    let dir = std::env::temp_dir().join(format!("bop-train-exit-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-exit");
     let runner = Arc::new(HoldRunner::default());
     let svc = TrainingService::start(
         runner.clone(),
@@ -926,7 +920,6 @@ fn stop_for_exit_interrupts_the_running_and_queued_jobs() {
     );
     // Idempotent.
     assert!(svc.stop_for_exit(Instant::now()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Past the deadline the thread is left behind (a job that ignores its cancel), its record is
@@ -961,7 +954,7 @@ fn stop_for_exit_gives_up_on_the_thread_at_its_deadline() {
             anyhow::bail!("ended late")
         }
     }
-    let dir = std::env::temp_dir().join(format!("bop-train-stuck-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("train-stuck");
     let release = Arc::new(AtomicBool::new(false));
     let svc = TrainingService::start(
         Arc::new(HoldRunner::default()),
@@ -994,7 +987,6 @@ fn stop_for_exit_gives_up_on_the_thread_at_its_deadline() {
         "the drop did not join"
     );
     release.store(true, Ordering::Relaxed);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1013,17 +1005,6 @@ fn a_closed_queue_refuses_everything() {
     );
     assert!(svc.tasks().is_empty() && svc.runs().is_empty());
     assert!(svc.stop_for_exit(Instant::now()));
-}
-
-#[test]
-fn a_panic_message_is_read_from_either_payload() {
-    let p = std::panic::catch_unwind(|| panic!("plain")).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "plain");
-    let n = 3;
-    let p = std::panic::catch_unwind(|| panic!("formatted {n}")).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "formatted 3");
-    let p = std::panic::catch_unwind(|| std::panic::panic_any(7u8)).unwrap_err();
-    assert_eq!(panic_text(p.as_ref()), "a panic without a message");
 }
 
 fn hold_service(runner: &Arc<HoldRunner>, store: Option<PathBuf>) -> Arc<TrainingService> {
@@ -1045,7 +1026,7 @@ fn lock_of(store: &Path) -> PathBuf {
 /// Once the owner is gone, the guest's next refresh makes it the owner.
 #[test]
 fn a_second_queue_on_a_folder_is_a_guest_until_the_owner_is_gone() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-guest-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue-guest");
     let store = dir.join(RUNS_FILE);
     let runner = Arc::new(HoldRunner::default());
     let owner = hold_service(&runner, Some(store.clone()));
@@ -1104,6 +1085,7 @@ fn a_second_queue_on_a_folder_is_a_guest_until_the_owner_is_gone() {
         Arc::new(NoFetch),
         Arc::new(super::super::job::NoHooks),
         store.clone(),
+        Ledger::memory(),
     )
     .unwrap_err();
     assert_eq!(e, owner_refusal(&dir));
@@ -1147,14 +1129,13 @@ fn a_second_queue_on_a_folder_is_a_guest_until_the_owner_is_gone() {
         "a dropped queue lets go"
     );
     assert!(lock_of(&store).is_file(), "the lock file is never deleted");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The guest never turns the owner's running record into an interrupted one, in memory or on
 /// disk; the owner that opens a folder nobody holds does, and saves it.
 #[test]
 fn only_an_owner_interrupts_a_busy_record_and_saves_it() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-interrupt-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue-interrupt");
     let store = dir.join(RUNS_FILE);
     let tasks_file = task::tasks_file(&store);
     let mut rec = TaskRecord::new(
@@ -1190,14 +1171,44 @@ fn only_an_owner_interrupts_a_busy_record_and_saves_it() {
             .starts_with("interrupted")
     );
     owner.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A job of this queue that waits or runs is never replaced by what a file says of it; else the later
+/// end counts, and a tie leaves the queue's own.
+#[test]
+fn a_files_record_goes_over_only_an_ended_one_that_finished_earlier() {
+    fn key(finished: Option<&str>, busy: bool) -> Key<'_> {
+        Key {
+            id: "x",
+            created: "",
+            finished,
+            busy,
+        }
+    }
+    let (one, two) = (Some("2026-01-01T10:00:00Z"), Some("2026-01-01T10:00:01Z"));
+    for (found, own, busy, over) in [
+        (two, one, false, true),
+        (two, None, false, true),
+        (one, two, false, false),
+        (None, one, false, false),
+        (one, one, false, false),
+        (None, None, false, false),
+        (two, one, true, false),
+        (two, None, true, false),
+    ] {
+        assert_eq!(
+            goes_over(&key(found, false), &key(own, busy)),
+            over,
+            "{found:?} over {own:?}, busy: {busy}"
+        );
+    }
 }
 
 /// `set_store` takes the new folder's lock before it lets the old one go, and refuses a folder
 /// another queue owns, staying where it was.
 #[test]
 fn set_store_moves_the_folders_lock_and_refuses_an_owned_folder() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-move-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue-move");
     let (a, b, c) = (
         dir.join("a").join(RUNS_FILE),
         dir.join("b").join(RUNS_FILE),
@@ -1221,7 +1232,6 @@ fn set_store_moves_the_folders_lock_and_refuses_an_owned_folder() {
     assert!(svc.set_store(&c).unwrap());
     assert!(!task::queue_owned(&lock_of(&b)));
     svc.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A stop for exit that leaves its thread behind still lets the folder go: the next queue of
@@ -1254,7 +1264,7 @@ fn stop_for_exit_lets_the_folder_go_even_with_its_thread_left_behind() {
             anyhow::bail!("ended late")
         }
     }
-    let dir = std::env::temp_dir().join(format!("bop-queue-exit-lock-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue-exit-lock");
     let store = dir.join(RUNS_FILE);
     let release = Arc::new(AtomicBool::new(false));
     let runner = Arc::new(HoldRunner::default());
@@ -1267,7 +1277,6 @@ fn stop_for_exit_lets_the_folder_go_even_with_its_thread_left_behind() {
     new.shutdown();
     release.store(true, Ordering::Relaxed);
     drop(old);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The other process of [`a_queue_of_another_process_makes_this_one_a_guest`]; idle in a normal
@@ -1293,12 +1302,11 @@ fn queue_owner_child() {
 /// owner.
 #[test]
 fn a_queue_of_another_process_makes_this_one_a_guest() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-2proc-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("queue-2proc");
     let store = dir.join(RUNS_FILE);
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["training::service::tests::queue_owner_child", "--exact"])
-        .env("BOP_TEST_QUEUE_OWNER_DIR", &dir)
+        .env("BOP_TEST_QUEUE_OWNER_DIR", dir.as_os_str())
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -1311,6 +1319,7 @@ fn a_queue_of_another_process_makes_this_one_a_guest() {
         Arc::new(NoFetch),
         Arc::new(super::super::job::NoHooks),
         store.clone(),
+        Ledger::memory(),
     )
     .unwrap_err();
     assert_eq!(e, owner_refusal(&dir));
@@ -1319,7 +1328,6 @@ fn a_queue_of_another_process_makes_this_one_a_guest() {
     guest.refresh();
     assert!(!guest.foreign_owner());
     guest.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `while_idle`: an enqueue from another thread waits until the action returns; a busy queue is
@@ -1368,13 +1376,44 @@ fn while_idle_holds_every_enqueue_and_refuses_a_busy_queue() {
     svc.shutdown();
 }
 
+/// N135: *Remove and delete files* holds every enqueue off until the run is forgotten: a Retry export
+/// of it, accepted meanwhile, would run on files that are being deleted.
+#[test]
+fn removing_a_run_with_its_files_holds_every_enqueue() {
+    let dir = crate::test_dirs::TempDir::new("remove-admit");
+    let svc = quick_service();
+    let old: RunRecord = serde_json::from_value(serde_json::json!({
+        "id": "old", "name": "old", "created": "2020-10-01T10:00:00Z",
+        "request": {
+            "recipe": super::super::TrainRecipe::new(
+                crate::resources::catalog::TrainFamily::Yolo26, "n").unwrap(),
+            "datasets": [],
+        },
+        "device": "mps", "state": "failed", "stage": null, "step": 8, "steps": 8, "percent": 0,
+        "detail": "", "run_dir": dir.join("old"),
+    }))
+    .unwrap();
+    svc.inner.runs.lock_recover().push(old);
+    let free = || svc.inner.admit.try_lock().is_ok();
+    let mut free_meanwhile = true;
+    svc.remove_with_files("old", |_| {
+        free_meanwhile = free();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!free_meanwhile, "a retry could be queued during the delete");
+    assert!(free());
+    assert!(svc.record("old").is_none());
+    svc.shutdown();
+}
+
 /// quality extra 43: planning a dataset check reads `runs.json` as a reader: a damaged one stays
 /// where it is (the queue's owner deals with it).
 #[test]
 fn planning_a_dataset_check_never_moves_runs_json_aside() {
-    let root = std::env::temp_dir().join(format!("bop-plan-refine-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("plan-refine");
     let mut config = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         allow_large_downloads: true,
         ..crate::config::Config::default()
     };
@@ -1395,7 +1434,6 @@ fn planning_a_dataset_check_never_moves_runs_json_aside() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(!names.iter().any(|n| n.contains(".corrupt-")), "{names:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// QA-039: `--verbose` stopped after 60 lines (the CLI followed the tail by its length, which
@@ -1521,4 +1559,128 @@ fn a_detail_keeps_its_first_300_characters() {
     assert_eq!(detail_text(&long).chars().count(), DETAIL_CHARS);
     assert_eq!(DETAIL_CHARS, 300);
     assert_eq!(detail_text("12 frames"), "12 frames");
+}
+
+/// Q2: the stop tells the running job before anything that can wait for the training folder's drive. The
+/// test holds what a write to a hung drive holds.
+#[test]
+fn stop_for_exit_cancels_the_running_job_before_it_writes() {
+    let dir = crate::test_dirs::TempDir::new("exit-hung-drive");
+    let runner = Arc::new(HoldRunner::default());
+    let svc = hold_service(&runner, Some(dir.join(RUNS_FILE)));
+    let id = svc
+        .enqueue_task(Box::new(HoldTask {
+            id: "t".into(),
+            keep: false,
+        }))
+        .unwrap();
+    until("the helper", || runner.started.load(Ordering::SeqCst) == 1);
+    std::thread::scope(|s| {
+        let writing = svc.inner.persist_lock.lock_recover();
+        let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + Duration::from_secs(10)));
+        until("the job's end", || {
+            svc.inner.current.lock_recover().is_none()
+        });
+        drop(writing);
+        assert!(stop.join().unwrap(), "the thread ended in time");
+    });
+    let r = svc.get_task(&id).unwrap();
+    assert_eq!(r.state, RunState::Failed);
+    let e = r.error.unwrap();
+    assert!(
+        e.starts_with("interrupted"),
+        "the job knew why it was cancelled: {e}"
+    );
+}
+
+/// Q2: a job that starts while the stop writes the queued ones is told too.
+#[test]
+fn stop_for_exit_cancels_a_job_that_starts_meanwhile() {
+    /// Asked just before it starts, on the queue's thread: waits there for the test.
+    struct Gated {
+        task: HoldTask,
+        asked: Arc<AtomicBool>,
+        open: Arc<AtomicBool>,
+    }
+    impl Task for Gated {
+        fn id(&self) -> &str {
+            self.task.id()
+        }
+        fn kind(&self) -> task::TaskKind {
+            self.task.kind()
+        }
+        fn title(&self) -> String {
+            self.task.title()
+        }
+        fn steps(&self) -> usize {
+            self.task.steps()
+        }
+        fn after(&self) -> Option<&str> {
+            Some("first")
+        }
+        fn skip_reason(&self, _dep: &TaskRecord) -> Option<String> {
+            self.asked.store(true, Ordering::SeqCst);
+            while !self.open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        }
+        fn run(
+            &self,
+            ctx: TaskContext<'_>,
+            report: &mut dyn FnMut(TaskReport<'_>),
+            cancel: &AtomicBool,
+        ) -> Result<task::TaskOutcome> {
+            self.task.run(ctx, report, cancel)
+        }
+    }
+    let svc = hold_service(&Arc::new(HoldRunner::default()), None);
+    let ran = Arc::new(AtomicUsize::new(0));
+    svc.enqueue_task(Box::new(QuickTask::new("first", None, &ran)))
+        .unwrap();
+    let (asked, open) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let id = svc
+        .enqueue_task(Box::new(Gated {
+            task: HoldTask {
+                id: "second".into(),
+                keep: false,
+            },
+            asked: asked.clone(),
+            open: open.clone(),
+        }))
+        .unwrap();
+    until("its turn", || asked.load(Ordering::SeqCst));
+    std::thread::scope(|s| {
+        // The stop waits here, after it found no job to cancel.
+        let runs = svc.inner.runs.lock_recover();
+        let stop = s.spawn(|| svc.stop_for_exit(Instant::now() + Duration::from_secs(10)));
+        until("the stop's write", || {
+            svc.inner.persist_lock.try_lock_recover().is_none()
+        });
+        open.store(true, Ordering::SeqCst);
+        until("the start", || state(&svc, &id) == RunState::Running);
+        drop(runs);
+        assert!(stop.join().unwrap(), "the job was never told to stop");
+    });
+    assert_eq!(state(&svc, &id), RunState::Failed);
+}
+
+/// A lock file that cannot be opened does not say that there is another process.
+#[test]
+fn a_lock_file_that_cannot_be_opened_names_no_other_process() {
+    let dir = crate::test_dirs::TempDir::new("foreign-unknown");
+    let store = dir.join(RUNS_FILE);
+    assert_eq!(foreign_jobs_in(&store), None);
+    std::fs::create_dir(lock_of(&store)).unwrap();
+    let f = foreign_jobs_in(&store).unwrap();
+    assert!(!f.held);
+    let lock = lock_of(&store).display().to_string();
+    assert!(
+        f.why.starts_with("cannot tell whether") && f.why.contains(&lock),
+        "{}",
+        f.why
+    );
 }

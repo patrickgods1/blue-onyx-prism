@@ -310,7 +310,7 @@ button.secondary { background: var(--card); color: var(--accent); border-color: 
 @media (hover: hover) { button.secondary:hover { border-color: var(--accent); } }
 button.danger { background: var(--card); color: var(--danger); border-color: var(--danger); }
 @media (hover: hover) { button.danger:hover { background: var(--danger); color: var(--danger-fg); } }
-button:disabled { opacity: 0.55; cursor: default; }
+button:disabled, button[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 button:focus-visible, a:focus-visible, summary:focus-visible,
 input:focus-visible, select:focus-visible, textarea:focus-visible, .drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 ::placeholder { color: var(--placeholder); opacity: 1; font-style: italic; }
@@ -339,7 +339,7 @@ footer a { color: var(--muted); }
 }
 h3 { font-size: var(--fs-lg); margin: var(--sp-5) 0 var(--sp-2); }
 h4 { font-size: var(--fs-md); margin: var(--sp-4) 0 var(--sp-1); }
-.warn { background: var(--warn-bg); color: var(--warn-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
+.warn { background: var(--warn-bg); color: var(--warn-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); overflow-wrap: anywhere; }
 /* A note that informs (Collect's privacy line): the info tone, boxed like `.warn`. */
 .note-info { background: var(--info-bg); color: var(--info-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
 .error-text { color: var(--err-fg); }
@@ -548,6 +548,8 @@ input.edited, select.edited, textarea.edited { border-color: var(--accent); box-
 .edited-conflict { border-color: var(--warn-fg) !important; box-shadow: 0 0 0 2px var(--warn-fg) !important; }
 .live-note { display: block; font-size: var(--fs-sm); color: var(--warn-fg); }
 .form-msg { align-self: center; font-size: var(--fs-sm); }
+/* An answer can hold a file's path: it wraps in the path, and a flex row does not grow for it. */
+.form-msg, #level-msg { min-width: 0; overflow-wrap: anywhere; }
 .ok-text { color: var(--ok-fg); }
 table.model-card td.model-thr input { width: 6rem; }
 table.model-card td.running { font-size: var(--fs-sm); max-width: 16rem; }
@@ -683,6 +685,7 @@ fieldset.group > details.more-line { grid-column: 1 / -1; margin: 0.2rem 0 0.4re
    the control's name): `.field-label` holds the <label for> and the "?". In a form, `div.field`
    stands where the <label> would, laid out the same; `div.check-field` does that for a check box. */
 .field-label > label { display: inline; margin: 0; }
+.field-label .tag { white-space: nowrap; }
 form .field { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-3) 0; font-size: var(--fs-sm); color: var(--muted); }
 form .field details.more-line { margin: 0; }
 form .check-field { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }
@@ -749,6 +752,11 @@ details.row-menu.in-place .row-menu-items { position: static; margin-top: var(--
 /* Sign-in and first-account forms: one column, phone-wide fields. */
 form.auth-form { max-width: 28rem; }
 form.auth-form input { width: 100%; box-sizing: border-box; }
+/* A command to copy (ui::command): whole, never cut at the edge; the button beside it, under it on a phone. */
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin: var(--sp-2) 0 var(--sp-3); }
+.cmd pre { flex: 0 1 auto; min-width: 0; margin: 0; padding: var(--sp-2) var(--sp-3); max-height: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd pre code { padding: 0; background: none; }
+.cmd button { flex: none; margin: 0; }
 code.fingerprint { overflow-wrap: anywhere; }
 /* Config page, Accounts card: the list, then its forms side by side (one column on phones). */
 #accounts code { overflow-wrap: anywhere; }
@@ -851,7 +859,7 @@ details.chart-table table { font-size: var(--fs-sm); margin-top: 0.3rem; }
 /* Words never break inside table cells; names stay on one line. */
 table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 .nowrap { white-space: nowrap; }
-/* Review page (templates/review.html, assets/review.js). */
+/* Review page (templates/train/review.html, assets/review.js). */
 .review-counts { display: flex; flex-wrap: wrap; gap: 0.2rem 1.2rem; font-size: var(--fs-sm); }
 .review-counts .k { color: var(--muted); }
 .review-filters label { margin: 0.3rem 0; }
@@ -1296,7 +1304,7 @@ dialog.rv-keys-dialog h4 { margin: 0.2rem 0 0.3rem; font-size: var(--fs-sm); col
 #rv-al-progress[hidden] { display: none; }
 label.grow { flex: 1 1 20rem; min-width: 0; }
 
-/* Training page (templates/training.html), scoped under .tr */
+/* Training page (templates/train/training.html), scoped under .tr */
 .tr [hidden] { display: none !important; }
 .tr .card, .tr form.card { scroll-margin-top: 4rem; }
 .tr-wrap, .tr-wrap p, .tr .tr-fact { overflow-wrap: break-word; }
@@ -1351,6 +1359,15 @@ details.more-line .more-word { color: var(--accent); text-decoration: underline;
 details.more-line[open] .more-word { display: none; }
 details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
 details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
+/* The config file cannot be used; or, no error (`.replaced`), a save replaced it or it has names that
+   are no setting (base.html `#file-notice`, shell.js): in the page's flow under the top bar, so it
+   covers nothing and scrolls away; as wide as the page's content. */
+.file-notice { --page-w: 1200px; margin: var(--sp-3) max(var(--sp-6), calc((100% - var(--page-w)) / 2 + var(--sp-6))) 0; padding: var(--sp-2) var(--sp-4); background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-fg); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.file-notice.replaced { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--border); }
+.shell[data-page="review"] .file-notice { --page-w: 100%; }
+.file-notice > details.more-line, .file-notice > details.more-line > div { margin: 0; }
+.file-notice p { margin: var(--sp-2) 0 0; }
+.file-notice > details.more-line .more-word, .file-notice > details.more-line[open] > summary:has(.more-word)::after { color: inherit; }
 /* The Jobs history: the Job column keeps room for its title, each time unbroken; a finished job's
    line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. As a table
    (wide screens) the Progress column takes what the others leave and its text never sets its
@@ -1785,8 +1802,17 @@ td.tr-bal-bars { vertical-align: middle; }
   #review:not(.rv-touch) .review-boxes li { padding: 0.2rem 0.4rem; margin: 0 0 0.2rem; }
   #review:not(.rv-touch) .rv-actions #rv-back, #review:not(.rv-touch) .rv-actions #rv-skip, #review:not(.rv-touch) .rv-actions #rv-next, #review:not(.rv-touch) .rv-actions #rv-save { min-height: 2.1rem; }
 }
-/* A save on its way: Save & next looks busy, at the same size (review.js save). */
-#rv-save.rv-busy { opacity: 0.6; cursor: progress; }
+/* A save on its way (review-lock.js): Save & next looks busy, at the same size; the frame dims and a
+   line over it (one column: over the bars at the screen's foot), out of the flow, says why. Its
+   place: from the left, where every frame starts (a portrait camera's, or any in a low window, does
+   not fill the column); down to about the middle by the stage's width (`cqw`), which sets the
+   frame's height; a low window, where the frame is lower than that, by the stage's height. */
+#rv-save.rv-busy, .rv-nav-save.rv-busy { opacity: 0.6; }
+.rv-canvas-fit { transition: opacity 0.15s; }
+#review.rv-locked .rv-canvas-fit { opacity: 0.5; }
+#review.rv-locked :is(canvas, button, select, input, summary, label, li) { cursor: progress; }
+.rv-lock { position: absolute; z-index: 6; top: min(40%, calc(3rem + 22cqw)); left: 1rem; width: max-content; max-width: 90%; margin: 0; padding: 0.4rem 0.8rem; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: var(--r-pill); font-size: var(--fs-md); pointer-events: none; opacity: 1; transition: opacity 0.15s; }
+.rv-lock:empty { padding: 0; border: 0; opacity: 0; }
 /* The small viewport height in px for review.js sizeStage (it cannot read `svh` otherwise). */
 .rv-svh-probe { position: fixed; top: 0; left: 0; width: 0; height: 100vh; height: 100svh; visibility: hidden; pointer-events: none; }
 
@@ -1796,6 +1822,7 @@ td.tr-bal-bars { vertical-align: middle; }
   .topbar .brand { font-size: 0; }
   .topbar .brand::after { content: "Prism"; font-size: var(--fs-lg); }
   .pending-restart { flex-wrap: wrap; }
+  .file-notice { margin: var(--sp-2) max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)) 0; padding: var(--sp-2) var(--sp-3); }
   main { --main-px: max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)); padding: 0.75rem var(--main-px) 1rem; }
   /* At the bottom, clear of the top bar (above the sticky bars stuck there: live.js). */
   .restart-banner { top: auto; bottom: calc(0.75rem + env(safe-area-inset-bottom) + var(--banner-lift, 0px)); }
@@ -2057,6 +2084,9 @@ table.tr-models tr > td[colspan] { grid-column: 1 / -1; }
      just above the bars at the screen's foot, never over them or their buttons; one whose line is
      on screen opens over its line, as on a wide screen. */
   #review #rv-msg.rv-msg-float > .rv-msg-full { position: fixed; left: max(0.5rem, env(safe-area-inset-left)); right: max(0.5rem, env(safe-area-inset-right)); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); max-height: 40vh; max-height: 40svh; }
+  /* The line of a save on its way: there always, in sight wherever the page is scrolled. */
+  .rv-lock { position: fixed; z-index: 30; top: auto; left: 50%; transform: translateX(-50%); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); }
+  html.kb-open .rv-lock { bottom: 0.5rem; }
   html.kb-open #review #rv-msg.rv-msg-float > .rv-msg-full { position: absolute; left: -0.45rem; right: -0.45rem; bottom: 0; }
   .review-side #rv-decide { order: 4; }
   /* The parts whose height changes from box to box come last, so what is above them stays put: the
@@ -2303,7 +2333,7 @@ label.check.unavailable { opacity: 0.65; }
   background-color: var(--card);
 }
 #c-table-wrap > table { background: transparent; }
-/* Compare's "Not run on these images" list folds away past a few rows. */
+/* Compare's "No result on these images" list folds away past a few rows. */
 #c-missing details > summary { cursor: pointer; }
 #c-missing details[open] > summary { margin-bottom: var(--sp-2); }
 /* Run's Start card and Tune's Save bar stay at the window's foot while the form or the strips

@@ -1,5 +1,5 @@
-//! Step 6 of [`super::plan`]: the validation split, as whole camera days ([`pick_valid_groups`];
-//! docs/TRAINING.md "Dataset"). Frames of one camera day are near-duplicates, so validation on
+//! Step 6 of [`super::plan()`]: the validation split, as whole camera days ([`pick_valid_groups`];
+//! docs/training/export.md "Dataset"). Frames of one camera day are near-duplicates, so validation on
 //! them cannot see overfitting. A class of [`VALID_CLASS_FLOORS`] gets more days until validation
 //! holds that many of its boxes (a noisy checkpoint choice otherwise). Pure.
 
@@ -59,7 +59,7 @@ pub(super) struct ValidSplit {
     pub(super) notes: Vec<String>,
 }
 
-/// Step 6 of [`super::plan`]: the validation split, for the trainer's checkpoint choice.
+/// Step 6 of [`super::plan()`]: the validation split, for the trainer's checkpoint choice.
 ///
 /// Candidates: the review frames of `pool` when there are any, else the pool. The size is
 /// `val_share` of them, at least `min_valid` (at most a quarter of them): a share of the whole

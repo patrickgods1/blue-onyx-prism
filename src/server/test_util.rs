@@ -47,8 +47,7 @@ pub(super) fn test_state_networked(
 }
 
 fn test_state_value(edit: impl FnOnce(&mut Config)) -> AppState {
-    let dir = std::env::temp_dir().join(format!("bo_srv_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::of_this_test("srv");
     let names = ["ipcam-general", "<b>evil</b>"];
     let metrics = Metrics::new("0.0.0");
     let workers = names
@@ -302,12 +301,7 @@ pub(super) fn post_form(uri: &str, body: &str, accept_html: bool) -> Request<Bod
 }
 
 pub(super) fn urlencode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    form::encode_uri_component(s)
 }
 
 pub(super) fn multipart(fields: &[(&str, &[u8])]) -> Request<Body> {
@@ -420,8 +414,7 @@ fn model_res(
 /// State with a download manager over a temp data root, a fixture model served locally and
 /// a fake large model that is never fetched; OpenVINO counts as loaded.
 pub(super) fn resources_state() -> (Arc<AppState>, PathBuf) {
-    let root = std::env::temp_dir().join(format!("bo_res_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::of_this_test("res");
     let base = serve_files(vec![
         ("fixture-model.onnx", b"onnx bytes".to_vec()),
         ("fixture-model.yaml", b"NAMES:\n- person\n".to_vec()),

@@ -17,18 +17,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-overlaps-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("overlaps-{tag}")))
 }
 
 const BIG: [f32; 4] = [1.0, 1.0, 41.0, 41.0];
@@ -699,17 +691,15 @@ impl CommandRunner for RealScript {
 /// Never point it at a dataset someone is reviewing.
 #[test]
 #[ignore = "needs a GPU, an installed training environment and a copy of a dataset"]
-fn real_script_on_a_copy() {
-    // CI runs every ignored test: without these three there is nothing to run.
-    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    let (Some(copy), Some(python), Some(weights)) = (
-        var("BOP_OVERLAPS_COPY"),
-        var("BOP_TRAIN_PYTHON"),
-        var("BOP_RFDETR_WEIGHTS"),
-    ) else {
-        println!("skipped: BOP_OVERLAPS_COPY, BOP_TRAIN_PYTHON or BOP_RFDETR_WEIGHTS is not set");
-        return;
+fn measure_real_script_on_a_copy() {
+    let var = |k: &str| {
+        PathBuf::from(
+            std::env::var_os(k).unwrap_or_else(|| panic!("{k} is not set (see the doc comment)")),
+        )
     };
+    let copy = var("BOP_OVERLAPS_COPY");
+    let python = var("BOP_TRAIN_PYTHON");
+    let weights = var("BOP_RFDETR_WEIGHTS");
     let t = tmp("real");
     let mut job = plan(&t.0, "");
     job.dataset_dir = copy;
@@ -745,4 +735,100 @@ fn real_script_on_a_copy() {
         .unwrap();
     println!("{:.1} s: {}", started.elapsed().as_secs_f64(), out.summary);
     println!("{}", out.result);
+}
+
+/// Review round 1 of P1: a check (and its dry run, which plans the same job) of a missing folder says
+/// so before it asks for a GPU; one queued before the folder went says it when it starts.
+#[test]
+fn a_check_refuses_a_missing_folder_under_review() {
+    let t = tmp("no-folder");
+    let dir = t.0.join("dataset");
+    std::fs::create_dir(&dir).unwrap();
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let req = || OverlapsRequest::parse("").unwrap();
+    let queued = plan_overlaps(&cfg, req(), &host()).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let missing = |e: anyhow::Error| {
+        let e = format!("{e:#}");
+        assert!(e.contains("is not available"), "{e}");
+        assert!(e.contains(&dir.display().to_string()), "{e}");
+    };
+    let none = capability::capability(
+        &crate::backend::detect::HardwareInfo::new("linux", "x86_64", vec![]),
+        None,
+    );
+    missing(plan_overlaps(&cfg, req(), &none).unwrap_err());
+    missing(queued.select().unwrap_err());
+}
+
+/// N150: the folder under review goes while the model runs. The run is an error naming it, not a
+/// finished one in which every frame failed; what was not there is not made.
+#[test]
+fn a_folder_that_goes_during_the_run_ends_it_with_an_error() {
+    let t = tmp("folder-goes");
+    let (dir, away) = (t.0.join("review"), t.0.join("away"));
+    let rel = nested(&dir, "a");
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let mut job = plan_overlaps(&cfg, OverlapsRequest::parse("").unwrap(), &host()).unwrap();
+    job.headroom = || None;
+    let (from, to) = (dir.clone(), away.clone());
+    let fake = ZoomFake {
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            crate::fsx::rename_waiting(&from, &to).unwrap()
+        }))),
+        ..ZoomFake::default()
+    };
+    let e = format!("{:#}", run(&job, &fake).unwrap_err());
+    assert!(e.contains("is not available"), "{e}");
+    assert!(e.contains(&dir.display().to_string()), "{e}");
+    assert!(!e.contains("were written"), "{e}");
+    assert!(!dir.exists(), "nothing is made in its place");
+    assert!(labels_of(&away, &rel).overlap_suggestions.is_empty());
+    // One frame gone from a folder that is there is a warning, as before.
+    crate::fsx::rename_waiting(&away, &dir).unwrap();
+    let kept = nested(&dir, "b");
+    let jpg = Frame::resolve(&dir, &rel).unwrap().jpg;
+    let fake = ZoomFake {
+        meanwhile: Mutex::new(Some(Box::new(move || std::fs::remove_file(jpg).unwrap()))),
+        ..ZoomFake::default()
+    };
+    let out = run(&job, &fake).unwrap();
+    assert_eq!(out.result["frames"], 1, "{}", out.result);
+    assert!(out.summary.contains("1 warnings"), "{}", out.summary);
+    assert_eq!(labels_of(&dir, &kept).overlap_suggestions.len(), 1);
+}
+
+/// N148: a label file, or a sidecar the source filter needs, that does not read is counted and
+/// said, also when nothing else is left to check.
+#[test]
+fn a_run_says_which_files_it_could_not_read() {
+    let t = tmp("unread");
+    let dir = t.0.join("dataset");
+    let (good, bad) = (nested(&dir, "a"), nested(&dir, "b"));
+    let damaged = path_of(&dir, &bad);
+    std::fs::write(&damaged, "{").unwrap();
+    let says = "1 file or folder could not be read, so its frames are left out";
+    let out = run(&plan(&t.0, ""), &ZoomFake::default()).unwrap();
+    assert_eq!(out.result["frames"], 1, "{}", out.result);
+    assert_eq!(out.result["unreadable"], 1);
+    assert_eq!(out.result["warnings"], serde_json::json!([says]));
+    assert!(out.summary.contains(says), "{}", out.summary);
+    assert!(!out.summary.contains(" warnings"), "{}", out.summary);
+    let out = run(&plan(&t.0, ""), &ZoomFake::default()).unwrap();
+    assert!(
+        out.summary.starts_with("nothing to check"),
+        "{}",
+        out.summary
+    );
+    assert!(out.summary.contains(says), "{}", out.summary);
+    // Left as they are: neither file is written or moved.
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"{");
+    // An import filter reads the sidecar for the frame's source.
+    let sidecar = Frame::resolve(&dir, &good).unwrap().sidecar;
+    std::fs::write(&sidecar, "{").unwrap();
+    std::fs::remove_file(&damaged).unwrap();
+    let s = plan(&t.0, "again=1,import=x").select().unwrap();
+    assert_eq!((s.frame_count, s.unreadable), (0, 1));
 }

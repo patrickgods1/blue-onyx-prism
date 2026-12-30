@@ -118,8 +118,11 @@ impl BulkBody {
 
 /// `POST /v1/review/accept-auto` with `{bucket?, scene?, camera?, label?, source?, date_from?,
 /// time_from?, date_to?, time_to?, dry_run, limit?}` (empty = any, [`BulkBody`]): the unreviewed frames of those filters whose auto-label triage alone
-/// settles them (`auto=accept`, [`labels::auto_accept_eligible`]) saved as reviewed, at most
-/// `limit` (default 500; [`bulk::bulk_accept`]). `dry_run` only counts them.
+/// settles them (`auto=accept`, [`labels::auto_accept_eligible`]) saved as reviewed, in
+/// queue order until `limit` are (default 500; [`bulk::bulk_accept`]). `dry_run` only counts them, by
+/// the code that accepts: `eligible`, `limit`, `would_accept`, `boxes` (accepted) and `boxes_rejected`
+/// (pending boxes rejected). Both answer `cannot_accept`, the frames looked at that hold nothing to
+/// accept or failed, and `more`, the eligible frames left for another run (0 when it would accept none).
 pub(in crate::server) async fn accept_auto(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -134,6 +137,9 @@ pub(in crate::server) async fn accept_auto(
     let dry_run = b.dry_run;
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         filters.wanted = Some((ctx.classes.clone(), ctx.hidden.clone()));
         let o = bulk::bulk_accept(
             &ctx.dir,
@@ -145,12 +151,22 @@ pub(in crate::server) async fn accept_auto(
             &|_| true,
         );
         let eligible = o.eligible;
+        let cannot_accept = o.left + o.failed_count;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "accepted": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "limit": limit,
+                    "accepted": 0,
+                    "would_accept": o.would_accept,
+                    "cannot_accept": cannot_accept,
+                    "more": o.more,
+                    "boxes": o.boxes,
+                    "boxes_rejected": o.rejected,
+                    "frames": o.done,
+                }),
+            );
         }
         wrote(&ctx.dir, o.done_count);
         let mut message = format!(
@@ -158,20 +174,31 @@ pub(in crate::server) async fn accept_auto(
             o.done_count
         );
         push_failed(&mut message, o.failed_count, "not accepted", "review");
-        push_past_limit(&mut message, eligible, limit, "more eligible");
+        if o.left > 0 {
+            message.push_str(&format!(" {}", o.left_line()));
+        }
+        push_past_limit(&mut message, limit + o.more, limit, "more eligible");
         tracing::info!(
             accepted = o.done_count,
             failed = o.failed_count,
+            left = o.left,
             eligible,
             "review: auto-labels bulk accepted"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "accepted": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "accepted": o.done_count,
+                "cannot_accept": cannot_accept,
+                "more": o.more,
+                "boxes": o.boxes,
+                "boxes_rejected": o.rejected,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -239,18 +266,25 @@ pub(in crate::server) async fn reject_low(
     )?;
     let (dry_run, min) = (b.dry_run, b.min_score);
     Ok(blocking(move || {
-        let dir = review_ctx(&state).dir;
-        let o = bulk::bulk_reject_below(&dir, &filters, min, limit, dry_run, &|_| true);
+        let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
+        let dir = &ctx.dir;
+        let o = bulk::bulk_reject_below(dir, &filters, min, limit, dry_run, &|_| true);
         let eligible = o.eligible;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "boxes": o.boxes,
-                "rejected": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "boxes": o.boxes,
+                    "rejected": 0,
+                    "frames": o.done,
+                }),
+            );
         }
-        wrote(&dir, o.done_count);
+        wrote(dir, o.done_count);
         let mut message = format!(
             "Rejected {} auto box(es) scoring below {min} on {} frame(s) (kept as hard \
              negatives; the frames stay unreviewed).",
@@ -271,14 +305,17 @@ pub(in crate::server) async fn reject_low(
             min_score = min,
             "review: low-scoring auto boxes rejected"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -298,6 +335,9 @@ pub(in crate::server) async fn accept_repeats(
     let dry_run = b.dry_run;
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         let o = bulk::bulk_accept_repeats(
             &ctx.dir,
             &filters,
@@ -308,11 +348,14 @@ pub(in crate::server) async fn accept_repeats(
             &|_| true,
         );
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": o.eligible,
-                "accepted": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": o.eligible,
+                    "accepted": 0,
+                    "frames": o.done,
+                }),
+            );
         }
         wrote(&ctx.dir, o.done_count);
         let mut message = format!("Saved {} repeat-only frame(s) as reviewed.", o.done_count);
@@ -323,13 +366,16 @@ pub(in crate::server) async fn accept_repeats(
             failed = o.failed_count,
             "review: repeat-only frames saved"
         );
-        success(serde_json::json!({
-            "eligible": o.eligible,
-            "accepted": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": o.eligible,
+                "accepted": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -355,6 +401,9 @@ pub(in crate::server) async fn reject_stacked(
     let dry_run = b.dry_run;
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         let done =
             bulk::bulk_reject_stacked(&ctx.dir, &filters, &ctx.wanted(), limit, dry_run, &|_| true);
         let (o, left, left_reviewed) = (
@@ -407,16 +456,19 @@ pub(in crate::server) async fn reject_stacked(
                 "review: stacked duplicates rejected"
             );
         }
-        success(serde_json::json!({
-            "eligible": o.eligible,
-            "boxes": o.boxes,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-            "overlaps_left": left,
-            "overlaps_left_reviewed": left_reviewed,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": o.eligible,
+                "boxes": o.boxes,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+                "overlaps_left": left,
+                "overlaps_left_reviewed": left_reviewed,
+            }),
+        )
     })
     .await)
 }
@@ -437,17 +489,24 @@ pub(in crate::server) async fn restore_reopened(
     let filters = b.filters(review_zone(&state), &[("status", "unreviewed")])?;
     let dry_run = b.dry_run;
     Ok(blocking(move || {
-        let dir = review_ctx(&state).dir;
-        let o = bulk::bulk_restore_reopened(&dir, &filters, limit, dry_run, &|_| true);
+        let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
+        let dir = &ctx.dir;
+        let o = bulk::bulk_restore_reopened(dir, &filters, limit, dry_run, &|_| true);
         let eligible = o.eligible;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "restored": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "restored": 0,
+                    "frames": o.done,
+                }),
+            );
         }
-        wrote(&dir, o.done_count);
+        wrote(dir, o.done_count);
         let mut message = format!(
             "Restored {} reopened frame(s) to reviewed (their boxes are unchanged; they are back \
              in exports).",
@@ -466,13 +525,16 @@ pub(in crate::server) async fn restore_reopened(
             eligible,
             "review: reopened frames restored"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "restored": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "restored": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -516,7 +578,9 @@ struct SuggestOverlapsBody {
 /// select, reviewed frames too (no
 /// `source` or `status` narrows it, a reviewed frame need not be in the review queue). It writes
 /// suggestions and nothing else. `dry_run` only counts (`frames`, `pairs`, `crops`, `no_zoom`,
-/// `answered`, `passed_over`, `no_room`: [`select::Selection`]), and needs no GPU; its `memory` is `{refusal, override_label}` when
+/// `answered`, `passed_over`, `no_room`, `unreadable`: [`select::Selection`]) and says what could
+/// not be read (`unread`, null when all was; it ends `message` too), and needs no GPU; its `memory`
+/// is `{refusal, override_label}` when
 /// a start now would be refused for memory commit on Windows ([`crate::training::commit::Preview`],
 /// null when it fits or there is no crop), and `ignore_memory_check: true` then starts it anyway.
 /// Otherwise `{success, message, id}`, the task id in `GET /v1/train` `tasks[]`.
@@ -555,12 +619,16 @@ pub(in crate::server) async fn suggest_overlaps(
         if let Err(e) = req.frames.filters() {
             return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
         }
+        let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         if b.dry_run {
-            let ctx = review_ctx(&state);
             let s = match select::select(&ctx.dir, &req.frames, &ctx.wanted()) {
                 Ok(s) => s,
                 Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
             };
+            let unread = crate::training::autolabel::preview::unread_text(s.unreadable);
             let message = (s.pairs == 0).then(|| {
                 let again = if s.answered > 0 {
                     "; tick Ask again to check the answered ones again"
@@ -578,8 +646,12 @@ pub(in crate::server) async fn suggest_overlaps(
                 };
                 format!(
                     "No open overlap without an answer on these frames ({} pairs answered before, \
-                     {} frames skipped or checked by a reviewer){full}{again}.",
-                    s.answered, s.passed_over
+                     {} frames skipped or checked by a reviewer){full}{again}.{}",
+                    s.answered,
+                    s.passed_over,
+                    unread
+                        .as_ref()
+                        .map_or_else(String::new, |t| format!(" {t}."))
                 )
             });
             // A start now would be refused for memory (read again when it starts).
@@ -598,6 +670,8 @@ pub(in crate::server) async fn suggest_overlaps(
                 "answered": s.answered,
                 "passed_over": s.passed_over,
                 "no_room": s.no_room,
+                "unreadable": s.unreadable,
+                "unread": unread,
                 "message": message,
                 "memory": memory,
             }));
@@ -644,19 +718,25 @@ pub(in crate::server) async fn reject_other_class(
     let dry_run = b.dry_run;
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         let (dir, wanted) = (&ctx.dir, ctx.wanted());
         let o = bulk::bulk_reject_other_class(dir, &filters, &wanted, limit, dry_run, &|_| true);
         let eligible = o.eligible;
         let reviewed = bulk::reviewed_with_unwanted(dir, &wanted);
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "boxes": o.boxes,
-                "relabelled": o.relabelled,
-                "rejected": 0,
-                "frames": o.done,
-                "reviewed_with_unwanted": reviewed,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "boxes": o.boxes,
+                    "relabelled": o.relabelled,
+                    "rejected": 0,
+                    "frames": o.done,
+                    "reviewed_with_unwanted": reviewed,
+                }),
+            );
         }
         wrote(dir, o.done_count);
         let mut message = format!(
@@ -686,18 +766,56 @@ pub(in crate::server) async fn reject_other_class(
             eligible,
             "review: pending boxes of unwanted classes rejected"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "relabelled": o.relabelled,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-            "reviewed_with_unwanted": reviewed,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "relabelled": o.relabelled,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+                "reviewed_with_unwanted": reviewed,
+            }),
+        )
     })
     .await)
+}
+
+/// What [`reject_unwanted_reviewed`] did: `boxes` boxes rejected on `frames` frames, `drawn` of them
+/// drawn by hand. Those go at the frame's next save ([`labels::normalize()`]), so the message says so
+/// in the words of the page's question (`TrainArea.unwantedQuestion`).
+///
+/// [`labels::normalize()`]: crate::collect::labels::normalize()
+fn reviewed_reject_message(boxes: usize, drawn: usize, frames: usize) -> String {
+    use crate::text::count_of;
+    let mut m = format!(
+        "Rejected {} of unwanted classes on {}, which {} reviewed.",
+        count_of(boxes, "accepted box", "accepted boxes"),
+        count_of(frames, "reviewed frame", "reviewed frames"),
+        if frames == 1 { "stays" } else { "stay" },
+    );
+    let others = boxes.saturating_sub(drawn);
+    if drawn > 0 {
+        let who = match (others, drawn) {
+            (0, 1) => "The box was drawn by hand. It is".to_string(),
+            (0, _) => "They were all drawn by hand. They are".to_string(),
+            (_, 1) => "1 of these boxes was drawn by hand. It is".to_string(),
+            _ => format!("{drawn} of these boxes were drawn by hand. They are"),
+        };
+        m.push_str(&format!(
+            " {who} removed when the frame is next saved and cannot be brought back."
+        ));
+    }
+    m.push_str(match (others, drawn > 0) {
+        (0, _) => "",
+        (1, true) => " The other one is kept as rejected.",
+        (_, true) => " The others are kept as rejected.",
+        (1, false) => " It is kept as rejected.",
+        (_, false) => " They are kept as rejected.",
+    });
+    m
 }
 
 #[derive(Deserialize)]
@@ -714,7 +832,9 @@ struct RejectUnwantedReviewedBody {
 /// `collect.classes`, or in `collect.hidden_classes`) rejected with `reason: other_class`; the
 /// frames stay reviewed ([`bulk::bulk_reject_unwanted`] with [`bulk::Scope::Reviewed`]), at most
 /// `limit` frames (default and most [`ACCEPT_AUTO_MAX_LIMIT`]). `dry_run` only counts: `eligible`
-/// frames, `boxes`, `classes` (their labels). The Review tab asks before it calls this.
+/// frames, `boxes`, `drawn` (of those, the ones a reviewer drew by hand: the frame's next save drops
+/// them), `classes` (their labels). The pages ask before they call this
+/// (`TrainArea.unwantedQuestion`).
 pub(in crate::server) async fn reject_unwanted_reviewed(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -725,12 +845,16 @@ pub(in crate::server) async fn reject_unwanted_reviewed(
     let dry_run = b.dry_run;
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
+        }
         let (dir, wanted) = (&ctx.dir, ctx.wanted());
         if dry_run {
             let r = bulk::reviewed_with_unwanted(dir, &wanted);
             return success(serde_json::json!({
                 "eligible": r.frames,
                 "boxes": r.boxes,
+                "drawn": r.drawn,
                 "classes": r.classes,
                 "rejected": 0,
             }));
@@ -738,11 +862,7 @@ pub(in crate::server) async fn reject_unwanted_reviewed(
         let o = bulk::bulk_reject_unwanted(dir, &wanted, bulk::Scope::Reviewed, limit, false);
         wrote(dir, o.done_count);
         let eligible = o.eligible;
-        let mut message = format!(
-            "Rejected {} accepted box(es) of unwanted classes on {} reviewed frame(s) (kept as \
-             evidence, reason other_class; the frames stay reviewed).",
-            o.boxes, o.done_count
-        );
+        let mut message = reviewed_reject_message(o.boxes, o.drawn, o.done_count);
         push_failed(&mut message, o.failed_count, "frame(s) not changed", "fix");
         push_past_limit(&mut message, eligible, limit, "more frame(s)");
         tracing::info!(
@@ -752,14 +872,50 @@ pub(in crate::server) async fn reject_unwanted_reviewed(
             eligible,
             "review: accepted boxes of unwanted classes rejected on reviewed frames"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "drawn": o.drawn,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reviewed_reject_message as said;
+
+    #[test]
+    fn the_reviewed_reject_says_what_becomes_of_the_boxes() {
+        assert_eq!(
+            said(3, 1, 2),
+            "Rejected 3 accepted boxes of unwanted classes on 2 reviewed frames, which stay \
+             reviewed. 1 of these boxes was drawn by hand. It is removed when the frame is next \
+             saved and cannot be brought back. The others are kept as rejected."
+        );
+        assert_eq!(
+            said(3, 2, 1),
+            "Rejected 3 accepted boxes of unwanted classes on 1 reviewed frame, which stays \
+             reviewed. 2 of these boxes were drawn by hand. They are removed when the frame is next \
+             saved and cannot be brought back. The other one is kept as rejected."
+        );
+        assert_eq!(
+            said(1, 1, 1),
+            "Rejected 1 accepted box of unwanted classes on 1 reviewed frame, which stays \
+             reviewed. The box was drawn by hand. It is removed when the frame is next saved and \
+             cannot be brought back."
+        );
+        assert!(said(2, 2, 1).contains("They were all drawn by hand. They are removed"));
+        assert!(!said(2, 2, 1).contains("other"));
+        assert!(said(2, 0, 1).ends_with("reviewed. They are kept as rejected."));
+        assert!(said(1, 0, 1).ends_with("reviewed. It is kept as rejected."));
+        assert!(said(0, 0, 0).ends_with("which stay reviewed."));
+    }
 }

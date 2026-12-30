@@ -18,14 +18,13 @@
 //! guard) from happening.
 
 use super::{
-    Answer, AppState, ReviewCtx, blocking, folder_unavailable, json_body, json_fail, now,
-    review_ctx, success,
+    Answer, AppState, ReviewCtx, blocking, json_body, json_fail, now, review_ctx, success,
 };
 use crate::collect::CollectSettings;
 use crate::collect::labels::export::{
     self, BenchSplit, ClassFilter, ExportRequest, Format, SplitConfig,
 };
-use crate::collect::labels::heldout::HeldoutPolicy;
+use crate::collect::labels::heldout::{self, HeldoutPolicy};
 use crate::collect::labels::{self, bulk, xany};
 use crate::server::side_jobs::{self, SideKind};
 use crate::server::{browse, save_config};
@@ -36,10 +35,11 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The folder of the page's default exports, `<UTC time>` under it unless `out_dir` is given: where the Train tab looks for them
+/// The folder of the page's default exports, a folder named by `clock::frame_stamp` (the configured zone) under it unless `out_dir` is given: where the Train tab looks for them
 /// ([`crate::training::discover_exports`]), so a custom `training.dir` moves it too.
 pub(super) fn exports_dir(config: &crate::config::Config) -> std::path::PathBuf {
     crate::training::training_dir(config).join("exports")
@@ -209,18 +209,23 @@ fn folder_refusal(key: &str, (status, message): (StatusCode, String)) -> (Status
 }
 
 /// Where a client-named export goes ([`named_folder`]). The export creates it, so a folder that
-/// does not exist yet is fine inside the browsable folders or a native pick.
+/// does not exist yet is fine inside the browsable folders or a native pick, but none inside the
+/// data root's protected folders ([`crate::config::check_output_folder`], 403).
 fn export_folder(
     state: &AppState,
     raw: &str,
     root: &std::path::Path,
 ) -> Result<PathBuf, (StatusCode, String)> {
-    if let Some(p) = named_folder(state, "out_dir", raw, root)? {
-        return Ok(p);
-    }
+    let named = named_folder(state, "out_dir", raw, root)?;
     let config = state.config_read().clone();
-    browse::allowed_or_missing_inside_roots(&config, raw)
-        .map_err(|e| folder_refusal("out_dir", e.into_parts()))
+    let p = match named {
+        Some(p) => p,
+        None => browse::allowed_or_missing_inside_roots(&config, raw)
+            .map_err(|e| folder_refusal("out_dir", e.into_parts()))?,
+    };
+    crate::config::check_output_folder("out_dir", &p, &config.data_root())
+        .map_err(|e| (StatusCode::FORBIDDEN, format!("{e:#}")))?;
+    Ok(p)
 }
 
 /// The Jobs tab's title of an export: its formats and where it goes.
@@ -258,8 +263,8 @@ pub(in crate::server) async fn export(
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let filter = match class_filter(b.labels, b.include_empty, &ctx.classes) {
             Ok(f) => f,
@@ -273,7 +278,18 @@ pub(in crate::server) async fn export(
                 Err((s, m)) => return json_fail(s, m),
             },
         };
-        let req = ExportRequest {
+        // An export would make the training folder in the place of its drive.
+        let training = crate::training::training_dir(&ctx.config);
+        let training_missing = crate::training::folder_problem(&ctx.config);
+        if let Some(why) = &training_missing
+            && out_dir.starts_with(&training)
+        {
+            return json_fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Not exported: {why}"),
+            );
+        }
+        let mut req = ExportRequest {
             formats,
             out_dir,
             split: SplitConfig {
@@ -286,19 +302,25 @@ pub(in crate::server) async fn export(
             hidden_classes: ctx.hidden.clone(),
             size_floor: ctx.size_floor(),
             // The camera days held out for good: read, and grown by an export of the default
-            // split, never with a day a training run has seen.
-            heldout: Some(HeldoutPolicy {
-                seen: crate::training::seen_days(&ctx.config),
-            }),
+            // split that names no class, never with a day a training run has seen (asked below).
+            heldout: Some(HeldoutPolicy::default()),
         };
         let (side, shutdown) = (state.side_jobs.clone(), state.shutdown.clone());
         // Where the export notes its scratch folder, so a sweep after a crash or a kill finds it
-        // in a folder of the user's choice too.
-        let pending = crate::training::training_dir(&ctx.config)
-            .join(crate::storage::sweep::EXPORTS_PENDING_DIR);
+        // in a folder of the user's choice too. No note while the training folder is not there.
+        let pending = training_missing
+            .is_none()
+            .then(|| training.join(crate::storage::sweep::EXPORTS_PENDING_DIR));
         drop(state);
-        let ReviewCtx { dir, classes, .. } = ctx;
         let job = side.start(SideKind::DatasetExport, export_title(&req));
+        // It may read a queued run's whole export, so the job is on the pages by then. Other settings
+        // and a class filter add no day.
+        if heldout::adds_days(&req.split, &filter) {
+            req.heldout = Some(HeldoutPolicy {
+                seen: crate::training::seen_days(&ctx.config),
+            });
+        }
+        let ReviewCtx { dir, classes, .. } = ctx;
         let progress = |s| job.report(side_jobs::export_report(s));
         let stop = || shutdown.is_cancelled();
         let result = export::run_filtered_recorded(
@@ -307,7 +329,7 @@ pub(in crate::server) async fn export(
             &req,
             &filter,
             (&progress, &stop),
-            Some(&pending),
+            pending.as_deref(),
         );
         drop(job);
         crate::backend::memory::trim_soon("review export built");
@@ -337,20 +359,34 @@ struct ImportBody {
     dir: String,
     #[serde(default)]
     treat_unchecked_as_reviewed: bool,
+    /// Import only these files, also where they clash: file name -> the `revision` its clash was
+    /// listed with. At most [`xany::MAX_IMPORT_FILES`].
+    anyway: Option<BTreeMap<String, String>>,
 }
 
-/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?}`: X-AnyLabeling files of
-/// exported frames back into their label files.
+/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?, anyway?}`: X-AnyLabeling files
+/// of exported frames back into their label files ([`xany::import`]). A frame whose labels
+/// changed since the export is left alone and listed in the report's `clashes`; `anyway` names the
+/// ones to import all the same.
 pub(in crate::server) async fn import(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Answer {
     let b: ImportBody = json_body(&headers, body)?;
+    if b.anyway
+        .as_ref()
+        .is_some_and(|a| a.len() > xany::MAX_IMPORT_FILES)
+    {
+        return Ok(json_fail(
+            StatusCode::BAD_REQUEST,
+            format!("anyway: at most {} files", xany::MAX_IMPORT_FILES),
+        ));
+    }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let src = match named_folder(&state, "dir", &b.dir, &ctx.root) {
             Ok(Some(p)) if p.is_dir() => p,
@@ -377,13 +413,16 @@ pub(in crate::server) async fn import(
             ..
         } = ctx;
         let job = side.start(SideKind::XanyImport, format!("From {}", src.display()));
-        let result = xany::import_dir_until(
-            &dir,
-            &src,
-            &classes,
-            &hidden,
-            b.treat_unchecked_as_reviewed,
-            &now(),
+        let result = xany::import(
+            &xany::ImportRequest {
+                dir: &dir,
+                src: &src,
+                classes: &classes,
+                hidden: &hidden,
+                treat_unchecked_as_reviewed: b.treat_unchecked_as_reviewed,
+                anyway: b.anyway.as_ref(),
+                now: &now(),
+            },
             &|done, of| job.report(side_jobs::import_report(done, of)),
             &|| shutdown.is_cancelled(),
         );
@@ -398,7 +437,7 @@ pub(in crate::server) async fn import(
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
                         "Not finished: {e:#}. Import the folder again once the service is back; \
-                         the frames already imported come out the same."
+                         the frames already imported stay as they are."
                     ),
                 )
             }
@@ -536,8 +575,8 @@ pub(in crate::server) async fn rescan(
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let dir = ctx.dir;
         let Some(_one) = Rescanning::start(&dir) else {
@@ -552,7 +591,7 @@ pub(in crate::server) async fn rescan(
         if let Some(r) = &repaired {
             tracing::info!(
                 "review: index repair of {}: {} line(s) added in {} day folder(s), {} frame(s) \
-                 skipped (sidecar unusable), {} day folder(s) left for the next run",
+                 skipped (sidecar unusable), {} folder(s) or file(s) left for the next run",
                 dir.display(),
                 r.added,
                 r.days,
@@ -571,7 +610,7 @@ pub(in crate::server) async fn rescan(
         let strays = labels::strays::find(&dir);
         tracing::info!(
             "review: rescan of {} asked ({}); {} image(s) no frame of the layout names, {} \
-             folder(s) not listable; {} ms",
+             folder(s) or file(s) unreadable; {} ms",
             dir.display(),
             if indexed {
                 "the index reads everything again"
@@ -636,9 +675,12 @@ fn newly_unwanted(old: &bulk::Wanted<'_>, new: &bulk::Wanted<'_>) -> Vec<String>
 /// both. When the save makes classes unwanted (removed or newly hidden: `newly_unwanted`), the
 /// pending model and auto boxes of unwanted classes on the unreviewed frames of the folder under
 /// review are rejected right away (`auto_rejected: {frames, boxes, relabelled, failed}`,
-/// [`bulk::bulk_reject_unwanted`]) and `reviewed_with_unwanted: {frames, boxes, classes}` counts
-/// the reviewed frames still holding accepted boxes of unwanted classes (the page asks before
-/// `POST /v1/review/reject-unwanted-reviewed`); both zero otherwise.
+/// [`bulk::bulk_reject_unwanted`]) and `reviewed_with_unwanted: {frames, boxes, drawn, classes}`
+/// counts the reviewed frames still holding accepted boxes of unwanted classes, `drawn` of those boxes
+/// drawn by hand and gone at the frame's next save (the page asks before
+/// `POST /v1/review/reject-unwanted-reviewed`); both zero otherwise. With the folder under review
+/// missing the save stands and nothing is rejected: `folder_missing: true` and a `note` for the
+/// person, with how to have it done later.
 pub(in crate::server) async fn classes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -686,7 +728,18 @@ pub(in crate::server) async fn classes(
             hidden: &old_hidden,
         };
         let gone = newly_unwanted(&old, &wanted);
-        let (rejected, reviewed) = if gone.is_empty() {
+        // The list is saved already, so a missing folder is a note, not an error. Nothing asks for
+        // these boxes again by itself: the note names the button that does it later.
+        let missing = (!gone.is_empty())
+            .then(|| review_ctx(&state).folder_problem())
+            .flatten();
+        if let Some(problem) = &missing {
+            tracing::warn!(
+                classes = %gone.join(", "),
+                "review: classes no longer wanted; their pending boxes were not rejected. {problem}"
+            );
+        }
+        let (rejected, reviewed) = if gone.is_empty() || missing.is_some() {
             (
                 bulk::BulkOutcome::default(),
                 bulk::ReviewedUnwanted::default(),
@@ -711,7 +764,7 @@ pub(in crate::server) async fn classes(
             );
             (o, bulk::reviewed_with_unwanted(&dir, &wanted))
         };
-        success(serde_json::json!({
+        let mut answer = serde_json::json!({
             "message": msg,
             "classes": classes,
             "hidden": hidden,
@@ -724,7 +777,17 @@ pub(in crate::server) async fn classes(
                 "failed": rejected.failed,
             },
             "reviewed_with_unwanted": reviewed,
-        }))
+        });
+        if let (Some(problem), Some(a)) = (missing, answer.as_object_mut()) {
+            let note = format!(
+                "The boxes of {} were not rejected. {problem} When the folder is back, use Review > \
+                 Bulk tools > \"Reject boxes of unwanted classes\", with Frames set to all collected.",
+                gone.join(", ")
+            );
+            a.insert("folder_missing".into(), true.into());
+            a.insert("note".into(), note.into());
+        }
+        success(answer)
     })
     .await)
 }
@@ -767,9 +830,8 @@ mod tests {
     /// 503 that says so, and the export leaves nothing behind.
     #[tokio::test]
     async fn an_export_or_import_during_a_stop_answers_503_and_leaves_nothing() {
-        let root = std::env::temp_dir().join(format!("bop-files-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (d, r) = (root.join("dataset"), root.clone());
+        let root = crate::test_dirs::TempDir::new("files");
+        let (d, r) = (root.join("dataset"), root.to_path_buf());
         let state = test_state_with(move |c| {
             c.download_dir = Some(r);
             c.collect.dir = Some(d);
@@ -823,6 +885,5 @@ mod tests {
         assert!(m.contains("after 0 of 1 files"), "{m}");
         assert!(m.contains("Import the folder again"), "{m}");
         assert_eq!(frame.labels().unwrap().unwrap(), reviewed, "untouched");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -8,22 +8,26 @@
 // from GET /v1/benchmark/tune/images, debounced, the previous request aborted). Save writes the
 // slider's value: POST /v1/benchmark/apply-profiles `profile=<device>|<value>|<model>` (and
 // `use=<device>|<model>` when Run on names another device); a low-confidence pick asks first, in
-// the page; a pick on another model's detections (relative) or on a flat curve, or a target not
+// the page, and so does a suggestion on images its model trained on, or may have (the server's
+// `trainedOn`; not a value of the slider), which Save all leaves out and names; a pick on another model's detections (relative) or on a flat curve, or a target not
 // met, cannot be saved (the server's `notSavable`). Save sits in a bar under the strips that stays
 // at the window's foot while they scroll (BenchCore.saveLine: what it replaces, where the model
 // runs); the side card's counts line is the grid's (BenchCore.countsLine, the strips' totals); a
 // model that is not enabled gets a note with a link to its Config row (BenchCore.configState).
-// All models and devices: the Compare view's rows of the same set (saved, suggested, the goal and
-// FA/100 at the saved and the suggested value: `atSaved` / `atSuggested`) with Run on radios;
-// Save all / Save thresholds only post explicit values. Every save answers with Undo (the
-// server's `undo` pairs) and, when a device change waits for one, Restart now.
+// All models and devices: the Compare view's rows of the same set, each with its own Tune view's
+// suggestion (`picks=1`: saved, suggested, the goal and FA/100 at both, why it cannot be saved), as
+// the card shows it: Compare's own suggestion is picked on the classes all its models know. Save
+// all / Save thresholds only post those values. Run on: the device each model is set to; a save posts
+// `use=` only for a device chosen here that is another one (`newDevice`), Save all only one its table
+// has a row for (else it is named as not saved), and the choice is gone once saved. Every save answers with Undo (the server's `undo` pairs) and, when a device change waits
+// for one, Restart now.
 (function () {
   "use strict";
   var BC = window.BenchCore, PB = window.PrismBench, S = window.BenchShell, C = PB.charts, F = window.BenchFrames, el = PB.el, fmt = BC.fmt;
   if (!S || !C || !F) return;
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
-  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
+  var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, picks: [], picksNote: "", tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
   // One Compare and one tune request at a time, the latest choice wins (PrismPoll.latest).
   var compareLoads = PrismPoll.latest(), tuneLoads = PrismPoll.latest();
   var bodyEl = $("tune-body"), emptyEl = $("tune-empty");
@@ -70,13 +74,13 @@
   function loadCompare() {
     var t = compareLoads.begin();
     bodyEl.setAttribute("aria-busy", "true"); // until the set's rows (and its tune view) show
-    return PB.getJSON(api("/v1/benchmark/compare", {set: st.set}), t.init).then(function (j) {
+    return PB.getJSON(api("/v1/benchmark/compare", {set: st.set, picks: 1}), t.init).then(function (j) {
       if (!t.wins(j)) return false; // a newer choice took its place
       if (!tuneLoads.busy()) bodyEl.removeAttribute("aria-busy");
       if (j._status === 404) { bodyEl.hidden = true; emptyEl.hidden = false; return false; }
       if (!j.success) { showError((j.message || "The results did not load.") + " Reload the page to try again.", "compare"); return false; }
       if (st.err === "compare") showError("");
-      st.compare = j.compare;
+      st.compare = j.compare; st.picks = j.picks || []; st.picksNote = j.picksNote || "";
       if (!st.set && j.compare.set) st.set = j.compare.set.id;
       S.setGoal(j.compare.goal);
       return true;
@@ -115,7 +119,12 @@
   function loadSet(fresh) {
     return loadCompare().then(function (ok) {
       if (!ok) return;
-      if (!st.model) { var r0 = st.compare.rows.filter(function (r) { return r.block === "ok"; })[0] || st.compare.rows[0]; if (r0) { st.model = r0.model; st.device = r0.device; } }
+      if (!st.model) {
+        // The best row, one whose threshold can be saved first.
+        var fair = st.compare.rows.filter(function (r) { return r.block === "ok"; });
+        var r0 = fair.filter(function (r) { return !notSavable(r); })[0] || fair[0] || st.compare.rows[0];
+        if (r0) { st.model = r0.model; st.device = r0.device; }
+      }
       if (!st.model) { bodyEl.hidden = true; emptyEl.hidden = false; return; }
       renderAll();
       if (fresh || !st.tune || st.tune.set !== st.set || tuneLoads.busy()) loadTune();
@@ -142,7 +151,7 @@
   $("t-model").addEventListener("change", function (e) { st.model = e.target.value; st.device = ""; loadTune(); });
   $("t-device").addEventListener("change", function (e) { st.device = e.target.value; loadTune(); });
   // A set change: the tune answer in flight is of the set before (it would pull the page back).
-  $("t-set").addEventListener("change", function (e) { st.set = e.target.value; tuneLoads.stop(); loadSet(false); });
+  $("t-set").addEventListener("change", function (e) { st.set = e.target.value; $("t-all-confirm").hidden = true; tuneLoads.stop(); loadSet(false); });
 
   // ---- chart ----------------------------------------------------------------------------------------
   var chartSvg = null;
@@ -150,6 +159,8 @@
     var t = st.tune, box = $("t-chart"), o = objectiveOf(t);
     var faMax = C.niceMax(Math.max(5, Math.max.apply(null, t.grid.map(function (r) { return r.fa100 || 0; }))));
     var name = t.objectiveName || "Goal";
+    // The left axis runs from 0, or from under it where Youden's J is below 0 (more alerts on empty frames).
+    var least = Math.min.apply(null, t.grid.map(function (r) { return valueAt(r, o) || 0; }).concat([0])), yMin = Math.floor(least * 4) / 4;
     var series = [
       {id: "goal", label: name, cls: "c-f", points: t.grid.map(function (r) { return {x: r.threshold, y: valueAt(r, o)}; })},
       {id: "recall", label: "Recall", cls: "c-r", points: t.grid.map(function (r) { return {x: r.threshold, y: r.recall}; })},
@@ -166,9 +177,9 @@
     var first = t.grid.length ? t.grid[0].threshold : 0.05, last = t.grid.length ? t.grid[t.grid.length - 1].threshold : 1;
     chartSvg = C.lineChart(series, {
       title: name + ", recall, precision and false alerts against the threshold for " + t.model + " on " + t.device,
-      desc: "Left axis 0 to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
+      desc: "Left axis " + yMin + " to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
       xMin: first, xMax: last, xTicks: [0.05, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= first - 1e-9 && v <= last + 1e-9; }), xFmt: function (v) { return v.toFixed(2); },
-      yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
+      yMin: yMin, yTicks: [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= yMin; }), yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
       right: {max: faMax, label: "FA/100", fmt: function (v) { return String(Math.round(v)); }, hover: fmt.n1},
       bands: sug && sug.plateau ? [{x1: sug.plateau[0], x2: sug.plateau[1]}] : [], marks: marks, hlines: hl, top: 30,
       cursor: {x: st.t}, xLabel: "threshold →", avail: box.clientWidth,
@@ -211,7 +222,8 @@
 
   function big(k, v, d) { return el("div", {}, [el("span", {class: "k", text: k}), el("span", {class: "v", text: v}), d]); }
   function delta(a, b, better, dp) {
-    if (!BC.has(b)) return el("span", {class: "d", text: "nothing saved for this device"});
+    if (!st.tune.saved) return el("span", {class: "d", text: "nothing saved for this device"});
+    if (!BC.has(b)) return el("span", {class: "d", text: "no figure at the saved " + fmt.n2(st.tune.saved.threshold)});
     if (!BC.has(a)) return el("span", {class: "d", text: "-"});
     var d = a - b;
     if (Math.abs(d) < (dp === 1 ? 0.05 : 0.005)) return el("span", {class: "d", text: "same as saved"});
@@ -225,15 +237,17 @@
     slider.setAttribute("aria-valuetext", fmt.n2(st.t) + (sug && Math.abs(st.t - sug.threshold) < 0.004 ? ", suggested" : ""));
     if (sug) {
       kids.push(el("h3", {text: "Suggested " + fmt.n2(sug.threshold)}));
-      // How it was validated; the server's low-confidence reason (too little data, or a fold that
-      // borrowed the pick on every frame) follows as its own line.
+      // How it was validated; the server's low-confidence reason (too little data to rely on, or a
+      // fold that borrowed the pick on every frame) follows as its own line.
       var cv = BC.cvText(t);
       var range = BC.rangeText(sug.plateau);
       kids.push(el("p", {class: "small muted", text: cv + " " + (range ? "Equally good: " + range + "." : "No other value scores as well.")}));
     } else kids.push(el("h3", {text: "No suggestion"}));
+    if (t.classesNote) kids.push(el("p", {class: "small muted", text: t.classesNote}));
     if (t.lowConfidence) kids.push(el("p", {class: "warn small", text: cap(t.lowConfidence)}));
+    if (t.trainedOn && t.savable) kids.push(el("p", {class: "warn small", text: cap(t.trainedOn) + "."}));
     if (t.flatNote) kids.push(el("p", {class: "warn small", text: t.flatNote}));
-    if (t.target) kids.push(el("p", {class: (t.target.met ? "notice" : "warn") + " small", text: "Target " + t.target.text + (t.target.met ? " on frames the pick never saw." : ". Saving is off.")}));
+    if (t.target) kids.push(el("p", {class: (t.target.met ? "notice" : "warn") + " small", text: "Target " + t.target.text + (t.target.met ? BC.targetMetOn(t) : ". Saving is off.")}));
     if (t.relative) kids.push(el("p", {class: "warn small", text: "These images have no labels: the curve is against another model's detections, so it cannot be saved."}));
     kids.push(el("p", {class: "small", text: "At " + fmt.n2(st.t) + (sug && Math.abs(st.t - sug.threshold) < 0.004 ? " (suggested)" : "") + ":"}));
     var sv0 = function (f) { return sv ? f(sv) : null; };
@@ -278,35 +292,58 @@
     var p = st.cfg; if (!p || !p.models) return null;
     return p.models.filter(function (m) { return String(m.name).toLowerCase() === String(name).toLowerCase(); })[0] || null;
   }
-  // The device the model runs on now (loaded), else the one the config resolves to.
+  // The device the model is set to (what the config resolves to), else the one it runs on.
   function configuredDevice(model) {
     var m = configModel(model);
-    return m ? (m.running && m.running.device) || m.resolvedDevice || null : null;
+    return m ? m.resolvedDevice || (m.running && m.running.device) || null : null;
   }
-  function runsOn(model) { return st.useDev[model] || configuredDevice(model); }
-  // Where the model serves, for the words "in use" and "runs on": nothing for a model the config
-  // has but does not enable (its note says so; it runs nowhere).
+  // The other device chosen for `model` under Run on, not saved yet: what a save's `use=` posts
+  // (null: nothing chosen, or the device it is set to). Only for a model of the config.
+  function newDevice(model) {
+    var to = st.useDev[model], now = configuredDevice(model);
+    if (!to || (st.cfg && !configModel(model))) return null;
+    return now && BC.sameDevice(to, now) ? null : to;
+  }
+  // The device ticked under Run on: null while it is not known.
+  function chosenDevice(model) { return newDevice(model) || configuredDevice(model); }
+  // Where the model serves now, for the words "in use" and "runs on": the device it is loaded on
+  // (after a save the old one until the new one has loaded), else the one it is set to; nothing for
+  // a model the config has but does not enable (its note says so; it runs nowhere).
   function servesOn(model) {
-    var c = BC.configState(st.cfg && st.cfg.models, model);
-    return c && !c.enabled ? null : runsOn(model);
+    var m = configModel(model);
+    return m && m.enabled !== false ? (m.running && m.running.device) || m.resolvedDevice || null : null;
+  }
+  // A device saved for a model is no choice any more: the config says it from now on. One chosen
+  // since the save was sent stays a choice.
+  function afterSave(pairs) {
+    pairs.forEach(function (p) {
+      var i = p[1].indexOf("|"), m = p[1].slice(i + 1);
+      if (p[0] === "use" && st.useDev[m] === p[1].slice(0, i)) delete st.useDev[m];
+    });
+    window.PrismLive.poll();
+    refresh();
   }
   // The single save's answer: one node, kept through the card's re-renders.
   var resultBox = el("div", {class: "bn-result", role: "status", "aria-live": "polite"});
-  function post(pairs, label, box, button) {
+  // `suggested`: the thresholds among `pairs` are suggestions, not values of the slider. `buttons` rest
+  // until the answer, and while an Undo runs: a second save into the same `box` would take the Undo of the
+  // first away. (A card drawn again meanwhile has a new Save, which does not rest.)
+  function post(pairs, label, box, buttons, suggested) {
     var b = new URLSearchParams(); pairs.forEach(function (p) { b.append(p[0], p[1]); });
-    if (button) button.disabled = true;
+    buttons.forEach(function (x) { x.disabled = true; });
     box.replaceChildren(el("p", {class: "muted small", text: "Saving…"}));
     return PB.post("/v1/benchmark/apply-profiles", b).then(function (j) {
-      if (button) button.disabled = false;
+      buttons.forEach(function (x) { x.disabled = false; });
       if (!j.success) { say(box, (j.message || "Nothing was saved.") + " Nothing changed.", "error"); return j; }
       var extra = [];
       if (j.undo && j.undo.length) {
         var u = el("button", {type: "button", class: "small secondary", text: "Undo"});
         u.addEventListener("click", function () {
-          u.disabled = true;
+          var rest = buttons.concat(u); rest.forEach(function (x) { x.disabled = true; });
           PB.post("/v1/benchmark/apply-profiles", new URLSearchParams(j.undo.map(function (p) { return [p[0], p[1]]; }))).then(function (k) {
-            say(box, k.success ? "Undone: the previous values are back." : (k.message || "Not undone.") + " Try again.", k.success ? "ok" : "error");
-            if (k.success) refresh();
+            rest.forEach(function (x) { x.disabled = false; });
+            say(box, k.success ? "Undone: the previous values are back." : (k.message || "Not undone.") + " Try again.", k.success ? "ok" : "error", k.success ? [] : [u]);
+            if (k.success) afterSave(j.undo);
           });
         });
         extra.push(u);
@@ -316,8 +353,10 @@
         r.addEventListener("click", function () { confirmRestart(box, r); });
         extra.push(r);
       }
-      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : ""), "ok", extra);
-      refresh();
+      // A suggestion that changed something: for which goal, and that it is of another machine's results.
+      var set = j.changes && j.changes.profiles, picked = suggested && set && set.length, tried = picked ? S.triedGoal() : null;
+      say(box, (j.message || label) + (j.needsRestart ? " The device change waits for a restart." : "") + (tried ? " Picked for the goal you are trying (" + tried + "), which is not saved." : "") + (picked && st.picksNote ? " " + st.picksNote : ""), "ok", extra);
+      afterSave(pairs);
       return j;
     });
   }
@@ -337,6 +376,11 @@
       el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "Config > Models"}), ".");
     box.hidden = false;
   }
+  // The card again after what it shows changed: not while its question is open (that would close it
+  // unread), then once it is answered.
+  var cardWaits = false;
+  function redrawCard() { if ($("t-save-confirm").hidden) renderSave(); else cardWaits = true; }
+  function cardAnswered() { if (cardWaits) redrawCard(); }
   // The card holds what is saved now and where the model runs; the bar under the strips (sticky
   // while they scroll) holds Save, one line on what it replaces, and its confirmation.
   function renderSave() {
@@ -345,38 +389,42 @@
     var btn = el("button", {type: "button", id: "t-save-one", text: "Save " + fmt.n2(st.t) + " for " + t.model + " on " + t.device});
     btn.disabled = !t.savable;
     var conf = $("t-save-confirm");
-    conf.hidden = true; conf.replaceChildren();
+    conf.hidden = true; conf.replaceChildren(); cardWaits = false;
     $("t-save-btns").replaceChildren(btn);
     $("t-save-bar").appendChild(resultBox);
     $("t-save-bar").hidden = false;
     noteDisabled();
     if (t.confirm && t.savable) kids.push(el("p", {class: "small muted", text: "Low confidence: saving asks you to confirm first."}));
-    var devs = t.devices || [t.device], on = runsOn(t.model), serving = servesOn(t.model);
+    else if (t.trainedOn && t.savable) kids.push(el("p", {class: "small muted", text: "Saving the suggested value asks you to confirm first."}));
+    var devs = t.devices || [t.device], on = chosenDevice(t.model), serving = servesOn(t.model);
     var radios = el("div", {role: "radiogroup", "aria-label": "Run " + t.model + " on"});
     devs.forEach(function (d) {
-      var r = el("input", {type: "radio", name: "t-runon", value: d}); r.checked = BC.sameDevice(d, on || t.device);
-      r.addEventListener("change", function () { if (r.checked) { st.useDev[t.model] = d; renderAllTable(); } });
-      radios.appendChild(el("label", {class: "check"}, [r, " ", el("code", {text: d}), BC.has(serving) && BC.sameDevice(d, serving) && !st.useDev[t.model] ? el("span", {class: "muted small", text: " in use"}) : null]));
+      var r = el("input", {type: "radio", name: "t-runon", value: d}); r.checked = !!on && BC.sameDevice(d, on);
+      r.addEventListener("change", function () { if (r.checked) { st.useDev[t.model] = d; conf.hidden = true; cardAnswered(); renderAllTable(); } });
+      radios.appendChild(el("label", {class: "check"}, [r, " ", el("code", {text: d}), BC.has(serving) && BC.sameDevice(d, serving) ? el("span", {class: "muted small", text: " in use"}) : null]));
     });
     radios.addEventListener("change", updateSave);
-    kids.push(el("h3", {text: "Run " + t.model + " on"}), radios);
+    if (!st.cfg || configModel(t.model)) kids.push(el("h3", {text: "Run " + t.model + " on"}), radios);
     kids.push(el("p", {class: "small muted", id: "t-bi"}));
     box.replaceChildren.apply(box, kids);
     updateSave();
     btn.addEventListener("click", function () {
       var pairs = [["profile", t.device + "|" + st.t.toFixed(2) + "|" + t.model]];
-      var choice = st.useDev[t.model], now = configuredDevice(t.model);
-      if (choice && !(now && BC.sameDevice(choice, now))) pairs.push(["use", choice + "|" + t.model]);
-      if (t.confirm) {
+      var to = newDevice(t.model), sug = !!t.suggested && t.suggested.threshold.toFixed(2) === st.t.toFixed(2);
+      if (to) pairs.push(["use", to + "|" + t.model]);
+      var why = t.confirm ? [cap(t.lowConfidence || "This pick rests on little data.")] : [];
+      if (sug && t.trainedOn) why.push(cap(t.trainedOn) + ".");
+      if (why.length) {
         conf.hidden = false;
-        conf.replaceChildren(el("p", {text: cap(t.lowConfidence || "This pick rests on little data.") + " Save " + fmt.n2(st.t) + " anyway?"}));
+        conf.replaceChildren(el("p", {text: why.join(" ") + " Save " + fmt.n2(st.t) + " anyway?"}));
         var yes = el("button", {type: "button", text: "Save anyway"}), no = el("button", {type: "button", class: "secondary", text: "Cancel"});
-        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, btn); });
-        no.addEventListener("click", function () { conf.hidden = true; btn.focus(); });
+        yes.addEventListener("click", function () { conf.hidden = true; post(pairs, "Saved.", resultBox, [btn], sug).then(cardAnswered); });
+        no.addEventListener("click", function () { conf.hidden = true; cardAnswered(); $("t-save-btns").firstChild.focus(); });
         conf.appendChild(el("div", {class: "actions"}, [yes, no])); yes.focus();
         return;
       }
-      post(pairs, "Saved.", resultBox, btn);
+      conf.hidden = true; // a question about the value before is over
+      post(pairs, "Saved.", resultBox, [btn], sug).then(cardAnswered);
     });
   }
 
@@ -385,43 +433,46 @@
     var t = st.tune, btn = $("t-save-one"), bi = $("t-bi");
     if (!t || !btn) return;
     btn.textContent = "Save " + fmt.n2(st.t) + " for " + t.model + " on " + t.device;
-    PrismDom.say($("t-save-line"), t.savable ? "" : "alert", BC.saveLine(t, servesOn(t.model), st.t));
+    PrismDom.say($("t-save-line"), t.savable ? "" : "alert", BC.saveLine(t, servesOn(t.model), st.t, newDevice(t.model)));
     bi.textContent = "Blue Iris: set the cameras that use " + t.model + " to a minimum confidence of " + Math.round(st.t * 100) + "% or lower.";
   }
 
   // ---- all models and devices ------------------------------------------------------------------------
-  function savableRow(r) {
-    if (!BC.has(r.confidence)) return "no suggestion";
-    if (r.flags && r.flags.relative) return "labels are another model's detections";
-    if (r.flags && r.flags.flat) return "every threshold scores the same";
-    if (r.flags && r.flags.unmet) return "target not met";
-    if (r.flags && r.flags.trainedHere) return "trained on these frames";
-    return null;
+  // The row's own suggestion (its Tune view's, from the server), or null.
+  function pickOf(r) { return st.picks.filter(function (p) { return p.model === r.model && BC.sameDevice(p.device, r.device); })[0] || null; }
+  // Why Save all leaves the row alone (null: it saves it).
+  function notSavable(r) {
+    var p = pickOf(r);
+    if (p && p.notSavable) return p.notSavable;
+    // Removed since the results were read: one such name would make the server refuse the whole save.
+    if (st.cfg && !configModel(r.model)) return "not savable: this model is no longer in the config";
+    if (!p || !BC.has(p.threshold)) return "not savable: no suggestion";
+    return p.trainedOn || null; // the card can save it, after a question
   }
   function renderAllTable() {
+    $("t-all-confirm").hidden = true; // it asks about the table before
     var rows = (st.compare && st.compare.rows) || [], tbl = $("t-all");
     var head = el("tr", {}, [["Model", "model"], ["Device", "device"], ["Saved", "saved", 1], ["Suggested", "sug", 1], ["Goal now → new", "goal", 1], ["FA/100 now → new", "fa", 1], ["Run on", "-"]].map(function (h) {
       var c = el("th", {scope: "col", class: h[2] ? "num" : null, text: h[0], "data-sort-col": h[1]}); if (h[1] === "-") c.setAttribute("data-sort-off", ""); return c;
     }));
-    var groups = {};
     var body = el("tbody", {}, rows.map(function (r) {
-      var a = r.atSaved || {}, b = r.atSuggested || {}, no = savableRow(r);
+      var p = pickOf(r) || {}, a = p.atSaved || {}, b = p.atSuggested || {}, no = notSavable(r), alone = no && no === p.trainedOn, f = r.flags || {};
       var name = el("span", {}, [el("button", {type: "button", class: "link-like", text: r.model})]);
       name.firstChild.addEventListener("click", function () { st.model = r.model; st.device = r.device; loadTune(); window.scrollTo({top: 0, behavior: window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"}); });
-      BC.rowChips(r).filter(function (c) { return /low confidence|target not met|relative|flat|trained here|training unknown/.test(c.text); }).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
+      // What the row's Suggested cell does not say: where it trained, why it is not saved, and too little data for its own pick.
+      BC.rowChips({flags: {trainedHere: f.trainedHere, trainedOnShare: f.trainedOnShare, unknownSeen: f.unknownSeen, notSavable: alone ? null : no, savedAlone: alone ? no : null, lowConfidence: p.lowConfidence}}).forEach(function (c) { var t = el("button", {type: "button", class: "term " + c.cls, "data-tip": c.tip, "aria-expanded": "false"}); t.textContent = c.text; name.appendChild(document.createTextNode(" ")); name.appendChild(t); });
       var radio = el("input", {type: "radio", name: "use-" + r.model, value: r.device, "aria-label": "Run " + r.model + " on " + r.device});
-      var on = runsOn(r.model); radio.checked = on ? BC.sameDevice(on, r.device) : !groups[r.model];
-      groups[r.model] = true;
-      radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; if (st.tune && st.tune.model === r.model) renderSave(); } });
+      var on = chosenDevice(r.model); radio.checked = !!on && BC.sameDevice(on, r.device);
+      radio.addEventListener("change", function () { if (radio.checked) { st.useDev[r.model] = r.device; $("t-all-confirm").hidden = true; if (st.tune && st.tune.model === r.model) renderSave(); } });
       var current = st.tune && st.tune.model === r.model && BC.sameDevice(st.tune.device, r.device);
       return el("tr", {class: current ? "top" : null, "data-best": String(r.position || 0)}, [
         el("td", {class: "bn-lead rc-title", "data-label": "Model"}, [name]),
         el("td", {"data-label": "Device"}, [el("code", {text: r.device})]),
-        el("td", {class: "num", "data-label": "Saved", text: BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "-"}),
-        el("td", {class: "num", "data-label": "Suggested", text: BC.has(r.confidence) ? fmt.n2(r.confidence) + (BC.rangeText(r.plateau) ? " (" + BC.rangeText(r.plateau) + ")" : "") + (no ? " · not savable: " + no : "") : "-"}),
+        el("td", {class: "num", "data-label": "Saved", text: fmt.n2(p.saved)}),
+        el("td", {class: "num", "data-label": "Suggested", text: fmt.n2(p.threshold) + (BC.rangeText(p.plateau) ? " (" + BC.rangeText(p.plateau) + ")" : "")}),
         el("td", {class: "num", "data-label": "Goal now → new", text: fmt.n2(a.value) + " → " + fmt.n2(b.value)}),
         el("td", {class: "num", "data-label": "FA/100 now → new", text: fmt.n1(a.fa100) + " → " + fmt.n1(b.fa100)}),
-        el("td", {"data-label": "Run on"}, [el("label", {class: "bn-radio-cell"}, [radio])])
+        el("td", {"data-label": "Run on"}, [st.cfg && !configModel(r.model) ? "-" : el("label", {class: "bn-radio-cell"}, [radio])])
       ]);
     }));
     tbl.replaceChildren(el("thead", {}, [head]), body);
@@ -430,43 +481,42 @@
   function saveAll(useDevices, includeLow) {
     var rows = (st.compare && st.compare.rows) || [], pairs = [], skipped = [], low = [];
     rows.forEach(function (r) {
-      var no = savableRow(r);
+      var no = notSavable(r), p = pickOf(r);
       if (no) { skipped.push(r.model + " on " + r.device + " (" + no + ")"); return; }
-      if (r.flags && r.flags.lowConfidence && !includeLow) { low.push(r); return; }
-      pairs.push(["profile", r.device + "|" + r.confidence.toFixed(2) + "|" + r.model]);
+      if (p.lowConfidence && !includeLow) { low.push(r); return; }
+      pairs.push(["profile", r.device + "|" + p.threshold.toFixed(2) + "|" + r.model]);
     });
-    if (useDevices) {
-      var models = {};
-      rows.forEach(function (r) { models[r.model] = true; });
-      Object.keys(models).forEach(function (m) {
-        var radio = document.querySelector('#t-all input[type=radio][name="use-' + (window.CSS && CSS.escape ? CSS.escape(m) : m) + '"]:checked');
-        if (radio) pairs.push(["use", radio.value + "|" + m]);
-      });
-    }
+    // A chosen device without a row here (chosen on other images, or on the card) shows nowhere in
+    // the table: named, not posted.
+    if (useDevices) Object.keys(st.useDev).forEach(function (m) {
+      var to = newDevice(m); if (!to) return;
+      if (rows.some(function (r) { return r.model === m && BC.sameDevice(r.device, to); })) pairs.push(["use", to + "|" + m]);
+      else skipped.push(to + " as the device of " + m + " (not measured on these images)");
+    });
     return {pairs: pairs, skipped: skipped, low: low};
   }
   function doSaveAll(useDevices, button) {
     var box = $("t-result"), conf = $("t-all-confirm");
     if (tableSet() !== st.set) { say(box, "The table of these images is still loading: save once it shows.", "error"); return; }
-    var plan = saveAll(useDevices, false);
-    var go = function (includeLow) {
+    // What the question is about is what its answer saves.
+    var plan = saveAll(useDevices, false), whole = saveAll(useDevices, true);
+    var go = function (p) {
       conf.hidden = true;
-      var p = saveAll(useDevices, includeLow);
       if (!p.pairs.length) { say(box, "Nothing to save: " + (p.skipped.join("; ") || "no suggestion") + ".", "error"); return; }
-      post(p.pairs, "Saved.", box, button).then(function (j) {
+      post(p.pairs, "Saved.", box, [$("t-save-all"), $("t-save-conf")], true).then(function (j) {
         if (j && j.success && p.skipped.length) box.firstChild.appendChild(el("span", {class: "small", text: " Not saved: " + p.skipped.join("; ") + "."}));
       });
     };
     if (plan.low.length) {
-      $("t-all-confirm-text").textContent = plan.low.length + " suggestion" + (plan.low.length === 1 ? " rests" : "s rest") + " on too little data to cross-validate (" + plan.low.map(function (r) { return r.model + " on " + r.device; }).join(", ") + "). Save " + (plan.low.length === 1 ? "it" : "them") + " too?";
+      $("t-all-confirm-text").textContent = plan.low.length + " suggestion" + (plan.low.length === 1 ? " rests" : "s rest") + " on too little data (" + plan.low.map(function (r) { return r.model + " on " + r.device; }).join(", ") + "). Save " + (plan.low.length === 1 ? "it" : "them") + " too?";
       conf.hidden = false;
-      $("t-all-yes").onclick = function () { go(true); };
-      $("t-all-skip").onclick = function () { go(false); };
+      $("t-all-yes").onclick = function () { go(whole); };
+      $("t-all-skip").onclick = function () { go(plan); };
       $("t-all-no").onclick = function () { conf.hidden = true; button.focus(); };
       $("t-all-yes").focus();
       return;
     }
-    go(false);
+    go(plan);
   }
   $("t-save-all").addEventListener("click", function () { doSaveAll(true, $("t-save-all")); });
   $("t-save-conf").addEventListener("click", function () { doSaveAll(false, $("t-save-conf")); });
@@ -479,14 +529,16 @@
     loadSet(false);
     PB.getJSON(api("/v1/benchmark/tune", {model: st.model, device: st.device, set: st.set})).then(function (j) {
       // Only onto the same combo and set, and never over a choice still loading.
-      if (j.success && st.tune && !tuneLoads.busy() && j.tune.model === st.tune.model && j.tune.device === st.tune.device && j.tune.set === st.tune.set) { st.tune = j.tune; drawChart(); setT(st.t, false); renderSave(); }
+      if (j.success && st.tune && !tuneLoads.busy() && j.tune.model === st.tune.model && j.tune.device === st.tune.device && j.tune.set === st.tune.set) { st.tune = j.tune; drawChart(); setT(st.t, false); redrawCard(); }
     });
   }
+  // Where the models are set to run and run: only a change of it redraws the card and the table.
+  function placesOf(p) { return JSON.stringify(((p && p.models) || []).map(function (m) { return [m.name, m.enabled, m.resolvedDevice, m.running && m.running.device]; })); }
   PrismLive.onConfig(function (p) {
-    var first = !st.cfg; st.cfg = p;
+    var same = st.cfg && placesOf(st.cfg) === placesOf(p); st.cfg = p;
     noteDisabled();
-    if (!first) return;
-    if (st.tune) renderSave();
+    if (same) return;
+    if (st.tune) redrawCard();
     if (st.compare) renderAllTable();
   });
   var rt = null, lastW = 0;

@@ -1,20 +1,13 @@
 //! The accounts store: fail-closed loading, the account operations and the lock.
 
 use super::*;
+use crate::test_dirs::TempDir;
 use std::time::Duration;
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bo_accounts_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(TempDir::new("accounts"))
 }
 
 const PW: &str = "correct horse battery staple violet";
@@ -378,6 +371,46 @@ fn the_cache_reads_again_only_after_a_change() {
     assert_eq!(*cache.get(), Snapshot::Missing);
 }
 
+/// A file that cannot be read closes sign-in only as long as that lasts: it reads again with the
+/// same time and length.
+#[test]
+fn the_cache_does_not_keep_a_failed_read() {
+    let d = scratch();
+    let path = with_users(&d, &[]).path();
+    let cache = Cached::new(&d.0);
+    let during;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        let _held = open.read(true).share_mode(0).open(&path).unwrap();
+        during = cache.get();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        during = cache.get();
+        mode(0o600);
+    }
+    #[cfg(windows)]
+    let root = false;
+    // Root reads everything.
+    #[cfg(unix)]
+    let root = crate::command::euid() == Some(0);
+    if !root {
+        assert!(matches!(&*during, Snapshot::Broken(m) if m.contains("could not read")));
+    }
+    let after = cache.get();
+    assert!(matches!(&*after, Snapshot::Users(_)), "{after:?}");
+    // One that reads and is damaged is kept.
+    std::fs::write(&path, "garbage").unwrap();
+    let damaged = cache.get();
+    assert!(matches!(&*damaged, Snapshot::Broken(_)));
+    assert!(Arc::ptr_eq(&damaged, &cache.get()));
+}
+
 #[test]
 fn now_is_unix_seconds() {
     assert!(now() > 1_762_560_000);
@@ -400,4 +433,38 @@ fn files_are_private_on_unix() {
         mode(&crate::private_dir::path(&d2.0).join(setup::FILE_NAME)),
         0o600
     );
+}
+
+/// What the service's account alone may read says how to run a command here, in every error of
+/// the accounts folder.
+#[cfg(unix)]
+#[test]
+fn a_refused_file_says_how_to_run_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::test_dirs::TempDir::new("auth-closed");
+    let root = dir.join("data");
+    let store = Store::open(&root);
+    let auth = store.path().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&auth).unwrap();
+    std::fs::write(store.path(), b"{}").unwrap();
+    std::fs::write(auth.join("setup-code"), b"x").unwrap();
+    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = std::fs::metadata(store.path()).is_err();
+    let errors = closed.then(|| {
+        [
+            format!("{:#}", store.load().unwrap_err()),
+            format!("{:#}", setup::read_code(&root).unwrap_err()),
+            format!("{:#}", lock::lock(&auth).unwrap_err()),
+            match &*Cached::new(&root).get() {
+                Snapshot::Broken(why) => why.clone(),
+                other => panic!("{other:?}"),
+            },
+        ]
+    });
+    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Root reads everything.
+    for e in errors.into_iter().flatten() {
+        assert!(e.contains(&crate::cli::shown::rights_hint()), "{e}");
+        assert!(!e.contains("as the service's account"), "{e}");
+    }
 }

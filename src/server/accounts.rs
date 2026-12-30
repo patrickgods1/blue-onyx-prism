@@ -13,7 +13,8 @@
 //!   cannot use these routes at all (manage accounts with `blue-onyx-prism user ...` on the
 //!   server, or sign in).
 //! - **Answers:** browsers get the Config page again at the card (`#accounts`) with a notice or
-//!   an error and the route's status; other clients JSON (`success`, `message`). Removing your
+//!   an error and the route's status, after a refused new account with its name as typed (never a
+//!   password); other clients JSON (`success`, `message`). Removing your
 //!   own account and signing out everywhere end this browser's session too: 303 to `/login`.
 //! - **What ends what:** a removed account's sessions and device cookies go at once; a password
 //!   change ends every other session of the account (its generation goes up) and gives this
@@ -29,10 +30,12 @@
 //! written to the data root the process started with ([`crate::accounts::Auth::data_root`]).
 
 use super::auth::{self, SignedIn, Via};
+use super::config_page::{PageCtx, accounts_result};
 use super::{AppState, blocking, wants_html};
 use crate::accounts::lockout;
 use crate::accounts::sessions::{ABSOLUTE_SECS, SessionId};
 use crate::accounts::{self, Refused, Snapshot, Store, cookies, password};
+use crate::cli::shown::{self, ShownCommand};
 use crate::logthrottle::Throttle;
 use axum::Json;
 use axum::extract::rejection::{ExtensionRejection, FormRejection};
@@ -40,6 +43,7 @@ use axum::extract::{ConnectInfo, Extension, Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -59,11 +63,16 @@ static BUSY_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// What a wrong current password reads.
 const WRONG_CURRENT: &str = "Wrong password: type the password you sign in with as your current \
                              password. Nothing was changed.";
-/// What the API token reads on these routes.
-const TOKEN_REFUSED: &str = "The API token cannot change accounts: every change is confirmed \
-                             with the signed-in account's current password, and the token has \
-                             none. Sign in with an account, or use `blue-onyx-prism user ...` \
-                             on the server.";
+/// What the API token reads on these routes, for the service with the config file at `config`.
+fn token_refused(config: &Path) -> String {
+    let c = shown::shown_for(config, "user add NAME");
+    format!(
+        "The API token cannot change accounts: every change is confirmed with the signed-in \
+         account's current password, and the token has none. Sign in with an account, or make the \
+         change on the server, for example: `{}`. {}",
+        c.command, c.note
+    )
+}
 
 // ---------------------------------------------------------------------------------------------
 // The card
@@ -87,12 +96,14 @@ pub(super) struct AccountsPanel {
     pub(super) rows: Vec<AccountRow>,
     /// The accounts file cannot be used (or is missing): why, instead of the list.
     pub(super) closed: Option<String>,
-    /// The signed-in account, when the page knows it.
+    /// The signed-in account; None with the API token.
     pub(super) me: Option<String>,
     /// Signed in with the API token: the forms are left out.
     pub(super) token: bool,
+    /// The username of a refused *Add an account*, shown again as typed. Never a password.
+    pub(super) typed_name: String,
     /// The command that resets a forgotten password on the server.
-    pub(super) reset_command: String,
+    pub(super) reset_command: ShownCommand,
 }
 
 /// `secs` (unix) in the process-wide zone, `YYYY-MM-DD HH:MM PST`.
@@ -157,10 +168,8 @@ impl AccountsPanel {
             closed,
             me: None,
             token: false,
-            reset_command: crate::resources::hf_token::cli_command_for(
-                &state.config_path,
-                "user reset-password <name>",
-            ),
+            typed_name: String::new(),
+            reset_command: shown::shown_for(&state.config_path, "user reset-password NAME"),
         }
     }
 
@@ -190,6 +199,8 @@ struct Ctx {
     peer: Option<SocketAddr>,
     headers: HeaderMap,
     html: bool,
+    /// The username typed in *Add an account* (`add` sets it): a refusal shows it again.
+    typed_name: String,
 }
 
 impl Ctx {
@@ -215,6 +226,7 @@ impl Ctx {
             peer,
             headers,
             html,
+            typed_name: String::new(),
         };
         if ctx.signed.via != Via::Session {
             if let Some(dropped) = TOKEN_WARNS.allow_now() {
@@ -222,7 +234,7 @@ impl Ctx {
             }
             return Err(Box::new(super::guard::forbidden(
                 &ctx.headers,
-                TOKEN_REFUSED.to_string(),
+                token_refused(&ctx.state.config_path),
             )));
         }
         Ok(ctx)
@@ -254,15 +266,17 @@ impl Ctx {
             };
         }
         let state = Arc::clone(&self.state);
-        let signed = self.signed.clone();
-        let peer = self.peer;
-        let headers = self.headers.clone();
-        let mut resp = blocking(move || {
-            super::config_page::accounts_result(&state, &signed, peer, &headers, message, error)
-        })
-        .await;
-        *resp.status_mut() = status;
-        resp
+        let page = PageCtx {
+            signed: Some(self.signed.clone()),
+            peer: self.peer,
+            headers: self.headers.clone(),
+        };
+        let typed = if error.is_some() {
+            self.typed_name.clone()
+        } else {
+            String::new()
+        };
+        blocking(move || accounts_result(&state, &page, status, message, error, typed)).await
     }
 
     async fn ok(&self, message: String) -> Response {
@@ -461,7 +475,7 @@ async fn reauth<T: Send + 'static>(
         };
         st.login.hashed.fetch_add(1, Ordering::Relaxed);
         let permit = &hashing.permit;
-        let good = auth::verify_logged(&user, &current, permit);
+        let good = auth::verify_logged(&user, &current, permit, &st.config_path);
         let store = Store::open(st.auth.data_root());
         if good {
             auth::refund(&st, reserved);
@@ -481,7 +495,7 @@ async fn reauth<T: Send + 'static>(
         match store.record_failure(&user.name, now) {
             Ok(s) => {
                 let failures = s.map_or(0, |s| s.failures);
-                warn!(peer = %who, user = %user.name, failures, "wrong current password for an account change{}", after_wrong(s.as_ref()))
+                warn!(peer = %who, user = %user.name, failures, "wrong current password for an account change{}", after_wrong(s.as_ref(), &st.config_path))
             }
             Err(e) => {
                 warn!(peer = %who, user = %user.name, "wrong current password for an account change; the failure could not be saved: {e:#}")
@@ -497,13 +511,15 @@ async fn reauth<T: Send + 'static>(
 /// What the log line of a wrong current password adds about the account once that failure is
 /// counted (`state`, None when the account is gone): now waiting before each attempt (extra
 /// [14]: an operator who sees it knows `user unlock` is the way out), else nothing.
-fn after_wrong(state: Option<&lockout::State>) -> &'static str {
+fn after_wrong(state: Option<&lockout::State>, config: &Path) -> String {
     match state {
         Some(s) if s.failures >= lockout::DELAY_AFTER => {
-            "; the account now waits before each attempt (`blue-onyx-prism user unlock <name>` on \
-             the server clears it)"
+            let unlock = shown::shown_for(config, "user unlock NAME").command;
+            format!(
+                "; the account now waits before each attempt (`{unlock}` on the server clears it)"
+            )
         }
-        _ => "",
+        _ => String::new(),
     }
 }
 
@@ -542,7 +558,7 @@ pub(super) async fn add(
     headers: HeaderMap,
     form: Result<Form<AddForm>, FormRejection>,
 ) -> Response {
-    let ctx = match Ctx::new(state, signed, peer, headers) {
+    let mut ctx = match Ctx::new(state, signed, peer, headers) {
         Ok(c) => c,
         Err(resp) => return *resp,
     };
@@ -550,6 +566,8 @@ pub(super) async fn add(
         Ok(Form(f)) => f,
         Err(e) => return ctx.unreadable(&e).await,
     };
+    // As long as the field allows.
+    ctx.typed_name = f.name.chars().take(accounts::NAME_MAX).collect();
     let name = match accounts::normalize_name(f.name.trim()) {
         Ok(n) => n,
         Err(e) => {

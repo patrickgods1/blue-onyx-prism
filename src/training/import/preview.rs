@@ -1,7 +1,8 @@
 //! What an import of a path would read, before it is queued (`GET /v1/import/preview`,
 //! the line under the Train tab's path field): the videos and images [`super::source::discover`]
 //! finds, the cameras of the videos, their size, the skipped files, and the candidate budget
-//! ([`super::select::budget`]) each video would get.
+//! ([`super::select::budget`]) each video would get. A video the import would skip, because it is in the
+//! dataset already or twice in the path, is named and not counted ([`super::repeats`]; [`leave_out`]).
 //!
 //! The page previews while a path is typed, and a path may be a whole drive, so the walk of
 //! [`preview_latest`] has a budget ([`PREVIEW_MAX_DIRS`] folders, [`PREVIEW_TIME`]) and is
@@ -11,13 +12,14 @@
 //! that is itself superseded while waiting answers [`Busy`] at once, and none waits longer than
 //! [`PREVIEW_TIME`] plus [`WAIT_SLACK`].
 
+use super::repeats::{self, Known, Look, Same};
 use super::select;
 use super::source;
 use super::{DEFAULT_MAX_CANDIDATES, MAX_CANDIDATES_TOTAL};
 use anyhow::{Result, bail};
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -124,6 +126,8 @@ pub struct Preview {
     /// The smallest quota of a video that is read.
     pub per_video_min: usize,
     pub videos_skipped: usize,
+    /// Videos left out of every other count, because the same video is in already.
+    pub copies: usize,
     /// Images used (an even spread when over their share).
     pub images_used: usize,
     pub warnings: Vec<String>,
@@ -140,17 +144,26 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// [`preview_with`] within the preview budget, one walk at a time (see the module doc); an
-/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one.
-pub fn preview_latest(path: &Path, camera: Option<&str>, per_video_max: usize) -> Result<Preview> {
+/// error that is [`Busy`] (`downcast_ref`) means a newer request replaced this one. `own`: the folders
+/// the import leaves out ([`super::own_folders`]); `dataset`: the folder it writes to, whose videos it
+/// skips.
+pub fn preview_latest(
+    path: &Path,
+    camera: Option<&str>,
+    per_video_max: usize,
+    own: &[source::Own],
+    dataset: Option<&Path>,
+) -> Result<Preview> {
     PREVIEWS.run(|newer| {
         let budget = source::Budget {
             max_dirs: Some(PREVIEW_MAX_DIRS),
             deadline: Some(Instant::now() + PREVIEW_TIME),
             cancel: Some(newer),
             sizes: true,
+            own,
             ..source::Budget::default()
         };
-        preview_with(path, camera, per_video_max, &budget)
+        preview_with(path, camera, per_video_max, &budget, dataset)
     })
 }
 
@@ -166,7 +179,63 @@ pub fn preview(path: &Path, camera: Option<&str>, per_video_max: usize) -> Resul
             sizes: true,
             ..source::Budget::default()
         },
+        None,
     )
+}
+
+/// What of `videos` (with their `cams`) the import into `dataset` reads: the indices of those it does
+/// not skip, the skipped ones with their size, and how many could not be compared before `budget` ran out
+/// (they are taken for new ones).
+fn leave_out(
+    videos: &[PathBuf],
+    cams: &[String],
+    dataset: Option<&Path>,
+    budget: &source::Budget<'_>,
+) -> (Vec<usize>, Vec<(Same, u64)>, usize) {
+    let mut known = dataset.map_or_else(Known::default, |d| Known::read(d, crate::clock::zone()));
+    let stop = || budget.interrupted().is_some();
+    let sizes: Vec<Option<u64>> = videos
+        .iter()
+        .map(|v| (!stop()).then(|| std::fs::metadata(v).map_or(0, |m| m.len())))
+        .collect();
+    let mut times: HashMap<u64, usize> = HashMap::new();
+    for s in sizes.iter().flatten() {
+        *times.entry(*s).or_default() += 1;
+    }
+    let earlier = known.sizes();
+    let mut late = 0;
+    // The name and the print of each.
+    let mut signs: Vec<(String, Option<String>)> = Vec::with_capacity(videos.len());
+    for (video, size) in videos.iter().zip(&sizes) {
+        // A video of a size of its own is no copy: it is not opened.
+        let may_be =
+            size.is_none_or(|s| earlier.contains(&s) || times.get(&s).is_some_and(|n| *n > 1));
+        let print = may_be.then(|| repeats::print_of(video, &stop)).flatten();
+        late += usize::from(may_be && print.is_none() && stop());
+        let name = video
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        signs.push((name, print));
+    }
+    let looks: Vec<Look<'_>> = videos
+        .iter()
+        .zip(cams)
+        .zip(&signs)
+        .map(|((path, camera), (name, print))| Look {
+            path,
+            name,
+            camera,
+            print: print.as_deref(),
+            site: None,
+        })
+        .collect();
+    let (kept, copies) = repeats::split(&mut known, &looks);
+    let skipped = copies
+        .into_iter()
+        .map(|(i, same)| (same, sizes.get(i).copied().flatten().unwrap_or(0)))
+        .collect();
+    (kept, skipped, late)
 }
 
 /// [`preview`] with the walk limited by `budget` (its `sizes` should be set: the size comes from
@@ -176,9 +245,19 @@ pub fn preview_with(
     camera: Option<&str>,
     per_video_max: usize,
     budget: &source::Budget<'_>,
+    dataset: Option<&Path>,
 ) -> Result<Preview> {
     let d = source::discover_with(path, budget)?;
     if d.stopped == Some(source::Stop::Cancelled) {
+        bail!(Busy);
+    }
+    let all_cams: Vec<String> = d
+        .videos
+        .iter()
+        .map(|v| source::camera_of(v, camera))
+        .collect();
+    let (kept, skipped, late) = leave_out(&d.videos, &all_cams, dataset, budget);
+    if budget.interrupted() == Some(source::Stop::Cancelled) {
         bail!(Busy);
     }
     let per_video_max = if per_video_max == 0 {
@@ -186,27 +265,36 @@ pub fn preview_with(
     } else {
         per_video_max.min(MAX_CANDIDATES_TOTAL)
     };
-    let cams: Vec<String> = d
-        .videos
+    let refs: Vec<&str> = kept
         .iter()
-        .map(|v| source::camera_of(v, camera))
+        .filter_map(|i| all_cams.get(*i).map(String::as_str))
         .collect();
     let mut by_cam: BTreeMap<&str, usize> = BTreeMap::new();
-    for c in &cams {
-        *by_cam.entry(c.as_str()).or_default() += 1;
+    for c in &refs {
+        *by_cam.entry(*c).or_default() += 1;
     }
-    let refs: Vec<&str> = cams.iter().map(String::as_str).collect();
     let b = select::budget(&refs, d.images.len(), MAX_CANDIDATES_TOTAL, per_video_max);
-    let bytes = d.bytes;
+    let bytes = d
+        .bytes
+        .saturating_sub(skipped.iter().map(|(_, size)| size).sum());
     let size = crate::resources::catalog::format_size(bytes);
     let mut warnings = d.warnings();
     warnings.extend(b.warnings(MAX_CANDIDATES_TOTAL));
+    let copies: Vec<Same> = skipped.into_iter().map(|(same, _)| same).collect();
+    warnings.extend(repeats::note(&copies));
+    if late > 0 {
+        warnings.push(format!(
+            "there was no time to compare {} with earlier imports; the import does, and skips those \
+             that are in already",
+            plural(late, "video", "videos")
+        ));
+    }
 
     let mut parts: Vec<String> = Vec::new();
-    if !d.videos.is_empty() {
+    if !kept.is_empty() {
         parts.push(format!(
             "{} from {}",
-            plural(d.videos.len(), "video", "videos"),
+            plural(kept.len(), "video", "videos"),
             plural(by_cam.len(), "camera", "cameras")
         ));
     }
@@ -233,15 +321,23 @@ pub fn preview_with(
         ),
         _ => String::new(),
     };
-    if parts.is_empty() {
+    if parts.is_empty() && !copies.is_empty() {
+        summary.push_str("nothing new to import");
+    } else if parts.is_empty() {
         summary.push_str("nothing to import");
     } else {
         summary.push_str(&format!("{} ({size})", parts.join(", ")));
     }
+    if !copies.is_empty() {
+        summary.push_str(&format!(
+            "; {} skipped",
+            plural(copies.len(), "copy", "copies")
+        ));
+    }
     if d.bvr > 0 {
         summary.push_str(&format!("; {} .bvr skipped", thousands(d.bvr)));
     }
-    if !d.videos.is_empty() {
+    if !kept.is_empty() {
         let (lo, hi) = (b.min_per_video(), b.max_per_video());
         if lo == hi {
             summary.push_str(&format!("; up to {} frames per video", thousands(hi)));
@@ -263,7 +359,7 @@ pub fn preview_with(
         summary.push_str(&format!("; {} images used", thousands(b.images)));
     }
     Ok(Preview {
-        videos: d.videos.len(),
+        videos: kept.len(),
         images: d.images.len(),
         cameras: by_cam
             .into_iter()
@@ -281,6 +377,7 @@ pub fn preview_with(
         per_video: b.max_per_video(),
         per_video_min: b.min_per_video(),
         videos_skipped: b.skipped_videos(),
+        copies: copies.len(),
         images_used: b.images,
         warnings,
         summary,
@@ -289,185 +386,4 @@ pub fn preview_with(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_preview_counts_cameras_bytes_and_skips() {
-        let dir = std::env::temp_dir().join(format!("bop-import-preview-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("Clips")).unwrap();
-        for (f, n) in [
-            ("Clips/Drive.20240101_010101.mp4", 1000),
-            ("Clips/Drive.20240101_020202.mp4", 1000),
-            ("Clips/Porch.20240101_010101.mkv", 500),
-            ("Clips/Porch.20240101_020202.bvr", 10),
-            ("a.jpg", 20),
-            ("notes.txt", 5),
-        ] {
-            std::fs::write(dir.join(f), vec![0u8; n]).unwrap();
-        }
-        let p = preview(&dir, None, 0).unwrap();
-        assert_eq!((p.videos, p.images, p.bvr, p.other), (3, 1, 1, 1));
-        assert_eq!(
-            p.cameras,
-            [
-                CameraVideos {
-                    camera: "drive".into(),
-                    videos: 2
-                },
-                CameraVideos {
-                    camera: "porch".into(),
-                    videos: 1
-                }
-            ]
-        );
-        assert_eq!(p.bytes, 2520);
-        assert_eq!(p.per_video, DEFAULT_MAX_CANDIDATES);
-        assert_eq!(p.images_used, 1);
-        assert_eq!(
-            p.summary,
-            "3 videos from 2 cameras, 1 image (3 kB); 1 .bvr skipped; up to 1,500 frames per video"
-        );
-        assert!(p.warnings[0].contains(".bvr"));
-        // One camera given: one folder; a smaller cap shows.
-        let p = preview(&dir, Some("Yard"), 100).unwrap();
-        assert_eq!(p.cameras.len(), 1);
-        assert!(p.summary.contains("from 1 camera,"), "{}", p.summary);
-        assert!(
-            p.summary.ends_with("up to 100 frames per video"),
-            "{}",
-            p.summary
-        );
-        // JSON for the page.
-        let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v["cameras"][0]["camera"], "yard");
-        assert_eq!(v["per_video"], 100);
-        assert!(preview(&dir.join("missing"), None, 0).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_large_folder_preview_says_what_it_counted() {
-        let dir = std::env::temp_dir().join(format!("bop-import-large-{}", uuid::Uuid::new_v4()));
-        for i in 0..6 {
-            let sub = dir.join(format!("d{i}"));
-            std::fs::create_dir_all(&sub).unwrap();
-            std::fs::write(sub.join(format!("Cam.2024010{i}_010101.mp4")), b"v").unwrap();
-        }
-        let folders = source::Budget {
-            max_dirs: Some(3),
-            sizes: true,
-            ..source::Budget::default()
-        };
-        let p = preview_with(&dir, None, 0, &folders).unwrap();
-        assert!(p.truncated);
-        assert!(
-            p.summary.starts_with(
-                "large folder: counted the first 2 videos and images in 3 folders (the preview \
-                 stops there): 2 videos from 1 camera"
-            ),
-            "{}",
-            p.summary
-        );
-        let files = source::Budget {
-            max_files: Some(4),
-            sizes: true,
-            ..source::Budget::default()
-        };
-        let p = preview_with(&dir, None, 0, &files).unwrap();
-        assert!(
-            p.summary
-                .starts_with("large folder: 4+ videos and images, counted the first 4: 4 videos"),
-            "{}",
-            p.summary
-        );
-        assert_eq!(p.bytes, 4);
-        let late = source::Budget {
-            deadline: Some(Instant::now()),
-            ..source::Budget::default()
-        };
-        let e = preview_with(&dir, None, 0, &late).unwrap_err();
-        assert!(e.to_string().contains("large folder"), "{e}");
-        let stop = || true;
-        let cancelled = source::Budget {
-            cancel: Some(&stop),
-            ..source::Budget::default()
-        };
-        let e = preview_with(&dir, None, 0, &cancelled).unwrap_err();
-        assert_eq!(e.downcast_ref::<Busy>(), Some(&Busy));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// One walk at a time: a newer request stops the running walk (which answers busy) and runs
-    /// right after it; a request superseded while it waits answers busy at once.
-    #[test]
-    fn a_newer_preview_supersedes_the_running_one() {
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
-        let sf = Arc::new(SingleFlight::new());
-        let walking = Arc::new(AtomicBool::new(false));
-        // A walk that runs until it is cancelled.
-        let (s1, w1) = (sf.clone(), walking.clone());
-        let first = std::thread::spawn(move || {
-            s1.run::<()>(|cancel| {
-                w1.store(true, Ordering::SeqCst);
-                let t = Instant::now();
-                while !cancel() {
-                    assert!(t.elapsed() < Duration::from_secs(10), "never cancelled");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                bail!(Busy)
-            })
-        });
-        let t = Instant::now();
-        while !walking.load(Ordering::SeqCst) {
-            assert!(t.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let started = Instant::now();
-        let second = sf.run(|cancel| Ok(cancel()));
-        assert!(!second.unwrap(), "ran, not cancelled");
-        assert!(started.elapsed() < PREVIEW_TIME, "{:?}", started.elapsed());
-        let e = first.join().unwrap().unwrap_err();
-        assert_eq!(e.downcast_ref::<Busy>(), Some(&Busy));
-
-        // Waiting behind a walk that never lets go: busy after the wait budget.
-        let sf = SingleFlight::new();
-        let held = sf.walk.lock().unwrap();
-        let t = Instant::now();
-        let e = sf.run(|_| Ok(())).unwrap_err();
-        assert!(e.downcast_ref::<Busy>().is_some());
-        assert!(t.elapsed() >= PREVIEW_TIME, "{:?}", t.elapsed());
-        // Superseded while waiting: busy at once. The bump must come after the waiter's own
-        // `fetch_add` (a bump before it would make the waiter the newest request, which then
-        // waits out the whole budget), so wait until `latest` shows it.
-        let before = sf.latest.load(Ordering::SeqCst);
-        std::thread::scope(|s| {
-            let waiter = s.spawn(|| sf.run(|_| Ok::<(), anyhow::Error>(())));
-            let t = Instant::now();
-            while sf.latest.load(Ordering::SeqCst) == before {
-                assert!(
-                    t.elapsed() < Duration::from_secs(10),
-                    "the waiter never asked"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            // Now waiting on the held walk (or about to): a newer request supersedes it.
-            std::thread::sleep(Duration::from_millis(20));
-            sf.latest.fetch_add(1, Ordering::SeqCst);
-            let t = Instant::now();
-            assert!(
-                waiter
-                    .join()
-                    .unwrap()
-                    .unwrap_err()
-                    .downcast_ref::<Busy>()
-                    .is_some()
-            );
-            assert!(t.elapsed() < Duration::from_secs(1));
-        });
-        drop(held);
-        // Free again.
-        assert!(sf.run(|_| Ok(1)).is_ok());
-    }
-}
+mod tests;

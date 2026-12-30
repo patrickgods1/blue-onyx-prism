@@ -615,13 +615,18 @@
     }
   });
 
+  // Whether *Restart server* applies one of the pending changes of a /v1/config answer `j`; every
+  // button that offers it hides when not. An answer that does not say counts as yes.
+  function restartHelps(j) { return !(j.pending && j.pending.serverRestartHelps === false); }
+
   // Header: "N pending changes - restart to apply".
   function header(j) {
     var box = document.getElementById("pending-restart");
     if (!box) return;
-    var n = j.pendingCount || 0, a = box.querySelector("a");
+    var n = j.pendingCount || 0, a = box.querySelector("a"), helps = restartHelps(j);
     box.hidden = n === 0;
-    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart to apply";
+    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart " + (helps ? "" : "the service or the program ") + "to apply";
+    box.querySelector("button").hidden = !helps;
     a.title = ((j.pending && j.pending.all) || []).join("\n");
   }
   listeners.push(header);
@@ -992,6 +997,9 @@
   }
   document.addEventListener("DOMContentLoaded", function () { document.querySelectorAll("nav.tabs").forEach(tabs); });
 
+  // The Copy buttons of the shown commands, on every page (/setup too).
+  document.addEventListener("DOMContentLoaded", function () { PrismDom.copyButtons(); });
+
   // ---- forms without leaving the page ----------------------------------------------------------
   // `<form data-ajax>`: submitted with fetch (Accept: application/json) instead of navigating,
   // so the page keeps its scroll position; the clicked button is disabled while the request
@@ -1044,10 +1052,9 @@
   // waits for one poll-style GET /v1/config first: signed in, the form goes on with the same
   // button (`requestSubmit(submitter)` keeps its name, value and formaction); signed out, the
   // sign-in dialog opens and the form goes on after it. This runs first (capture on window) and
-  // keeps the first submit from every other listener, so a `data-confirm` on submit asks once,
-  // on the submit that goes on; one on the button's click has asked already. Skipped: forms with
-  // `data-no-auth-check` (Sign out, the dialog's own), the /login and /setup pages, and pages
-  // never signed in (refusal pages).
+  // keeps the first submit from every other listener, so a `data-confirm` asks once, on the
+  // submit that goes on. Skipped: forms with `data-no-auth-check` (Sign out, the dialog's own), the
+  // /login and /setup pages, and pages never signed in (refusal pages).
   var SESSION_FRESH_MS = 60000;
   function postForm(f) { return !!(f && f.getAttribute && String(f.getAttribute("method") || "").toLowerCase() === "post"); }
   function everSignedIn() {
@@ -1235,6 +1242,7 @@
     poll: poll,
     restart: restart,
     restarting: restarting,
+    restartHelps: restartHelps,
     afterRestart: afterRestart,
     reloadKeep: reloadKeep,
     submit: submitAjax,

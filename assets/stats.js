@@ -33,7 +33,7 @@
       q.setAttribute("data-tip", m.stateDetail);
       // A stable id: a pinned reason follows its rebuilt button across polls (PrismTip.refresh).
       q.setAttribute("data-tip-id", "state-" + m.name);
-      q.setAttribute("aria-label", "Why " + m.name + " is " + word);
+      q.setAttribute("aria-label", "About " + m.name + "'s state");
       c.appendChild(document.createTextNode(" ")); c.appendChild(q);
     }
     if (m.stateClass === "fail") {

@@ -472,3 +472,63 @@ console.log('ok');
         cases.join(", ")
     ));
 }
+
+/// `PrismDom.copy` and the `data-copy` buttons: the clipboard first, the old copy command where
+/// the browser refuses it, and where that fails too the text is selected and the line says which key
+/// copies it. The focus goes back to where it was.
+#[test]
+fn copy_says_what_it_did_and_never_claims_more() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+const doc = ctx.document, log = [];
+const button = {dataset: {copy: 'cmd'}, hidden: true, handlers: {}, focus() { log.push('focus'); },
+  addEventListener(t, f) { this.handlers[t] = f; }, nextElementSibling: null};
+const slot = {textContent: '', getAttribute: (n) => n === 'role' ? 'status' : null};
+button.nextElementSibling = slot;
+const code = {textContent: ' docker exec x '};
+doc.activeElement = button;
+doc.body = {appendChild() { log.push('added'); }};
+doc.createElement = () => ({setAttribute() {}, select() { log.push('select ' + this.value); }, remove() { log.push('removed'); }});
+doc.getElementById = (id) => id === 'cmd' ? code : null;
+doc.querySelectorAll = (q) => { assert.strictEqual(q, 'button[data-copy]'); return [button]; };
+doc.createRange = () => ({selectNodeContents(n) { log.push(n === code ? 'range' : 'other'); }});
+ctx.getSelection = () => ({removeAllRanges() {}, addRange() { log.push('selected'); }});
+const later = () => new Promise((r) => setTimeout(r, 5));
+(async () => {
+  D.copyButtons();
+  assert.strictEqual(button.hidden, false, 'shown only once it works');
+  // The clipboard.
+  ctx.navigator = {clipboard: {writeText: (t) => { log.push('clip ' + t); return Promise.resolve(); }}};
+  button.handlers.click(); await later();
+  assert.deepStrictEqual(log, ['clip docker exec x']);
+  assert.strictEqual(slot.textContent, 'Copied');
+  // Refused, or not there (plain HTTP): the old command.
+  for (const nav of [{clipboard: {writeText: () => Promise.reject(new Error('no'))}}, {}]) {
+    log.length = 0; slot.textContent = '';
+    ctx.navigator = nav;
+    doc.execCommand = (c) => c === 'copy';
+    button.handlers.click(); await later();
+    assert.deepStrictEqual(log, ['added', 'select docker exec x', 'removed', 'focus']);
+    assert.strictEqual(slot.textContent, 'Copied');
+  }
+  // Neither: selected for the keyboard. A thrown error is the same as false.
+  for (const exec of [() => false, () => { throw new Error('no'); }]) {
+    log.length = 0; slot.textContent = '';
+    doc.execCommand = exec;
+    button.handlers.click(); await later();
+    assert.deepStrictEqual(log.slice(-2), ['range', 'selected']);
+    assert.ok(/press Ctrl\+C/.test(slot.textContent), slot.textContent);
+  }
+  // Nothing to select: it does not claim to have copied.
+  let said = '';
+  D.copy('lines', (t) => { said = t; }); await later();
+  assert.ok(/not/.test(said) && !/Copied/.test(said), said);
+  D.copy('lines', (t) => { said = t; }, null, 'Copied 3 lines'); doc.execCommand = () => true; await later();
+  D.copy('lines', (t) => { said = t; }, null, 'Copied 3 lines'); await later();
+  assert.strictEqual(said, 'Copied 3 lines');
+  console.log('ok');
+})().catch((e) => { console.error(e); process.exit(1); });
+"##);
+}

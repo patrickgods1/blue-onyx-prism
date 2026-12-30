@@ -8,7 +8,7 @@
 //! detections), so nothing but the watch can apply the edit.
 //!
 //! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}` and `openvino/` under
-//! `common::test_root()`. Run with `cargo test --test config_disk_http -- --ignored --nocapture`.
+//! `common::test_root()`. Run with `cargo test --test it config_disk_http -- --ignored --nocapture`.
 
 use crate::common;
 

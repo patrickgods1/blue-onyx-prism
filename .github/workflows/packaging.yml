@@ -1,9 +1,12 @@
 # Builds the native installers (packaging/) and installs, checks and uninstalls them on each runner,
-# then upgrades from the latest published release to them (packaging/upgrade-test.sh), without
-# releasing anything. release.yml runs the same build and smoke-test scripts for a release.
+# then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
+# and tests the release archive's service install (Linux and macOS: from the packed archive; Windows:
+# its scripts, with this build's programs), without releasing anything. release.yml runs the same
+# stage, build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
-# installer or the upgrade is caught before a release, not by it. About 15-25 min per runner, in
-# parallel with CI (the Windows build dominates); a newer push to the same PR cancels the run.
+# installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
+# (a green run: Linux 20, macOS 24, Windows 31; the slowest of twelve: 21, 24, 33), in parallel with
+# CI; a newer push to the same PR cancels the run.
 name: packaging
 
 on:
@@ -19,24 +22,35 @@ on:
       - "tests/data/runs-v0-with-history.json"
       - "packaging/**"
       - "deploy/**"
-      - "scripts/*systemd*"
-      - "scripts/*launchd*"
-      - "scripts/install_common.sh"
-      - "scripts/data_folder.ps1"
-      - "scripts/install_service.ps1"
-      - "scripts/service_layout.ps1"
-      - "scripts/uninstall_service.ps1"
+      # The archive's scripts, and those compiled into the program.
+      - "scripts/*.sh"
+      - "scripts/*.ps1"
+      - "scripts/export_model.py"
+      - "scripts/convert_onnx_to_ir.py"
+      - "scripts/train_model.py"
+      - "scripts/autolabel.py"
+      - "scripts/import_footage.py"
+      - "scripts/model-export/**"
+      - "scripts/requirements-*.txt"
+      - "LICENSE"
+      - "THIRD_PARTY_LICENSES.md"
       - "scripts/ci/retry.sh"
       - "scripts/ci/check_https.sh"
+      - "README.md"
+      - "docs/**"
+      - "scripts/docs/**"
       - ".github/workflows/packaging.yml"
       - ".github/workflows/release.yml"
   pull_request:
     paths: *paths
   workflow_dispatch:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own, so no newer
+# run cancels it: in a shared group GitHub cancels an older pending run even without
+# cancel-in-progress, and the release gate (packaging/release/ci_green.py) counts that as red.
 concurrency:
-  group: packaging-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: packaging-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -64,14 +78,20 @@ jobs:
             label: macos-aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          fetch-depth: 2 # the parent on main, for the last steps of a move/ branch
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           targets: ${{ matrix.target }}
+      # Saved by runs on main only (PRs restore main's): every PR's own entries filled the
+      # repository's cache limit, which evicted main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Limits: at least twice the slowest green run of the step (18, 3 and 6 min).
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Limits: at least twice the slowest green run of the step (28, 3 and 10 min).
       - name: Build release
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
       - name: Lint shell scripts
         if: runner.os == 'Linux'
@@ -94,6 +114,45 @@ jobs:
           packaging/linux/check-glibc.sh target/${{ matrix.target }}/release/blue-onyx-prism \
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
+      # The release archive's folder, by the script release.yml uses, on Windows under Git Bash. The
+      # install test below runs the Linux and macOS ones; nothing installs the Windows one
+      # (zip-smoke-test.ps1 takes this build's programs and the repository's scripts).
+      - name: Stage the archive as release.yml does
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          NAME="blue-onyx-prism-$VERSION-${{ matrix.label }}"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          STAGE="dist/archive/$NAME"
+          packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE"
+          if ! grep -qF "blob/$VERSION/" "$STAGE/README.md"; then
+            echo "::error::The pinned README has no link to blob/$VERSION/." >&2
+            exit 1
+          fi
+          if grep -nF '](docs/' "$STAGE/README.md"; then
+            echo "::error::The pinned README still has relative links (the lines above)." >&2
+            exit 1
+          fi
+      # release.yml's "Archive" step: the files must belong to root, whoever packed them. First the
+      # check itself, on a folder packed plainly; pack-archive.sh then checks what it packed.
+      - name: Pack the archive as release.yml does, owned by root
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 10
+        working-directory: dist/archive
+        run: |
+          set -euo pipefail
+          PACK=../../packaging/release/pack-archive.sh
+          tar -czf plain.tar.gz "$NAME/scripts"
+          if "$PACK" --check plain.tar.gz; then
+            echo "::error::The owner check passed an archive with this runner's owner." >&2
+            exit 1
+          fi
+          rm plain.tar.gz
+          "$PACK" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
       - name: Build installers
         shell: bash
         timeout-minutes: 15
@@ -140,7 +199,9 @@ jobs:
           SMOKE_ROUNDS: "5"
         run: ../packaging/smoke-test-installers.sh .
       # From the latest published release (gh release download) to the installer built above:
-      # seeded config edit, label file, frame and runs.json kept, service up, one detection.
+      # seeded config edit, label file, frame and runs.json kept, service up, one detection. Linux: the
+      # .deb, then the .rpm in a Fedora container (packaging/linux/rpm-upgrade-test.sh: files, data and
+      # scriptlets, no service).
       - name: Upgrade from the latest release
         shell: bash
         timeout-minutes: 30
@@ -148,6 +209,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ../packaging/upgrade-test.sh ${{ matrix.target }} .
+      # 0.2.0 too: the last release before the data-folder rule and the sign-in, so its users go
+      # through steps no later release needs (Windows: the refusal and the README's manual step).
+      - name: Upgrade from 0.2.0
+        shell: bash
+        timeout-minutes: 30
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ../packaging/upgrade-test.sh ${{ matrix.target }} . 0.2.0
       # Repairs last, each on its own: round 6 stops the service first, round 7 repairs with the
       # service running (before the MSI's stop waited, that repair took the runner down).
       - name: "Smoke-test installers (Windows round 6: repair, service stopped first)"
@@ -176,6 +246,32 @@ jobs:
         env:
           SMOKE_ROUNDS: "8"
         run: ../packaging/smoke-test-installers.sh .
+      # One version built twice (a draft, then the release): the second MSI must replace the first,
+      # not be installed beside it. Built here, outside dist/, which must hold one MSI only and is
+      # uploaded. The exes are copies with a few bytes appended, so the test can tell the second
+      # build's files from the first's: Windows' loader ignores data after a PE image. Not in
+      # release.yml, whose gate refuses a commit on which this workflow's latest run did not pass.
+      - name: "Smoke-test installers (Windows round 9: a second build of the same version)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "9"
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version' ../Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          REBUILT="$(cygpath -u "$RUNNER_TEMP")/rebuilt"
+          mkdir -p "$REBUILT"
+          for b in blue-onyx-prism-service blue-onyx-prism blue-onyx-prism-tray blue-onyx-prism-benchmark; do
+            cp "../target/${{ matrix.target }}/release/$b.exe" "$REBUILT/$b.exe"
+            printf 'second build' >> "$REBUILT/$b.exe"
+          done
+          SMOKE_REBUILT_DIR="$(cygpath -w "$REBUILT")"
+          export SMOKE_REBUILT_DIR
+          pwsh -NoProfile -File ../packaging/windows/build-msi.ps1 -Version "$VERSION" -BinDir "$SMOKE_REBUILT_DIR" \
+            -OutFile "$(cygpath -w "$REBUILT/blue-onyx-prism-$VERSION-windows-x86_64.msi")"
+          ../packaging/smoke-test-installers.sh .
       # The release archive's service install (scripts\install_service.ps1): an install in an
       # earlier version's layout, a service command line it cannot read and an install dir another
       # account could change are refused with nothing changed; a fresh install from a new folder
@@ -187,6 +283,15 @@ jobs:
         timeout-minutes: 20
         working-directory: dist
         run: ../packaging/windows/zip-smoke-test.ps1 -Bin "../target/${{ matrix.target }}/release"
+      # Linux and macOS: the archive packed above, installed with the commands of docs/guides/install.md,
+      # updated over itself, uninstalled with the data kept, then purged. release.yml runs the same
+      # step; it leaves the machine clean.
+      - name: "Smoke-test the archive's service install (Linux, macOS)"
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist/archive
+        run: ../../packaging/release/archive-smoke-test.sh "$NAME.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -198,3 +303,67 @@ jobs:
             dist/*.pkg
             dist/*.log
           if-no-files-found: ignore
+      # A branch named move/... (docs/DEVELOPMENT.md "Move pull requests"): the files in the archive and the
+      # installers made above, then in those the scripts of the parent on main make, for the job `move-check`.
+      # Last, because the parent is checked out in place. packaging/ is cleaned of what this commit's scripts
+      # generated. The lists hold no contents, so this commit's programs do for both, except the CLI, which
+      # writes openvino/, onnxruntime/ and the Visual C++ files itself: the parent's is built when the code that
+      # decides which files (src/resources, src/setup_*) or a dependency differs. Limit: twice that
+      # build (up to 21 minutes, 28 without a cache); with it the job takes up to about 70 of its 90.
+      - name: List the package files of both commits
+        if: startsWith(github.head_ref, 'move/')
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 || command -v python)"
+          mkdir -p dist/move-tools
+          cp scripts/ci/check_move.py packaging/windows/msi-files.ps1 packaging/windows/msi-edit.ps1 dist/move-tools/
+          "$PY" -I dist/move-tools/check_move.py snapshot packaging dist/move/new dist
+          MERGE="$(git rev-parse HEAD)"
+          git checkout --detach HEAD^1
+          git clean -fdXq packaging
+          # 0: nothing differs, 1: something does, any other: git failed.
+          RC=0
+          git diff --quiet HEAD "$MERGE" -- src/resources 'src/setup_*' Cargo.toml Cargo.lock || RC=$?
+          case "$RC" in
+            0) echo "The parent's CLI writes the same files: not built." ;;
+            1) cargo build --release --locked --bin blue-onyx-prism --target ${{ matrix.target }} ;;
+            *) echo "::error::git diff failed ($RC)" >&2; exit 1 ;;
+          esac
+          packaging/release/stage-archive.sh ${{ matrix.target }} "dist/base/archive/$NAME"
+          if [ "$RUNNER_OS" != Windows ]; then
+            packaging/release/pack-archive.sh "dist/base/archive/$NAME"
+          fi
+          packaging/build-installers.sh ${{ matrix.target }} dist/base
+          "$PY" -I dist/move-tools/check_move.py snapshot packaging dist/move/old dist/base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.head_ref, 'move/')
+        with:
+          name: move-packaging-${{ runner.os }}
+          path: dist/move
+          if-no-files-found: error
+
+  # For branches named move/...: compares the lists that `installers` made. Of its own, so that an edited pull
+  # request text needs only this job again. Skipped for every other run, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (package files)
+    needs: installers
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: move-packaging-*
+          path: dist/move
+          merge-multiple: true
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare packaging dist/move/old dist/move/new

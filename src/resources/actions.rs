@@ -6,11 +6,12 @@
 use super::catalog::{self, Platform, Resource, ResourceKind};
 use super::export;
 use super::manager::{self, Job, Status};
+use super::provision::{Loaded, MAX_LOST_INSTALLS};
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
-    model_ext, model_installed, model_paths, remove_blocked, same_file, status_of, target_dir,
-    toolchain_cost,
+    model_ext, model_installed, model_paths, own_by_size, own_file, own_model, remove_blocked,
+    remove_by_hand, same_file, status_of, target_dir, toolchain_cost,
 };
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
@@ -144,6 +145,11 @@ pub fn download(
     if is_installed(res, &installed, config) && !update {
         return Ok(format!("{} is already installed", res.title));
     }
+    if let Some(own) = own_model(res, &target_dir(config, res)) {
+        return Err(ActionError::Conflict(manager::not_ours_text(
+            &own, false, "download",
+        )));
+    }
     if res.is_large() && !confirm_large && !config.allow_large_downloads {
         return Err(ActionError::Conflict(format!(
             "{} is {} ({}); confirm the large download",
@@ -160,28 +166,74 @@ pub fn download(
     job.activate_ort = res.flavor().is_some()
         && !installed.ort_pinned
         && (installed.active_ort.is_none() || installed.active_ort == res.flavor());
+    // Downloaded already, to replace a copy that is in use.
+    let waits = manager::waits_for_next_start(res, &job.target);
+    let target = job.target.clone();
+    ctx.provisioner.forget_lost(res.id);
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
-    Ok(format!(
-        "downloading {} ({})",
-        res.describe(),
-        match (res.kind, update) {
-            (ResourceKind::Model, true) => format!(
-                "replaces the installed {}; a model using it loads the new file the next time it \
-                 loads (a restart, or a change to its device or family)",
-                installed.installed_version(res.id).unwrap_or("version")
-            ),
-            (ResourceKind::Model, false) => {
-                "add it to the config when it is installed".to_string()
-            }
-            (_, true) => format!(
-                "replaces the installed {}; used after the next restart",
-                installed.installed_version(res.id).unwrap_or("version")
-            ),
-            (_, false) => "used after the next restart".to_string(),
+    if waits {
+        return Ok(format!(
+            "{} is downloaded already, but the old copy is still in place; {} to use it, Restart \
+             server is not enough",
+            res.title,
+            manager::next_start()
+        ));
+    }
+    let old = update.then(|| installed.installed_version(res.id).unwrap_or("version"));
+    let unused =
+        res.kind == ResourceKind::OpenVinoRuntime && resolve::openvino_unused(&config.data_root());
+    let after = if unused {
+        format!(
+            "it is not used while the environment variable {} names a folder without OpenVINO: correct \
+             or unset the variable, then restart the service or the program",
+            crate::backend::libs::ENV_INSTALL_DIR
+        )
+    } else {
+        after_download(res.kind, old, ctx.loaded(), &target)
+    };
+    Ok(format!("downloading {} ({after})", res.describe()))
+}
+
+/// What becomes of a download of `kind` to `target` when it is done. `old`: the installed version it
+/// replaces.
+fn after_download(
+    kind: ResourceKind,
+    old: Option<&str>,
+    loaded: Loaded,
+    target: &std::path::Path,
+) -> String {
+    let cuda = match kind {
+        ResourceKind::CudaLibs | ResourceKind::OnnxRuntime(catalog::Flavor::Cuda) => {
+            "; CUDA needs both ONNX Runtime CUDA and the NVIDIA libraries"
         }
-    ))
+        _ => "",
+    };
+    // A copy in use is replaced at a later start. Beside a runtime that is loaded from elsewhere (the
+    // system's OpenVINO, another build of ONNX Runtime) the new one is in place at once.
+    let next = manager::to_use(target);
+    match (kind, old) {
+        (ResourceKind::Model, Some(old)) => format!(
+            "replaces the installed {old}; a model using it loads the new file the next time it \
+             loads (a restart, or a change to its device or family)"
+        ),
+        (ResourceKind::Model, None) => "add it to the config when it is installed".to_string(),
+        (_, Some(old)) => format!(
+            "replaces the installed {old}; if that one is in use now, {next} to use the new one"
+        ),
+        (kind, None) if loaded.rules_out(kind) => {
+            format!(
+                "this process keeps the runtime libraries it loaded first; {next} to use what was \
+                 downloaded, Restart server is not enough{cuda}"
+            )
+        }
+        (kind, None) if kind.is_runtime() => format!(
+            "if a model needs it, the server restarts by itself to load it; if not, it is loaded \
+             when you switch a model to it or restart the server{cuda}"
+        ),
+        (_, None) => "used the next time it is needed, without a restart".to_string(),
+    }
 }
 
 /// What [`remove`] did.
@@ -255,7 +307,8 @@ pub struct EntryRemoved {
     /// Files of the entry that are ours to delete: inside the models folder, not a catalog
     /// download or export, not used by another entry.
     pub files: Vec<PathBuf>,
-    /// Why the model file stays, when it exists and is not in `files`.
+    /// Why the model file stays, when it exists and is not in `files`; or which class file stays
+    /// for another model.
     pub kept: Option<String>,
 }
 
@@ -293,9 +346,10 @@ impl EntryRemoved {
     }
 }
 
-/// Whether `p` is a classes file a Remove may delete: `.yaml` / `.yml` only (a `classes` entry
-/// can name any file, and must not make Remove delete it).
-fn is_classes_file(p: &Path) -> bool {
+/// Whether `p` is a classes file a Remove may delete, and a page may add
+/// ([`crate::config_form::check_classes_file`]): `.yaml` / `.yml` only (a `classes` entry of a
+/// config file can name any file, and must not make Remove delete it).
+pub(crate) fn is_classes_file(p: &Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
@@ -306,7 +360,8 @@ fn is_classes_file(p: &Path) -> bool {
 /// `.xml` with its `.bin`), their sidecars (`<stem>.yaml`, `<stem>.provenance.json`) and a
 /// `.yaml` / `.yml` classes file, in the models folder; never anything inside the data root's
 /// `auth`, `tools`, `openvino` or `onnxruntime` ([`crate::config::inside_protected`], through a
-/// link too).
+/// link too), nor a sidecar or classes file that belongs to another model file which stays
+/// ([`model_beside`]), whether the config names that one or not.
 fn entry_files(
     config: &Config,
     m: &crate::config::ModelConfig,
@@ -352,13 +407,22 @@ fn entry_files(
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     if super::status::catalog_model_files(None).contains(&file_name) {
-        return (
-            Vec::new(),
-            Some(format!(
+        let own = model.parent().and_then(|dir| {
+            let mut all = catalog::MODELS.iter().chain(catalog::EXPORT_MODELS);
+            all.find_map(|r| {
+                let own = own_by_size(r, dir).filter(|f| same_file(f, &model))?;
+                Some(own_file(r, &own, ", and stays"))
+            })
+        });
+        let why = match own {
+            // *Resources* refuses it too.
+            Some(own) => format!("its file {own}"),
+            None => format!(
                 "its file {} is a catalog model and stays (remove it under Resources)",
                 model.display()
-            )),
-        );
+            ),
+        };
+        return (Vec::new(), Some(why));
     }
     let in_use: Vec<PathBuf> = others
         .iter()
@@ -378,16 +442,12 @@ fn entry_files(
             )),
         );
     }
-    let stem = model
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
     let mut files = vec![model.clone()];
     if model_ext(&model) == Some("xml") {
         files.push(model.with_extension("bin"));
     }
     files.push(model.with_extension("yaml"));
-    files.push(model.with_file_name(format!("{stem}.provenance.json")));
+    files.push(crate::model::record::provenance_of(&model));
     if let Some(c) = &m.classes {
         let c = config.data_path(c);
         if under_root(&c, &models_dir) && is_classes_file(&c) {
@@ -400,7 +460,38 @@ fn entry_files(
             && !in_use.iter().any(|u| same_file(u, f))
     });
     files.dedup_by(|a, b| same_file(a, b));
-    (files, None)
+    let mut stays = None;
+    files.retain(|f| {
+        if model_ext(f).is_some() || f.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
+            return true;
+        }
+        let Some(other) = model_beside(f, &model) else {
+            return true;
+        };
+        if is_classes_file(f) {
+            stays = Some(class_file_stays(f, &other));
+        }
+        false
+    });
+    (files, stays)
+}
+
+/// The model file with the stem of `sidecar` (`<stem>.yaml`, `<stem>.provenance.json`) beside it that
+/// is not `removed`: `cam.onnx` or `cam.xml`.
+fn model_beside(sidecar: &Path, removed: &Path) -> Option<PathBuf> {
+    let name = sidecar.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".provenance.json")
+        .or_else(|| name.rsplit_once('.').map(|(s, _)| s))?;
+    ["onnx", "xml"]
+        .map(|ext| sidecar.with_file_name(format!("{stem}.{ext}")))
+        .into_iter()
+        .find(|p| p.is_file() && !same_file(p, removed))
+}
+
+/// What Remove says of the class file `f` that the model file `other` needs.
+fn class_file_stays(f: &Path, other: &Path) -> String {
+    format!("{} stays: {} uses it", f.display(), other.display())
 }
 
 /// Remove the config entry `name` (the Models card's Remove): only a disabled entry. Its files
@@ -429,8 +520,52 @@ pub fn remove_config_entry(config: &mut Config, name: &str) -> Result<EntryRemov
     })
 }
 
-/// Delete our install of `id` (see the module docs for when it is refused). For a model, the
-/// disabled config entries using its files are returned in [`Removed::config_entries`].
+/// Exclusive use of the folder `dir` of the runtime `res`; refused while a process has it loaded, this
+/// one included (also when the library then failed to start), and when nobody can tell.
+fn exclusive_use(res: &Resource, dir: &Path) -> Result<manager::ExclusiveUse, ActionError> {
+    match manager::ExclusiveUse::try_take(dir) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(ActionError::Conflict(format!(
+            "cannot remove {}: in use: this server or another program has loaded it. Stop a second copy \
+             of the service or a command such as `benchmark`, then remove it again. If it is this \
+             server, {}",
+            res.title,
+            remove_by_hand(dir)
+        ))),
+        Err(e) => {
+            let lock = manager::lock_path(dir).unwrap_or_default();
+            // A new lock file helps when this one does not open, not on a drive that cannot lock.
+            let mut open = std::fs::OpenOptions::new();
+            let opens = open.read(true).write(true).open(&lock).is_ok();
+            let help = if lock.exists() && !opens {
+                "When no other copy of Blue Onyx Prism runs, delete that file, then remove it again"
+                    .to_string()
+            } else {
+                format!("To remove it all the same, {}", remove_by_hand(dir))
+            };
+            Err(ActionError::Failed(format!(
+                "cannot remove {}: its lock file {} cannot be used ({e}), so nobody can tell whether \
+                 a program uses it. {help}",
+                res.title,
+                lock.display()
+            )))
+        }
+    }
+}
+
+/// The refusal or failure of a removal that takes the tool locks. A lock taken between
+/// `remove_blocked` and the removal (a job, setup or export that just started) is a refusal in the
+/// current state, not a failure.
+fn tools_error(res: &Resource, e: anyhow::Error) -> ActionError {
+    if e.is::<export::ToolsBusy>() {
+        ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
+    } else {
+        ActionError::Failed(format!("{e:#}"))
+    }
+}
+
+/// Delete our install of `id` (`super::status`'s module docs say when it is refused). For a model,
+/// the disabled config entries using its files are returned in [`Removed::config_entries`].
 pub fn remove(
     ctx: Option<&ResourcesCtx>,
     config: &Config,
@@ -446,7 +581,8 @@ pub fn remove(
         ResourceKind::Tool => export::toolchain_state(&paths, platform).present,
         // Also an outdated export or what an earlier export left behind.
         ResourceKind::ExportModel => {
-            !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
+            is_installed(res, &installed, config)
+                || !export::export_leftovers(res, &paths, cache_dir.as_deref()).is_empty()
         }
         // A runtime's downloaded update counts too, also without the install it was meant for.
         _ => {
@@ -477,26 +613,12 @@ pub fn remove(
         .map(|(n, _)| n)
         .collect();
     let dir = target_dir(config, res);
+    let mut stays = String::new();
     let fail =
         |e: std::io::Error, p: &Path| ActionError::Failed(format!("removing {}: {e}", p.display()));
     match res.kind {
-        ResourceKind::ExportModel => {
-            export::remove_export(res, &paths, cache_dir.as_deref())
-                .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
-            if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
-                e.forget(res.id);
-            }
-        }
         ResourceKind::Tool => {
-            // A lock taken between `remove_blocked` and here (a job, setup or export that just
-            // started) is a refusal in the current state, not a failure.
-            export::remove_toolchain(&paths).map_err(|e| {
-                if e.is::<export::ToolsBusy>() {
-                    ActionError::Conflict(format!("cannot remove {}: {e:#}", res.title))
-                } else {
-                    ActionError::Failed(format!("{e:#}"))
-                }
-            })?;
+            export::remove_toolchain(&paths).map_err(|e| tools_error(res, e))?;
             // The manager remembers the uv and weights downloads as installed.
             if let Some(m) = ctx.and_then(|c| c.provisioner.manager()) {
                 for s in m.statuses().iter().filter(|s| {
@@ -513,17 +635,93 @@ pub fn remove(
                 paths.tools.display()
             )));
         }
-        ResourceKind::Model => {
-            for p in res.parts {
-                let f = dir.join(p.file_name);
-                if f.exists() {
-                    std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+        ResourceKind::Model | ResourceKind::ExportModel => {
+            // A running export or training, also of another model, may read the weights. Without a `tools`
+            // folder nobody can.
+            let exported = res.kind == ResourceKind::ExportModel;
+            let held = exported.then(|| export::hold_tools(&paths)).transpose();
+            let _held = held.map_err(|e| tools_error(res, e))?;
+            let listed = model_paths(res, config);
+            let Some(model) = listed.first().cloned() else {
+                return Err(ActionError::Failed(format!("{} has no files", res.title)));
+            };
+            // The model of an entry that stays in the config and names the class file `f`.
+            let used_by = |f: &Path| {
+                let names = |m: &&crate::config::ModelConfig| {
+                    let classes = m.classes.as_ref().map(|c| config.data_path(c));
+                    !config_entries.contains(&m.effective_name())
+                        && classes.is_some_and(|c| same_file(&c, f))
+                };
+                let user = config.models.iter().find(names)?;
+                Some(config.data_path(&user.path))
+            };
+            let class_stays = |f: &Path| match used_by(f) {
+                Some(other) => format!("{}; ", class_file_stays(f, &other)),
+                None => format!("{}; ", own_file(res, f, ", and stays")),
+            };
+            let mut our_class_file_stays = false;
+            // All of them are looked at before the first one goes.
+            let mut files = Vec::new();
+            let never = std::sync::atomic::AtomicBool::new(false);
+            for f in listed.into_iter().filter(|f| f.exists()) {
+                let name = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let classes = is_classes_file(&f);
+                if classes && let Some(other) = model_beside(&f, &model) {
+                    stays = format!("{}; ", class_file_stays(&f, &other));
+                    continue;
+                }
+                let ours = manager::is_ours(res, &dir, &name, &never)
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if classes && (!ours || used_by(&f).is_some()) {
+                    stays = class_stays(&f);
+                    our_class_file_stays = ours;
+                } else if ours {
+                    files.push(f);
+                } else {
+                    // The model itself: it keeps its class file, whoever that is from.
+                    return Err(ActionError::Conflict(format!(
+                        "cannot remove {}: {}",
+                        res.title,
+                        own_file(res, &f, ", and stays")
+                    )));
+                }
+            }
+            for f in files {
+                std::fs::remove_file(&f).map_err(|e| fail(e, &f))?;
+            }
+            // What a trained model of the name left. Its class file stays, also where the catalog's model
+            // has none (D-FINE, RF-DETR) and would use it; then the provenance file stays too and stops
+            // the next download, which names both. Without a class file of theirs it goes, to stop none.
+            let (yaml, p) = (
+                model.with_extension("yaml"),
+                crate::model::record::provenance_of(&model),
+            );
+            if model_beside(&p, &p).is_none() {
+                if yaml.symlink_metadata().is_ok() && !our_class_file_stays {
+                    stays = class_stays(&yaml);
+                } else if p.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&p).map_err(|e| fail(e, &p))?;
                 }
             }
             let m = manager::manifest_path(res, &dir);
             let _ = std::fs::remove_file(m);
+            if exported {
+                export::remove_export_work(res, &paths, cache_dir.as_deref())
+                    .map_err(|e| ActionError::Failed(format!("{e:#}")))?;
+                if let Some(e) = ctx.and_then(|c| c.provisioner.exporter()) {
+                    e.forget(res.id);
+                }
+            }
         }
         _ => {
+            // Until the deletion has ended, so that nobody loads what is half gone. The lock file lies
+            // beside `dir`, not in it, and stays; so on Windows too, no file that goes is open here.
+            let runtime = res.kind.is_runtime();
+            let _exclusive = runtime.then(|| exclusive_use(res, &dir)).transpose()?;
             if std::fs::symlink_metadata(&dir).is_ok() {
                 std::fs::remove_dir_all(&dir).map_err(|e| fail(e, &dir))?;
             }
@@ -544,7 +742,7 @@ pub fn remove(
         }
     }
     Ok(Removed {
-        message: format!("removed {} from {}", res.title, dir.display()),
+        message: format!("{stays}removed {} from {}", res.title, dir.display()),
         config_entries,
     })
 }
@@ -686,7 +884,7 @@ pub struct CustomModel {
 }
 
 /// Trim and strip one pair of surrounding quotes ("Copy as path" on Windows).
-fn unquote(s: &str) -> &str {
+pub(crate) fn unquote(s: &str) -> &str {
     let s = s.trim();
     for q in ['"', '\''] {
         if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
@@ -934,17 +1132,26 @@ fn describe_outcomes(out: &[crate::download::AddOutcome]) -> String {
 }
 
 /// Download what `config` needs (respecting `allow_large_downloads`): used after the config
-/// page changes a device to a downloadable option. Returns the queued resource titles.
+/// page changes a device to a downloadable option. Returns the queued resource titles. Our OpenVINO is
+/// left out where it would not be used (`resolve::needed_here`), and with `auto_download` off also while
+/// one is loaded: the model runs on that. With it on, so is what was lost too often
+/// (`Provisioner::count_lost`).
 pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
-    let hw = crate::backend::detect::hardware();
     let installed = installed_snapshot(Some(ctx), config);
-    let r = resolve::needed(config, hw, &installed);
-    if r.needs.is_empty() {
+    let r = resolve::needed_here(config, &installed);
+    let mut jobs = manager::jobs_for(&r, &r.needs, &config.data_root());
+    jobs.retain(|j| {
+        if config.auto_download {
+            ctx.provisioner.count_lost(j) < MAX_LOST_INSTALLS
+        } else {
+            !(ctx.openvino_loaded && j.resource.kind == ResourceKind::OpenVinoRuntime)
+        }
+    });
+    if jobs.is_empty() {
         return Vec::new();
     }
     let manager = ctx.provisioner.manager_for(config);
-    manager::jobs_for(&r, &r.needs, &config.data_root())
-        .into_iter()
+    jobs.into_iter()
         .map(|j| {
             let title = j.resource.describe();
             manager.forget(&j.key());
@@ -955,723 +1162,151 @@ pub fn queue_needs(ctx: &ResourcesCtx, config: &Config) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod custom_model_tests {
-    use super::*;
-    use crate::config::ModelConfig;
-
-    /// A folder outside the data root; both are in one scratch folder removed on drop.
-    struct Dirs {
-        base: crate::test_dirs::TempDir,
-        outside: PathBuf,
-    }
-
-    fn setup() -> (Dirs, Config) {
-        let base = crate::test_dirs::TempDir::new("custom");
-        let root = base.join("root");
-        let outside = base.join("outside");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        let config = Config {
-            download_dir: Some(root.clone()),
-            ..Default::default()
-        };
-        (Dirs { base, outside }, config)
-    }
-
-    fn touch(p: &Path) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, b"x").unwrap();
-    }
-
-    fn req(path: &Path) -> CustomModel {
-        CustomModel {
-            path: path.to_string_lossy().to_string(),
-            ..Default::default()
-        }
-    }
-
-    const YAML: &str = "names:\n- a\n- b\n";
-
-    fn entry(name: &str, path: &Path, enabled: bool) -> ModelConfig {
-        ModelConfig {
-            name: Some(name.into()),
-            path: path.to_path_buf(),
-            enabled,
-            ..Default::default()
-        }
-    }
-
-    /// The Models card's Remove deletes a trained model's files in the models folder (after the
-    /// save), keeps files outside it, catalog models and files another entry uses.
-    #[test]
-    fn remove_entry_deletes_owned_files() {
-        let (d, mut c) = setup();
-        let models = c.data_path(&c.models_dir);
-        let mine = models.join("mine.onnx");
-        let sidecars = [
-            models.join("mine.yaml"),
-            models.join("mine.provenance.json"),
-        ];
-        let shared = models.join("classes.yaml");
-        let other = models.join("other.onnx");
-        let outside = d.outside.join("ext.onnx");
-        for f in [&mine, &shared, &other, &outside]
-            .into_iter()
-            .chain(sidecars.iter())
-        {
-            touch(f);
-        }
-        c.models = vec![
-            entry("keep", &other, true),
-            ModelConfig {
-                classes: Some(shared.clone()),
-                ..entry("mine", &mine, false)
-            },
-            ModelConfig {
-                classes: Some(shared.clone()),
-                ..entry("other2", &models.join("x.onnx"), false)
-            },
-            entry("ext", &outside, false),
-        ];
-
-        let r = remove_config_entry(&mut c, "mine").unwrap();
-        assert!(mine.exists(), "nothing is deleted before the save");
-        let mut want = vec![mine.clone()];
-        want.extend(sidecars.iter().cloned());
-        assert_eq!(r.files, want, "the shared classes file stays");
-        let msg = r.delete_files();
-        assert!(
-            msg.starts_with("removed 'mine' from the config and deleted "),
-            "{msg}"
-        );
-        assert!(!mine.exists() && sidecars.iter().all(|f| !f.exists()));
-        assert!(shared.exists() && other.exists());
-
-        let r = remove_config_entry(&mut c, "ext").unwrap();
-        assert!(r.files.is_empty());
-        assert!(r.delete_files().contains("outside the models folder"));
-        assert!(outside.exists());
-
-        let cat = models.join(catalog::MODELS[0].parts[0].file_name);
-        touch(&cat);
-        c.models.push(entry("cat", &cat, false));
-        let r = remove_config_entry(&mut c, "cat").unwrap();
-        assert!(r.files.is_empty() && r.kept.unwrap().contains("catalog model"));
-        assert!(cat.exists());
-    }
-
-    /// S1 (HIGH): Remove deletes only model files, their sidecars and a `.yaml` / `.yml`
-    /// classes file, never a secret: an entry naming `auth/users.json` (models folder = the data
-    /// root) or a model inside `auth`, `tools`, `openvino` or `onnxruntime` deletes nothing, and a
-    /// `.txt` classes file stays.
-    #[test]
-    fn remove_entry_deletes_only_model_files_and_never_secrets() {
-        let (_d, mut c) = setup();
-        let root = c.data_root();
-        c.models_dir = root.clone();
-        let users = root.join("auth").join("users.json");
-        let in_auth = root.join("auth").join("x.onnx");
-        let in_tools = root.join("tools").join("hf").join("y.onnx");
-        let in_ov = root.join("openvino").join("z.xml");
-        let ov_bin = root.join("openvino").join("z.bin");
-        let notes = root.join("notes.txt");
-        let mine = root.join("mine.xml");
-        let mine_bin = root.join("mine.bin");
-        let mine_classes = root.join("mine-classes.yml");
-        let token = root.join("auth").join("token.yaml");
-        for f in [
-            &users,
-            &in_auth,
-            &in_tools,
-            &in_ov,
-            &ov_bin,
-            &notes,
-            &mine,
-            &mine_bin,
-            &mine_classes,
-            &token,
-        ] {
-            touch(f);
-        }
-        c.models = vec![
-            entry("a", Path::new("other.onnx"), true),
-            entry("users", &users, false),
-            ModelConfig {
-                classes: Some(notes.clone()),
-                ..entry("in-auth", &in_auth, false)
-            },
-            entry("in-tools", &in_tools, false),
-            entry("in-ov", &in_ov, false),
-            ModelConfig {
-                classes: Some(token.clone()),
-                ..entry("mine", &mine, false)
-            },
-        ];
-
-        let r = remove_config_entry(&mut c, "users").unwrap();
-        assert!(r.files.is_empty(), "{:?}", r.files);
-        let msg = r.delete_files();
-        assert!(msg.contains("which Remove never touches"), "{msg}");
-        for name in ["in-auth", "in-tools", "in-ov"] {
-            let r = remove_config_entry(&mut c, name).unwrap();
-            assert!(r.files.is_empty(), "{name}: {:?}", r.files);
-            assert!(r.delete_files().contains("never touches"), "{name}");
-        }
-        assert!(
-            [&users, &in_auth, &in_tools, &in_ov, &ov_bin, &notes]
-                .iter()
-                .all(|f| f.exists())
-        );
-
-        // A model of its own: the .xml and its .bin go; a classes file inside `auth` stays.
-        let r = remove_config_entry(&mut c, "mine").unwrap();
-        assert_eq!(r.files, vec![mine.clone(), mine_bin.clone()]);
-        r.delete_files();
-        assert!(!mine.exists() && !mine_bin.exists() && token.exists());
-
-        // A `.txt` classes file stays; a `.yml` one goes; a non-model `path` stays.
-        let other = root.join("m.onnx");
-        touch(&other);
-        c.models.push(ModelConfig {
-            classes: Some(notes.clone()),
-            ..entry("txt", &other, false)
-        });
-        let r = remove_config_entry(&mut c, "txt").unwrap();
-        assert_eq!(r.files, vec![other.clone()]);
-        r.delete_files();
-        assert!(notes.exists() && !other.exists());
-        touch(&other);
-        c.models.push(ModelConfig {
-            classes: Some(mine_classes.clone()),
-            ..entry("yml", &other, false)
-        });
-        let r = remove_config_entry(&mut c, "yml").unwrap();
-        assert_eq!(r.files, vec![other.clone(), mine_classes.clone()]);
-        r.delete_files();
-        assert!(!mine_classes.exists());
-        c.models.push(entry("notes", &notes, false));
-        let r = remove_config_entry(&mut c, "notes").unwrap();
-        assert!(r.files.is_empty());
-        assert!(r.delete_files().contains("not a model file"));
-        assert!(notes.exists());
-    }
-
-    /// QA-081: a `..` in an entry's path or classes never reaches outside the models folder:
-    /// `models/../outside/x.onnx` is lexically "under" `models` (`..` is just a component).
-    #[test]
-    fn remove_entry_with_dot_dot_deletes_nothing_outside_models() {
-        let (_d, mut c) = setup();
-        let root = c.data_root();
-        let models = c.data_path(&c.models_dir);
-        let escaped = root.join("outside").join("x.onnx");
-        let escaped_classes = root.join("x.json");
-        let mine = models.join("mine.onnx");
-        for f in [&escaped, &escaped_classes, &mine] {
-            touch(f);
-        }
-        let dotted = Path::new("models")
-            .join("..")
-            .join("outside")
-            .join("x.onnx");
-        assert!(
-            c.data_path(&dotted).starts_with(&models),
-            "the lexical trap"
-        );
-        c.models = vec![
-            entry("esc", &dotted, false),
-            ModelConfig {
-                classes: Some(Path::new("models").join("..").join("x.json")),
-                ..entry("mine", &mine, false)
-            },
-        ];
-
-        let r = remove_config_entry(&mut c, "esc").unwrap();
-        assert!(r.files.is_empty(), "{:?}", r.files);
-        assert!(r.delete_files().contains("outside the models folder"));
-        assert!(escaped.exists());
-
-        let r = remove_config_entry(&mut c, "mine").unwrap();
-        assert_eq!(r.files, vec![mine.clone()], "the classes file stays");
-        r.delete_files();
-        assert!(escaped_classes.exists() && !mine.exists());
-
-        assert!(!under_root(&models.join(".."), &models));
-        assert!(!under_root(&models, &models.join("sub").join("..")));
-        // A path that does not exist falls back to the lexical test.
-        assert!(under_root(&models.join("gone.onnx"), &models));
-        assert!(!under_root(&root.join("gone.onnx"), &models));
-    }
-
-    #[test]
-    fn file_path_and_family() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("mine.onnx");
-        touch(&f);
-        let r = CustomModel {
-            family: ModelFamilyKind::RfDetr,
-            ..req(&f)
-        };
-        let msg = add_custom_model(&mut c, &r).unwrap();
-        assert!(
-            msg.contains("added 'mine'") && msg.contains("family rfdetr"),
-            "{msg}"
-        );
-        assert_eq!(c.models[0].path, f);
-        assert_eq!(c.models[0].family, ModelFamilyKind::RfDetr);
-        assert_eq!(c.models[0].classes, None);
-    }
-
-    #[test]
-    fn dir_with_one_model_and_onnx_preferred() {
-        let (d, mut c) = setup();
-        touch(&d.outside.join("x.onnx"));
-        touch(&d.outside.join("x.xml"));
-        touch(&d.outside.join("x.bin"));
-        add_custom_model(&mut c, &req(&d.outside)).unwrap();
-        assert_eq!(c.models[0].path, d.outside.join("x.onnx"));
-    }
-
-    #[test]
-    fn dir_with_two_stems_conflicts() {
-        let (d, mut c) = setup();
-        // Outside the data root the names are not listed (RS-16), only the count.
-        touch(&d.outside.join("a.onnx"));
-        touch(&d.outside.join("b.onnx"));
-        let e = add_custom_model(&mut c, &req(&d.outside)).unwrap_err();
-        assert!(matches!(e, ActionError::Conflict(_)), "{e}");
-        assert!(!e.message().contains("a.onnx"), "{e}");
-        assert!(e.message().contains("2 model files"), "{e}");
-        // Under the data root they are.
-        let inside = c.data_root().join("custom");
-        touch(&inside.join("a.onnx"));
-        touch(&inside.join("b.onnx"));
-        let e = add_custom_model(&mut c, &req(&inside)).unwrap_err();
-        assert!(matches!(e, ActionError::Conflict(_)), "{e}");
-        assert!(
-            e.message().contains("a.onnx") && e.message().contains("file"),
-            "{e}"
-        );
-        let e = add_custom_model(&mut c, &req(Path::new("custom"))).unwrap_err();
-        assert!(e.message().contains("b.onnx"), "{e}");
-        // QA-081: `<root>/../outside` starts with the data root lexically; its names stay hidden.
-        let dotted = c.data_root().join("..").join("outside");
-        let e = add_custom_model(&mut c, &req(&dotted)).unwrap_err();
-        assert!(e.message().contains("2 model files"), "{e}");
-        assert!(!e.message().contains("a.onnx"), "{e}");
-    }
-
-    #[test]
-    fn classes_file_size_is_capped() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("m.onnx");
-        touch(&f);
-        let big = d.outside.join("big.yaml");
-        let mut text = String::from("names:\n");
-        while (text.len() as u64) <= MAX_CLASSES_FILE_BYTES {
-            text.push_str("- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
-        }
-        std::fs::write(&big, &text).unwrap();
-        let r = CustomModel {
-            classes: Some(big.to_string_lossy().to_string()),
-            ..req(&f)
-        };
-        let e = add_custom_model(&mut c, &r).unwrap_err();
-        assert_eq!(e.status(), 400);
-        assert!(e.message().contains("limit"), "{e}");
-        // An oversized sidecar is ignored instead of adopted.
-        std::fs::write(d.outside.join("data.yaml"), &text).unwrap();
-        add_custom_model(&mut c, &req(&f)).unwrap();
-        assert_eq!(c.models[0].classes, None);
-    }
-
-    #[test]
-    fn onnx_subdir_is_scanned() {
-        let (d, mut c) = setup();
-        touch(&d.outside.join("onnx/model.onnx"));
-        add_custom_model(&mut c, &req(&d.outside)).unwrap();
-        assert_eq!(c.models[0].path, d.outside.join("onnx/model.onnx"));
-        assert_eq!(c.models[0].effective_name(), "model");
-    }
-
-    #[test]
-    fn missing_and_empty_dir_not_found() {
-        let (d, mut c) = setup();
-        let e = add_custom_model(&mut c, &req(&d.outside.join("nope.onnx"))).unwrap_err();
-        assert!(matches!(e, ActionError::NotFound(_)));
-        let e = add_custom_model(&mut c, &req(&d.outside)).unwrap_err();
-        assert!(matches!(e, ActionError::NotFound(_)));
-        assert!(e.message().contains("no .onnx or .xml model"));
-        let e = add_custom_model(&mut c, &req(Path::new("  "))).unwrap_err();
-        assert_eq!(e.status(), 400);
-    }
-
-    #[test]
-    fn xml_needs_bin() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("ir.xml");
-        touch(&f);
-        let e = add_custom_model(&mut c, &req(&f)).unwrap_err();
-        assert!(matches!(e, ActionError::NotFound(_)), "{e}");
-        touch(&d.outside.join("ir.bin"));
-        add_custom_model(&mut c, &req(&f)).unwrap();
-    }
-
-    #[test]
-    fn wrong_extension_rejected() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("notes.txt");
-        touch(&f);
-        assert_eq!(
-            add_custom_model(&mut c, &req(&f)).unwrap_err().status(),
-            400
-        );
-    }
-
-    /// A path pasted with quotes (Windows "Copy as path") adds the same entry as the bare path;
-    /// unmatched quotes are part of the name and find no file.
-    #[test]
-    fn quoted_path() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("q.onnx");
-        touch(&f);
-        let before = c.models.len();
-        let added = |c: &Config| {
-            assert_eq!(c.models.len(), before + 1);
-            let m = c.models.last().unwrap();
-            (m.effective_name(), m.path.clone())
-        };
-        let mut plain = c.clone();
-        add_custom_model(&mut plain, &req(&f)).unwrap();
-        let want = added(&plain);
-        assert_eq!(want, ("q".to_string(), f.clone()));
-        for q in ['"', '\''] {
-            let mut c2 = c.clone();
-            let r = CustomModel {
-                path: format!("  {q}{}{q} ", f.display()),
-                ..Default::default()
-            };
-            add_custom_model(&mut c2, &r).unwrap();
-            assert_eq!(added(&c2), want, "quoted with {q}");
-        }
-        let r = CustomModel {
-            path: format!("\"{}'", f.display()),
-            ..Default::default()
-        };
-        let e = add_custom_model(&mut c, &r).unwrap_err();
-        assert!(matches!(e, ActionError::NotFound(_)), "{e}");
-        assert_eq!(c.models.len(), before);
-    }
-
-    #[test]
-    fn duplicates_conflict() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("one.onnx");
-        let g = d.outside.join("sub/two.onnx");
-        touch(&f);
-        touch(&g);
-        add_custom_model(&mut c, &req(&f)).unwrap();
-        // Same name, other file.
-        let r = CustomModel {
-            name: Some("ONE".into()),
-            ..req(&g)
-        };
-        let e = add_custom_model(&mut c, &r).unwrap_err();
-        assert!(matches!(e, ActionError::Conflict(_)));
-        assert!(
-            e.message().contains("a model named 'ONE' is already"),
-            "{e}"
-        );
-        // Same file, other name.
-        let r = CustomModel {
-            name: Some("other".into()),
-            ..req(&f)
-        };
-        let e = add_custom_model(&mut c, &r).unwrap_err();
-        assert!(matches!(e, ActionError::Conflict(_)));
-        assert!(
-            e.message().contains("already in the config as 'one'"),
-            "{e}"
-        );
-        assert_eq!(c.models.len(), 1);
-    }
-
-    #[test]
-    fn classes_validation_and_discovery() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("m.onnx");
-        touch(&f);
-        let bad = d.outside.join("bad.yaml");
-        std::fs::write(&bad, "foo: 1\n").unwrap();
-        let r = CustomModel {
-            classes: Some(bad.to_string_lossy().to_string()),
-            ..req(&f)
-        };
-        let e = add_custom_model(&mut c, &r).unwrap_err();
-        assert_eq!(e.status(), 400);
-        assert!(
-            e.message().contains("NAMES") || e.message().contains("names"),
-            "{e}"
-        );
-        assert!(c.models.is_empty());
-
-        std::fs::write(d.outside.join("data.yaml"), YAML).unwrap();
-        add_custom_model(&mut c, &req(&f)).unwrap();
-        assert_eq!(c.models[0].classes, Some(d.outside.join("data.yaml")));
-    }
-
-    #[test]
-    fn sidecar_wins_over_data_yaml() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("m.onnx");
-        touch(&f);
-        std::fs::write(d.outside.join("m.yaml"), YAML).unwrap();
-        std::fs::write(d.outside.join("data.yaml"), YAML).unwrap();
-        add_custom_model(&mut c, &req(&f)).unwrap();
-        assert_eq!(c.models[0].classes, None);
-    }
-
-    #[test]
-    fn paths_relative_to_data_root() {
-        let (d, mut c) = setup();
-        touch(&d.base.join("root/models/in.onnx"));
-        touch(&d.outside.join("out.onnx"));
-        std::fs::write(d.base.join("root/models/in.yaml"), YAML).unwrap();
-        let r = CustomModel {
-            classes: Some("models/in.yaml".into()),
-            ..req(Path::new("models/in.onnx"))
-        };
-        add_custom_model(&mut c, &r).unwrap();
-        assert_eq!(c.models[0].path, PathBuf::from("models/in.onnx"));
-        assert_eq!(c.models[0].classes, Some(PathBuf::from("models/in.yaml")));
-        add_custom_model(&mut c, &req(&d.outside.join("out.onnx"))).unwrap();
-        assert_eq!(c.models[1].path, d.outside.join("out.onnx"));
-        let _: &ModelConfig = &c.models[1];
-    }
-
-    #[test]
-    fn invalid_names_rejected() {
-        let (d, mut c) = setup();
-        let f = d.outside.join("n.onnx");
-        touch(&f);
-        for bad in ["a/b", "a\\b", "a?b", "a#b", "a\nb"] {
-            let r = CustomModel {
-                name: Some(bad.into()),
-                ..req(&f)
-            };
-            let e = add_custom_model(&mut c, &r).unwrap_err();
-            assert_eq!(e.status(), 400, "{bad}");
-        }
-        assert!(c.models.is_empty());
-    }
-}
+mod custom_model_tests;
 
 #[cfg(test)]
-mod remove_tests {
+mod remove_tests;
+
+#[cfg(test)]
+mod download_tests {
     use super::*;
-    use crate::config::ModelConfig;
+    use crate::resources::catalog::Flavor;
+    use crate::resources::provision::Provisioner;
 
-    /// A data root with `download_dir` pointing at it; removed on drop.
-    struct Root(PathBuf);
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn setup(models: Vec<ModelConfig>) -> (Root, Config) {
-        let root = std::env::temp_dir().join(format!("bop-remove-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("models")).unwrap();
+    /// N113: the user's own model under a catalog model's name, without its class file, is not
+    /// offered as a download, and one that is asked for anyway is refused.
+    #[test]
+    fn a_download_is_refused_over_the_users_own_model() {
+        use crate::resources::commands::list_resources;
+        use crate::resources::status::{RowState, installed_snapshot, rows};
+        let res = catalog::model("IPcam-general").unwrap();
+        let root = crate::test_dirs::TempDir::new("own-model");
+        let dir = root.join("models");
+        std::fs::create_dir_all(&dir).unwrap();
         let config = Config {
-            download_dir: Some(root.clone()),
-            models,
+            download_dir: Some(root.to_path_buf()),
+            auto_download: false,
+            models: Vec::new(),
             ..Default::default()
         };
-        (Root(root), config)
+        let provisioner = std::sync::Arc::new(Provisioner::new());
+        let provision = std::sync::Arc::new(provisioner.prepare(&config, None));
+        let ctx = ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        };
+        let row = || {
+            let all = rows(Some(&ctx), &config);
+            all.into_iter().find(|r| r.id == res.id).unwrap()
+        };
+        // `list-resources` says the same as the row.
+        let listed = || {
+            let hw = crate::backend::detect::HardwareInfo::new("linux", "x86_64", vec![]);
+            let text = list_resources(&config, &hw, &installed_snapshot(None, &config));
+            let line = text.lines().find(|l| l.contains(res.id));
+            line.unwrap().to_string()
+        };
+        let own = dir.join(res.parts[0].file_name);
+        std::fs::write(&own, b"trained here").unwrap();
+        let r = row();
+        // `installed` is the state without a Download button; none of its buttons either.
+        assert_eq!(r.state, RowState::Installed);
+        assert!(!r.removable && !r.can_add_to_config && r.update_available.is_none());
+        assert_eq!(r.state_text, resolve::own_model_note(&own));
+        assert!(listed().contains("your own file"), "{}", listed());
+        let e = download(&ctx, &config, res.id, true).unwrap_err();
+        assert_eq!(e.status(), 409);
+        assert!(e.message().contains("is not the catalog's file"), "{e}");
+        assert!(ctx.provisioner.manager().is_none(), "nothing is queued");
+        remove(Some(&ctx), &config, res.id).unwrap_err();
+        assert_eq!(std::fs::read(&own).unwrap(), b"trained here");
+
+        // A file of the pinned size may be the catalog's: it is offered, and hashed by the download.
+        let same_size = std::fs::File::create(&own).unwrap();
+        same_size.set_len(res.parts[0].size).unwrap();
+        assert_eq!(row().state, RowState::Available);
+        assert!(listed().contains("available"), "{}", listed());
     }
 
-    fn entry(name: &str, path: &str, enabled: bool) -> ModelConfig {
-        ModelConfig {
-            name: Some(name.into()),
-            path: path.into(),
-            enabled,
+    /// CUDA is of no use with one of its two downloads, also while another library is held.
+    #[test]
+    fn a_download_says_what_becomes_of_it() {
+        let cuda = "; CUDA needs both ONNX Runtime CUDA and the NVIDIA libraries";
+        let held = Loaded {
+            ort_held: true,
             ..Default::default()
-        }
-    }
-
-    fn names(c: &Config) -> Vec<String> {
-        c.models.iter().map(|m| m.effective_name()).collect()
-    }
-
-    fn dfine_m() -> &'static Resource {
-        catalog::model("dfine-m").expect("dfine-m is in the catalog")
-    }
-
-    fn install(root: &Path, res: &Resource) {
-        for p in res.parts {
-            std::fs::write(root.join("models").join(p.file_name), b"x").unwrap();
-        }
-    }
-
-    /// RA resources-11: a runtime's downloaded update whose install is gone (deleted by hand) is
-    /// still removable; nothing else is touched.
-    #[test]
-    fn remove_deletes_a_pending_update_without_its_install() {
-        let (root, c) = setup(Vec::new());
-        let p = catalog::Platform::current();
-        let Some(res) = catalog::openvino_runtime(p.os, p.arch) else {
-            return;
         };
-        let dir = target_dir(&c, res);
-        assert!(!dir.exists());
-        let e = remove(None, &c, res.id).unwrap_err();
-        assert!(e.message().contains("not installed"), "{e}");
-        let pending = manager::pending_dir(&dir).unwrap();
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(pending.join("lib.bin"), b"x").unwrap();
-        let m = manager::Manifest {
-            id: res.id.into(),
-            version: res.version.into(),
-            sha256: Vec::new(),
-            files: vec!["lib.bin".into()],
-        };
-        std::fs::write(
-            pending.join(manager::MANIFEST_FILE),
-            serde_json::to_vec(&m).unwrap(),
-        )
-        .unwrap();
-        let other = root.0.join("models").join("keep.onnx");
-        std::fs::write(&other, b"x").unwrap();
-        remove(None, &c, res.id).unwrap();
-        assert!(!pending.exists() && !dir.exists());
-        assert!(other.exists());
-    }
-
-    #[test]
-    fn remove_returns_the_disabled_entries_of_its_files() {
-        let res = dfine_m();
-        let file = format!("models/{}", res.parts[0].file_name);
-        let (root, mut c) = setup(vec![
-            entry("ipcam", "models/ipcam.onnx", true),
-            entry("dfine-m", &file, false),
-            entry("unrelated", "models/unrelated.onnx", false),
-        ]);
-        c.default_model = Some("DFINE-M".into());
-        install(&root.0, res);
-        let removed = remove(None, &c, res.id).unwrap();
-        assert_eq!(removed.config_entries, ["dfine-m"]);
-        assert!(!root.0.join(&file).exists());
-
-        let dropped = drop_config_entries(&mut c, &removed.config_entries);
-        assert_eq!(dropped, ["dfine-m"]);
-        assert_eq!(names(&c), ["ipcam", "unrelated"]);
-        // The default named the dropped entry: cleared, the first enabled model serves.
-        assert_eq!(c.default_model, None);
-        assert_eq!(c.effective_default_index(), Some(0));
-        crate::config::validate_config(&c).unwrap();
-        assert!(
-            removed
-                .describe(&dropped)
-                .ends_with("and its config entry 'dfine-m'"),
-            "{}",
-            removed.describe(&dropped)
-        );
-    }
-
-    #[test]
-    fn an_enabled_entry_blocks_remove() {
-        let res = dfine_m();
-        let file = format!("models/{}", res.parts[0].file_name);
-        let (root, c) = setup(vec![entry("dfine-m", &file, true)]);
-        install(&root.0, res);
-        let e = remove(None, &c, res.id).unwrap_err();
-        assert_eq!(e.status(), 409, "{e}");
-        assert!(e.message().contains("disable them first"), "{e}");
-        assert!(root.0.join(&file).is_file(), "nothing removed");
-    }
-
-    #[test]
-    fn remove_without_config_entries_names_none() {
-        let res = dfine_m();
-        let (root, c) = setup(vec![entry("ipcam", "models/ipcam.onnx", true)]);
-        install(&root.0, res);
-        let removed = remove(None, &c, res.id).unwrap();
-        assert!(removed.config_entries.is_empty());
-        assert_eq!(removed.describe(&[]), removed.message);
-        assert!(
-            removed.message.starts_with("removed "),
-            "{}",
-            removed.message
-        );
-    }
-
-    #[test]
-    fn leftover_ir_of_an_export_takes_its_entry() {
-        let Some(res) = find(None, "model:yolo26n") else {
-            return; // no exports on this platform
-        };
-        let (root, mut c) = setup(vec![
-            entry("ipcam", "models/ipcam.onnx", true),
-            entry("yolo26n", "models/yolo26n.xml", false),
-        ]);
-        // Only the IR of an earlier export is left.
-        for f in ["yolo26n.xml", "yolo26n.bin"] {
-            std::fs::write(root.0.join("models").join(f), b"x").unwrap();
+        let dir = crate::test_dirs::TempDir::new("actions-download");
+        let elsewhere = dir.join("not-loaded");
+        for (kind, note) in [
+            (ResourceKind::OnnxRuntime(Flavor::Cuda), cuda),
+            (ResourceKind::CudaLibs, cuda),
+            (ResourceKind::OnnxRuntime(Flavor::Cpu), ""),
+        ] {
+            assert_eq!(
+                after_download(kind, None, Loaded::default(), &elsewhere),
+                format!(
+                    "if a model needs it, the server restarts by itself to load it; if not, it is \
+                     loaded when you switch a model to it or restart the server{note}"
+                )
+            );
+            assert_eq!(
+                after_download(kind, None, held, &elsewhere),
+                format!(
+                    "this process keeps the runtime libraries it loaded first; restart the \
+                     service or the program to use what was downloaded, Restart server is not \
+                     enough{note}"
+                )
+            );
         }
-        let removed = remove(None, &c, res.id).unwrap();
-        assert_eq!(removed.config_entries, ["yolo26n"]);
-        assert!(!root.0.join("models/yolo26n.xml").exists());
-        assert_eq!(
-            drop_config_entries(&mut c, &removed.config_entries),
-            ["yolo26n"]
+        // OpenVINO that this process has loaded is downloaded again: a repair.
+        let kind = ResourceKind::OpenVinoRuntime;
+        let openvino = Loaded {
+            openvino: true,
+            ..Default::default()
+        };
+        let text = after_download(kind, None, openvino, &elsewhere);
+        assert!(text.contains("Restart server is not enough"), "{text}");
+        // What this process loaded is in use: an elevated server never puts the new copy in place,
+        // however often it is restarted. Where it loaded another copy, or an ONNX Runtime from
+        // elsewhere, the new one is in place at once, and any restart loads it.
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let in_use = dir.join("loaded");
+        std::fs::create_dir_all(&in_use).unwrap();
+        let manifest = r#"{"id": "any", "version": "1", "sha256": [], "files": []}"#;
+        std::fs::write(in_use.join(manager::MANIFEST_FILE), manifest).unwrap();
+        manager::before_load(&in_use);
+        let server = "blue-onyx-prism";
+        with_test_policy(
+            server,
+            Class::LoadsRuntime,
+            Elevation::Administrator,
+            || {
+                let ort = ResourceKind::OnnxRuntime(Flavor::Cpu);
+                for (kind, old, loaded) in [
+                    (kind, None, openvino),
+                    (kind, Some("1"), openvino),
+                    (ort, None, held),
+                ] {
+                    let text = after_download(kind, old, loaded, &in_use);
+                    assert!(text.contains("once without administrator rights"), "{text}");
+                    assert!(!text.contains("restart the service"), "{text}");
+                    let text = after_download(kind, old, loaded, &elsewhere);
+                    assert!(
+                        text.contains("restart the service or the program"),
+                        "{text}"
+                    );
+                    assert!(!text.contains("rights"), "{text}");
+                }
+            },
         );
-        assert_eq!(names(&c), ["ipcam"]);
-    }
-
-    #[test]
-    fn drop_config_entries_keeps_enabled_and_unnamed() {
-        let (_root, mut c) = setup(vec![
-            entry("a", "models/a.onnx", true),
-            entry("b", "models/b.onnx", false),
-            entry("c", "models/c.onnx", false),
-        ]);
-        c.default_model = Some("a".into());
-        let dropped = drop_config_entries(&mut c, &["A".into(), "B".into()]);
-        assert_eq!(dropped, ["b"]);
-        assert_eq!(names(&c), ["a", "c"]);
-        assert_eq!(c.default_model.as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn remove_config_entry_rules() {
-        let (root, mut c) = setup(vec![
-            entry("a", "models/a.onnx", true),
-            entry("Gone", "models/gone.onnx", false),
-            entry("kept", "models/kept.onnx", false),
-        ]);
-        std::fs::write(root.0.join("models/kept.onnx"), b"x").unwrap();
-        c.default_model = Some("gone".into());
-
-        let e = remove_config_entry(&mut c, "nope").unwrap_err();
-        assert_eq!(e.status(), 404, "{e}");
-        let e = remove_config_entry(&mut c, "A").unwrap_err();
-        assert_eq!(e.status(), 409, "{e}");
-        assert!(e.message().contains("disable it first"), "{e}");
-        assert_eq!(c.models.len(), 3);
-
-        // Missing file: no word about files; the default naming it is cleared.
-        let msg = remove_config_entry(&mut c, " gone ")
-            .unwrap()
-            .delete_files();
-        assert_eq!(msg, "removed 'Gone' from the config");
-        assert_eq!(c.default_model, None);
-        // An existing file in the models folder is deleted and the answer says so.
-        let msg = remove_config_entry(&mut c, "kept").unwrap().delete_files();
-        assert!(
-            msg.contains("and deleted ") && msg.contains("kept.onnx"),
-            "{msg}"
-        );
-        assert!(!root.0.join("models/kept.onnx").exists());
-        assert_eq!(names(&c), ["a"]);
+        let text = after_download(kind, None, held, &elsewhere);
+        assert!(text.contains("the server restarts by itself"), "{text}");
+        for kind in [ResourceKind::BenchImages, ResourceKind::Tool] {
+            let text = after_download(kind, None, held, &elsewhere);
+            assert_eq!(text, "used the next time it is needed, without a restart");
+        }
     }
 }

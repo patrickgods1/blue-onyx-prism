@@ -228,21 +228,12 @@ impl Timeline {
 
 /// Join `jobs` until `deadline`; the hooks still running then (their threads are detached).
 fn join_by(jobs: Vec<Job>, deadline: Instant) -> Vec<Hook> {
-    let mut left = Vec::new();
-    for job in jobs {
-        let Some(join) = job.join else { continue };
-        while !join.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if join.is_finished() {
-            if join.join().is_err() {
-                warn!("stopping the {} panicked", job.hook.name());
-            }
-        } else {
-            left.push(job.hook);
-        }
-    }
-    left
+    let late = |job: Job| {
+        let what = format!("stop {}", job.hook.name());
+        let left = crate::sync::join_within(job.join?, deadline, &what).is_err();
+        left.then_some(job.hook)
+    };
+    jobs.into_iter().filter_map(late).collect()
 }
 
 /// Start `timeline` on `rt` as soon as `shutdown` is cancelled (t0 is the stop request, not the
@@ -312,6 +303,25 @@ pub(crate) fn remember_data_root(root: &Path) {
 /// did). Call it before anything that trusts a job's lock or busy marker (the retention
 /// sweeper's storage sweep).
 pub(crate) fn sweep_orphans_once(data_root: &Path) {
+    use crate::backend::load_guard;
+    // Only here, at a server's start: a command leaves it to the service without a word.
+    let left = || {
+        Registry::new(data_root)
+            .entries()
+            .is_ok_and(|e| !e.is_empty())
+    };
+    let rights = load_guard::rights();
+    if rights == load_guard::Elevation::Root
+        && !crate::children::may_sweep(rights, || load_guard::ownership(data_root))
+        && left()
+    {
+        tracing::warn!(
+            "an earlier run may have left processes behind ({}). They are not ended: this server has \
+             administrator rights in a folder of another account, which may have written that list. \
+             End them by hand, or run the server as the folder's own account",
+            data_root.join(crate::children::FILE).display()
+        );
+    }
     let _ = crate::children::sweep_orphans_once(data_root);
 }
 

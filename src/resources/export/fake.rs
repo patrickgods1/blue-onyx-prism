@@ -48,7 +48,7 @@ pub fn arg_after(cmd: &Cmd, flag: &str) -> Option<PathBuf> {
 }
 
 /// Directory of the fake base Python under `UV_PYTHON_INSTALL_DIR`.
-pub const FAKE_PYTHON: &str = "cpython-3.11.16-fake";
+pub const FAKE_PYTHON: &str = "cpython-3.13.18-fake";
 
 impl CommandRunner for Fake {
     fn run(&self, cmd: &Cmd, on_line: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
@@ -102,7 +102,7 @@ impl CommandRunner for Fake {
             }
             std::fs::write(
                 env.join("pyvenv.cfg"),
-                format!("home = {}\nversion_info = 3.11.16\n", base.display()),
+                format!("home = {}\nversion_info = 3.13.18\n", base.display()),
             )
             .unwrap();
         }

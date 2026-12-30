@@ -39,6 +39,9 @@
       if (mc && mc.value.trim()) q += "&max_candidates=" + encodeURIComponent(mc.value.trim());
       var cam = importForm.elements.camera;
       if (cam && cam.value.trim()) q += "&camera=" + encodeURIComponent(cam.value.trim());
+      // The videos of earlier imports into this folder are skipped.
+      var out = importForm.elements.out_dir;
+      if (out && out.value.trim()) q += "&out_dir=" + encodeURIComponent(out.value.trim());
       show("Checking…", false);
       PrismFetch.send("/v1/import/preview?" + q, t.init)
         .then(TA.asJson)
@@ -53,7 +56,7 @@
         });
     };
     var later = function () { loads.later(run); };
-    ["path", "max_candidates", "camera"].forEach(function (n) {
+    ["path", "max_candidates", "camera", "out_dir"].forEach(function (n) {
       var el = importForm.elements[n];
       if (el) { el.addEventListener("input", later); el.addEventListener("change", later); }
     });

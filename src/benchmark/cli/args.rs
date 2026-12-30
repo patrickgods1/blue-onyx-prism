@@ -37,16 +37,20 @@ pub struct BenchArgs {
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu"])]
     pub all_devices: bool,
     /// Implies --all-devices: write each benchmarked config model's recommended device into its
-    /// `device` in the config file and print what changed (restart the server to apply). Two or
-    /// more GPUs need --confirm-gpus.
+    /// `device` in the config file and print what changed (a running server applies it within
+    /// seconds, or says that it waits for a restart). Two or more GPUs need --confirm-gpus. With
+    /// --threshold-search and stored predictions: the stored recommendation, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu", "model"])]
     pub apply: bool,
-    /// Implies --all-devices: write each benchmarked config model's best confidence threshold
-    /// on every device it ran on (see --threshold-objective) into its confidence profiles
+    /// Implies --all-devices: write the confidence threshold suggested for each benchmarked config
+    /// model on every device it ran on (the one Tune on the Benchmark page suggests for --goal, not
+    /// the curve's best) into its confidence profiles
     /// (`device_thresholds` in the config file: the threshold used when the model runs on that
-    /// device) and print one line per device. The model's `confidence_threshold` (used on
+    /// device) and print one line per device. One that was picked on images the model was trained
+    /// on is not saved, and its line says so. The model's `confidence_threshold` (used on
     /// devices without a profile) is left alone; a running server applies the profiles without
-    /// a restart. Independent of --apply (devices); both may be given.
+    /// a restart. Independent of --apply (devices); both may be given. With --threshold-search and
+    /// stored predictions: picked on those, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu", "model", "min_confidence"])]
     pub apply_threshold: bool,
     /// What the best confidence threshold optimizes: f1 (balance), f2 (favor recall: fewer
@@ -83,7 +87,8 @@ pub struct BenchArgs {
     #[arg(long)]
     pub goal_classes: Option<String>,
     /// The p95 latency budget in ms (e.g. 250, 1.5s; `none` = no budget): slower combos rank
-    /// after the others, "too slow". Default: benchmark.goal.speed_budget_ms.
+    /// after the others, "too slow", as do those that refused over 5% of the burst test's requests,
+    /// budget or not. Default: benchmark.goal.speed_budget_ms.
     #[arg(long, value_parser = parse_budget_arg)]
     pub speed_budget: Option<String>,
     /// Search the best confidence threshold over the predictions stored by the last benchmark
@@ -105,11 +110,11 @@ pub struct BenchArgs {
     /// recommended device).
     #[arg(long, requires = "threshold_search", value_parser = parse_device_arg)]
     pub search_device: Option<String>,
-    /// --threshold-search: matching IoU (default 0.5).
-    #[arg(long, requires = "threshold_search", value_parser = parse_unit_f32)]
+    /// --threshold-search: matching IoU, more than 0 and less than 1 (default 0.5).
+    #[arg(long, requires = "threshold_search", value_parser = parse_iou_arg)]
     pub iou: Option<f32>,
     /// Implies --all-devices: also write a standalone report of the saved results (`.html` or
-    /// `.md`).
+    /// `.md`). With --threshold-search and stored predictions: of the stored results, without a run.
     #[arg(long, conflicts_with_all = ["device", "force_cpu", "compare_cpu"])]
     pub report: Option<PathBuf>,
     /// Run a device sweep (--all-devices, also implied by --apply, --apply-threshold,
@@ -129,16 +134,16 @@ pub struct BenchArgs {
     pub image: Option<PathBuf>,
     /// Dataset, repeatable: `cameras` (Your cameras: the reviewed frames of the config's review
     /// folder, each trained model without the frames it trained or validated on), a built-in set
-    /// id (see --list-datasets), `sample` (the embedded image) or `dir:<path>`. Default:
-    /// `benchmark.datasets` of the config.
+    /// id (see --list-datasets), `sample` (the embedded image) or `dir:<path>` (a relative path is
+    /// under the current folder). Default: `benchmark.datasets` of the config.
     #[arg(long)]
     pub dataset: Vec<String>,
     /// A directory of images (same as `--dataset dir:<path>`), with optional COCO JSON / YOLO
-    /// ground truth (see --gt) and manifest.json tags.
+    /// ground truth (see --gt) and manifest.json tags. A relative path is under the current folder.
     #[arg(long)]
     pub images: Option<PathBuf>,
     /// Ground truth for --images: a COCO instances JSON file or a YOLO labels directory
-    /// (default: found in the directory).
+    /// (default: found in the directory). A relative path is under the current folder.
     #[arg(long, requires = "images")]
     pub gt: Option<PathBuf>,
     /// Images per dataset, evenly spread (0 = all). Default: benchmark.max_images_per_dataset.
@@ -155,7 +160,7 @@ pub struct BenchArgs {
     /// Score the stored predictions of the last run on Your cameras (`cameras`) again against the
     /// labels as they are now, without inference, and replace its ground-truth snapshot
     /// (`benchmark-gt.json`); frames reviewed since the run need a run. Then exit.
-    #[arg(long, conflicts_with_all = ["list_datasets", "threshold_search", "all_devices", "apply", "apply_threshold"])]
+    #[arg(long, conflicts_with_all = ["list_datasets", "threshold_search", "all_devices", "apply", "apply_threshold", "report"])]
     pub rescore: bool,
     /// Model whose detections are the pseudo ground truth of datasets without ground truth
     /// (default: benchmark.reference_model, else the most accurate installed model).
@@ -294,6 +299,16 @@ fn parse_unit_f64(s: &str) -> Result<f64, String> {
         Err(format!(
             "'{s}' is out of range: expected a number from 0 to 1"
         ))
+    }
+}
+
+/// `--iou`: what [`crate::benchmark::search::SearchRequest::validate`] takes, refused before anything runs.
+fn parse_iou_arg(s: &str) -> Result<f32, String> {
+    match parse_unit_f32(s)? {
+        v if v > 0.0 && v < 1.0 => Ok(v),
+        _ => Err(format!(
+            "'{s}' is out of range: expected a number between 0 and 1, e.g. 0.5"
+        )),
     }
 }
 

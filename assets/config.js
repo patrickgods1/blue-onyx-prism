@@ -1,11 +1,27 @@
 // Blue Onyx Prism: Config page (served from /static/; no inline scripts under the CSP).
 // The Browse... buttons (model, classes, folders) are wired by /static/browse.js.
-// Confirmation for large downloads and removals (without JS the button label shows the size).
-// Delegated: the Resources section is re-rendered in place.
-document.addEventListener("click", function (e) {
-  var b = e.target.closest && e.target.closest("button[data-confirm]");
-  if (b && !confirm(b.dataset.confirm)) e.preventDefault();
-});
+// What a submit of this page asks first, in one dialog: its button's own question (`data-confirm`:
+// large downloads, removals; without JS the button label shows the size), and, while the config file
+// on disk is one that a save replaces, whether to go on with a save (`fileNotice.saveQuestion` of
+// GET /v1/config: the server's words, null when there is nothing to ask). Delegated: the Resources
+// section is re-rendered in place. In the capture phase: before the page's own submit handlers, and
+// after live.js's session check (on window), which lets only the submit that goes on through.
+(function () {
+  // The routes that write the config file (an export does with "Add exported models" ticked).
+  var SAVES = ["/config", "/config/models", "/v1/models/add", "/v1/models/remove", "/v1/resources/add-to-config", "/v1/resources/remove"];
+  function fileQuestion(form, by) {
+    var to = ((by && by.getAttribute("formaction")) || form.getAttribute("action") || "").split(/[?#]/)[0];
+    var add = document.getElementById("export-add-to-config"), j = PrismLive.last();
+    var saves = SAVES.indexOf(to) >= 0 || (to === "/v1/resources/export" && !!add && add.checked);
+    return (saves && j && j.fileNotice && j.fileNotice.saveQuestion) || "";
+  }
+  document.addEventListener("submit", function (e) {
+    var by = e.submitter, asks = [(by && by.dataset.confirm) || "", fileQuestion(e.target, by)].filter(Boolean);
+    if (!asks.length || confirm(asks.join("\n\n"))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+})();
 // Force CPU disables the Device select (a disabled select is not submitted: the saved device stays).
 (function () {
   var cb = document.getElementById("force-cpu"), sel = document.getElementById("device"), hint = document.getElementById("device-hint");
@@ -327,7 +343,7 @@ document.addEventListener("click", function (e) {
       var mine = Array.prototype.find.call(radios, function (r) { return r.checked; });
       if (mine && mine.value === defName) radios.forEach(function (r) { r.defaultChecked = r.checked; });
     }
-    card.querySelector(".restart-now").hidden = !j.restartNeeded;
+    card.querySelector(".restart-now").hidden = !j.restartNeeded || !L.restartHelps(j);
     // Values a sort may use (Load, Default, Running, ...) changed: the user's sort again.
     var mt = card.querySelector("table.model-card");
     if (mt) PrismSort.apply(mt);
@@ -390,6 +406,7 @@ document.addEventListener("click", function (e) {
     var box = $("pending-box"), ul = $("pending-list");
     ul.replaceChildren(); (j.pending.all || []).forEach(function (p) { ul.append(el("li", null, p)); });
     box.hidden = !j.restartNeeded;
+    box.querySelector("[data-restart]").hidden = !L.restartHelps(j);
   }
 
   L.onConfig(function (j) {
@@ -803,7 +820,8 @@ document.addEventListener("click", function (e) {
 // Storage card (Resources tab): sizes from /v1/storage ("safe to clear" with Clear, "your data"
 // with Remove for exports only); asked again while the server is still measuring. Your data's
 // total leaves out the rows rebuilt or downloaded again when needed (`rebuilt`, the toolchains and
-// runtimes not loaded), named apart beside it (`rebuilt_bytes`). Rows sort by size, largest first.
+// runtimes not loaded), named apart beside it (`rebuilt_bytes`), and says when a row is not in it: one
+// whose folder is not available has no size (`bytes` null). Rows sort by size, largest first, those last.
 (function () {
   var body = document.getElementById("storage-body"), msg = document.getElementById("storage-msg"), free = document.getElementById("storage-free");
   if (!body || !window.fetch) return;
@@ -813,6 +831,7 @@ document.addEventListener("click", function (e) {
     var h = el("h3", null, title + " ");
     h.appendChild(el("span", "muted small", fmt(total - (rebuilt || 0))));
     if (rebuilt) h.appendChild(el("span", "muted small", " \u00b7 plus " + fmt(rebuilt) + " rebuilt or downloaded again when needed"));
+    if (items.some(function (i) { return i.bytes === null; })) h.appendChild(el("span", "muted small", " \u00b7 without what is not available"));
     wrap.appendChild(h);
     if (!items.length) { wrap.appendChild(el("p", "muted", "Nothing here.")); return wrap; }
     var scroll = el("div", "scroll"), t = el("table", "storage rcards");

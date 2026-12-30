@@ -23,9 +23,9 @@
 //!
 //! **Frames gone meanwhile.** The selection is one snapshot; each fold leaves out the frames whose
 //! image or label file went since ([`RefineJob::fold_frames`]), and a frame the fold model cannot
-//! read gets no result ([`super::predict::skipping_unreadable`]): both are counted in a warning, the
-//! fold goes on. A folder under review that is not available stops the check with the Review
-//! page's words.
+//! read gets no result ([`crate::training::autolabel::relabel::skipping_unreadable`]): both are
+//! counted in a warning, the fold goes on. A folder under review that is not available stops the
+//! check with the Review page's words, also when it goes during a pass ([`RefineJob::write_into`]).
 //!
 //! **Cancel** between or inside folds keeps the suggestions of the finished folds (a fold is
 //! written whole or not at all) and ends with a partial report and summary (`Ok`; a cancel before
@@ -51,11 +51,25 @@
 //! model's pass writes nothing (a plain cancel, as a cancel before any fold finished); a failed pass
 //! fails the check with nothing written; a Cancel during the closer look keeps what the pass wrote.
 //! Pause holds the closer look's helper only: the model's pass runs in this process.
+//!
+//! This file holds the job, its folds and the steps both kinds of check share. Its parts:
+//! - `unseen`: the check that a fold model never saw its fold ([`check_unseen`]);
+//! - `acc`: what the passes add up ([`Acc`]);
+//! - `words`: the messages and the parts of the summary ([`Who`], [`Finished`]);
+//! - `quick_run`: the stages of a quick check ([`RefineJob::stages_quick`]).
+
+mod acc;
+mod quick_run;
+mod unseen;
+mod words;
+
+pub use acc::Acc;
+pub use unseen::check_unseen;
 
 use super::judge::{self, Context};
 use super::predict::{FoldModel, FoldPredictor, LocalPredictor};
-use super::quick::{self, Quick};
-use super::report::{Mode, RecallTally, RefineReport};
+use super::quick::Quick;
+use super::report::RefineReport;
 use super::{RefineRequest, Selected, fold_model_name, place, recipe_info, select, tighten, write};
 use crate::collect::labels::Frame;
 use crate::collect::labels::bulk::Wanted;
@@ -69,10 +83,10 @@ use crate::resources::export::train::TrainLock;
 use crate::resources::manager;
 use crate::training::autolabel::relabel::{Detections, Image};
 use crate::training::commit::{self, Headroom};
-use crate::training::dataset;
-use crate::training::job::{self, NoHooks, TrainJob, TrainReport, TrainStage};
+use crate::training::job::{self, NoHooks, TrainJob, TrainReport};
 use crate::training::pyenv::{check, is_cancel, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskReport};
+use acc::count_written;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,16 +94,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+use words::{
+    Finished, Who, fold_stage_label, fold_stage_text, look_after_failed_fold, looked_text,
+    without_kept_note,
+};
+
+// What only the tests name.
+#[cfg(test)]
+use crate::training::{dataset, job::TrainStage};
+#[cfg(test)]
+use unseen::Listed;
+#[cfg(test)]
+use words::FOLD_MODEL;
 
 /// Name of the first stage.
 pub const SELECTING: &str = "selecting the reviewed frames";
 /// Name of the last stage.
 pub const REPORTING: &str = "writing the report";
-
-/// The start of the sentence a failed training run adds to its message about its kept checkpoint
-/// and `train retry-export <id>` (`job::kept_note`). A fold has no run record to retry: the job
-/// drops that sentence and says what to do instead.
-const KEPT_NOTE: &str = ". Its best checkpoint is kept (";
 
 /// A planned check ([`super::plan_refine`]).
 #[derive(Clone)]
@@ -154,469 +175,13 @@ enum Stop {
     Failed(anyhow::Error),
 }
 
-/// Whose pass wrote a set of suggestions, as the check's messages name it.
-#[derive(Debug, Clone, Copy)]
-enum Who<'a> {
-    /// Fold `n` of `k` of the full check.
-    Fold { n: usize, k: usize },
-    /// A quick check's model, by name.
-    Model(&'a str),
-}
-
-impl Who<'_> {
-    /// The warning for `missing` frames the model gave no result.
-    fn missing(self, missing: usize) -> String {
-        match self {
-            Who::Fold { n, k } => format!(
-                "fold {n} of {k}: {missing} frame(s) got no result from the fold model (the image \
-                 is gone or cannot be read); they were not checked"
-            ),
-            Who::Model(name) => format!(
-                "{missing} frame(s) got no result from {name} (the image is gone or cannot be \
-                 read); they were not checked"
-            ),
-        }
-    }
-
-    /// The error when none of the `attempted` frames could be written (`why`: the first failure).
-    fn none_written(self, attempted: usize, why: &str) -> String {
-        match self {
-            Who::Fold { n, k } => format!(
-                "fold {n} of {k}: none of its {attempted} frames could be written ({why}); nothing \
-                 of this fold was saved"
-            ),
-            Who::Model(name) => format!(
-                "none of the {attempted} frames {name} checked could be written ({why}); nothing \
-                 was saved"
-            ),
-        }
-    }
-
-    /// The warning when the pass's loose labels could not be kept for the closer look (`e`).
-    fn not_kept(self, e: &anyhow::Error) -> String {
-        let prefix = match self {
-            Who::Fold { n, k } => format!("fold {n} of {k}: "),
-            Who::Model(_) => String::new(),
-        };
-        format!(
-            "{prefix}its loose labels could not be kept for the closer look ({e:#}); they get no \
-             better-fitting box in this check"
-        )
-    }
-}
-
-/// A check's report once written ([`RefineJob::finish_report`]): the report, where it went (None
-/// when it could not be written), the first frames written.
-struct Finished {
-    rep: RefineReport,
-    report_path: Option<PathBuf>,
-    sample: Vec<String>,
-}
-
-impl Finished {
-    /// The summary's parts on the suggestions found: the missing boxes at static spots, and the
-    /// better-fitting boxes when the check took a closer look (`look`).
-    fn found_parts(&self, look: bool) -> (String, String) {
-        let n = crate::training::text::thousands;
-        let at_spots = if self.rep.adds_at_spots > 0 {
-            format!(" ({} at static spots)", n(self.rep.adds_at_spots))
-        } else {
-            String::new()
-        };
-        let better = if look {
-            format!(
-                ", {} better-fitting boxes for loose labels",
-                n(self.rep.found.tighten)
-            )
-        } else {
-            String::new()
-        };
-        (at_spots, better)
-    }
-
-    /// The summary's end: where the report is, and how many warnings it has.
-    fn summary_end(&self) -> String {
-        let mut out = String::new();
-        if let Some(p) = &self.report_path {
-            out.push_str(&format!("; report: {}", p.display()));
-        }
-        if !self.rep.warnings.is_empty() {
-            out.push_str(&format!("; {} warnings", self.rep.warnings.len()));
-        }
-        // Kept out of `warnings` (the report's `left_out.unreadable_files` names them).
-        let unreadable = self.rep.left_out.unreadable;
-        if unreadable > 0 {
-            out.push_str(&format!(
-                "; {unreadable} label {} could not be read",
-                if unreadable == 1 { "file" } else { "files" }
-            ));
-        }
-        out
-    }
-
-    /// The task's result, `started` being when the check began (seconds to a tenth).
-    fn result(self, started: Instant) -> RefineResult {
-        RefineResult {
-            report: self.rep,
-            report_path: self.report_path,
-            sample: self.sample,
-            seconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        }
-    }
-}
-
-/// What a fold calls the end of its training run: the model files go into the fold's folder.
-const FOLD_MODEL: &str = "preparing the fold model";
-
-/// What the closer look did after a failed fold (`zoom`: how it ended, None when it did not run;
-/// `rep`: its counts), for the task's error: empty without a look.
-fn look_after_failed_fold(zoom: Option<&tighten::ZoomEnd>, rep: &RefineReport) -> String {
-    let n = crate::training::text::thousands;
-    match zoom {
-        None => String::new(),
-        Some(z) if z.failed.is_some() => format!(
-            ", and the closer look at their loose labels then failed (see the report's \
-             warnings){}",
-            if rep.found.tighten > 0 {
-                format!(
-                    " after saving {} better-fitting boxes",
-                    n(rep.found.tighten)
-                )
-            } else {
-                String::new()
-            }
-        ),
-        Some(z) => format!(
-            ", and the closer look at their loose labels {} {} of {} and saved {} better-fitting \
-             boxes",
-            if z.cancelled {
-                "was stopped by Cancel after"
-            } else {
-                "then answered"
-            },
-            n(rep.zoomed),
-            n(rep.tighten_candidates),
-            n(rep.found.tighten)
-        ),
-    }
-}
-
 /// Steps of a check with `folds` folds: selecting, one per fold, the closer look when `tighten`,
 /// the report.
 const fn steps_for(folds: usize, tighten: bool) -> usize {
     folds + 2 + if tighten { 1 } else { 0 }
 }
 
-/// What a fold's training run shows of its stage `stage` at `percent` with `detail` (None:
-/// nothing). A fold model is never added to the config nor benchmarked ([`NoHooks`] does neither),
-/// so those two stages are not shown at all, and the install is [`FOLD_MODEL`] without the fold
-/// folder's path. Ordinary training runs keep [`TrainStage::label`]; only this adapter rewords.
-fn fold_stage_text(stage: TrainStage, percent: u8, detail: &str) -> Option<String> {
-    match stage {
-        TrainStage::Register | TrainStage::Benchmark => None,
-        TrainStage::Install if percent >= 100 => Some(format!("{FOLD_MODEL}: done")),
-        TrainStage::Install => Some(format!("{FOLD_MODEL}: {detail}")),
-        s => Some(format!("{}: {detail}", s.label())),
-    }
-}
-
-/// What a fold's failure message names as the stage that failed ([`fold_stage_text`]'s words).
-fn fold_stage_label(stage: TrainStage) -> &'static str {
-    match stage {
-        TrainStage::Install | TrainStage::Register | TrainStage::Benchmark => FOLD_MODEL,
-        s => s.label(),
-    }
-}
-
-/// The training run's failure message without its retry advice ([`KEPT_NOTE`]).
-fn without_kept_note(message: &str) -> &str {
-    message.find(KEPT_NOTE).map_or(message, |at| &message[..at])
-}
-
-/// The image lines of `<data>/train.txt` and `valid.txt` (`./images/s<source>-<flat name>`, a
-/// line per repeat), each once.
-fn trained_lines(data: &Path) -> Result<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    for list in ["train.txt", "valid.txt"] {
-        let path = data.join(list);
-        let text = std::fs::read_to_string(&path).with_context(|| {
-            format!(
-                "reading {} to check the fold model never saw its frames",
-                path.display()
-            )
-        })?;
-        out.extend(
-            text.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string),
-        );
-    }
-    Ok(out)
-}
-
-/// The images trained `lines` name, as the dataset named them ([`dataset::names`]).
-#[derive(Debug, Default)]
-struct Listed {
-    /// Their file names.
-    names: BTreeSet<String>,
-    /// The same without the `s<N>-` source prefix (a name without one as it is).
-    flat: BTreeSet<String>,
-    /// The source indexes the names carry.
-    sources: BTreeSet<usize>,
-}
-
-impl Listed {
-    fn of(lines: &BTreeSet<String>) -> Self {
-        let mut out = Self::default();
-        for line in lines {
-            let name = line.rsplit(['/', '\\']).next().unwrap_or(line);
-            match dataset::names::split_source(name) {
-                Some((i, rest)) => {
-                    out.sources.insert(i);
-                    out.flat.insert(rest.to_string());
-                }
-                None => {
-                    out.flat.insert(name.to_string());
-                }
-            }
-            out.names.insert(name.to_string());
-        }
-        out
-    }
-
-    /// Whether the export frame `flat` is listed by name: as the dataset spells it with any
-    /// source prefix the lists use (the current 120-byte cut, or the whole-name cut of a dataset
-    /// written before it), or as it is.
-    fn has(&self, flat: &str) -> bool {
-        self.flat.contains(flat)
-            || self.sources.iter().any(|&i| {
-                self.names.contains(&dataset::names::spelling(i, flat))
-                    || self
-                        .names
-                        .contains(&dataset::names::legacy_spelling(i, flat))
-            })
-    }
-}
-
-/// The fold frames among the sources of the images the lists `lines` name, by the dataset's own
-/// record of where each image came from ([`dataset::IMAGE_SOURCES_FILE`] in `data`): a source is
-/// an image of the fold's export, whose file name is the frame's flat name. Exact whatever the
-/// dataset named the image (its 120-byte cut, a `-2` for a name taken twice). A listed image the
-/// record does not name, or no record, is an error: the check cannot be made.
-fn by_provenance<'f>(
-    data: &Path,
-    lines: &BTreeSet<String>,
-    fold: &[&'f ExportFrame],
-) -> Result<Vec<&'f ExportFrame>> {
-    let sources = dataset::read_image_sources(data)
-        .context("reading where the fold model's training images came from")?;
-    let mut trained: BTreeSet<String> = BTreeSet::new();
-    for line in lines {
-        let name = line.rsplit(['/', '\\']).next().unwrap_or(line);
-        let Some(src) = sources.get(name) else {
-            bail!(
-                "{name} in the fold model's training lists is not in {}: the check cannot tell \
-                 which frame it is",
-                data.join(dataset::IMAGE_SOURCES_FILE).display()
-            );
-        };
-        if let Some(n) = src.file_name() {
-            trained.insert(n.to_string_lossy().into_owned());
-        }
-    }
-    Ok(fold
-        .iter()
-        .filter(|f| trained.contains(&f.name))
-        .copied()
-        .collect())
-}
-
-/// Most frames of a check's sample (the first frames written).
-const SAMPLE: usize = 20;
-
-/// Count what writing a fold did (`w`) into the report and the sample.
-fn count_written(acc: &mut Acc, w: &write::Written) {
-    let rep = &mut acc.rep;
-    rep.frames_checked += w.checked;
-    rep.loose += w.loose;
-    rep.found.add += w.found.add;
-    rep.found.verify += w.found.verify;
-    rep.found.relabel += w.found.relabel;
-    rep.adds_at_spots += w.add_at_spots;
-    rep.written.add += w.written.add;
-    rep.written.verify += w.written.verify;
-    rep.written.relabel += w.written.relabel;
-    acc.changed.extend(w.changed.iter().cloned());
-    acc.rep.frames_written = acc.changed.len();
-    let room = SAMPLE.saturating_sub(acc.sample.len());
-    acc.sample.extend(w.sample.iter().take(room).cloned());
-}
-
-/// What the folds of a check add up: the report, the recall tally, the sample, and how many
-/// per-frame write failures the report names ([`write::MAX_FAILURES`] over the whole check; the
-/// rest are counted in one line, so `report.json` and the task record stay small).
-#[derive(Debug)]
-pub struct Acc {
-    pub rep: RefineReport,
-    pub tally: RecallTally,
-    pub sample: Vec<String>,
-    /// Write failures named in `rep.warnings`.
-    pub failures_shown: usize,
-    /// Write failures not named.
-    pub failures_more: usize,
-    /// Frames whose label file changed (a fold's write and the closer look's count once).
-    pub changed: BTreeSet<String>,
-    /// IoU(`L`, `Z`) and `Z`'s area over `L`'s of the `tighten` suggestions the closer look
-    /// left open (the replay prints their distribution).
-    pub shapes: Vec<(f32, f32)>,
-    /// The answered candidates that got no proposal, with why ([`write::Tightened::reasons`]; the
-    /// replay prints them).
-    pub tighten_reasons: Vec<(String, super::judge::Loose, super::judge::NoTighten)>,
-    /// Frames the models answered and the seconds they took ([`Acc::note_predict`]).
-    pub predicted: (usize, f64),
-    /// Seconds the models took to load, and how many passes reported it.
-    pub loads: (f64, usize),
-}
-
-impl Acc {
-    pub fn new(rep: RefineReport) -> Self {
-        Self {
-            rep,
-            tally: RecallTally::default(),
-            sample: Vec::new(),
-            failures_shown: 0,
-            failures_more: 0,
-            changed: BTreeSet::new(),
-            shapes: Vec::new(),
-            tighten_reasons: Vec::new(),
-            predicted: (0, 0.0),
-            loads: (0.0, 0),
-        }
-    }
-
-    /// Note that a model answered `frames` frames in `seconds`, of which `load` (when the
-    /// predictor measured it, [`crate::training::autolabel::relabel::Detections::load_s`]) went to
-    /// loading it: the report's [`RefineReport::predict_s_per_frame`] (the load taken off) and
-    /// [`RefineReport::predict_load_s`] (the mean load) over every pass so far.
-    pub fn note_predict(&mut self, frames: usize, seconds: f64, load: Option<f64>) {
-        let load = load.filter(|l| l.is_finite() && *l >= 0.0);
-        self.predicted.0 += frames;
-        self.predicted.1 += (seconds - load.unwrap_or(0.0)).max(0.0);
-        if let Some(l) = load {
-            self.loads.0 += l.min(seconds.max(0.0));
-            self.loads.1 += 1;
-        }
-        let four = |x: f64| (x * 10_000.0).round() / 10_000.0;
-        let (n, s) = self.predicted;
-        #[allow(clippy::cast_precision_loss, reason = "a count of frames")]
-        let per = (n > 0 && s.is_finite()).then(|| s / n as f64);
-        self.rep.predict_s_per_frame = per.map(four);
-        #[allow(clippy::cast_precision_loss, reason = "a count of passes")]
-        let mean = (self.loads.1 > 0).then(|| self.loads.0 / self.loads.1 as f64);
-        self.rep.predict_load_s = mean.map(four);
-    }
-
-    /// Count what the closer look's writes did (`w`).
-    pub fn note_tighten(&mut self, w: &write::Tightened) {
-        self.rep.found.tighten += w.found;
-        self.rep.written.tighten += w.written;
-        self.shapes.extend(w.shapes.iter().copied());
-        self.tighten_reasons.extend(w.reasons.iter().cloned());
-        let room = SAMPLE.saturating_sub(self.sample.len());
-        self.sample.extend(
-            w.changed
-                .iter()
-                .filter(|r| !self.changed.contains(*r))
-                .take(room)
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
-        self.changed.extend(w.changed.iter().cloned());
-        self.rep.frames_written = self.changed.len();
-        self.push_failures(&w.failures, w.failed);
-    }
-
-    /// Name the write failures of `w` in the report while fewer than [`write::MAX_FAILURES`] are,
-    /// count the others.
-    pub fn note_failures(&mut self, w: &write::Written) {
-        self.push_failures(&w.failures, w.failed);
-    }
-
-    /// Name the failures `shown` (of `failed` in all) in the report while fewer than
-    /// [`write::MAX_FAILURES`] are, count the others.
-    fn push_failures(&mut self, shown: &[String], failed: usize) {
-        for f in shown {
-            if self.failures_shown < write::MAX_FAILURES {
-                self.rep.warnings.push(f.clone());
-                self.failures_shown += 1;
-            } else {
-                self.failures_more += 1;
-            }
-        }
-        self.failures_more += failed.saturating_sub(shown.len());
-    }
-
-    /// The one line for the failures not named, when there are any (at the end of a check).
-    pub fn close_failures(&mut self) {
-        if self.failures_more > 0 {
-            self.rep.warnings.push(format!(
-                "... and {} more frames whose suggestions could not be written",
-                self.failures_more
-            ));
-            self.failures_more = 0;
-        }
-    }
-}
-
-/// The hard check before predicting: no frame of the fold is in the fold model's training or
-/// validation lists (`<data>/train.txt`, `valid.txt`): by name, then by the source the dataset
-/// recorded for every image they list ([`by_provenance`]: the dataset's own names can differ from
-/// the export's). One that is would make the check meaningless, so the job fails loudly.
-pub fn check_unseen(data: &Path, fold: &[&ExportFrame]) -> Result<()> {
-    let lines = trained_lines(data)?;
-    let trained = Listed::of(&lines);
-    let mut leaked: Vec<&str> = fold
-        .iter()
-        .filter(|f| trained.has(&f.name))
-        .map(|f| f.name.as_str())
-        .collect();
-    if leaked.is_empty() {
-        leaked = by_provenance(data, &lines, fold)?
-            .iter()
-            .map(|f| f.name.as_str())
-            .collect();
-    }
-    if !leaked.is_empty() {
-        bail!(
-            "{} frame(s) of the held-out fold are in the fold model's training or validation \
-             lists ({}{}): the check would judge frames the model trained on, so it stops here. \
-             This is a bug in the dataset assembly; report it with this message",
-            leaked.len(),
-            leaked
-                .iter()
-                .take(5)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(", "),
-            if leaked.len() > 5 { ", ..." } else { "" }
-        );
-    }
-    Ok(())
-}
-
 impl RefineJob {
-    fn step(
-        report: &mut dyn FnMut(TaskReport<'_>),
-        name: &str,
-        n: usize,
-        steps: usize,
-        pct: u8,
-        detail: &str,
-    ) {
-        stage(report, name, n, steps, pct, detail);
-    }
-
     /// Stage 1 ([`select`]).
     pub fn select(&self) -> Selected {
         select(
@@ -644,7 +209,7 @@ impl RefineJob {
     }
 
     /// Where the closer look runs: the fold training's environment and GPU, or a quick check's
-    /// ([`quick::LookEnv`]). An error when the check has neither (a quick check planned without
+    /// ([`super::quick::LookEnv`]). An error when the check has neither (a quick check planned without
     /// the look).
     pub(super) fn zoom_helper(&self) -> Result<crate::training::overlaps::zoom::Helper<'_>> {
         use crate::training::overlaps::zoom::Helper;
@@ -804,8 +369,10 @@ impl RefineJob {
 
     /// Write the suggestions `who` found (`found`, judged with `jctx`) for the frames `held` and
     /// count them into `acc`; an error when every frame with a result failed to write (then nothing
-    /// of the pass was saved: a fold does not count as done, a quick check fails). Frames that got
-    /// no result are a warning unless the pass was cancelled.
+    /// of the pass was saved: a fold does not count as done, a quick check fails), when no frame got a
+    /// result, or when some got none or failed and the folder under review is not available. Else
+    /// frames that got no result are a warning, unless the pass was cancelled. What was written
+    /// counts in `acc` either way.
     #[allow(
         clippy::too_many_arguments,
         reason = "who wrote, the frames, the results, the judge, the tally and the progress"
@@ -828,8 +395,18 @@ impl RefineJob {
             progress,
         );
         acc.note_failures(&w);
+        count_written(acc, &w);
         if w.missing > 0 && !found.cancelled {
             acc.rep.warnings.push(who.missing(w.missing));
+        }
+        // A drive that went is no pass of unreadable frames.
+        if w.missing + w.failed > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            let text = who.folder_gone(&why, w.frames);
+            // A cancelled check drops the error.
+            tracing::warn!("refine check: {text}");
+            bail!("{text}");
         }
         if w.all_failed() {
             bail!(
@@ -840,7 +417,9 @@ impl RefineJob {
                 )
             );
         }
-        count_written(acc, &w);
+        if w.attempted == 0 && w.missing > 0 && !found.cancelled {
+            bail!("{}", who.none_read(w.missing));
+        }
         Ok(w)
     }
 
@@ -890,7 +469,7 @@ impl RefineJob {
         report: &mut dyn FnMut(TaskReport<'_>),
     ) -> Finished {
         let zoom_cancelled = zoom.is_some_and(|z| z.cancelled);
-        Self::step(report, REPORTING, steps, steps, 0, "");
+        stage(report, REPORTING, steps, steps, 0, "");
         acc.close_failures();
         let Acc {
             mut rep,
@@ -917,7 +496,7 @@ impl RefineJob {
                 None
             }
         };
-        Self::step(report, REPORTING, steps, steps, 100, "done");
+        stage(report, REPORTING, steps, steps, 100, "done");
         Finished {
             rep,
             report_path,
@@ -978,12 +557,14 @@ impl RefineJob {
         let at = i + 2;
         let name = format!("checking fold {n} of {k}");
         let fold_dir = folds.join(format!("fold-{n}"));
+        let (fold, train, gone) = self.fold_frames(s, i);
         // The folder under review may have gone since the last fold (an unplugged drive): that is
         // no fold of gone frames.
-        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
-            bail!("fold {n} of {k}: {why}");
+        if gone > 0
+            && let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir)
+        {
+            bail!("{}", Who::Fold { n, k }.folder_gone(&why, 0));
         }
-        let (fold, train, gone) = self.fold_frames(s, i);
         if gone > 0 {
             acc.rep.warnings.push(format!(
                 "fold {n} of {k}: {gone} selected frame(s) are gone (deleted or moved since the \
@@ -1003,7 +584,7 @@ impl RefineJob {
         let class_boxes = super::class_boxes(train.iter().copied(), &wanted);
         let jctx = self.judge_context(&wanted, &class_boxes, &s.spots);
         // (a) Export with the fold held out.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -1106,7 +687,7 @@ impl RefineJob {
                         return;
                     };
                     let pct = 5 + u32::from(ts.overall(percent)) * 80 / 100;
-                    Self::step(
+                    stage(
                         report,
                         &name,
                         at,
@@ -1142,7 +723,7 @@ impl RefineJob {
         check_unseen(&fold_dir.join("data"), &fold).with_context(|| format!("fold {n} of {k}"))?;
         check(cancel)?;
         // (d) Predict.
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -1186,7 +767,7 @@ impl RefineJob {
         // whole).
         let w = self.write_fold_into(n, k, &fold, &found, &jctx, acc, &mut |d, total| {
             let pct = 95 + d * 5 / total.max(1);
-            Self::step(
+            stage(
                 report,
                 &name,
                 at,
@@ -1197,7 +778,7 @@ impl RefineJob {
         })?;
         // Its loose labels wait for the closer look after the last fold.
         self.keep_loose(Who::Fold { n, k }, &w, acc);
-        Self::step(
+        stage(
             report,
             &name,
             at,
@@ -1229,7 +810,7 @@ impl RefineJob {
         };
         let started = Instant::now();
         // 1. One label snapshot for every fold.
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -1237,11 +818,12 @@ impl RefineJob {
             0,
             &self.request.frames.describe(),
         );
-        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset.
+        let s = self.select();
+        // An unavailable folder (an unplugged drive) is its own answer, never an empty dataset. After
+        // the walk: it may have gone during it.
         if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
             bail!("{why}");
         }
-        let s = self.select();
         if let Some(why) = &s.refused {
             bail!("{why}");
         }
@@ -1264,7 +846,7 @@ impl RefineJob {
         // From here on the count the folds were lowered to ([`Task::steps`] has the asked one).
         let steps = steps_for(k, look);
         let mut acc = Acc::new(self.start_report(train_job, &s));
-        Self::step(
+        stage(
             report,
             SELECTING,
             1,
@@ -1380,7 +962,7 @@ impl RefineJob {
         if let Some(Stop::Failed(e)) = stop {
             // The task's stage names the fold that failed, not the report step that came after
             // it, and the message says the cause first, then what was still saved.
-            Self::step(
+            stage(
                 report,
                 &format!("checking fold {failed_at} of {k}"),
                 failed_at + 1,
@@ -1402,286 +984,6 @@ impl RefineJob {
                     .unwrap_or_default()
             ));
         }
-        Ok(TaskOutcome {
-            summary,
-            result: serde_json::to_value(&result)?,
-        })
-    }
-}
-
-/// The summary's part on the closer look (`zoom`: how it ended, None when it did not run).
-fn looked_text(zoom: Option<&tighten::ZoomEnd>, rep: &RefineReport) -> String {
-    let n = crate::training::text::thousands;
-    match zoom {
-        Some(z) if z.failed.is_some() => {
-            "; the closer look at them failed (see the warnings), the other suggestions were saved"
-                .to_string()
-        }
-        Some(_) => format!(
-            ", {} of {} sent to a closer look answered{}",
-            n(rep.zoomed),
-            n(rep.tighten_candidates),
-            if rep.tighten_left_out > 0 {
-                format!(
-                    " ({} more not sent: over the closer look's limit of {})",
-                    n(rep.tighten_left_out),
-                    n(tighten::MAX_TIGHTEN_CANDIDATES)
-                )
-            } else {
-                String::new()
-            }
-        ),
-        None => String::new(),
-    }
-}
-
-impl RefineJob {
-    /// The report of a quick check by `q`'s model (what it saw: `seen`) over `qs` before its pass.
-    fn quick_report(
-        &self,
-        q: &Quick,
-        seen: &quick::Seen,
-        qs: &quick::QuickSelected,
-    ) -> RefineReport {
-        let recipe = seen.located.as_ref().map_or_else(
-            || super::report::RecipeInfo {
-                model: String::new(),
-                imgsz: q.imgsz,
-                epochs: 0,
-                batch: 0,
-                from: self.recipe_from.clone(),
-            },
-            quick::recipe_info,
-        );
-        let mut rep = RefineReport::new(&self.id, 0, recipe);
-        rep.mode = Mode::Model;
-        let wanted = self.wanted();
-        let missing = quick::classes_missing(&q.judge, &wanted);
-        let name = &q.judge.name;
-        rep.model = Some(quick::model_info(seen, qs, missing.clone()));
-        rep.tighten = self.tighten();
-        rep.size_floor = self.config.collect.size_floor;
-        rep.camera_days = qs.s.groups.len();
-        rep.frames_selected = qs.s.frames.len();
-        rep.static_spots = qs.s.spots.len();
-        rep.left_out = qs.s.left_out.clone();
-        rep.warnings.clone_from(&qs.s.warnings);
-        if qs.same_day > 0 {
-            rep.warnings.push(quick::same_day_warning(
-                qs.same_day,
-                qs.s.frames.len(),
-                name,
-            ));
-        }
-        if !missing.is_empty() {
-            rep.warnings
-                .push(quick::missing_classes_warning(name, &missing));
-        }
-        if let Some(l) = &seen.located {
-            if seen.train_boxes.is_none() {
-                rep.warnings.push(quick::no_counts_warning(l));
-            }
-            if !seen.by_source {
-                rep.warnings.push(quick::by_name_note(l));
-            }
-            if seen.odd_names > 0 {
-                rep.warnings
-                    .push(quick::odd_names_warning(seen.odd_names, seen.listed(), l));
-            }
-        }
-        if let Some(w) = &q.weights_warning {
-            rep.warnings.push(w.clone());
-        }
-        rep
-    }
-
-    /// The quick check's stages (see the module docs): select, the model's pass with the judge and
-    /// the writes, the closer look (when on), the report.
-    fn stages_quick(
-        &self,
-        q: &Quick,
-        ctx: TaskContext<'_>,
-        report: &mut dyn FnMut(TaskReport<'_>),
-        cancel: &AtomicBool,
-    ) -> Result<TaskOutcome> {
-        let started = Instant::now();
-        let look = self.tighten();
-        let steps = self.steps();
-        let name = q.judge.name.clone();
-        let n = crate::training::text::thousands;
-        // 1. One label snapshot.
-        Self::step(
-            report,
-            SELECTING,
-            1,
-            steps,
-            0,
-            &self.request.frames.describe(),
-        );
-        if let Some(why) = self.config.collect.review_folder_problem(&self.dataset_dir) {
-            bail!("{why}");
-        }
-        // What the model saw, read again: its run folder may have gone since it was planned.
-        let seen = quick::seen_of(&self.config, &q.entry)?;
-        let qs = quick::select(
-            &self.dataset_dir,
-            &self.classes,
-            &self.hidden,
-            &self.request.frames,
-            &seen,
-        );
-        if let Some(why) = &qs.s.refused {
-            bail!("{why}");
-        }
-        // The GPU (or the device the model runs on) is this check's until its last write.
-        let lock = TrainLock::try_acquire(&self.lock_file())?;
-        let mut acc = Acc::new(self.quick_report(q, &seen, &qs));
-        Self::step(
-            report,
-            SELECTING,
-            1,
-            steps,
-            100,
-            &format!(
-                "{} frames {name} never saw on {} camera days; {} it trained on and {} it \
-                 validated on left out",
-                n(qs.s.frames.len()),
-                qs.s.groups.len(),
-                n(qs.trained_on),
-                n(qs.validated_on)
-            ),
-        );
-        check(cancel)?;
-        // 2. The model's pass, then the judge and the writes (no cancel checks there: the pass is
-        // written whole).
-        let stage = format!("checking with {name}");
-        let frames: Vec<&ExportFrame> = qs.s.frames.iter().filter(|f| self.present(f)).collect();
-        let gone = qs.s.frames.len() - frames.len();
-        if gone > 0 {
-            acc.rep.warnings.push(format!(
-                "{gone} selected frame(s) are gone (deleted or moved since the check started) and \
-                 were not checked"
-            ));
-        }
-        Self::step(
-            report,
-            &stage,
-            2,
-            steps,
-            0,
-            &format!("running {name} on {} frames", n(frames.len())),
-        );
-        let images: Vec<Image> = frames
-            .iter()
-            .map(|f| Image {
-                frame: f.rel.jpg(),
-                path: f.image.clone(),
-                width: f.width,
-                height: f.height,
-            })
-            .collect();
-        let onnx = self.config.data_path(&q.entry.path);
-        let model = FoldModel {
-            name: name.clone(),
-            yaml: q
-                .entry
-                .classes
-                .as_ref()
-                .map_or_else(|| onnx.with_extension("yaml"), |c| self.config.data_path(c)),
-            onnx,
-            family: q.entry.family,
-            classes: seen
-                .located
-                .as_ref()
-                .map(|l| l.classes.clone())
-                .unwrap_or_default(),
-            entry: Some(quick::predict_entry(&q.entry)),
-        };
-        let predictor = self.predictor();
-        let t0 = Instant::now();
-        let found = if images.is_empty() {
-            Detections::default()
-        } else {
-            predictor
-                .predict(&model, &images, judge::MATCH_MIN_SCORE, cancel)
-                .with_context(|| format!("running {name} on the frames it never saw"))?
-        };
-        if found.cancelled || cancel.load(Ordering::Relaxed) {
-            return Err(anyhow!(Cancelled));
-        }
-        acc.note_predict(found.frames.len(), t0.elapsed().as_secs_f64(), found.load_s);
-        if let Some(m) = acc.rep.model.as_mut() {
-            m.device.clone_from(&found.device);
-        }
-        let wanted = self.wanted();
-        let jctx = Context {
-            wanted: &wanted,
-            imgsz: q.imgsz,
-            class_boxes: &qs.s.class_boxes,
-            run: &self.id,
-            spots: Some(&qs.s.spots),
-            floor: self.config.collect.size_floor,
-            model: Some(&q.judge),
-        };
-        let who = Who::Model(&name);
-        let w = self.write_into(who, &frames, &found, &jctx, &mut acc, &mut |d, total| {
-            let pct = 50 + d * 50 / total.max(1);
-            Self::step(
-                report,
-                &stage,
-                2,
-                steps,
-                u8::try_from(pct).unwrap_or(99),
-                &format!("writing suggestions: {d} of {total} frames"),
-            );
-        })?;
-        self.keep_loose(who, &w, &mut acc);
-        Self::step(
-            report,
-            &stage,
-            2,
-            steps,
-            100,
-            &format!("{} frames checked, {} changed", w.checked, w.frames),
-        );
-        // 3. The closer look, still under the training lock.
-        let zoom = look.then(|| self.run_look(ctx, report, (3, steps), cancel, &mut acc));
-        drop(lock);
-        // 4. The report.
-        let end = self.finish_report(acc, zoom.as_ref(), (false, None), steps, report);
-        let rep = &end.rep;
-        let f = &rep.found;
-        let zoom_cancelled = zoom.as_ref().is_some_and(|z| z.cancelled);
-        let mut summary = if zoom_cancelled {
-            format!(
-                "stopped by Cancel during the closer look at loose labels, after {} of {} crops; \
-                 what finished was saved; ",
-                n(rep.zoomed),
-                n(rep.tighten_candidates)
-            )
-        } else {
-            String::new()
-        };
-        let (at_spots, better) = end.found_parts(look);
-        summary.push_str(&format!(
-            "{} frames {name} never saw checked ({} it trained on and {} it validated on left \
-             out); suggested: {} missing boxes{at_spots}, {} labels to verify, {} other \
-             classes{better} ({} of these suggestions new since the last check, on {} frames \
-             written); {} loose labels counted{}. No box was changed: confirm the suggestions on \
-             the Review tab",
-            n(rep.frames_checked),
-            n(qs.trained_on),
-            n(qs.validated_on),
-            n(f.add),
-            n(f.verify),
-            n(f.relabel),
-            n(rep.written.total()),
-            n(rep.frames_written),
-            n(rep.loose),
-            looked_text(zoom.as_ref(), rep),
-        ));
-        summary.push_str(&end.summary_end());
-        let result = end.result(started);
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&result)?,
@@ -1739,16 +1041,7 @@ impl Task for RefineJob {
         // Until this returns, a storage sweep leaves `work` alone; after a crash it removes it
         // ([`crate::storage::sweep`]).
         let busy = crate::storage::Busy::hold(&self.work);
-        let mut overridden = false;
-        let r = self.stages(
-            ctx,
-            &mut |p| {
-                commit::watch(&p, &mut overridden);
-                report(p);
-            },
-            cancel,
-        );
-        let r = commit::noted(r, overridden);
+        let r = commit::noting(report, |report| self.stages(ctx, report, cancel));
         // The marker beside the work folder goes with the hold, then an empty `refine/` parent; a
         // folder that cannot be removed keeps its marker, unlocked, for the next storage sweep.
         if busy.finish_removing()

@@ -840,8 +840,8 @@ NACTI_BBOX_SHA256 = "e95ef551f8a4b2bad2ad73f7ecccc40acabf4139ecda61522aa5d583fbf
 NACTI_IMAGES = f"{LILA}/nacti-unzipped/"
 
 NIR_SCORED = ["person", "car", "dog", "cat", "raccoon"]
-# Non-COCO animals: must match WILDLIFE in src/benchmark/metrics.rs (a COCO model's dog/cat box on
-# one is neither a hit nor a false positive).
+# Non-COCO animals: must match WILDLIFE in src/benchmark/metrics/labels.rs (a COCO model's dog/cat
+# box on one is neither a hit nor a false positive).
 WILDLIFE = {
     "animal", "armadillo", "badger", "bear", "beaver", "boar", "bobcat", "chipmunk", "cottontail", "cougar",
     "coyote", "deer", "elk", "ermine", "fox", "groundhog", "hare", "jackrabbit", "javelina", "lion", "lynx",

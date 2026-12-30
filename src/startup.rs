@@ -94,6 +94,13 @@ impl StateHandle {
         self.get() == ModelState::Ready
     }
 
+    /// Keeps the state from changing until the guard drops: a test sees what happened before the
+    /// change that waits.
+    #[cfg(test)]
+    pub(crate) fn frozen(&self) -> impl Sized + '_ {
+        self.0.read_recover()
+    }
+
     /// "Initializing", "Initializing (downloading ...)", "Ready" or "Failed: `<reason>`".
     pub fn describe(&self) -> String {
         match (self.get(), self.detail()) {

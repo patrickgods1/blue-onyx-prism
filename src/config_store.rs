@@ -9,7 +9,7 @@
 //! The store is shared by every registry generation of the process (restarts keep the revision
 //! and the log).
 //!
-//! Readers never wait (RR-C1): the state readers see (config, revision, generation, change log,
+//! Readers never wait (RR-Q3): the state readers see (config, revision, generation, change log,
 //! file error) is an immutable `Published` value behind an [`ArcSwap`]; [`ConfigStore::read`]
 //! and the other readers are one atomic load, and a [`ConfigRef`] is one consistent state. A
 //! writer builds the next state beside the current one and publishes it after the file is
@@ -17,16 +17,16 @@
 //! the previous config at once instead of waiting for the `fsync`.
 //!
 //! Lock order: readers take no lock. Writers ([`ConfigStore::update`], [`ConfigStore::adopt`],
-//! [`ConfigStore::check_disk`]) serialize on `writer`, the store's in-process lock, held across
-//! the external-edit check, the edit, the file write (its `fsync`) and the publish. When a writer
-//! also holds `server::AppState::apply_lock` (`save_config`), that lock is taken first:
+//! [`ConfigStore::restart_failed`], [`ConfigStore::check_disk`]) serialize on `writer`, the store's
+//! in-process lock, held across the external-edit check, the edit, the file write (its `fsync`) and
+//! the publish. When a writer also holds `server::AppState::apply_lock` (`save_config`), that lock is taken first:
 //! `apply_lock` -> `writer`, never the reverse (nothing done under `writer`, an edit closure
 //! included, may take `apply_lock` or call a writer of this store: the mutex is not reentrant).
 //! [`ConfigStore::update`] then takes the config file lock ([`crate::config_file::lock`], an
 //! fs4 lock on `.<config name>.lock` that the commands editing the file hold too, through
 //! [`crate::config_file::edit_file`]), waiting at most [`crate::config_file::STORE_LOCK_WAIT`]
 //! (an error naming the lock file after that), and holds it across the external-edit check, the
-//! later-format check, the edit, the write and the read-back, so no command's save lands between
+//! later-format check, the edit and the write, so no command's save lands between
 //! the hash and the write and none saves a copy read before this save. The full order is
 //! `apply_lock` -> `writer` -> config file lock; nothing under the file lock calls a writer of
 //! this store or `edit_file`. [`ConfigStore::check_disk`] only tries `writer` and, like
@@ -36,22 +36,52 @@
 //! Edits on disk: each generation runs a disk watch ([`spawn_disk_watch`], every
 //! [`DISK_POLL`]) that calls `server::sync_config`, which applies a changed file exactly like a
 //! Save (live settings swap, per-model reload, runtime-level fields pending until a restart).
-//! The pages and `GET /v1/config` sync as well. A file that does not parse or validate is not
-//! adopted: the running config stays, the reason is logged once per content and shown as
-//! `fileError` in `GET /v1/config`. A file caught mid-write (in-place rewrite) is retried for
-//! [`SETTLE`] before it counts as broken.
+//! The pages and `GET /v1/config` sync as well.
+//!
+//! A file the service cannot use ([`file_error`]: it does not parse or validate, a later version
+//! wrote it, or it cannot be read) is not adopted: the running config stays, and the reason is
+//! logged once per content and shown (`fileError` and `fileNotice` of `GET /v1/config`, the banner
+//! on every page) exactly while the file is like that. Every read judges it ([`look`]), the store's
+//! start and a restart included; refused bytes are checked again every time, since a folder they
+//! name can come back, but parsed once, so what the parse logs is logged once (`Writer::judge`). A
+//! file caught mid-write (in-place rewrite), or one that could not be read, is tried again for
+//! [`SETTLE`] before it counts.
+//!
+//! Bytes are this store's own only when memory holds them: it took them over, or wrote them
+//! (`Writer::taken`). Those are not adopted again. Nor is a file a restart failed with
+//! (`Writer::failed`), but that one is not the store's own.
+//!
+//! The one-off flags of the command line ([`Config::one_off_flags`]) stay on in memory until the
+//! process ends or an edit through [`ConfigStore::update`] switches them off (`Published::typed`):
+//! every config read from the file gets them, in [`look`] and in the runner's reload
+//! ([`ConfigStore::typed_flags`]). `Writer::take` gets the file's own flags only, or the next save
+//! would write a typed one.
+//!
+//! Names in the file that are no setting ([`crate::config::unknown_keys`]) keep it from nothing. They
+//! are shown exactly while the file on disk has them: every read that finds a usable file sets them
+//! (`Writer::unknown`), a save or a deleted file clears them.
+//!
+//! Everything else that a save replaces is copied first, beside the file ([`crate::json_aside`],
+//! `<name>.bad-<time>`): decided from the bytes on disk right before the write, and told on the
+//! pages for [`REPLACED_SHOWN`] ([`Replaced`]). No copy, no save; a file of a later format, one that
+//! cannot be read, or one that is being written is never replaced ([`NotSaved`]). A save that
+//! changes nothing writes nothing.
 
-use crate::config::Config;
+use crate::config::{Config, UnknownKeys, log_unknown_keys, unknown_keys};
 use crate::config_merge::{FieldChange, describe_changes};
 use crate::sync::LockExt;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use arc_swap::ArcSwap;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
+
+mod file_error;
+pub use file_error::{FileError, NotSaved, Problem, Replaced};
+pub(crate) use file_error::{judge, without_bom};
 
 /// Changes kept for `GET /v1/config`.
 pub const CHANGE_LOG_LEN: usize = 50;
@@ -64,8 +94,14 @@ pub const DISK_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A file modified this recently that ends before its JSON does may still be being written (an
 /// editor truncates and rewrites in place): it is read again on the next poll before being
-/// reported.
+/// reported. A file that cannot be read is reported once every read failed for this long.
 pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long the pages say where the file is kept that a save replaced ([`Replaced`]).
+const REPLACED_SHOWN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Tag of the copy of a replaced config file ([`crate::json_aside`]): `<name>.bad-<time>`.
+const ASIDE_TAG: &str = "bad";
 
 /// Run `tick` every `interval` on a thread named `config-watch` until `cancel` is cancelled or
 /// `tick` returns false (its state is gone). The thread sleeps the whole interval between ticks
@@ -113,11 +149,21 @@ pub struct ChangeRecord {
     pub live: Vec<String>,
 }
 
-/// File identity used to notice changes made by other processes.
+/// What one `stat` says of the file. `access` is who may read it (mode, owner and group on Unix;
+/// constant on Windows, where a changed ACL alone shows at the next save): a file that became
+/// unreadable keeps its time stamp and length.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DiskStamp {
+struct FileStat {
     modified: Option<SystemTime>,
     len: u64,
+    access: (u32, u32, u32),
+}
+
+/// The file as one read found it, to notice changes made by other processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiskStamp {
+    /// None: the file was gone again, or this store wrote it and did not look since.
+    stat: Option<FileStat>,
     hash: u64,
 }
 
@@ -127,40 +173,139 @@ fn hash_bytes(b: &[u8]) -> u64 {
     h.finish()
 }
 
-fn stat(path: &Path) -> Option<(Option<SystemTime>, u64)> {
-    let md = std::fs::metadata(path).ok()?;
-    Some((md.modified().ok(), md.len()))
+#[cfg(unix)]
+fn access(md: &std::fs::Metadata) -> (u32, u32, u32) {
+    use std::os::unix::fs::MetadataExt;
+    (md.mode(), md.uid(), md.gid())
 }
 
-fn stamp_of(path: &Path, bytes: &[u8]) -> Option<DiskStamp> {
-    let (modified, len) = stat(path)?;
-    Some(DiskStamp {
-        modified,
-        len,
-        hash: hash_bytes(bytes),
+#[cfg(not(unix))]
+fn access(_md: &std::fs::Metadata) -> (u32, u32, u32) {
+    (0, 0, 0)
+}
+
+fn stat(path: &Path) -> Option<FileStat> {
+    let md = std::fs::metadata(path).ok()?;
+    Some(FileStat {
+        modified: md.modified().ok(),
+        len: md.len(),
+        access: access(&md),
     })
 }
 
 /// `bytes` end before the JSON does (empty, or cut off): what a reader sees while an editor
 /// rewrites the file in place. Validation errors and other syntax errors are never this.
 fn looks_incomplete(bytes: &[u8]) -> bool {
+    let bytes = without_bom(bytes);
     bytes.iter().all(u8::is_ascii_whitespace)
         || serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
             .err()
             .is_some_and(|e| e.is_eof())
 }
 
-/// The warning (and `fileError`) for a config file edited on disk that cannot be adopted.
-fn rejected_message(path: &Path, e: &anyhow::Error) -> String {
-    format!(
-        "config file {} changed on disk but was not applied: {e:#}. The service keeps running \
-         with the previous config. Fix the file (valid JSON; values as the Config page \
-         accepts them) and save it again: it is re-read within {} s. A save from the web pages \
-         that changes a setting replaces the file with the running config (one that changes \
-         nothing leaves the file as it is).",
-        path.display(),
-        DISK_POLL.as_secs()
-    )
+/// What [`look`] found.
+enum Look {
+    /// Nothing can be said yet: an editor may be writing the file. What is shown stays, and the next
+    /// check looks again.
+    Unclear,
+    Missing,
+    /// The system's error. `lasting`: every read failed for [`SETTLE`]; before that the pages do
+    /// not show it.
+    Unreadable {
+        why: String,
+        lasting: bool,
+    },
+    /// `config`: with the flags of the command line; `flags`: the file's own, for [`Writer::take`].
+    /// `taken`: the bytes of [`Writer::taken`] or the config of [`Writer::failed`], which are not
+    /// adopted. `seeded`: the file has no model, so the config got the default one.
+    Usable {
+        config: Box<Config>,
+        flags: [bool; 2],
+        text: String,
+        taken: bool,
+        seeded: bool,
+    },
+    /// The bytes of [`Writer::taken`], which would be refused now: something on the disk changed (a
+    /// folder they name is gone), not the file.
+    TakenBefore,
+    /// `same`: the last read found these bytes too.
+    Unusable {
+        problem: Problem,
+        same: bool,
+    },
+}
+
+/// `bytes`, read when the file's stat was `stat`, are cut off and new: an editor may be writing it.
+fn being_written(stat: Option<&FileStat>, bytes: &[u8]) -> bool {
+    looks_incomplete(bytes)
+        && stat
+            .and_then(|s| SystemTime::now().duration_since(s.modified?).ok())
+            .is_some_and(|age| age < SETTLE)
+}
+
+/// Read, judge ([`Writer::judge`]) and stamp the file at `path`. Without any model it means the
+/// default one, and the flags of the command line (`typed`, [`Published::typed`]) are on: both in
+/// memory only, since the file is the user's.
+fn look(path: &Path, w: &mut Writer, typed: [bool; 2]) -> Look {
+    // Before the read: a write in between leaves a stamp the next check does not match.
+    let now = stat(path);
+    let bytes = match crate::json_aside::read_retrying(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            w.unread_since = None;
+            w.look_again = true;
+            w.unknown = None;
+            return Look::Missing;
+        }
+        Err(e) => {
+            w.look_again = true;
+            let since = *w.unread_since.get_or_insert_with(Instant::now);
+            return Look::Unreadable {
+                why: e.to_string(),
+                lasting: since.elapsed() >= SETTLE,
+            };
+        }
+    };
+    w.unread_since = None;
+    if being_written(now.as_ref(), &bytes) {
+        w.look_again = true;
+        return Look::Unclear;
+    }
+    let hash = hash_bytes(&bytes);
+    let judged = w.judge(&bytes, hash);
+    let taken = w.taken == Some(hash);
+    if taken {
+        // The file a restart failed with is gone: put there again, it is an edit.
+        w.failed = None;
+    }
+    if taken || judged.is_ok() {
+        w.unknown = w.parsed.as_ref().and_then(|(_, _, names)| names.clone());
+    }
+    // Refused bytes may be good at the next check: `validate` looks at the folders they name.
+    w.look_again = !taken && matches!(judged, Err(Problem::Refused(_)));
+    let same = w.disk.as_ref().is_some_and(|d| d.hash == hash);
+    w.disk = Some(DiskStamp { stat: now, hash });
+    match judged {
+        Ok(mut config) => {
+            let seeded = config.seed_default_model();
+            let flags = config.one_off_flags();
+            config.add_one_off_flags(typed);
+            let taken = taken || w.failed.as_deref() == Some(&config);
+            if let Some(name) = seeded.as_ref().filter(|_| !taken) {
+                let path = path.display();
+                tracing::warn!("no model in {path}, so the default one runs: {name}");
+            }
+            Look::Usable {
+                config: Box::new(config),
+                flags,
+                text: String::from_utf8_lossy(without_bom(&bytes)).into_owned(),
+                taken,
+                seeded: seeded.is_some(),
+            }
+        }
+        Err(_) if taken => Look::TakenBefore,
+        Err(problem) => Look::Unusable { problem, same },
+    }
 }
 
 /// What readers see: one consistent state, never changed in place; every change publishes a new
@@ -168,20 +313,93 @@ fn rejected_message(path: &Path, e: &anyhow::Error) -> String {
 #[derive(Debug, Clone)]
 struct Published {
     config: Config,
+    /// See [`ConfigRef::seeded`].
+    seeded: bool,
+    /// The one-off flags of the command line that no edit has switched off since. Each is on in
+    /// `config` too. Not in [`Writer`]: a restart reads them without waiting for a save.
+    typed: [bool; 2],
     revision: u64,
     generation: u64,
     changes: VecDeque<ChangeRecord>,
-    disk_error: Option<String>,
+    file_error: Option<FileError>,
+    /// See [`Writer::unknown`].
+    unknown: Option<UnknownKeys>,
+    /// The last file a save replaced that was not this store's own, for [`REPLACED_SHOWN`].
+    replaced: Option<Replaced>,
     /// +1 per publish: anything a reader sees changed (config, revision, generation, change
-    /// log, file error).
+    /// log, file error, unknown names, replaced file).
     serial: u64,
 }
 
 /// What only writers touch (under [`ConfigStore::writer`]).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Writer {
     /// The file as this store last read or wrote it.
     disk: Option<DiskStamp>,
+    /// The last bytes [`Self::judge`] parsed (their hash), what they hold, and the names in them that
+    /// are no setting.
+    parsed: Option<(u64, Result<Config, Problem>, Option<UnknownKeys>)>,
+    /// The names that are no setting in the file on disk, as [`look`] last found it usable.
+    unknown: Option<UnknownKeys>,
+    /// The hash of the last bytes this store took over or wrote, which it never adopts again. Bytes
+    /// it refused are not in here: they are adopted as soon as they are good.
+    taken: Option<u64>,
+    /// What a restart failed with, until other bytes are taken or the file holds the taken ones
+    /// again: a file that holds it is not adopted, or it would be back, but is not this store's own.
+    /// The config, not the file's hash: the file may be half written or unreadable when the restart
+    /// ends.
+    failed: Option<Box<Config>>,
+    /// The one-off flags ([`Config::one_off_flags`]) in the bytes last taken. Until there are any:
+    /// those of the start that nobody typed.
+    file_flags: [bool; 2],
+    /// Read the file at the next check although its `stat` is the stamp's: it was missing,
+    /// unreadable, half written or refused.
+    look_again: bool,
+    /// Since when every read of the file failed.
+    unread_since: Option<Instant>,
+}
+
+impl Writer {
+    /// The bytes last read or written are this store's; `flags`: the one-off flags in them.
+    fn take(&mut self, flags: [bool; 2]) {
+        self.taken = self.disk.as_ref().map(|d| d.hash);
+        self.failed = None;
+        self.file_flags = flags;
+    }
+
+    /// [`judge`] on `bytes` with this hash. The same bytes are parsed once, however often they are
+    /// checked, or every check of a refused file would log the parse's warnings again.
+    fn judge(&mut self, bytes: &[u8], hash: u64) -> Result<Config, Problem> {
+        let (parsed, unknown) = match self.parsed.take() {
+            Some((of, parsed, unknown)) if of == hash => (parsed, unknown),
+            _ => match file_error::parse(bytes) {
+                Ok((config, text)) => (Ok(config), unknown_keys(text)),
+                Err(problem) => (Err(problem), None),
+            },
+        };
+        let config = self.parsed.insert((hash, parsed, unknown)).1.clone()?;
+        file_error::validate(&config)?;
+        Ok(config)
+    }
+}
+
+/// How a restart that adopts a config went ([`ConfigStore::adopt`]).
+#[derive(Debug)]
+pub enum Restarted {
+    /// It runs what the config file held when it began.
+    Reloaded,
+    /// It failed with this config, and the previous one runs.
+    Restored(Box<Config>),
+}
+
+impl Restarted {
+    /// The source its change is logged under.
+    fn source(&self) -> &'static str {
+        match self {
+            Self::Reloaded => "restart (config file reloaded)",
+            Self::Restored(_) => "restart failed: previous config restored",
+        }
+    }
 }
 
 /// Read access to the current config: a shared handle on one published state, so it never
@@ -215,8 +433,8 @@ impl ConfigRef {
     }
 
     /// Publish counter: equal for two handles exactly when they hold the same published state
-    /// (config, revision, generation, change log, file error), so a cache keyed by it is never
-    /// stale.
+    /// (config, revision, generation, change log, file error, unknown names, replaced file), so a
+    /// cache keyed by it is never stale.
     pub fn serial(this: &Self) -> u64 {
         this.0.serial
     }
@@ -227,9 +445,26 @@ impl ConfigRef {
         this.0.changes.iter().skip(skip).cloned().collect()
     }
 
-    /// Why the file on disk could not be used, if so.
-    pub fn disk_error(this: &Self) -> Option<String> {
-        this.0.disk_error.clone()
+    /// The config has the default model because the file it came from has none: nobody chose it, so
+    /// it is not downloaded with `auto_download` off. Until an edit changes the models. An edit that
+    /// takes the last one away leaves none, not this one; it is seeded when the file is read next.
+    pub fn seeded(this: &Self) -> bool {
+        this.0.seeded
+    }
+
+    /// Why the file on disk cannot be used, if so.
+    pub fn file_error(this: &Self) -> Option<&FileError> {
+        this.0.file_error.as_ref()
+    }
+
+    /// The names in the file on disk that are no setting, if there are any.
+    pub fn unknown(this: &Self) -> Option<&UnknownKeys> {
+        this.0.unknown.as_ref()
+    }
+
+    /// The file a save replaced lately, if it was not the store's own.
+    pub fn replaced(this: &Self) -> Option<&Replaced> {
+        this.0.replaced.as_ref()
     }
 }
 
@@ -246,10 +481,12 @@ pub struct Updated<R> {
     pub before: Config,
     /// The logged change, when something changed.
     pub record: Option<ChangeRecord>,
+    /// The file this save replaced, when it was not the store's own.
+    pub kept: Option<Replaced>,
 }
 
 /// Test hook: runs inside [`ConfigStore::update`] with `writer` held, right where the file is
-/// written and synced to disk.
+/// written and synced to disk (the first of `write_hooks` before that, the second after it).
 #[cfg(test)]
 pub(crate) type WriteHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -265,7 +502,7 @@ pub struct ConfigStore {
     /// ([`crate::config_file::STORE_LOCK_WAIT`]).
     file_wait: std::time::Duration,
     #[cfg(test)]
-    write_hook: Mutex<Option<WriteHook>>,
+    write_hooks: Mutex<[Option<WriteHook>; 2]>,
 }
 
 impl std::fmt::Debug for ConfigStore {
@@ -287,9 +524,35 @@ fn apply_max_pixels(before: &Config, after: &Config) {
 
 impl ConfigStore {
     /// A store holding `config` (normalized, see [`Config::normalize`]) for the file at `path`.
-    pub fn new(mut config: Config, path: PathBuf) -> Self {
+    pub fn new(config: Config, path: PathBuf) -> Self {
+        Self::with_typed(config, path, [false; 2])
+    }
+
+    /// [`Self::new`] for a run with these one-off flags on its command line ([`Config::one_off_flags`]),
+    /// on in `config` too.
+    pub fn with_typed(mut config: Config, path: PathBuf, typed: [bool; 2]) -> Self {
         config.normalize();
-        let disk = std::fs::read(&path).ok().and_then(|b| stamp_of(&path, &b));
+        let [cpu, image] = config.one_off_flags();
+        let mut writer = Writer {
+            file_flags: [cpu && !typed[0], image && !typed[1]],
+            ..Writer::default()
+        };
+        // Stamped, so the file the config came from is not adopted over it (it lacks the command
+        // line's options); judged, because it may have changed since it was loaded.
+        let file_error = match look(&path, &mut writer, typed) {
+            Look::Usable { flags, .. } => {
+                writer.take(flags);
+                None
+            }
+            Look::Unusable { problem, .. } => Some(FileError::new(&path, problem)),
+            // No read of it failed for long yet, and nothing was taken before.
+            Look::Unclear | Look::Missing | Look::Unreadable { .. } | Look::TakenBefore => None,
+        };
+        if let Some(e) = &file_error {
+            tracing::warn!("{}", e.message());
+        }
+        // The start's load said them, unless the file changed since.
+        log_unknown_keys(&path, writer.unknown.as_ref());
         let epoch = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()
@@ -300,16 +563,21 @@ impl ConfigStore {
             epoch,
             current: ArcSwap::from_pointee(Published {
                 config,
+                // The start applies nothing, and what comes after it sets this.
+                seeded: false,
+                typed,
                 revision: 1,
                 generation: 1,
                 changes: VecDeque::new(),
-                disk_error: None,
+                file_error,
+                unknown: writer.unknown.clone(),
+                replaced: None,
                 serial: 1,
             }),
-            writer: Mutex::new(Writer { disk }),
+            writer: Mutex::new(writer),
             file_wait: crate::config_file::STORE_LOCK_WAIT,
             #[cfg(test)]
-            write_hook: Mutex::new(None),
+            write_hooks: Mutex::default(),
         }
     }
 
@@ -317,36 +585,33 @@ impl ConfigStore {
     /// held, just before the write and its `fsync` (None removes it).
     #[cfg(test)]
     pub(crate) fn set_write_hook(&self, hook: Option<WriteHook>) {
-        *self.write_hook.lock_recover() = hook;
+        self.write_hooks.lock_recover()[0] = hook;
     }
 
     #[cfg(test)]
-    fn run_write_hook(&self) {
-        let hook = self.write_hook.lock_recover().clone();
+    fn run_write_hook(&self, which: usize) {
+        let hook = self.write_hooks.lock_recover()[which].clone();
         if let Some(h) = hook {
             h();
         }
     }
 
     #[cfg(not(test))]
-    fn run_write_hook(&self) {}
+    fn run_write_hook(&self, _which: usize) {}
 
     /// What an edit from `before` to `new` writes: `new`, but a one-off flag of this run
     /// ([`Config::one_off_flags`]) stays in memory, or any save from a page would make it
-    /// permanent. An edit that changes such a flag is a real change and is written. With no
-    /// readable file there is nothing to keep (a file that does not parse gets replaced).
-    fn for_the_file(&self, before: &Config, new: &Config) -> Config {
+    /// permanent. An edit that changes such a flag is a real change and is written, and one that is
+    /// off in memory is off in the file. The file's own flags are those of the bytes last taken: a
+    /// file that is refused, or gone, says nothing true about them.
+    fn for_the_file(w: &Writer, before: &Config, new: &Config) -> Config {
         let mut out = new.clone();
-        if let Some(file) = Config::parse_file(&self.path) {
-            let mut flags = file.one_off_flags();
-            let edits = before.one_off_flags().into_iter().zip(new.one_off_flags());
-            for (flag, (was, now)) in flags.iter_mut().zip(edits) {
-                if was != now {
-                    *flag = now;
-                }
-            }
-            out.set_one_off_flags(flags);
+        let mut flags = w.file_flags;
+        let edits = before.one_off_flags().into_iter().zip(new.one_off_flags());
+        for (flag, (was, now)) in flags.iter_mut().zip(edits) {
+            *flag = now && (*flag || was != now);
         }
+        out.set_one_off_flags(flags);
         out
     }
 
@@ -384,6 +649,12 @@ impl ConfigStore {
         self.current.load().revision
     }
 
+    /// The one-off flags of the command line that are still on: a config read from the file runs with
+    /// them ([`Config::add_one_off_flags`]).
+    pub fn typed_flags(&self) -> [bool; 2] {
+        self.current.load().typed
+    }
+
     /// Registry generation (1 for the first, +1 per restart).
     pub fn generation(&self) -> u64 {
         self.current.load().generation
@@ -394,9 +665,31 @@ impl ConfigStore {
         ConfigRef::changes(&self.read(), n)
     }
 
-    /// Why the file on disk could not be used (it is not valid JSON, ...), if so.
-    pub fn disk_error(&self) -> Option<String> {
-        self.current.load().disk_error.clone()
+    /// Why the file on disk cannot be used (it is not valid JSON, ...), if so: the log's words
+    /// ([`ConfigRef::file_error`] has the pages' too).
+    pub fn file_error(&self) -> Option<String> {
+        ConfigRef::file_error(&self.read()).map(FileError::message)
+    }
+
+    /// Show `error` (None: the file can be used, or there is none). Logged once per content.
+    fn show_file_error(&self, w: &Writer, error: Option<FileError>, same_content: bool) {
+        let shown = self.current.load().file_error == error;
+        if let Some(e) = &error
+            && !(shown && same_content)
+        {
+            tracing::warn!("{}", e.message());
+        }
+        if !shown {
+            self.publish(w, |p| p.file_error = error);
+        }
+    }
+
+    /// Show and log the names that are no setting in the file as it is now ([`Writer::unknown`]).
+    fn show_unknown(&self, w: &Writer) {
+        if self.current.load().unknown != w.unknown {
+            log_unknown_keys(&self.path, w.unknown.as_ref());
+            self.publish(w, |p| p.unknown.clone_from(&w.unknown));
+        }
     }
 
     /// Bump the revision and log the change from `before` to `p.config`, if any.
@@ -421,87 +714,116 @@ impl ConfigStore {
         Some(rec)
     }
 
-    /// Reload the file when another process changed it (`w` is the held writer lock) and
-    /// publish what it changed. `verify`: read and hash the file even when its length and mtime
-    /// are unchanged. An edit within the same mtime tick (1-2 s on FAT/exFAT, some SMB and bind
-    /// mounts, HFS+) that keeps the length (`4000` -> `4001`) is only seen that way (CO-08).
-    fn sync_disk(&self, w: &mut Writer, verify: bool) -> Option<ChangeRecord> {
-        let (modified, len) = stat(&self.path)?;
-        if !verify
-            && let Some(d) = &w.disk
-            && d.modified == modified
-            && d.len == len
-        {
-            return None;
-        }
-        let bytes = std::fs::read(&self.path).ok()?;
-        let stamp = stamp_of(&self.path, &bytes)?;
-        if w.disk.as_ref().is_some_and(|d| d.hash == stamp.hash) {
-            w.disk = Some(stamp);
-            return None;
-        }
-        let parsed = std::str::from_utf8(&bytes)
-            .map_err(|e| anyhow::anyhow!("{e}"))
-            .and_then(|t| serde_json::from_str::<Config>(t).map_err(Into::into))
-            .and_then(|mut c| {
-                c.normalize();
-                // A file that fails validation is not adopted (the in-memory config stays).
-                c.validate()?;
-                // An older format put on disk meanwhile (a restored backup): its moves are
-                // logged as at a start; the next save writes them.
-                if let Ok(t) = std::str::from_utf8(&bytes) {
-                    crate::config::log_format_moves(&self.path, t);
-                }
-                Ok(c)
-            });
-        let settling = !verify
-            && parsed.is_err()
-            && looks_incomplete(&bytes)
-            && modified
-                .and_then(|m| SystemTime::now().duration_since(m).ok())
-                .is_some_and(|age| age < SETTLE);
-        if settling {
-            // Possibly half written: leave the stamp so the next poll reads it again.
-            tracing::debug!(
-                "config file {} changed but does not parse yet; reading it again shortly",
-                self.path.display()
-            );
-            return None;
-        }
-        w.disk = Some(stamp);
+    /// Read and hash the file (`w` is the held writer lock), adopt it when another process changed it
+    /// and publish what that changed. An edit within the same mtime tick (1-2 s on FAT/exFAT, some SMB
+    /// and bind mounts, HFS+) that keeps the length (`4000` -> `4001`) is only seen by reading it
+    /// (CO-08).
+    ///
+    /// After it, the file error is there exactly when the file cannot be used. `Err`: a save must not
+    /// go over the file, also after a read that failed only now, which the pages do not show yet.
+    fn sync_disk(&self, w: &mut Writer) -> std::result::Result<Option<ChangeRecord>, NotSaved> {
         let cur = self.current.load_full();
-        match parsed {
-            Ok(c) => {
-                if c == cur.config {
-                    if cur.disk_error.is_some() {
-                        self.publish(w, |p| p.disk_error = None);
-                    }
-                    return None;
-                }
-                apply_max_pixels(&cur.config, &c);
-                let rec = self.publish(w, |p| {
-                    p.disk_error = None;
-                    let before = std::mem::replace(&mut p.config, c);
-                    Self::record(p, SOURCE_DISK, &before)
-                });
-                if let Some(r) = &rec {
-                    tracing::info!(
-                        revision = r.revision,
-                        "config file changed on disk ({}): {}",
-                        self.path.display(),
-                        r.summary
-                    );
-                }
-                rec
+        let found = look(&self.path, w, cur.typed);
+        // Here, for every way out below: a misspelled name mostly changes nothing in the config.
+        self.show_unknown(w);
+        let (config, flags, text, seeded) = match found {
+            Look::Unclear => {
+                tracing::debug!(
+                    "config file {} changed but does not read yet; reading it again shortly",
+                    self.path.display()
+                );
+                return Err(NotSaved::being_written());
             }
-            Err(e) => {
-                let msg = rejected_message(&self.path, &e);
-                tracing::warn!("{msg}");
-                if cur.disk_error.as_deref() != Some(msg.as_str()) {
-                    self.publish(w, |p| p.disk_error = Some(msg));
-                }
-                None
+            Look::Missing | Look::TakenBefore | Look::Usable { taken: true, .. } => {
+                self.show_file_error(w, None, true);
+                return Ok(None);
             }
+            Look::Unreadable { why, lasting } => {
+                let error = FileError::new(&self.path, Problem::Unreadable(why));
+                let refusal = error.not_saved();
+                if lasting {
+                    self.show_file_error(w, Some(error), true);
+                }
+                return refusal.map_or(Ok(None), Err);
+            }
+            Look::Unusable { problem, same } => {
+                let error = FileError::new(&self.path, problem);
+                let refusal = error.not_saved();
+                self.show_file_error(w, Some(error), same);
+                return refusal.map_or(Ok(None), Err);
+            }
+            Look::Usable {
+                config,
+                flags,
+                text,
+                seeded,
+                ..
+            } => (config, flags, text, seeded),
+        };
+        w.take(flags);
+        // An older format put on disk meanwhile (a restored backup): its moves are logged as at a
+        // start; the next save writes them.
+        crate::config::log_format_moves(&self.path, &text);
+        if *config == cur.config {
+            self.show_file_error(w, None, true);
+            if seeded != cur.seeded {
+                self.publish(w, |p| p.seeded = seeded);
+            }
+            return Ok(None);
+        }
+        apply_max_pixels(&cur.config, &config);
+        let rec = self.publish(w, |p| {
+            p.file_error = None;
+            p.seeded = seeded;
+            let before = std::mem::replace(&mut p.config, *config);
+            Self::record(p, SOURCE_DISK, &before)
+        });
+        if let Some(r) = &rec {
+            tracing::info!(
+                revision = r.revision,
+                "config file changed on disk ({}): {}",
+                self.path.display(),
+                r.summary
+            );
+        }
+        Ok(rec)
+    }
+
+    /// The last step before a save writes the file: when what is there now is not this store's own,
+    /// keep a copy beside it ([`crate::json_aside`], tag [`ASIDE_TAG`], once per content, readable
+    /// by this account alone): a file the service cannot use, one a restart failed with, or an edit
+    /// that landed since the save's first look. A copy, not a move: a crash before the save must not
+    /// leave the service without a config file. An error ([`NotSaved`]) means the save must not go
+    /// on: no copy could be kept, or the file must not be replaced at all.
+    fn keep_replaced(&self, w: &mut Writer) -> Result<Option<Replaced>> {
+        let now = stat(&self.path);
+        let (bytes, problem) = match crate::json_aside::read_retrying(&self.path) {
+            Ok(None) => return Ok(None),
+            Ok(Some(bytes)) if w.taken == Some(hash_bytes(&bytes)) => return Ok(None),
+            Ok(Some(bytes)) if being_written(now.as_ref(), &bytes) => {
+                return Err(NotSaved::being_written().into());
+            }
+            Ok(Some(bytes)) => {
+                let problem = w.judge(&bytes, hash_bytes(&bytes)).err();
+                (bytes, problem)
+            }
+            Err(e) => (Vec::new(), Some(Problem::Unreadable(e.to_string()))),
+        };
+        let error = problem.map(|p| FileError::new(&self.path, p));
+        if let Some(refusal) = error.as_ref().and_then(FileError::not_saved) {
+            return Err(refusal.into());
+        }
+        let opts = crate::fsx::Options {
+            private: true,
+            ..crate::fsx::Options::default()
+        };
+        match crate::json_aside::keep_copy_with(&self.path, &bytes, ASIDE_TAG, &opts) {
+            Ok((copy, _)) => Ok(Some(Replaced {
+                copy,
+                usable: error.is_none(),
+                until: Instant::now() + REPLACED_SHOWN,
+            })),
+            Err(e) => Err(NotSaved::no_copy(&self.path, error.as_ref(), &e).into()),
         }
     }
 
@@ -514,12 +836,17 @@ impl ConfigStore {
     /// poll (the disk watch, a page) looks again.
     pub fn check_disk(&self) -> Option<ChangeRecord> {
         let mut w = self.writer.try_lock_recover()?;
-        let now = stat(&self.path);
-        match (&w.disk, now) {
-            (_, None) => None,
-            (Some(d), Some((m, l))) if d.modified == m && d.len == l => None,
-            _ => self.sync_disk(&mut w, false),
+        let replaced = self.current.load().replaced.clone();
+        if replaced.is_some_and(|r| Instant::now() >= r.until) {
+            self.publish(&w, |p| p.replaced = None);
         }
+        if !w.look_again
+            && let Some(seen) = w.disk.as_ref().and_then(|d| d.stat.as_ref())
+            && stat(&self.path).as_ref() == Some(seen)
+        {
+            return None;
+        }
+        self.sync_disk(&mut w).ok().flatten()
     }
 
     /// Apply `edit` to a copy of the current config (after picking up external file changes),
@@ -527,7 +854,7 @@ impl ConfigStore {
     /// the config changed; the file is written when it changed or does not exist yet. On error
     /// the config stays (a change picked up from the file before the edit is kept).
     ///
-    /// Readers keep the previous config until the file is written and read back; `edit` runs
+    /// Readers keep the previous config until the file is written; `edit` runs
     /// with the writer lock held (see the module doc).
     pub fn update<R>(
         &self,
@@ -541,15 +868,9 @@ impl ConfigStore {
         let _file = crate::config_file::lock(&self.path, self.file_wait)?;
         // Always hash here (rare, and about to overwrite the file): the stat-only shortcut of
         // the poll can miss an external edit, which this write would then destroy.
-        self.sync_disk(&mut w, true);
-        // A file a later version wrote is refused on load and by the disk check; a save must not
-        // write this version's format over it either (a broken file of this format it does replace).
-        if let Some(found) = crate::config::later_format_on_disk(&self.path) {
-            return Err(crate::config::newer_format_error(found).context(format!(
-                "the config file {} was not saved",
-                self.path.display()
-            )));
-        }
+        // Refused here already when the file must not be replaced; the copy of one that may be is
+        // kept right before the write.
+        self.sync_disk(&mut w)?;
         let cur = self.current.load_full();
         let before = cur.config.clone();
         let mut new = before.clone();
@@ -560,18 +881,36 @@ impl ConfigStore {
             new.validate()?;
         }
         let wrote = changed || !self.path.exists();
+        let mut kept = None;
         if wrote {
-            self.run_write_hook();
-            self.for_the_file(&before, &new).save(&self.path)?;
-            let bytes = std::fs::read(&self.path)
-                .with_context(|| format!("reading back {}", self.path.display()))?;
-            w.disk = stamp_of(&self.path, &bytes);
+            self.run_write_hook(0);
+            kept = self.keep_replaced(&mut w)?;
+            let file = Self::for_the_file(&w, &before, &new);
+            file.save(&self.path)?;
+            self.run_write_hook(1);
+            // What was written, not what is there by now: that may be an edit already. Without a
+            // `stat` the next check reads the file.
+            w.disk = Some(DiskStamp {
+                stat: None,
+                hash: hash_bytes(file.saved_text()?.as_bytes()),
+            });
+            w.take(file.one_off_flags());
+            w.unknown = None;
         }
-        let (revision, record) = if changed || (wrote && cur.disk_error.is_some()) {
+        let told = cur.file_error.is_some() || kept.is_some();
+        let (revision, record) = if changed || (wrote && told) {
             apply_max_pixels(&before, &new);
             self.publish(&w, |p| {
                 if wrote {
-                    p.disk_error = None;
+                    p.file_error = None;
+                }
+                if kept.is_some() {
+                    p.replaced.clone_from(&kept);
+                }
+                p.seeded &= new.models == before.models;
+                // Switched off on a page: from now on the file says what it is.
+                for (typed, on) in p.typed.iter_mut().zip(new.one_off_flags()) {
+                    *typed &= on;
                 }
                 p.config = new;
                 let rec = Self::record(p, source, &before);
@@ -580,7 +919,11 @@ impl ConfigStore {
         } else {
             (cur.revision, None)
         };
+        self.show_unknown(&w);
         drop(w);
+        if let Some(r) = &kept {
+            tracing::warn!(source, "{}", r.line());
+        }
         if let Some(r) = &record {
             tracing::info!(
                 revision = r.revision,
@@ -595,26 +938,39 @@ impl ConfigStore {
             changed,
             before,
             record,
+            kept,
         })
     }
 
-    /// Start a new registry generation with `config` (a restart reloaded the file or restored
-    /// the previous config). The in-memory config becomes `config` when one is given and the
-    /// revision is still `based_on` (the revision the generation's config was read at); a
-    /// difference is logged under `source`. A config saved while the generation was being built
-    /// (a newer revision) is kept: the runner applies it to the new generation.
+    /// A restart failed with `config`, and the previous one loads again: until [`Self::adopt`] says how
+    /// that went, a check does not take the file over for holding it. None: it was not to blame after
+    /// all, so the next check looks at the file.
+    pub(crate) fn restart_failed(&self, config: Option<&Config>) {
+        let mut w = self.writer.lock_recover();
+        w.failed = config.cloned().map(Box::new);
+        w.look_again = true;
+    }
+
+    /// Start a new registry generation, with the config a restart brought, if any (the reloaded file,
+    /// or the previous config when the restart failed). The in-memory config becomes that one when
+    /// the revision is still `based_on` (the revision the generation's config was read at); a
+    /// difference is logged under [`Restarted::source`]. A config saved while the generation was
+    /// being built (a newer revision) is kept: the runner applies it to the new generation.
     pub fn adopt(
         &self,
-        config: Option<Config>,
-        source: &str,
+        restarted: Option<(Config, Restarted)>,
         based_on: u64,
     ) -> Option<ChangeRecord> {
         let mut w = self.writer.lock_recover();
-        let revision = self.current.load().revision;
-        let Some(mut config) = config else {
+        let (revision, typed) = {
+            let cur = self.current.load();
+            (cur.revision, cur.typed)
+        };
+        let Some((mut config, how)) = restarted else {
             self.publish(&w, |p| p.generation += 1);
             return None;
         };
+        let source = how.source();
         if revision != based_on {
             tracing::info!(
                 revision,
@@ -625,11 +981,52 @@ impl ConfigStore {
             return None;
         }
         config.normalize();
-        if let Ok(bytes) = std::fs::read(&self.path) {
-            w.disk = stamp_of(&self.path, &bytes);
+        if config != self.current.load().config {
+            // What was taken before no longer runs: put back, it is an edit too.
+            w.taken = None;
+        }
+        // The same config when the restart did not get to the file (one it could not use): a file
+        // that holds what runs is this store's own.
+        if let Restarted::Restored(failed) = how
+            && *failed != config
+        {
+            w.failed = Some(failed);
+        }
+        // Whether the file has no model, when `config` is what it holds.
+        let mut from_the_file = None;
+        let found = look(&self.path, &mut w, typed);
+        self.show_unknown(&w);
+        match found {
+            // An editor or a failing read: the next check says more.
+            Look::Unclear | Look::Unreadable { lasting: false, .. } => {}
+            Look::Missing | Look::TakenBefore => self.show_file_error(&w, None, true),
+            Look::Usable {
+                config: file,
+                flags,
+                seeded,
+                ..
+            } => {
+                self.show_file_error(&w, None, true);
+                // Else the next check looks: a file edited while the restart ran is an edit like any
+                // other.
+                if config == *file {
+                    w.take(flags);
+                    from_the_file = Some(seeded);
+                } else {
+                    w.look_again = true;
+                }
+            }
+            Look::Unreadable { why, lasting: true } => {
+                let error = FileError::new(&self.path, Problem::Unreadable(why));
+                self.show_file_error(&w, Some(error), true);
+            }
+            Look::Unusable { problem, same } => {
+                self.show_file_error(&w, Some(FileError::new(&self.path, problem)), same);
+            }
         }
         self.publish(&w, |p| {
             p.generation += 1;
+            p.seeded = from_the_file.unwrap_or(p.seeded && config.models == p.config.models);
             let before = std::mem::replace(&mut p.config, config);
             Self::record(p, source, &before)
         })
@@ -637,921 +1034,4 @@ impl ConfigStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::ModelConfig;
-
-    /// `cfg.json` in a new temporary folder, removed with the guard.
-    struct Tmp(PathBuf);
-
-    impl std::ops::Deref for Tmp {
-        type Target = PathBuf;
-        fn deref(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    impl AsRef<Path> for Tmp {
-        fn as_ref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            if let Some(d) = self.0.parent() {
-                let _ = std::fs::remove_dir_all(d);
-            }
-        }
-    }
-
-    fn tmp() -> Tmp {
-        let d = std::env::temp_dir().join(format!("bo_store_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        Tmp(d.join("cfg.json"))
-    }
-
-    fn cfg() -> Config {
-        Config {
-            models: vec![ModelConfig {
-                name: Some("IPcam-general".into()),
-                path: "models/IPcam-general.onnx".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
-    }
-
-    /// How long a test waits for a step another thread must reach (never a sleep: a timeout
-    /// only turns a hang into a failure).
-    const STEP: std::time::Duration = std::time::Duration::from_secs(20);
-
-    /// A write hook that parks the writing thread inside the file write until released:
-    /// `entered` receives one message per write that reached the hook.
-    struct Park {
-        entered: std::sync::mpsc::Receiver<()>,
-        release: std::sync::mpsc::Sender<()>,
-    }
-
-    fn park(s: &ConfigStore) -> Park {
-        let (entered_tx, entered) = std::sync::mpsc::channel();
-        let (release, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Mutex::new(release_rx);
-        s.set_write_hook(Some(Arc::new(move || {
-            entered_tx.send(()).unwrap();
-            release_rx
-                .lock_recover()
-                .recv_timeout(STEP)
-                .expect("released");
-        })));
-        Park { entered, release }
-    }
-
-    /// RR-C1: while a save is inside its file write (`fsync` included), with the writer lock
-    /// held, every reader answers at once with the previous config, and the poll's disk check
-    /// does not queue behind the writer. Once the save returns, readers see the new config.
-    #[test]
-    fn readers_are_not_blocked_while_a_save_writes() {
-        let path = tmp();
-        let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
-        s.update("test", |_| Ok(())).unwrap();
-        let p = park(&s);
-        let writer = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                s.update("config page", |c| {
-                    c.port = 4000;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        p.entered
-            .recv_timeout(STEP)
-            .expect("the save reached its write");
-        // The writer is parked in the write, holding the lock.
-        assert!(
-            s.writer.try_lock().is_err(),
-            "writer lock held across the write"
-        );
-        let (done_tx, done) = std::sync::mpsc::channel();
-        let reader = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                let r = s.read();
-                let seen = (
-                    r.port,
-                    ConfigRef::revision(&r),
-                    s.snapshot().0,
-                    s.revision(),
-                    s.generation(),
-                    s.changes(10).len(),
-                    s.disk_error(),
-                    s.check_disk().is_none(),
-                );
-                done_tx.send(seen).unwrap();
-            })
-        };
-        let seen = done
-            .recv_timeout(STEP)
-            .expect("a reader waited for the save's write");
-        assert_eq!(
-            seen,
-            (crate::DEFAULT_PORT, 1, 1, 1, 1, 0, None, true),
-            "readers see the previous config while the save writes"
-        );
-        reader.join().unwrap();
-        p.release.send(()).unwrap();
-        let up = writer.join().unwrap();
-        assert_eq!(up.revision, 2);
-        let r = s.read();
-        assert_eq!((r.port, ConfigRef::revision(&r)), (4000, 2));
-        assert_eq!(Config::load(&path).unwrap().port, 4000);
-        // A handle taken before the save still holds the old state, consistently.
-        drop(r);
-    }
-
-    /// Saves still serialize: a second save that starts while the first is inside its write
-    /// runs its edit only after the first published, so it starts from the first's result and
-    /// neither edit is lost.
-    #[test]
-    fn concurrent_saves_serialize() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let path = tmp();
-        let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
-        s.update("test", |_| Ok(())).unwrap();
-        let p = park(&s);
-        let first = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                s.update("first", |c| {
-                    c.port = 4000;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        p.entered
-            .recv_timeout(STEP)
-            .expect("the first save reached its write");
-        let released = Arc::new(AtomicBool::new(false));
-        let (started_tx, started) = std::sync::mpsc::channel();
-        let second = {
-            let (s, released) = (s.clone(), released.clone());
-            std::thread::spawn(move || {
-                started_tx.send(()).unwrap();
-                s.update("second", |c| {
-                    // Runs only once the first save let go of the writer lock.
-                    assert!(
-                        released.load(Ordering::SeqCst),
-                        "edit ran during another save"
-                    );
-                    assert_eq!(c.port, 4000, "the edit starts from the first save");
-                    c.nms_iou = 0.45;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        started.recv_timeout(STEP).unwrap();
-        // The second save cannot have taken the lock: the first still holds it.
-        assert!(s.writer.try_lock().is_err());
-        assert!(p.entered.try_recv().is_err(), "two saves inside the write");
-        released.store(true, Ordering::SeqCst);
-        p.release.send(()).unwrap();
-        assert_eq!(first.join().unwrap().revision, 2);
-        p.entered
-            .recv_timeout(STEP)
-            .expect("the second save writes after");
-        p.release.send(()).unwrap();
-        assert_eq!(second.join().unwrap().revision, 3);
-        let on_disk = Config::load(&path).unwrap();
-        assert_eq!((on_disk.port, on_disk.nms_iou), (4000, 0.45));
-        let sources: Vec<String> = s.changes(10).into_iter().map(|c| c.source).collect();
-        assert_eq!(sources, ["first", "second"]);
-    }
-
-    /// A file a later version wrote (a higher `format`) is never overwritten by a save of this one.
-    #[test]
-    fn a_save_never_writes_over_a_config_of_a_later_format() {
-        let path = tmp();
-        let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
-        s.update("test", |_| Ok(())).unwrap();
-        // A later version wrote the file while this one runs.
-        let later = std::fs::read_to_string(&path).unwrap().replacen(
-            &format!("\"format\": {}", crate::config::CONFIG_FORMAT),
-            "\"format\": 9",
-            1,
-        );
-        assert!(later.contains("\"format\": 9"), "{later}");
-        std::fs::write(&path, &later).unwrap();
-        let err = s
-            .update("config page", |c| {
-                c.port = 4322;
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(format!("{err:#}").contains("later version"), "{err:#}");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            later,
-            "left as it is"
-        );
-        assert_ne!(s.read().port, 4322, "not applied either");
-    }
-
-    /// The external-edit check still runs under the writer lock before every save: an edit on
-    /// disk is adopted before the save writes (never overwritten), and a file that does not
-    /// validate is refused, reported to readers, and replaced by the save with the running
-    /// config. A disk check while a save writes leaves the file to that save.
-    #[test]
-    fn saves_still_check_the_file_first() {
-        let path = tmp();
-        let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
-        s.update("test", |_| Ok(())).unwrap();
-        let serial = ConfigRef::serial(&s.read());
-        // An editor sets the port; a save of another field keeps it.
-        let mut other = Config::load(&path).unwrap();
-        other.port = 4321;
-        other.save(&path).unwrap();
-        s.update("config page", |c| {
-            c.nms_iou = 0.45;
-            Ok(())
-        })
-        .unwrap();
-        let now = Config::load(&path).unwrap();
-        assert_eq!((now.port, now.nms_iou), (4321, 0.45));
-        assert!(ConfigRef::serial(&s.read()) > serial);
-        // A value out of range on disk: refused, readers see why, the config stays.
-        let text = std::fs::read_to_string(&path).unwrap().replace(
-            "\"worker_queue_size\": 0",
-            "\"worker_queue_size\": 1000000000",
-        );
-        std::fs::write(&path, text).unwrap();
-        assert!(s.check_disk().is_none());
-        let err = ConfigRef::disk_error(&s.read()).expect("refusal published");
-        assert!(err.contains("worker_queue_size"), "{err}");
-        assert_eq!(s.read().worker_queue_size, 0);
-        // The next save writes the running config over the broken file and clears the error.
-        s.update("config page", |c| {
-            c.port = 4322;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(s.disk_error(), None);
-        let now = Config::load(&path).unwrap();
-        assert_eq!((now.port, now.worker_queue_size), (4322, 0));
-        // A file edit seen by a poll during a save: the poll leaves it to the save, which
-        // hashes the file first, so the edit made before the save's write survives it.
-        let mut other = Config::load(&path).unwrap();
-        other.nms_iou = 0.4;
-        other.save(&path).unwrap();
-        let p = park(&s);
-        let writer = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                s.update("config page", |c| {
-                    c.port = 4323;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        p.entered.recv_timeout(STEP).unwrap();
-        assert!(s.check_disk().is_none(), "a poll never waits for the save");
-        p.release.send(()).unwrap();
-        writer.join().unwrap();
-        let now = Config::load(&path).unwrap();
-        assert_eq!((now.port, now.nms_iou), (4323, 0.4));
-        let sources: Vec<String> = s.changes(10).into_iter().map(|c| c.source).collect();
-        assert_eq!(
-            sources,
-            [
-                SOURCE_DISK,
-                "config page",
-                "config page",
-                SOURCE_DISK,
-                "config page"
-            ]
-        );
-    }
-
-    /// QA-013 (the lost update of QA-016): a command saving the file (here
-    /// [`crate::config_file::edit_file`] adding a model, as `add-model` does) while a page save
-    /// is between its hash of the file and its write. Before the file lock the command's save
-    /// landed inside that window and the page save wrote over it; now the command waits for the
-    /// page save and edits its result, so the file and the store keep both changes. The 500 ms
-    /// wait only decides the order (it can never fail the test after the fix).
-    #[test]
-    fn a_save_by_another_process_during_a_ui_save_is_kept() {
-        let path = tmp();
-        let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
-        s.update("test", |_| Ok(())).unwrap();
-        let p = park(&s);
-        let page = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                s.update("config page", |c| {
-                    c.port = 4000;
-                    Ok(())
-                })
-                .unwrap()
-            })
-        };
-        p.entered
-            .recv_timeout(STEP)
-            .expect("the page save reached its write");
-        let (done_tx, done) = std::sync::mpsc::channel();
-        let command = {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                let r = crate::config_file::edit_file(
-                    &path,
-                    crate::config_file::Missing::Default,
-                    |c| {
-                        c.models.push(ModelConfig {
-                            name: Some("added-by-command".into()),
-                            path: "models/added-by-command.onnx".into(),
-                            ..Default::default()
-                        });
-                        Ok(())
-                    },
-                );
-                done_tx.send(()).unwrap();
-                r.unwrap()
-            })
-        };
-        let _ = done.recv_timeout(std::time::Duration::from_millis(500));
-        p.release.send(()).unwrap();
-        page.join().unwrap();
-        assert!(command.join().unwrap().changed);
-        let names = |c: &Config| -> Vec<String> {
-            c.models.iter().map(ModelConfig::effective_name).collect()
-        };
-        let both = (
-            4000,
-            vec!["IPcam-general".to_string(), "added-by-command".into()],
-        );
-        let on_disk = Config::load(&path).unwrap();
-        assert_eq!((on_disk.port, names(&on_disk)), both, "the file keeps both");
-        s.check_disk();
-        let r = s.read();
-        assert_eq!((r.port, names(&r)), both, "the service keeps both");
-    }
-
-    /// A page save waits a short while for a command's hold of the config file lock, then
-    /// fails with an error naming the lock file; nothing is written or published.
-    #[test]
-    fn a_save_gives_up_on_a_config_lock_held_too_long() {
-        let path = tmp();
-        let mut store = ConfigStore::new(cfg(), path.clone());
-        store.file_wait = std::time::Duration::from_millis(100);
-        let s = store;
-        s.update("test", |_| Ok(())).unwrap();
-        let before = std::fs::read(&*path).unwrap();
-        let lock = crate::config_file::lock_path(&path);
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock)
-            .unwrap();
-        fs4::FileExt::try_lock(&held).unwrap();
-        let err = s
-            .update("config page", |c| {
-                c.port = 4000;
-                Ok(())
-            })
-            .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains(&lock.display().to_string()), "{msg}");
-        assert!(msg.contains("another blue-onyx-prism process"), "{msg}");
-        assert_eq!(std::fs::read(&*path).unwrap(), before);
-        assert_eq!((s.revision(), s.read().port), (1, crate::DEFAULT_PORT));
-        assert!(s.writer.try_lock().is_ok(), "the writer lock was released");
-        drop(held);
-        s.update("config page", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(Config::load(&path).unwrap().port, 4000);
-    }
-
-    /// Every publish changes the serial; a write that changes nothing publishes nothing, so a
-    /// cache keyed by the serial stays valid.
-    #[test]
-    fn serial_changes_with_every_published_state() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        let serial = || ConfigRef::serial(&s.read());
-        let a = serial();
-        s.update("test", |_| Ok(())).unwrap();
-        assert_eq!(
-            serial(),
-            a,
-            "a first write of the same config publishes nothing"
-        );
-        s.update("test", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        let b = serial();
-        assert!(b > a);
-        s.adopt(None, "restart", 2);
-        let c = serial();
-        assert!(c > b, "a new generation is a new state");
-        std::fs::write(&path, "{ not json").unwrap();
-        s.check_disk();
-        assert!(serial() > c, "a file error is a new state");
-        let d = serial();
-        s.check_disk();
-        assert_eq!(serial(), d, "the same error again publishes nothing");
-    }
-
-    #[test]
-    fn update_bumps_revision_and_logs() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        assert_eq!(s.revision(), 1);
-        // No-op edit: file written once (did not exist), no bump.
-        let u = s.update("test", |_| Ok(())).unwrap();
-        assert!(!u.changed);
-        assert_eq!(u.revision, 1);
-        assert!(path.exists());
-        let u = s
-            .update("benchmark apply", |c| {
-                c.models[0].device = Some("openvino:cpu".into());
-                c.models[0].confidence_threshold = Some(0.3449 + 0.0052);
-                Ok(())
-            })
-            .unwrap();
-        assert!(u.changed);
-        assert_eq!(u.revision, 2);
-        let log = s.changes(10);
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].source, "benchmark apply");
-        assert_eq!(
-            log[0].summary,
-            "IPcam-general device \u{2192} openvino:cpu, threshold \u{2192} 0.35"
-        );
-        // Stored rounded, in memory and in the file.
-        assert_eq!(s.read().models[0].confidence_threshold, Some(0.35));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"confidence_threshold\": 0.35"), "{text}");
-        // Our own write is not reported as an external change.
-        assert!(s.check_disk().is_none());
-        // A failing edit changes nothing.
-        assert!(
-            s.update("x", |c| -> Result<()> {
-                c.port = 1;
-                anyhow::bail!("no")
-            })
-            .is_err()
-        );
-        assert_eq!(s.revision(), 2);
-        assert_eq!(s.read().port, crate::DEFAULT_PORT);
-    }
-
-    #[test]
-    fn external_file_changes_are_detected() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        s.update("test", |_| Ok(())).unwrap();
-        assert!(s.check_disk().is_none());
-        // Another process (the CLI, an editor) rewrites the file.
-        let mut other = Config::load(&path).unwrap();
-        other.port = 4321;
-        // Same length and possibly the same mtime tick: the content hash catches it.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        other.save(&path).unwrap();
-        let rec = s.check_disk().expect("change detected");
-        assert_eq!(rec.source, SOURCE_DISK);
-        assert_eq!(rec.revision, 2);
-        assert!(
-            rec.summary.contains("Port \u{2192} 4321"),
-            "{}",
-            rec.summary
-        );
-        assert_eq!(s.read().port, 4321);
-        assert!(s.check_disk().is_none());
-        // A broken file is reported and ignored.
-        std::fs::write(&path, "{ not json").unwrap();
-        assert!(s.check_disk().is_none());
-        assert!(s.disk_error().is_some());
-        assert_eq!(s.read().port, 4321);
-        // An update after an external change starts from the file's content.
-        let mut other = s.read().clone();
-        other.nms_iou = 0.45;
-        other.save(&path).unwrap();
-        s.update("config page", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        let now = Config::load(&path).unwrap();
-        assert_eq!((now.port, now.nms_iou), (4000, 0.45));
-        let log = s.changes(10);
-        assert_eq!(
-            log.iter().map(|c| c.source.as_str()).collect::<Vec<_>>(),
-            [SOURCE_DISK, SOURCE_DISK, "config page"]
-        );
-        assert_eq!(s.revision(), 4);
-    }
-
-    /// CO-08: an external edit that keeps the length and the mtime (coarse-mtime filesystems)
-    /// is missed by the stat-only poll but picked up by `update`, never overwritten.
-    #[test]
-    fn same_length_same_mtime_edit_survives_an_update() {
-        let path = tmp();
-        let s = ConfigStore::new(
-            Config {
-                port: 4000,
-                ..cfg()
-            },
-            path.clone(),
-        );
-        s.update("test", |_| Ok(())).unwrap();
-        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-        let len = std::fs::metadata(&path).unwrap().len();
-        // An editor changes 4000 -> 4001 within the same mtime tick.
-        let text = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("\"port\": 4000", "\"port\": 4001");
-        std::fs::write(&path, &text).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(mtime)
-            .unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
-        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
-        // The cheap poll does not see it (by design)...
-        assert!(s.check_disk().is_none());
-        assert_eq!(s.read().port, 4000);
-        // ...but a UI save starts from the edited file instead of overwriting it.
-        s.update("config page", |c| {
-            c.nms_iou = 0.45;
-            Ok(())
-        })
-        .unwrap();
-        let now = Config::load(&path).unwrap();
-        assert_eq!((now.port, now.nms_iou), (4001, 0.45));
-        assert_eq!(s.read().port, 4001);
-        let sources: Vec<String> = s.changes(10).into_iter().map(|c| c.source).collect();
-        assert_eq!(sources, [SOURCE_DISK, "config page"]);
-    }
-
-    /// QA-077: the warning about a broken file says what a save does to it. A save that changes
-    /// nothing writes nothing, so the hand-edited bytes stay for the user to fix; one that
-    /// changes a setting replaces them.
-    #[test]
-    fn the_broken_file_warning_matches_what_a_save_does() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        s.update("test", |_| Ok(())).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, "{ not json").unwrap();
-        assert!(s.check_disk().is_none());
-        let err = s.disk_error().expect("disk error recorded");
-        assert!(
-            err.contains("that changes a setting replaces the file"),
-            "{err}"
-        );
-        s.update("config page", |_| Ok(())).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
-        assert!(s.disk_error().is_some());
-        s.update("config page", |c| {
-            c.port = 4002;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(Config::load(&path).unwrap().port, 4002);
-        assert_eq!(s.disk_error(), None);
-    }
-
-    #[test]
-    fn invalid_values_are_not_adopted() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        s.update("test", |_| Ok(())).unwrap();
-        // A hand edit with an out-of-range value: reported, the in-memory config stays.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let text = std::fs::read_to_string(&path).unwrap().replace(
-            "\"worker_queue_size\": 0",
-            "\"worker_queue_size\": 1000000000",
-        );
-        std::fs::write(&path, text).unwrap();
-        assert!(s.check_disk().is_none());
-        let err = s.disk_error().expect("disk error recorded");
-        assert!(err.contains("worker_queue_size"), "{err}");
-        assert_eq!(s.read().worker_queue_size, 0);
-        assert_eq!(s.revision(), 1);
-        // An edit that makes the config invalid is refused and changes nothing.
-        let path2 = tmp();
-        let s = ConfigStore::new(cfg(), path2.clone());
-        assert!(
-            s.update("x", |c| {
-                c.nms_iou = 3.0;
-                Ok(())
-            })
-            .is_err()
-        );
-        assert_eq!(s.read().nms_iou, 0.5);
-    }
-
-    /// A run with `--force-cpu` (or the other one-off flags) keeps them in memory, and a save from
-    /// a page must not make them permanent. The retired `allow_remote_admin` is never written at
-    /// all.
-    #[test]
-    fn one_off_flags_stay_out_of_every_save() {
-        let path = tmp();
-        let file = cfg();
-        file.save(&path).unwrap();
-        let merged = Config {
-            allow_remote_admin: true,
-            force_cpu: true,
-            save_ref_image: true,
-            ..file
-        };
-        let s = ConfigStore::new(merged, path.clone());
-        let flags = |c: &Config| (c.force_cpu, c.save_ref_image);
-
-        s.update("page", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        let on_disk = Config::load(&path).unwrap();
-        assert_eq!(on_disk.port, 4000);
-        assert_eq!(flags(&on_disk), (false, false));
-        assert!(!on_disk.allow_remote_admin);
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("allow_remote_admin")
-        );
-        // This run keeps them, and the watch sees no change in the file.
-        assert_eq!(flags(&s.read()), (true, true));
-        assert!(s.check_disk().is_none());
-        assert_eq!(flags(&s.read()), (true, true));
-
-        // Changing one by hand is a real change: that one is saved, the others stay out.
-        s.update("page", |c| {
-            c.force_cpu = false;
-            Ok(())
-        })
-        .unwrap();
-        s.update("page", |c| {
-            c.force_cpu = true;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(flags(&Config::load(&path).unwrap()), (true, false));
-    }
-
-    /// Flags the file itself holds are no one-off: a save keeps them. The retired
-    /// `allow_remote_admin` of an old file is dropped by the first save.
-    #[test]
-    fn flags_in_the_file_survive_a_save() {
-        let path = tmp();
-        let file = Config {
-            save_ref_image: true,
-            ..cfg()
-        };
-        file.save(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let old = text.replacen('{', "{\n  \"allow_remote_admin\": true,", 1);
-        std::fs::write(&path, old).unwrap();
-        let loaded = Config::load(&path).unwrap();
-        assert!(loaded.allow_remote_admin, "an old file is read");
-        let s = ConfigStore::new(loaded, path.clone());
-        s.update("page", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        let on_disk = Config::load(&path).unwrap();
-        assert!(on_disk.save_ref_image);
-        assert!(!on_disk.allow_remote_admin);
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("allow_remote_admin")
-        );
-    }
-
-    #[test]
-    fn adopt_on_restart() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        assert_eq!(s.generation(), 1);
-        // Resource restart: same config, new generation, no bump.
-        assert!(s.adopt(None, "restart", 1).is_none());
-        assert_eq!((s.generation(), s.revision()), (2, 1));
-        let mut c = cfg();
-        c.port = 5000;
-        let rec = s
-            .adopt(Some(c), "restart (config file reloaded)", 1)
-            .unwrap();
-        assert_eq!(rec.revision, 2);
-        assert_eq!(s.generation(), 3);
-        assert_eq!(s.read().port, 5000);
-    }
-
-    #[test]
-    fn adopt_keeps_a_config_saved_during_the_restart() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        // The restart read the config at revision 1; a save lands while it builds.
-        let based_on = s.revision();
-        s.update("test", |c| {
-            c.port = 6000;
-            Ok(())
-        })
-        .unwrap();
-        let mut stale = cfg();
-        stale.port = 5000;
-        assert!(
-            s.adopt(Some(stale), "restart (config file reloaded)", based_on)
-                .is_none()
-        );
-        assert_eq!(s.read().port, 6000);
-        assert_eq!(s.generation(), 2);
-    }
-
-    /// An editor that truncates and rewrites in place: a poll between the two sees an empty or
-    /// cut-off file, which is read again instead of being reported; once written, it applies.
-    #[test]
-    fn half_written_file_is_read_again() {
-        let path = tmp();
-        let s = ConfigStore::new(cfg(), path.clone());
-        s.update("test", |_| Ok(())).unwrap();
-        let mut edited = s.read().clone();
-        edited.port = 4321;
-        let full = serde_json::to_string_pretty(&edited).unwrap();
-        for partial in ["", "  ", &full[..full.len() / 2]] {
-            std::fs::write(&path, partial).unwrap();
-            assert!(s.check_disk().is_none());
-            assert_eq!(s.disk_error(), None, "{partial:?} reported while settling");
-        }
-        std::fs::write(&path, &full).unwrap();
-        let rec = s.check_disk().expect("the finished write applies");
-        assert_eq!(rec.source, SOURCE_DISK);
-        assert_eq!(s.read().port, 4321);
-
-        // Still cut off after SETTLE: reported, with what failed and what to do.
-        std::fs::write(&path, &full[..full.len() / 2]).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() - SETTLE - std::time::Duration::from_secs(1))
-            .unwrap();
-        assert!(s.check_disk().is_none());
-        let err = s.disk_error().expect("reported after SETTLE");
-        assert!(err.contains("changed on disk but was not applied"), "{err}");
-        assert!(err.contains("EOF while parsing"), "{err}");
-        assert!(
-            err.contains("keeps running with the previous config"),
-            "{err}"
-        );
-        assert!(err.contains("re-read within 2 s"), "{err}");
-        assert_eq!(s.read().port, 4321);
-    }
-
-    #[test]
-    fn incomplete_json_is_told_apart_from_broken_json() {
-        assert!(looks_incomplete(b""));
-        assert!(looks_incomplete(b" \n"));
-        assert!(looks_incomplete(b"{\"port\": 32"));
-        assert!(looks_incomplete(b"{\"models\": ["));
-        assert!(!looks_incomplete(b"{ not json"));
-        assert!(!looks_incomplete(b"{\"port\": 1}"));
-        assert!(!looks_incomplete(b"{\"port\": 1}}"));
-    }
-
-    /// The per-model fields of the night / verifier work are part of the compared config: an
-    /// edit on disk to them alone is a change.
-    #[test]
-    fn edits_to_new_model_fields_on_disk_are_changes() {
-        let path = tmp();
-        let mut c = cfg();
-        c.models.push(ModelConfig {
-            name: Some("verifier".into()),
-            path: "models/verifier.onnx".into(),
-            ..Default::default()
-        });
-        let s = ConfigStore::new(c, path.clone());
-        s.update("test", |_| Ok(())).unwrap();
-        let mut v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        v["models"][1]["enabled"] = false.into();
-        v["models"][0]["night_confidence_threshold"] = 0.2.into();
-        v["models"][0]["verify"] = serde_json::json!({"model": "verifier"});
-        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-        let rec = s.check_disk().expect("change detected");
-        assert_eq!(rec.source, SOURCE_DISK);
-        let keys: Vec<&str> = rec.fields.iter().map(|f| f.key.as_str()).collect();
-        for k in ["enabled", "night_confidence_threshold", "verify"] {
-            assert!(
-                keys.iter().any(|x| x.contains(k)),
-                "{k} missing from {keys:?}"
-            );
-        }
-        let now = s.read();
-        assert!(!now.models[1].enabled);
-        assert_eq!(now.models[0].verify.as_ref().unwrap().model, "verifier");
-    }
-
-    #[test]
-    fn disk_watch_ticks_until_cancelled_or_done() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let ms = std::time::Duration::from_millis;
-        let n = Arc::new(AtomicU32::new(0));
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let counter = n.clone();
-        let h = spawn_disk_watch(ms(10), cancel.clone(), move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            true
-        })
-        .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while n.load(Ordering::SeqCst) < 3 {
-            assert!(std::time::Instant::now() < deadline, "watch did not tick");
-            std::thread::sleep(ms(5));
-        }
-        cancel.cancel();
-        h.join().unwrap();
-        let after = n.load(Ordering::SeqCst);
-        std::thread::sleep(ms(50));
-        assert_eq!(n.load(Ordering::SeqCst), after, "ticked after cancel");
-        // A tick returning false (its state is gone) ends the thread.
-        let h =
-            spawn_disk_watch(ms(1), tokio_util::sync::CancellationToken::new(), || false).unwrap();
-        h.join().unwrap();
-    }
-
-    /// One tick per interval over a known time, and a cancel ends a long interval within 1 s.
-    #[test]
-    fn disk_watch_wakes_per_interval_and_stops_at_once() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let ms = std::time::Duration::from_millis;
-        let n = Arc::new(AtomicU32::new(0));
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let counter = n.clone();
-        let start = std::time::Instant::now();
-        let h = spawn_disk_watch(ms(50), cancel.clone(), move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            true
-        })
-        .unwrap();
-        std::thread::sleep(ms(525));
-        // About 10 by now. A loaded machine (a CI runner) may run the thread late: wait for 3
-        // (it keeps ticking, a watch that stopped after one never gets there), then cancel. The
-        // upper bound is the time that really passed, so waiting longer only raises it: never
-        // more than once per 50 ms (+1 for a nap that ended as the cancel came).
-        let wait = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while n.load(Ordering::SeqCst) < 3 {
-            assert!(
-                std::time::Instant::now() < wait,
-                "{} ticks in 10 s at 50 ms",
-                n.load(Ordering::SeqCst)
-            );
-            std::thread::sleep(ms(5));
-        }
-        cancel.cancel();
-        let elapsed = start.elapsed();
-        h.join().unwrap();
-        let ticks = n.load(Ordering::SeqCst);
-        let most = u32::try_from(elapsed.as_millis() / 50)
-            .unwrap_or(u32::MAX)
-            .saturating_add(1);
-        assert!(
-            (3..=most).contains(&ticks),
-            "{ticks} ticks in {elapsed:?} at 50 ms (at most {most})"
-        );
-
-        // Through the parent token, as at a process stop.
-        let parent = tokio_util::sync::CancellationToken::new();
-        let h = spawn_disk_watch(
-            std::time::Duration::from_secs(600),
-            parent.child_token(),
-            || true,
-        )
-        .unwrap();
-        std::thread::sleep(ms(30));
-        let t = std::time::Instant::now();
-        parent.cancel();
-        while !h.is_finished() {
-            assert!(t.elapsed() < ms(1000), "the watch did not stop within 1 s");
-            std::thread::sleep(ms(5));
-        }
-        h.join().unwrap();
-    }
-}
+mod tests;

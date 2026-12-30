@@ -10,25 +10,36 @@
 //!   connection and its slot under the caps goes back. A reader that takes any bytes at all
 //!   within the window restarts it: a slow but moving client is never cut, and an idle keep-alive
 //!   connection (nothing to write) is not touched.
-//! - [`IdleBody`] wraps the request body of the signed-in and sign-in routes ([`idle_body`],
-//!   attached in [`super::router`]): when no part of the body has arrived for
+//! - [`IdleBody`] wraps the request body of the signed-in routes ([`idle_body`], attached in
+//!   [`super::router`]): when no part of the body has arrived for
 //!   [`BODY_IDLE_TIMEOUT`] while the handler waits for it, the body ends with an error (axum
 //!   answers 400, or 500 for a multipart upload, and hyper closes the connection). It is an idle
 //!   deadline, not a total one, so a large upload of any length works as long as bytes keep
 //!   coming; nothing is buffered here, so the per-route `DefaultBodyLimit`s still apply. The
 //!   detection routes keep their own total read deadline (`detect`, 10 s) and do not get it.
+//! - [`TotalBody`] wraps the request body of the sign-in routes ([`total_body`]), which anyone on
+//!   the network reaches before signing in: the whole body has [`BODY_TOTAL_TIMEOUT`] from the
+//!   first read of it, however it trickles in (an idle deadline let a byte now and then hold a
+//!   connection for ever). Past that the answer is 408 and the connection closes. Their bodies are
+//!   a few short fields, read in full before the handler runs, so checking a password and waiting
+//!   for a hashing slot are not counted.
 //!
-//! Both arm a timer only while the peer is the one being waited for (the inner poll answered
-//! `Pending`), so a handler that takes long to read its body or to produce its answer never
-//! counts against the peer, and an active connection costs no timer work.
+//! The first two arm a timer only while the peer is the one being waited for (the inner poll
+//! answered `Pending`), so a handler that takes long to read its body or to produce its answer
+//! never counts against the peer, and an active connection costs no timer work.
 
 use axum::BoxError;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::Response;
 use hyper::body::{Frame, SizeHint};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -49,6 +60,10 @@ pub(crate) const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// much later, but a browser shows the stall); a large upload that keeps sending is never cut.
 /// Three times the detection route's whole-upload deadline, which suits single frames only.
 pub(crate) const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest the sign-in routes take to read a whole request body (a name, a password, a code): as
+/// long as the detection route's whole-upload deadline, for a few hundred bytes.
+pub(crate) const BODY_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A timer armed only while the peer is being waited for: [`Self::poll`] when the inner call
 /// answered `Pending`, [`Self::clear`] when it made progress. The [`Sleep`] is allocated at the
@@ -261,6 +276,103 @@ pub(crate) fn with_idle_deadline(req: Request, timeout: Duration) -> Request {
 /// [`BODY_IDLE_TIMEOUT`].
 pub(crate) async fn idle_body(req: Request) -> Request {
     with_idle_deadline(req, BODY_IDLE_TIMEOUT)
+}
+
+/// The error a request body that took too long ends with.
+#[derive(Debug)]
+pub(crate) struct BodyTooSlow(Duration);
+
+impl std::fmt::Display for BodyTooSlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the request body did not arrive within {} s; the request was ended, send it again",
+            self.0.as_secs_f32()
+        )
+    }
+}
+
+impl std::error::Error for BodyTooSlow {}
+
+/// A request body that ends with [`BodyTooSlow`] when it is not all there within its timeout from
+/// the first read on (see the module docs), and says so in `late`.
+#[derive(Debug)]
+pub(crate) struct TotalBody<B> {
+    inner: B,
+    timeout: Duration,
+    /// Set at the first read: what came before it (the route's checks) is not the peer's time.
+    end: Option<Pin<Box<Sleep>>>,
+    late: Arc<AtomicBool>,
+}
+
+impl<B> hyper::body::Body for TotalBody<B>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        let timeout = this.timeout;
+        let end = this
+            .end
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        // Before the next part is taken: a peer that always has one more byte ready ends too.
+        if end.as_mut().poll(cx).is_ready() {
+            this.late.store(true, Ordering::Relaxed);
+            return Poll::Ready(Some(Err(Box::new(BodyTooSlow(timeout)))));
+        }
+        Pin::new(&mut this.inner)
+            .poll_frame(cx)
+            .map(|frame| frame.map(|f| f.map_err(Into::into)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// `next`'s answer to `req` with its body under a total deadline of `timeout`; 408 and a closed
+/// connection when the body ran past it, whatever the handler made of the cut-off form (a sign-in
+/// would answer "wrong password").
+pub(crate) async fn with_total_deadline(req: Request, next: Next, timeout: Duration) -> Response {
+    let late = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&late);
+    let req = req.map(|inner| {
+        Body::new(TotalBody {
+            inner,
+            timeout,
+            end: None,
+            late: flag,
+        })
+    });
+    let answer = next.run(req).await;
+    if !late.load(Ordering::Relaxed) {
+        return answer;
+    }
+    let mut answer = super::answer::json_error(
+        StatusCode::REQUEST_TIMEOUT,
+        BodyTooSlow(timeout).to_string(),
+    );
+    answer
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    answer
+}
+
+/// The sign-in routes' middleware ([`axum::middleware::from_fn`]): the body under
+/// [`BODY_TOTAL_TIMEOUT`].
+pub(crate) async fn total_body(req: Request, next: Next) -> Response {
+    with_total_deadline(req, next, BODY_TOTAL_TIMEOUT).await
 }
 
 #[cfg(test)]

@@ -3,9 +3,12 @@
 # - git tag X.Y.Z && git push origin X.Y.Z
 # - Edit the draft release created by this workflow and publish it
 # Nothing is built unless CI passed on the tagged commit (job ci-green, packaging/release/): it waits
-# while CI still runs (up to 80 min) and refuses, naming the checks, when any check failed.
+# while CI still runs (up to 100 min) and refuses, naming them, when a workflow run or check did
+# not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
-# checks and uninstalls them on the runner, and uploads them next to the archive.
+# checks and uninstalls them on the runner, and uploads them next to the archive. The archive's
+# service install is tested too: on Linux and macOS from the archive that is uploaded, on Windows its
+# scripts with this build's programs, not the .zip (packaging/windows/zip-smoke-test.ps1).
 # (workflow_dispatch builds the archives and creates a draft for the Cargo.toml version, without a tag.
 #  It refuses to run when the tag X.Y.Z already exists: the archives would be built from main HEAD,
 #  not the tagged commit. Any run refuses when a published release X.Y.Z exists, so published
@@ -28,12 +31,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed
-  # and no other check may have failed (this workflow's own runs aside). See ci_green.py.
+  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed,
+  # as must the latest run of every other workflow that ran on the commit and every check (this
+  # workflow's own runs aside). See ci_green.py.
   ci-green:
     name: CI passed on the commit
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     permissions:
       contents: read
       checks: read
@@ -61,26 +65,24 @@ jobs:
             target: x86_64-pc-windows-msvc
             label: windows-x86_64
             ext: zip
-            ort_flavor: directml
           # 22.04, not latest: the binaries (and the deb/rpm) need the build runner's glibc or
           # newer, and 2.35 covers Ubuntu 22.04+, Debian 12 and RHEL 9.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             label: linux-x86_64
             ext: tar.gz
-            ort_flavor: cpu
           - os: macos-latest
             target: aarch64-apple-darwin
             label: macos-aarch64
             ext: tar.gz
-            ort_flavor: auto # CoreML build on Apple silicon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No build cache (no rust-cache here): the files attested and released are built from this
+      # commit, never from output an earlier run stored.
 
       - name: Determine version
         shell: bash
@@ -96,12 +98,12 @@ jobs:
           echo "BLUE_ONYX_PRISM_GIT_SHA=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
           echo "BLUE_ONYX_PRISM_BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
 
-      # Limits: at least twice the slowest green run of the step (16, 3 and 6 min).
+      # Limits: at least twice the slowest green run of the step (25, 3 and 6 min).
       - name: Build release (default features, OpenVINO + ONNX Runtime)
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
 
-      # The README promises RHEL 9 (glibc 2.34); this runner has 2.35 (packaging/linux/glibc-floor).
+      # docs/guides/install.md promises RHEL 9 (glibc 2.34); this runner has 2.35 (packaging/linux/glibc-floor).
       - name: Check the glibc the binaries need
         if: runner.os == 'Linux'
         run: |
@@ -109,54 +111,11 @@ jobs:
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
 
+      # packaging.yml runs the same script on every change of what it packs.
       - name: Stage files
         shell: bash
         timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          OUT="target/${{ matrix.target }}/release"
-          STAGE="dist/$NAME"
-          mkdir -p "$STAGE/scripts"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            for b in blue-onyx-prism blue-onyx-prism-service blue-onyx-prism-tray blue-onyx-prism-benchmark test-blue-onyx-prism; do
-              cp "$OUT/$b.exe" "$STAGE/"
-            done
-            cp scripts/*.ps1 "$STAGE/scripts/"
-            # The Visual C++ runtime next to the exes (the MSI installs the same files), from the
-            # pinned tool:vc-runtime wheel fetched by the CLI just built, not the runner's Visual Studio.
-            pwsh -NoProfile -File packaging/windows/stage-vcruntime.ps1 -Dest "$STAGE" -Cli "$OUT/blue-onyx-prism.exe"
-          else
-            # The service binary is Windows-only (a stub elsewhere), so it is not shipped.
-            for b in blue-onyx-prism blue-onyx-prism-benchmark test-blue-onyx-prism; do
-              cp "$OUT/$b" "$STAGE/"
-            done
-            # The tray / menu bar app is for Windows and macOS only (a stub on Linux).
-            if [ "$RUNNER_OS" = "macOS" ]; then
-              cp "$OUT/blue-onyx-prism-tray" "$STAGE/"
-            fi
-            cp scripts/*.sh "$STAGE/scripts/"
-            chmod +x "$STAGE"/blue-onyx-prism* "$STAGE"/test-blue-onyx-prism "$STAGE"/scripts/*.sh
-            mkdir -p "$STAGE/deploy"
-            if [ "$RUNNER_OS" = "Linux" ]; then
-              cp deploy/blue-onyx-prism.service "$STAGE/deploy/"
-            else
-              cp deploy/com.blueonyx.prism.plist deploy/com.blueonyx.prism.tray.plist "$STAGE/deploy/"
-            fi
-          fi
-          cp scripts/export_model.py scripts/convert_onnx_to_ir.py scripts/requirements-export.txt scripts/requirements-model-export.txt "$STAGE/scripts/"
-          # By-hand training where the service cannot train (capability::BY_HAND); the service
-          # itself runs the copies embedded in the binary.
-          cp scripts/train_model.py scripts/autolabel.py scripts/requirements-model-train.txt "$STAGE/scripts/"
-          # LICENSE (this project) and the notices of everything the archive bundles: OpenVINO,
-          # ONNX Runtime, DirectML, the embedded font and the Rust crates in the binaries.
-          cp README.md LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
-          mkdir -p "$STAGE/models"
-          # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
-          scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-openvino --dest "$STAGE/openvino"
-          # Default ONNX Runtime flavor per OS (default features build the `ort` backend, load-dynamic).
-          # NVIDIA users run `setup-onnxruntime --flavor cuda` to swap it.
-          scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-onnxruntime --flavor ${{ matrix.ort_flavor }} --dir "$STAGE/onnxruntime"
-          find "$STAGE" -maxdepth 2 | sort
+        run: packaging/release/stage-archive.sh ${{ matrix.target }} "dist/$NAME"
 
       - name: Archive
         shell: bash
@@ -166,7 +125,8 @@ jobs:
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a -tzip "$NAME.zip" "$NAME" >/dev/null
           else
-            tar -czf "$NAME.tar.gz" "$NAME"
+            # Root's files, whatever this runner's user is, and checked (packaging.yml runs it too).
+            ../packaging/release/pack-archive.sh "$NAME"
           fi
           if command -v sha256sum >/dev/null; then
             sha256sum "$NAME.${{ matrix.ext }}" > "$NAME.${{ matrix.ext }}.sha256"
@@ -208,6 +168,15 @@ jobs:
         timeout-minutes: 20
         working-directory: dist
         run: ../packaging/windows/zip-smoke-test.ps1 -Bin "../target/${{ matrix.target }}/release"
+
+      # Linux and macOS: the archive packed above, installed with the commands of docs/guides/install.md,
+      # updated over itself and uninstalled, as packaging.yml runs it. Leaves the machine clean.
+      - name: "Smoke-test the archive's service install (Linux, macOS)"
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        run: ../packaging/release/archive-smoke-test.sh "$NAME.tar.gz"
 
       - name: Upload installer logs
         if: failure()
@@ -281,6 +250,23 @@ jobs:
           VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           ls -l artifacts
+      # Only the release's own files, each with its .sha256: a file a test or build step left in
+      # dist/ (the installer smoke test's LocalService MSI reached 0.3.0's first draft) stops here.
+      - name: Only the release's own files
+        run: |
+          bad=0
+          for f in artifacts/*; do
+            n=${f#artifacts/}
+            case "$n" in
+              *.sha256) [ -e "${f%.sha256}" ] || { echo "::error::$n hashes no release file"; bad=1; }; continue ;;
+              "blue-onyx-prism-$VERSION-"*.zip | "blue-onyx-prism-$VERSION-"*.tar.gz | \
+              "blue-onyx-prism-$VERSION-"*.msi | "blue-onyx-prism-$VERSION-"*.pkg | \
+              "blue-onyx-prism-$VERSION-"*.rpm | "blue-onyx-prism_$VERSION-"*.deb) ;;
+              *) echo "::error::$n is not a release file (a test or build leftover?)"; bad=1; continue ;;
+            esac
+            [ -e "$f.sha256" ] || { echo "::error::$n has no .sha256"; bad=1; }
+          done
+          [ "$bad" = 0 ]
       - name: Refuse to replace a tagged or published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -298,7 +284,7 @@ jobs:
             exit 1
           fi
       - name: Create draft release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || env.VERSION }}
           name: ${{ env.VERSION }}

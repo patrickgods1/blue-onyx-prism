@@ -11,11 +11,12 @@
 //! frames no listed model saw, [`ComboSet::frames_left_out`]; a model whose training lists do not
 //! read is shown, never ranked among the fair rows). Rescoring the stored predictions against the
 //! set's recorded labels makes a slice of a larger run (one dataset of three, an export's
-//! held-out frames) as exact as a run on it alone. On other sets a model that trained on some of
-//! the frames (its training record's frame list, else its stored `trained_on_share`) is shown,
-//! never ranked fairly. The reference model of a relative set (another model's detections as
-//! labels) is never on it, nor are its As served and variant results. A result's training
-//! records, what it saw and its threshold now are those of the configured model that owns it
+//! held-out frames) as exact as a run on it alone. A model that trained on some of the judged
+//! frames, whichever dataset they are from (its training record's frame list, else its stored
+//! `trained_on_share`), is shown, never ranked fairly. The reference model of a relative set
+//! (another model's detections as labels) is never on it, nor are its As served and variant
+//! results. A result's training records, what it saw and its threshold now are those of the
+//! configured model that owns it
 //! ([`owner_key`]: `<model>+served` and `<model>+<variant>` are `<model>`'s). Pure except for the
 //! inputs handed in.
 
@@ -151,26 +152,70 @@ fn reach<'a>(
 /// `<model>+<variant>` results are their model's), the key of [`Inputs::trained`],
 /// [`Inputs::seen`] and [`Inputs::now`]; a result no configured model owns keys by its own name.
 pub(crate) fn owner_key(inputs: &Inputs<'_>, model: &str) -> String {
-    let configured = |n: &str| {
+    owner_in(inputs.configured, model)
+}
+
+/// [`owner_key`] among the models `configured`.
+fn owner_in(configured: &[Configured], model: &str) -> String {
+    let is_one = |n: &str| {
         let k = normalize_name(n);
-        inputs
-            .configured
-            .iter()
-            .any(|c| normalize_name(&c.name) == k)
+        configured.iter().any(|c| normalize_name(&c.name) == k)
     };
     normalize_name(
         super::variant::owner_candidates(model)
-            .find(|n| configured(n))
+            .find(|n| is_one(n))
             .unwrap_or(model),
     )
 }
 
-fn share_on(set: &CompareSet<'_>, m: &ModelResult, inputs: &Inputs<'_>) -> Option<f64> {
-    match inputs.trained.get(&owner_key(inputs, &m.model)) {
-        Some(frames) => trained_on::share(set.images.iter().map(|i| i.info.file.as_str()), frames),
-        None => m.trained_on_share,
+/// What is known of a model's training on the images a score or a pick of it rests on.
+#[derive(Debug, Clone, Copy)]
+struct Training<'a> {
+    /// Share of the images it trained on; None = unknown.
+    share: Option<f64>,
+    /// It trained on some of them.
+    trained: bool,
+    /// On "Your cameras": why what it saw cannot be told.
+    unknown: Option<&'a str>,
+}
+
+impl<'a> Training<'a> {
+    /// Of the result `m` on `files`, images of `datasets`: from the `frames` its model trained on
+    /// (None: the share stored with its run) and what the model has `seen` of "Your cameras".
+    fn of<'f>(
+        m: &ModelResult,
+        datasets: &[&ImageSetInfo],
+        files: impl IntoIterator<Item = &'f str>,
+        frames: Option<&BTreeSet<String>>,
+        seen: Option<&'a Seen>,
+    ) -> Self {
+        let share = match frames {
+            Some(frames) => trained_on::share(files, frames),
+            None => m.trained_on_share,
+        };
+        let cameras = datasets.iter().any(|d| d.id == super::cameras::ID);
+        // The share stored with a run is of all its frames: it says nothing about the ones of
+        // "Your cameras", of which the run left out those its model saw.
+        let of_these = frames.is_some() || datasets.iter().any(|d| d.id != super::cameras::ID);
+        let unknown = match seen {
+            Some(Seen::Unknown(why)) if cameras => Some(why.as_str()),
+            _ => None,
+        };
+        Self {
+            share,
+            trained: of_these && share.is_some_and(|s| s > 0.0),
+            unknown,
+        }
     }
 }
+
+/// Why a threshold may not fit new images: its model trained on the ones it was picked on.
+pub const PICK_TRAINED: &str = "the model was trained on images this threshold was picked on, so \
+     it may not fit new ones";
+/// The same where nobody can tell: the record does not read ([`Seen::Unknown`]), or did not when the
+/// model ran and is gone now.
+pub const PICK_UNKNOWN: &str = "the record of the model's training cannot be read, so it is not \
+     known whether it was trained on the images this threshold was picked on";
 
 fn labels_of(set: &CompareSet<'_>) -> (bool, Option<String>) {
     let reference = set.datasets.iter().find_map(|s| match &s.ground_truth {
@@ -228,18 +273,33 @@ fn why_not(
     }
 }
 
-/// Which `blocked` reason a run of `model` on `set` has.
+/// Which `blocked` reason a run of the result `model` on `set` has: its model's own
+/// ([`owner_key`]), a folder that cannot be read, or, for an As served or variant result, that
+/// the button runs a model as it is and how to run this one.
 fn blocked_for(set: &CompareSet<'_>, model: &str, inputs: &Inputs<'_>) -> Option<String> {
-    let key = normalize_name(model);
-    match inputs
+    let key = owner_key(inputs, model);
+    let owner = inputs
         .configured
         .iter()
-        .find(|c| normalize_name(&c.name) == key)
-    {
-        None => return Some("it is no longer in the config".into()),
-        Some(c) if c.blocked.is_some() => return c.blocked.clone(),
-        Some(_) => {}
+        .find(|c| normalize_name(&c.name) == key);
+    let Some(owner) = owner else {
+        return Some("it is no longer in the config".into());
+    };
+    if owner.blocked.is_some() {
+        return owner.blocked.clone();
     }
+    let how = || {
+        if normalize_name(model) == key {
+            None
+        } else if super::variant::is_served(model) {
+            Some(format!("run {} with As served ticked", owner.name))
+        } else {
+            Some(format!(
+                "run {} with this variant (benchmark --variants)",
+                owner.name
+            ))
+        }
+    };
     set.datasets
         .iter()
         .find(|d| d.kind == SetKind::Dir && !(inputs.reachable)(d))
@@ -251,14 +311,13 @@ fn blocked_for(set: &CompareSet<'_>, model: &str, inputs: &Inputs<'_>) -> Option
                     .map_or_else(|| d.id.clone(), |p| p.display().to_string())
             )
         })
+        .or_else(how)
 }
 
 fn seen_of<'i>(inputs: &Inputs<'i>, model: &str) -> Option<&'i Seen> {
     inputs.seen.get(&owner_key(inputs, model))
 }
 
-/// The set's view, or None when no model is on it. On "Your cameras" each model is required to
-/// have the frames it did not see, and the view holds the frames no listed model saw.
 /// One model on one device on a set ([`combos_on`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Combo<'a> {
@@ -270,8 +329,8 @@ pub(crate) struct Combo<'a> {
     pub(crate) share: Option<f64>,
     /// On "Your cameras": why what it saw cannot be told.
     pub(crate) unknown_seen: Option<&'a str>,
-    /// Shown, never ranked among the fair rows: it trained on some of the frames, or (on "Your
-    /// cameras") what it saw cannot be told.
+    /// Shown, never ranked among the fair rows: it trained on some of the frames (of any dataset
+    /// of the set), or (on "Your cameras") what it saw cannot be told.
     pub(crate) excluded: bool,
 }
 
@@ -292,8 +351,9 @@ pub(crate) struct ComboSet<'a> {
 }
 
 /// The combos on `full` (see [`ComboSet`]); None when no combo holds the set: a run holds the
-/// set when it has every frame its model did not see; the reference model of a relative set is
-/// never on it (see the module docs).
+/// set when it has every frame its model did not see (on "Your cameras" the view holds the frames
+/// no listed model saw); the reference model of a relative set is never on it (see the module
+/// docs).
 pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Option<ComboSet<'a>> {
     let (relative, reference) = labels_of(full);
     let cams = full.datasets.iter().any(|d| d.id == super::cameras::ID);
@@ -344,25 +404,22 @@ pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Optio
     let frames_left_out = full.images.len() - fair.images.len();
     let mut combos = Vec::new();
     for e in &entrants {
-        let share = share_on(&fair, e.m, inputs);
-        let unknown_seen = match seen_by(&e.m.model) {
-            Some(Seen::Unknown(why)) => Some(why.as_str()),
-            _ => None,
-        };
-        let excluded = if cams {
-            unknown_seen.is_some()
-        } else {
-            share.is_some_and(|s| s > 0.0)
-        };
+        let known = Training::of(
+            e.m,
+            &fair.datasets,
+            fair.images.iter().map(|i| i.info.file.as_str()),
+            inputs.trained.get(&owner_key(inputs, &e.m.model)),
+            seen_by(&e.m.model),
+        );
         for &(device, run, stored) in &e.runs {
             combos.push(Combo {
                 m: e.m,
                 device,
                 run,
                 stored,
-                share,
-                unknown_seen,
-                excluded,
+                share: known.share,
+                unknown_seen: known.unknown,
+                excluded: known.trained || known.unknown.is_some(),
             });
         }
     }
@@ -393,7 +450,7 @@ pub(crate) fn combos_on<'a>(full: &CompareSet<'a>, inputs: &Inputs<'a>) -> Optio
         if !known {
             out_of_set.push(Missing {
                 model: c.name.clone(),
-                why: "not benchmarked yet".into(),
+                why: "no saved result yet".into(),
                 device: inputs.now.get(&key).and_then(|n| n.device.clone()),
                 blocked: blocked_for(&fair, &c.name, inputs),
             });
@@ -486,6 +543,38 @@ impl Parts {
             trained,
             seen,
             configured,
+        }
+    }
+
+    /// Why a threshold picked from the result `m` on `files`, images of `datasets`, may not fit new
+    /// images ([`PICK_TRAINED`], [`PICK_UNKNOWN`]). An As served or variant result goes by the records
+    /// of its model. None when the run left out the frames the model saw, and for a model that has no
+    /// training record and had none when it ran. A record that reads now decides by itself, whatever
+    /// the run could read.
+    pub fn pick_caution<'f>(
+        &self,
+        m: &ModelResult,
+        datasets: &[&ImageSetInfo],
+        files: impl IntoIterator<Item = &'f str>,
+    ) -> Option<&'static str> {
+        let key = owner_in(&self.configured, &m.model);
+        let (frames, seen) = (self.trained.get(&key), self.seen.get(&key));
+        let known = Training::of(m, datasets, files, frames, seen);
+        let unknown = match &m.left_out {
+            // The run could still read the record, and left out what the model saw.
+            Some(l) if l.unknown.is_none() => false,
+            // The run could not, and there is no record any more: still nobody can tell.
+            Some(_) if frames.is_none() && seen.is_none() => {
+                datasets.iter().any(|d| d.id == super::cameras::ID)
+            }
+            _ => known.unknown.is_some(),
+        };
+        if known.trained {
+            Some(PICK_TRAINED)
+        } else if unknown {
+            Some(PICK_UNKNOWN)
+        } else {
+            None
         }
     }
 }

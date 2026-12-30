@@ -49,13 +49,15 @@ pub(super) use history::{history_compare, history_delete, history_get, history_p
 pub(super) use report::save_report;
 pub(super) use run::{cancel, image_file, images_detail, remove_dataset, settings, start};
 
-use super::answer::json_fail;
+use super::answer::{Refused, json_fail};
 use super::{AppState, DevicesSnapshot, devices_snapshot, global_device_label};
-use crate::benchmark::search::file_stamp;
+use crate::benchmark::report::is_unreadable;
+use crate::benchmark::search::{StoredPreds, file_stamp};
 use crate::benchmark::{BenchmarkResults, configured_device, results_path};
 use crate::config::Config;
 use crate::server::Shared;
 use axum::extract::{RawQuery, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{MethodRouter, get, post};
 use serde_json::value::RawValue;
@@ -67,6 +69,74 @@ use tracing::warn;
 pub(super) const LIVE_WARNING: &str = "Benchmarking runs on the same CPU/GPU as live detections: \
      Blue Iris requests are slower while it runs, and its numbers are noisier when the server is \
      busy. Run it when the cameras are quiet.";
+
+/// The files [`not_loaded`] names, in words.
+pub(super) const RESULTS: &str = "benchmark results";
+const HISTORY: &str = "benchmark history";
+const PREDICTIONS: &str = "benchmark's stored predictions";
+
+/// Why the file of the `what` ([`RESULTS`], ...) that is there did not load (`e`), and what to do.
+/// The pages add "Reload the page ..." to it.
+pub(super) fn why_not_loaded(what: &str, e: &anyhow::Error) -> String {
+    if is_unreadable(e) {
+        format!(
+            "The {what} cannot be read now: {e:#}. The file is still there: check that no other \
+             program holds it and that the service may read it."
+        )
+    } else {
+        format!(
+            "The {what} did not load: {e:#}. The file is still there; the next benchmark run \
+             moves it aside (.{}-<time>) and starts a new one.",
+            crate::benchmark::report::ASIDE_TAG
+        )
+    }
+}
+
+/// [`why_not_loaded`] as the answer of a route: 500, logged.
+fn not_loaded(what: &str, e: &anyhow::Error) -> Refused {
+    warn!("{e:#}");
+    Refused::new(StatusCode::INTERNAL_SERVER_ERROR, why_not_loaded(what, e))
+}
+
+/// What [`load_saved`] reads.
+type SavedRuns = (BenchmarkResults, Option<Arc<StoredPreds>>);
+
+/// The saved results, and the stored predictions when there are any; None without results (the
+/// predictions are not read then). Err: which file did not load ([`RESULTS`], [`PREDICTIONS`]) and why.
+fn load_saved(state: &AppState) -> Result<Option<SavedRuns>, (&'static str, anyhow::Error)> {
+    let Some(results) =
+        BenchmarkResults::load(&results_path(&state.config_path)).map_err(|e| (RESULTS, e))?
+    else {
+        return Ok(None);
+    };
+    let preds = StoredPreds::load_cached(&crate::benchmark::search::preds_path(&state.config_path))
+        .map_err(|e| (PREDICTIONS, e))?;
+    Ok(Some((results, preds)))
+}
+
+/// The log line of a file that did not load for an answer that is polled or asked for per image. A
+/// damaged file is read once (its answer is kept); one that cannot be read is tried again each time,
+/// so it is no warning each time.
+pub(super) fn log_not_loaded(e: &anyhow::Error) {
+    if is_unreadable(e) {
+        tracing::debug!("{e:#}");
+    } else {
+        warn!("{e:#}");
+    }
+}
+
+/// A file beside the results (predictions, history) for an answer that goes on without a damaged
+/// one (logged). Err when it cannot be read now ([`is_unreadable`]): an answer made without it would
+/// be kept under the file's unchanged stamp.
+fn unless_damaged<T>(loaded: anyhow::Result<Option<T>>) -> anyhow::Result<Option<T>> {
+    match loaded {
+        Err(e) if !is_unreadable(&e) => {
+            warn!("{e:#}");
+            Ok(None)
+        }
+        r => r,
+    }
+}
 
 /// Normalized model name -> spec of the device it is loaded on (this generation).
 pub(super) fn loaded_devices(state: &AppState) -> HashMap<String, String> {
@@ -208,8 +278,9 @@ fn ranks_of(ranking: &[crate::benchmark::report::RankRow]) -> HashMap<String, us
 /// The last [`ranks_of`] of the saved results, keyed by [`ranks_key`]: the Stats poll (every 5 s)
 /// parses the file again only after a benchmark rewrote it, the config changed or a model moved
 /// to another device or threshold.
-static RANKS_CACHE: crate::benchmark::search::IdleCache<String, Arc<HashMap<String, usize>>> =
+static RANKS_CACHE: RanksCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+type RanksCache = crate::benchmark::search::IdleCache<String, Arc<HashMap<String, usize>>>;
 
 /// What the served models run with now, sorted by name: each worker's loaded device and running
 /// threshold. Part of [`model_ranks`]' key (QA-095: a fallback to another device or a new
@@ -252,31 +323,48 @@ fn ranks_key(
     )
 }
 
-/// [`ranks_of`] of the results beside the config (empty without results), in the goal's order
-/// on the default Compare set ([`goal_order`]). Blocking: it may parse the files.
+/// [`ranks_of`] of the results beside the config (empty without results, or when they do not
+/// load), in the goal's order on the default Compare set ([`goal_order`]). Blocking: it may parse the
+/// files.
 pub(in crate::server) fn model_ranks(state: &AppState) -> Arc<HashMap<String, usize>> {
+    model_ranks_in(&RANKS_CACHE, state)
+}
+
+/// [`model_ranks`] with the cache given (tests). Without a file that cannot be read now there are
+/// no ranks, and that is not kept: the file's stamp stays the same once it can be read again.
+fn model_ranks_in(cache: &'static RanksCache, state: &AppState) -> Arc<HashMap<String, usize>> {
     let path = results_path(&state.config_path);
     let Some(stamp) = file_stamp(&path) else {
         return Arc::default();
     };
     let preds = crate::benchmark::search::preds_path(&state.config_path);
     let key = ranks_key(state, &path, stamp);
-    RANKS_CACHE.get_or_insert_with(key, || {
-        Arc::new(
-            BenchmarkResults::load_or_warn(&path)
-                .map(|r| {
-                    let stored = crate::benchmark::search::StoredPreds::load_cached(&preds)
-                        .ok()
-                        .flatten();
-                    let snap = devices_snapshot(state);
-                    let cfg = state.config_read().clone();
-                    let now = models_now(state, &cfg, &snap);
-                    let order = goal_order(state, &r, stored.as_deref(), &now);
-                    ranks_of(&crate::benchmark::report::follow_order(r.ranking(), &order))
-                })
-                .unwrap_or_default(),
-        )
-    })
+    let compute = || -> anyhow::Result<HashMap<String, usize>> {
+        let stored = unless_damaged(StoredPreds::load_cached(&preds))?;
+        let Some(r) = BenchmarkResults::load(&path)? else {
+            return Ok(HashMap::new());
+        };
+        let snap = devices_snapshot(state);
+        let cfg = state.config_read().clone();
+        let now = models_now(state, &cfg, &snap);
+        let order = goal_order(state, &r, stored.as_deref(), &now);
+        Ok(ranks_of(&crate::benchmark::report::follow_order(
+            r.ranking(),
+            &order,
+        )))
+    };
+    let mut keep = true;
+    let ranks = cache.get_or_insert_with(key, || {
+        Arc::new(compute().unwrap_or_else(|e| {
+            log_not_loaded(&e);
+            keep = !is_unreadable(&e);
+            HashMap::new()
+        }))
+    });
+    if !keep {
+        cache.clear();
+    }
+    ranks
 }
 
 /// `results`, `ranking`, `points` and `latest_run_id` of `GET /v1/benchmark`: the saved results
@@ -294,6 +382,37 @@ struct SavedView {
     latest_run_id: Option<String>,
     /// The hardware the results were measured on (`otherHardware`).
     hardware: Option<crate::benchmark::report::HardwareSummary>,
+    /// Why there is nothing above although the files are there ([`why_not_loaded`]).
+    error: Option<String>,
+    /// False when a file could not be read now: the view is not kept, because the file's stamp stays
+    /// the same once it can be read again.
+    keep: bool,
+}
+
+impl SavedView {
+    /// Without saved results.
+    fn empty(key: String) -> Self {
+        Self {
+            key,
+            results: null(),
+            ranking: null(),
+            points: null(),
+            latest_run_id: None,
+            hardware: None,
+            error: None,
+            keep: true,
+        }
+    }
+
+    /// The file of the `what` did not load.
+    fn failed(key: String, what: &str, e: &anyhow::Error) -> Self {
+        log_not_loaded(e);
+        Self {
+            error: Some(why_not_loaded(what, e)),
+            keep: !is_unreadable(e),
+            ..Self::empty(key)
+        }
+    }
 }
 
 /// `value` serialized as its `serde_json::Value` serializes (sorted keys, f32 widened to f64:
@@ -313,13 +432,24 @@ fn null() -> Box<RawValue> {
 /// reads none of the files (tens of MB) again until one of them or the config changes. The view
 /// goes after [`crate::benchmark::search::CACHE_IDLE`] with no poll (M10): an idle
 /// service does not keep it.
-static SAVED_CACHE: crate::benchmark::search::IdleCache<String, Arc<SavedView>> =
+static SAVED_CACHE: SavedCache =
     crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+type SavedCache = crate::benchmark::search::IdleCache<String, Arc<SavedView>>;
 
 /// How many times [`saved_view`] computed (tests: polling does not recompute).
 static SAVED_COMPUTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn saved_view(
+    state: &AppState,
+    revision: u64,
+    now: &HashMap<String, crate::benchmark::current::ModelNow>,
+) -> Arc<SavedView> {
+    saved_view_in(&SAVED_CACHE, state, revision, now)
+}
+
+/// [`saved_view`] with the cache given (tests).
+fn saved_view_in(
+    cache: &'static SavedCache,
     state: &AppState,
     revision: u64,
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
@@ -342,12 +472,18 @@ fn saved_view(
         file_stamp(&gt)
     );
     // Computed under the cache's lock: polls arriving together compute once.
-    SAVED_CACHE.get_or_insert_with(key.clone(), || {
+    let view = cache.get_or_insert_with(key.clone(), || {
         Arc::new(compute_saved_view(state, key, &path, &preds, &hist, now))
-    })
+    });
+    if !view.keep {
+        cache.clear();
+    }
+    view
 }
 
-/// What [`saved_view`] caches.
+/// What [`saved_view`] caches. The history and the predictions are read first: the results (tens of
+/// MB) are not parsed for a view that fails anyway, which a poll would repeat. A damaged one of the
+/// two does not hide the results ([`unless_damaged`]).
 fn compute_saved_view(
     state: &AppState,
     key: String,
@@ -357,22 +493,26 @@ fn compute_saved_view(
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
 ) -> SavedView {
     use crate::benchmark::history::{History, view};
-    use crate::benchmark::search::StoredPreds;
     SAVED_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match BenchmarkResults::load_or_warn(path) {
-        Some(mut r) => {
-            let stored = StoredPreds::load_cached(preds)
-                .map_err(|e| warn!("{e:#}"))
-                .ok()
-                .flatten();
+    let history = match unless_damaged(History::load(hist)) {
+        Ok(h) => h,
+        Err(e) => return SavedView::failed(key, HISTORY, &e),
+    };
+    let stored = match unless_damaged(StoredPreds::load_cached(preds)) {
+        Ok(p) => p,
+        Err(e) => return SavedView::failed(key, PREDICTIONS, &e),
+    };
+    match BenchmarkResults::load(path) {
+        Ok(Some(mut r)) => {
             // `ranking` and `points` follow the goal's rank on the default Compare set.
             let order = goal_order(state, &r, stored.as_deref(), now);
             let ranking = raw(&crate::benchmark::report::follow_order(r.ranking(), &order));
             let points = raw(&crate::benchmark::report::follow_order(r.points(), &order));
             crate::benchmark::current::rebase(&mut r, stored.as_deref(), now);
             crate::benchmark::trained_on::backfill(&mut r, &state.config_read());
-            // No history file yet: seeded in memory (written by the next run, pin or delete).
-            let history = History::load_or_seed(hist, Some(&r));
+            // No history file yet, or a damaged one: seeded in memory (written by the next run,
+            // pin or delete).
+            let history = history.unwrap_or_else(|| History::seeded(Some(&r)));
             let mut results = serde_json::to_value(r.summary()).unwrap_or_default();
             view::annotate(&mut results, &r, &history);
             SavedView {
@@ -382,25 +522,24 @@ fn compute_saved_view(
                 points,
                 latest_run_id: view::latest_run_id(&r),
                 hardware: Some(r.hardware.clone()),
+                error: None,
+                keep: true,
             }
         }
-        None => SavedView {
-            key,
-            results: null(),
-            ranking: null(),
-            points: null(),
-            latest_run_id: None,
-            hardware: None,
-        },
+        Ok(None) => SavedView::empty(key),
+        Err(e) => SavedView::failed(key, RESULTS, &e),
     }
 }
 
 /// The (model, device) order of the goal's Compare view on the default set of `results`
-/// ([`crate::benchmark::eval::compare`], the saved goal); empty without stored predictions.
+/// ([`crate::benchmark::eval::compare`], the saved goal); empty without stored predictions. It runs
+/// under the lock of the cache that keeps its answer, so it does not look whether an image folder can
+/// be read (a share that is switched off takes many seconds to say no): that is for the models not on
+/// the set, never for the order.
 fn goal_order(
     state: &AppState,
     results: &BenchmarkResults,
-    preds: Option<&crate::benchmark::search::StoredPreds>,
+    preds: Option<&StoredPreds>,
     now: &HashMap<String, crate::benchmark::current::ModelNow>,
 ) -> Vec<(String, String)> {
     use crate::benchmark::combos::{Inputs, Parts};
@@ -421,7 +560,7 @@ fn goal_order(
         configured: &parts.configured,
         trained: &parts.trained,
         seen: &parts.seen,
-        reachable: &|s| s.dir.as_deref().is_some_and(std::path::Path::is_dir),
+        reachable: &|_| true,
     };
     crate::benchmark::eval::compare::build(
         &inputs,
@@ -444,8 +583,10 @@ fn goal_order(
 /// threshold in the config, the counts there, exact from the stored predictions) and each
 /// model's `configured` is the device the config resolves to now. `otherHardware` says whether
 /// the results were measured on other GPUs, `goal` is the saved goal as the views name it
-/// ([`crate::benchmark::eval::compare::GoalView`]). The pages read the evaluation views instead
-/// (`/v1/benchmark/compare`, `/tune`) and poll `?only=run`.
+/// ([`crate::benchmark::eval::compare::GoalView`]). 500 with the reason when the results do not load,
+/// or when the history or the stored predictions cannot be read now; a damaged one of these two is
+/// left out. The pages read the evaluation views instead (`/v1/benchmark/compare`, `/tune`) and poll
+/// `?only=run`, which answers then too.
 ///
 /// `?only=run[&models=<modelsTag>]` answers the run alone with the tag of the rest (`viewTag`),
 /// for polling during a run; the full answer has an `ETag` (304 on `If-None-Match`) and
@@ -498,727 +639,4 @@ pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::router;
-    use super::*;
-    use crate::config::ModelConfig;
-    use crate::metrics::{Metrics, ModelMetrics};
-    use crate::registry::{ModelRegistry, RuntimeInfo};
-    use crate::worker::WorkerHandle;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
-    use tower::ServiceExt;
-
-    /// QA-095: a model moving to another device or running threshold, with no file or config
-    /// revision change, changes the Home / Stats ranks' cache key (they stayed stale before).
-    #[test]
-    fn model_ranks_key_follows_the_running_device_and_threshold() {
-        let st = state();
-        let path = results_path(&st.config_path);
-        let stamp = (None, 0);
-        let first = ranks_key(&st, &path, stamp);
-        assert_eq!(ranks_key(&st, &path, stamp), first, "nothing changed");
-        let w = st.registry.workers()[0].clone();
-        *w.device.write().unwrap() = Some(crate::backend::DeviceInfo {
-            spec: "openvino:cpu".into(),
-            ..crate::backend::DeviceInfo::default()
-        });
-        let on_cpu = ranks_key(&st, &path, stamp);
-        assert_ne!(on_cpu, first, "a device fallback");
-        let mut m = ModelConfig::default();
-        m.device_thresholds.insert("openvino:cpu".into(), 0.3);
-        w.set_live(crate::worker::LiveSettings::for_model(
-            &Config::default(),
-            &m,
-        ));
-        assert_ne!(
-            ranks_key(&st, &path, stamp),
-            on_cpu,
-            "a new running threshold"
-        );
-    }
-
-    pub(super) fn state() -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!("bo_bench_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let metrics = Metrics::new("0.0.0");
-        let mm = Arc::new(ModelMetrics::new("ipcam-general", "CPU", ""));
-        let workers = vec![WorkerHandle::failed(
-            "ipcam-general",
-            "model file not found",
-            mm,
-        )];
-        let info = RuntimeInfo {
-            openvino_version: "2026.0.0-test".into(),
-            available_devices: vec!["CPU".into()],
-            has_gpu: false,
-        };
-        let registry = ModelRegistry::from_handles(workers, Some(0), info);
-        let config = Config {
-            models: ["ipcam-general", "dfine-s"]
-                .iter()
-                .map(|n| ModelConfig {
-                    name: Some(n.to_string()),
-                    path: dir.join(format!("{n}.onnx")),
-                    enabled: *n == "ipcam-general",
-                    ..Default::default()
-                })
-                .collect(),
-            // The data root in the temp folder: the signed-in test user lives there.
-            download_dir: Some(dir.clone()),
-            ..Default::default()
-        };
-        Arc::new(AppState::new(
-            Arc::new(registry),
-            Arc::new(metrics),
-            config,
-            dir.join("cfg.json"),
-        ))
-    }
-
-    /// Saved results for the profile tests: `ipcam-general` (configured, enabled) ran on
-    /// openvino:cpu (best 0.40, recommended), ort:cpu (best 0.33) and openvino:gpu (failed);
-    /// `dfine-s` (configured, disabled) on ort:coreml (best 0.30); `removed` (not configured)
-    /// on ort:cpu (0.25). `hardware` is where they were measured.
-    pub(super) fn profile_results(
-        hardware: crate::benchmark::report::HardwareSummary,
-    ) -> BenchmarkResults {
-        use crate::benchmark::report::test_support::{dev, failed, model, scene};
-        use crate::benchmark::threshold::{DevicePick, test_advice};
-        let mk = |name: &str, devs: Vec<crate::benchmark::DeviceResult>, picks: &[(&str, f32)]| {
-            let mut m = model(devs, None);
-            m.model = name.into();
-            let mut a = test_advice(picks[0].1);
-            a.device = picks[0].0.into();
-            a.by_device = picks
-                .iter()
-                .map(|(d, t)| DevicePick {
-                    device: d.to_string(),
-                    best: a.best.clone().map(|mut b| {
-                        b.threshold = *t;
-                        b
-                    }),
-                })
-                .collect();
-            m.threshold = Some(a);
-            m
-        };
-        BenchmarkResults::new(
-            hardware,
-            Default::default(),
-            vec![
-                mk(
-                    "ipcam-general",
-                    vec![
-                        dev("openvino:cpu", 20.0, scene()),
-                        dev("ort:cpu", 30.0, scene()),
-                        failed("openvino:gpu"),
-                    ],
-                    &[("openvino:cpu", 0.4), ("ort:cpu", 0.33)],
-                ),
-                mk(
-                    "dfine-s",
-                    vec![dev("ort:coreml", 15.0, scene())],
-                    &[("ort:coreml", 0.3)],
-                ),
-                mk(
-                    "removed",
-                    vec![dev("ort:cpu", 25.0, scene())],
-                    &[("ort:cpu", 0.25)],
-                ),
-            ],
-        )
-    }
-
-    /// `pairs` urlencoded (the `undo` list of an apply answer posted back).
-    pub(super) fn form_body(pairs: &serde_json::Value) -> String {
-        let enc = |s: &str| {
-            s.bytes()
-                .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                        (b as char).to_string()
-                    }
-                    _ => format!("%{b:02X}"),
-                })
-                .collect::<String>()
-        };
-        pairs
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                format!(
-                    "{}={}",
-                    enc(p[0].as_str().unwrap()),
-                    enc(p[1].as_str().unwrap())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&")
-    }
-
-    pub(super) async fn call(
-        state: &Arc<AppState>,
-        req: Request<Body>,
-    ) -> (StatusCode, serde_json::Value) {
-        let resp = router(state.clone()).oneshot(local(req)).await.unwrap();
-        let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let v = serde_json::from_slice(&body)
-            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&body).into()));
-        (status, v)
-    }
-
-    /// Requests come from this machine (the admin routes refuse remote clients).
-    pub(super) fn local(req: Request<Body>) -> Request<Body> {
-        crate::server::test_util::from_peer(req, "127.0.0.1:50000")
-    }
-
-    pub(super) fn post(uri: &str, body: &str) -> Request<Body> {
-        local(
-            Request::post(uri)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-    }
-
-    pub(super) fn get(uri: &str) -> Request<Body> {
-        local(Request::get(uri).body(Body::empty()).unwrap())
-    }
-
-    #[tokio::test]
-    async fn benchmark_goes_to_the_step_with_something_to_show() {
-        use axum::http::header::LOCATION;
-        let st = state();
-        let to = |r: &Response| r.headers()[LOCATION].to_str().unwrap().to_string();
-        let r = router(st.clone()).oneshot(get("/benchmark")).await.unwrap();
-        assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(to(&r), "/benchmark/run", "no results yet");
-        profile_results(Default::default())
-            .save(&results_path(&st.config_path))
-            .unwrap();
-        let r = router(st.clone()).oneshot(get("/benchmark")).await.unwrap();
-        assert_eq!(to(&r), "/benchmark/compare");
-        let r = router(st.clone())
-            .oneshot(get("/benchmark?goal=f2&set=cameras"))
-            .await
-            .unwrap();
-        assert_eq!(
-            to(&r),
-            "/benchmark/compare?goal=f2&set=cameras",
-            "the query is kept"
-        );
-    }
-
-    /// Every step: the shell (title, goal chip, stepper with the step current and Run ticked
-    /// once results exist, History / Images), the Goal dialog, and its scripts (CSP: no inline
-    /// scripts; bench-core.js first).
-    #[tokio::test]
-    async fn every_step_has_the_shell_and_its_scripts() {
-        let st = state();
-        let steps = [
-            ("run", "bench-run.js"),
-            ("compare", "bench-compare.js"),
-            ("tune", "bench-tune.js"),
-            ("history", "bench-history.js"),
-            ("images", "bench-images.js"),
-        ];
-        for with_results in [false, true] {
-            if with_results {
-                profile_results(Default::default())
-                    .save(&results_path(&st.config_path))
-                    .unwrap();
-            }
-            for (step, script) in steps {
-                let (s, html) =
-                    crate::server::test_util::get_text(&st, &format!("/benchmark/{step}")).await;
-                assert_eq!(s, StatusCode::OK, "{step}");
-                assert!(
-                    html.contains("<a href=\"/benchmark\" aria-current=\"page\">"),
-                    "{step}"
-                );
-                assert!(html.contains("<h1>Benchmark</h1>"), "{step}");
-                assert!(html.contains("id=\"goal-chip\""), "{step}");
-                assert!(
-                    html.contains("<b id=\"goal-chip-v\">F1</b>"),
-                    "{step}: the saved goal"
-                );
-                assert!(
-                    html.contains("<dialog class=\"bn-dialog\" id=\"goal-dlg\""),
-                    "{step}"
-                );
-                assert_eq!(
-                    html.matches("aria-current=\"step\"").count()
-                        + html
-                            .matches("data-step=\"history\" aria-current=\"page\"")
-                            .count()
-                        + html
-                            .matches("data-step=\"images\" aria-current=\"page\"")
-                            .count(),
-                    1,
-                    "{step}: one current step"
-                );
-                assert!(
-                    html.contains(&format!("data-step=\"{step}\" aria-current=")),
-                    "{step}: current"
-                );
-                let ticked = html.contains("class=\"bn-step done\"");
-                assert_eq!(
-                    ticked,
-                    with_results && step != "run",
-                    "{step}: the Run tick"
-                );
-                let core = html.find("/static/bench-core.js?v=").expect(step);
-                let shell = html.find("/static/bench-shell.js?v=").expect(step);
-                let page = html.find(&format!("/static/{script}?v=")).expect(script);
-                assert!(core < shell && shell < page, "{step}: script order");
-                assert!(
-                    super::super::pages::static_file(script).is_some(),
-                    "{script}"
-                );
-            }
-        }
-        // The empty states point at Run.
-        let (_, html) = crate::server::test_util::get_text(&state(), "/benchmark/compare").await;
-        assert!(
-            html.contains("id=\"cmp-empty\" class=\"bn-empty\">"),
-            "{html}"
-        );
-        assert!(html.contains("id=\"cmp-body\" hidden"), "{html}");
-        // The pages ask the evaluation endpoints, the shell polls the run.
-        let js = |n: &str| super::super::pages::static_file(n).unwrap();
-        assert!(js("bench-compare.js").contains("\"/v1/benchmark/compare\""));
-        assert!(js("bench-tune.js").contains("\"/v1/benchmark/tune\""));
-        assert!(js("bench-tune.js").contains("\"/v1/benchmark/tune/images\""));
-        assert!(js("bench-tune.js").contains("\"/v1/benchmark/apply-profiles\""));
-        assert!(js("bench-shell.js").contains("\"/v1/benchmark/goal\""));
-        assert!(js("bench-shell.js").contains("\"/v1/benchmark/rescore\""));
-        assert!(js("bench-history.js").contains("\"/v1/benchmark/history\""));
-        assert!(js("bench-images.js").contains("/v1/benchmark/tune/images?"));
-    }
-
-    #[tokio::test]
-    async fn the_run_step_lists_images_models_and_devices() {
-        let st = state();
-        let (s, html) = crate::server::test_util::get_text(&st, "/benchmark/run").await;
-        assert_eq!(s, StatusCode::OK);
-        assert!(
-            html.contains("name=\"model\" value=\"ipcam-general\""),
-            "{html}"
-        );
-        // Files are missing: listed but not checked.
-        assert!(!html.contains("value=\"ipcam-general\" data-timing=\"{}\" checked"));
-        assert!(
-            html.contains("name=\"device\" value=\"openvino:cpu\" checked"),
-            "{html}"
-        );
-        assert!(
-            html.contains("data-cpu=\"1\""),
-            "the CPU reference is marked"
-        );
-        // ONNX Runtime is not in this probe: listed, disabled.
-        assert!(
-            html.contains("name=\"device\" value=\"ort:cpu\" disabled"),
-            "{html}"
-        );
-        // Your cameras first; the configured datasets are checked; built-in sets offer a download.
-        let cams = html.find("value=\"cameras\"").expect("Your cameras");
-        let coco = html
-            .find("name=\"dataset\" value=\"coco-cctv\"")
-            .expect("coco");
-        assert!(cams < coco, "Your cameras first");
-        assert!(
-            html.contains("name=\"dataset\" value=\"coco-cctv\" data-images=\""),
-            "{html}"
-        );
-        assert!(html.contains("data-download=\"bench:coco-cctv\""));
-        assert!(html.contains("name=\"dataset\" value=\"sample\" data-images=\"1\">"));
-        assert!(html.contains("same CPU/GPU"));
-        assert!(html.contains("id=\"o-served\""), "As served");
-        // The burst test: off by default, its load from `benchmark.burst` in the ranges.
-        assert!(
-            html.contains("<input type=\"checkbox\" id=\"o-burst\"> "),
-            "unticked by default: {html}"
-        );
-        assert!(html.contains("id=\"o-burst-fields\" disabled"), "{html}");
-        assert!(
-            html.contains(
-                "id=\"o-burst-cameras\" min=\"1\" max=\"32\" inputmode=\"numeric\" value=\"8\""
-            ),
-            "{html}"
-        );
-        assert!(html.contains("id=\"o-burst-images\" min=\"1\" max=\"20\""));
-        assert!(html.contains("id=\"o-burst-interval\" min=\"50\" max=\"5000\""));
-        assert!(
-            html.contains("id=\"gpu-confirm\""),
-            "the in-page GPU confirmation"
-        );
-        assert_eq!(html.matches("<dialog id=\"browse-dialog\">").count(), 1);
-        let js = super::super::pages::static_file("bench-run.js").unwrap();
-        for needle in [
-            "\"/v1/benchmark\"",
-            "\"/v1/benchmark/settings\"",
-            "BC.cpuReference",
-            "BC.estimate",
-            "BC.comboStates",
-            "BC.burstSeconds",
-            "\"burst_cameras\"",
-            "\"burst_images\"",
-            "\"burst_interval_ms\"",
-        ] {
-            assert!(js.contains(needle), "{needle}");
-        }
-    }
-
-    #[tokio::test]
-    async fn saved_devices_that_cannot_run_here_are_not_ticked() {
-        let st = state();
-        let ticked = |html: &str, spec: &str| html.contains(&format!("value=\"{spec}\" checked"));
-        // (the device boxes carry no data-timing: `value` is followed by `checked` directly)
-        // Only a vanished iGPU saved: the device the model runs on is ticked instead of none.
-        st.config
-            .update("test", |c| {
-                c.benchmark.devices = vec!["openvino:gpu.0".into()];
-                Ok(())
-            })
-            .unwrap();
-        let (_, html) = crate::server::test_util::get_text(&st, "/benchmark/run").await;
-        assert!(ticked(&html, "openvino:cpu"), "{html}");
-        assert!(!html.contains("value=\"openvino:gpu.0\""), "{html}");
-        // Every saved one unavailable (ORT is not in this probe): the same, and a disabled box
-        // is never ticked.
-        st.config
-            .update("test", |c| {
-                c.benchmark.devices = vec!["openvino:gpu.0".into(), "ort:cpu".into()];
-                Ok(())
-            })
-            .unwrap();
-        let (_, html) = crate::server::test_util::get_text(&st, "/benchmark/run").await;
-        assert!(ticked(&html, "openvino:cpu"), "{html}");
-        assert!(!ticked(&html, "ort:cpu"), "{html}");
-        let js = super::super::pages::static_file("bench-run.js").expect("bench-run.js");
-        assert!(js.contains("Tick at least one device"));
-    }
-
-    fn gpu_box() -> DevicesSnapshot {
-        use crate::backend::detect::{GpuAdapter, GpuVendor};
-        use crate::backend::select::{RuntimeProbe, select};
-        let adapter = |index, vendor, name: &str, discrete| GpuAdapter {
-            vendor,
-            name: name.into(),
-            vram_mb: if discrete { 8192 } else { 0 },
-            index,
-            discrete,
-            cuda: None,
-        };
-        let hardware = crate::backend::HardwareInfo::new(
-            "linux",
-            "x86_64",
-            vec![
-                adapter(0, GpuVendor::Intel, "UHD 630", false),
-                adapter(1, GpuVendor::Intel, "Arc A770", true),
-            ],
-        );
-        let names: Vec<String> = ["CPU", "GPU.0", "GPU.1"].map(String::from).to_vec();
-        let probe = RuntimeProbe::openvino_only(&names);
-        let selection = select(&hardware, &probe, true);
-        DevicesSnapshot {
-            hardware,
-            selection,
-            probe,
-            openvino_version: "test".into(),
-            openvino_devices: names,
-            onnxruntime: None,
-        }
-    }
-
-    /// G1: with nothing saved the form ticks the devices the models run on, not the machine's
-    /// every device; a saved choice wins; with neither, one device.
-    #[test]
-    fn the_form_starts_on_the_devices_in_use() {
-        let snap = gpu_box();
-        let ticked = |c: &Config, in_use: &[&str]| -> Vec<String> {
-            let in_use: Vec<String> = in_use.iter().map(|s| s.to_string()).collect();
-            super::pages::device_rows(&snap, c, &in_use)
-                .into_iter()
-                .filter(|r| r.checked)
-                .map(|r| r.spec)
-                .collect()
-        };
-        let mut c = Config::default();
-        let runnable = super::pages::device_rows(&snap, &c, &[])
-            .iter()
-            .filter(|r| r.runnable)
-            .count();
-        assert!(runnable >= 3, "the fixture has several devices");
-
-        assert_eq!(ticked(&c, &["openvino:gpu.1"]), ["openvino:gpu.1"]);
-        // Spelled as the config may spell it.
-        assert_eq!(ticked(&c, &["GPU.1", "openvino:gpu.1"]).len(), 1);
-        assert_eq!(
-            ticked(&c, &["openvino:gpu.0", "openvino:cpu"]).len(),
-            2,
-            "two models on two devices"
-        );
-        assert_eq!(ticked(&c, &["ort:coreml"]).len(), 1, "gone: one, not all");
-        assert_eq!(ticked(&c, &[]).len(), 1);
-
-        c.benchmark.devices = vec!["openvino:cpu".into()];
-        assert_eq!(ticked(&c, &["openvino:gpu.1"]), ["openvino:cpu"]);
-
-        let rows = super::pages::device_rows(&snap, &Config::default(), &[]);
-        let gpu = |spec: &str| rows.iter().find(|r| r.spec == spec).unwrap().gpu;
-        assert!(gpu("openvino:gpu.0") && gpu("openvino:gpu.1"));
-        assert!(!gpu("openvino:cpu"));
-    }
-
-    /// The form's side of the confirmation: the boxes are marked, the warning sits under them,
-    /// Start asks in the page (no `confirm()`) and then sends the field the server wants.
-    #[tokio::test]
-    async fn the_form_warns_about_several_gpus() {
-        use crate::benchmark::service::SEVERAL_GPUS_WARNING;
-        let (_, html) = crate::server::test_util::get_text(&state(), "/benchmark/run").await;
-        assert!(html.contains("id=\"gpu-warn\" hidden"), "{html}");
-        assert!(html.contains("never found"), "{html}");
-        assert!(SEVERAL_GPUS_WARNING.contains("has hung a machine"));
-        let js = super::super::pages::static_file("bench-run.js").expect("bench-run.js");
-        assert!(js.contains("dataset.gpu") && js.contains("\"confirm_gpus\""));
-        assert!(!js.contains("confirm("), "asked in the page");
-        let template = include_str!("../../../templates/benchmark/run.html");
-        assert!(template.contains("data-gpu=\"1\""));
-        // Why a device cannot run sits after its label (a <details> inside a label would toggle
-        // the box), one line plus More; Start stays at the window's foot.
-        assert!(template.contains(
-            "</span></span></label>\n      {% if let Some(r) = d.reason %}<details class=\"more-line muted small bn-why\">"
-        ));
-        assert!(template.contains("class=\"card primary bn-start action-bar\" id=\"run-start\""));
-    }
-
-    /// G1: a breadcrumb in the data root is shown on the page once, and the file goes with it.
-    #[tokio::test]
-    async fn a_run_that_never_ended_is_shown_once() {
-        use crate::benchmark::service::breadcrumb::{BREADCRUMB_FILE, Breadcrumb};
-        let st = crate::server::test_util::test_state();
-        let file = st.config_read().data_root().join(BREADCRUMB_FILE);
-        let (_, html) = crate::server::test_util::get_text(&st, "/benchmark/run").await;
-        assert!(!html.contains("id=\"bench-interrupted\""), "nothing left");
-        let crumb = Breadcrumb {
-            device: "ort:directml:1".into(),
-            model: "<b>m</b>".into(),
-            time: "2026-11-06T10:00:00Z".into(),
-        };
-        std::fs::write(&file, serde_json::to_vec(&crumb).unwrap()).unwrap();
-        let (_, html) = crate::server::test_util::get_text(&st, "/benchmark/compare").await;
-        assert!(html.contains("id=\"bench-interrupted\""), "{html}");
-        assert!(html.contains("ort:directml:1"), "{html}");
-        assert!(!html.contains("<b>m</b>"), "escaped");
-        assert!(!file.exists(), "shown, so gone");
-        let (_, html) = crate::server::test_util::get_text(&st, "/benchmark/tune").await;
-        assert!(!html.contains("id=\"bench-interrupted\""), "once");
-    }
-
-    #[tokio::test]
-    async fn models_card_saves_per_model_devices() {
-        let st = state();
-        let body = "enabled=ipcam-general&default_model=ipcam-general&device.ipcam-general=ort%3Acpu&device.dfine-s=&action=save";
-        let resp = router(st.clone())
-            .oneshot(post("/config/models", body))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let saved = Config::load(&st.config_path).unwrap();
-        assert_eq!(saved.models[0].device.as_deref(), Some("ort:cpu"));
-        assert_eq!(saved.models[1].device, None);
-        // The select shows the saved value; "" = global.
-        let resp = router(st.clone()).oneshot(get("/config")).await.unwrap();
-        let html = String::from_utf8(
-            axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap();
-        assert!(
-            html.contains("<option value=\"ort:cpu\" selected"),
-            "{html}"
-        );
-        // A bad device is rejected and nothing changes.
-        let body = "enabled=ipcam-general&device.ipcam-general=vulkan&action=save";
-        let resp = router(st.clone())
-            .oneshot(post("/config/models", body))
-            .await
-            .unwrap();
-        let html = String::from_utf8(
-            axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap();
-        assert!(html.contains("Models not saved"), "{html}");
-        assert_eq!(Config::load(&st.config_path).unwrap(), saved);
-    }
-
-    #[tokio::test]
-    async fn status_and_search_follow_the_configured_threshold_now() {
-        use std::sync::atomic::Ordering;
-        let st = state();
-        let cfg_path = st.config_path.clone();
-        let (results, preds) = crate::benchmark::current::tests::advised_fixture();
-        results.save(&results_path(&cfg_path)).unwrap();
-        preds
-            .save(&crate::benchmark::search::preds_path(&cfg_path))
-            .unwrap();
-        st.config
-            .update("test", |c| {
-                c.models.push(ModelConfig {
-                    name: Some("m".into()),
-                    path: cfg_path.with_file_name("m.onnx"),
-                    enabled: false,
-                    ..Default::default()
-                });
-                Ok(())
-            })
-            .unwrap();
-        let advice = |v: &serde_json::Value| v["results"]["models"][0]["threshold"].clone();
-
-        // Before: the configured 0.50 (the run's), gain vs it.
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        let a = advice(&v);
-        assert_eq!(a["now"]["threshold"].as_f64().unwrap() as f32, 0.5);
-        assert_eq!(a["now"]["source"], "run");
-        assert_eq!(a["now"]["point"]["fp"], a["configured"]["fp"]);
-        let rec = v["results"]["models"][0]["recommendation"]
-            .as_str()
-            .unwrap();
-        assert!(rec.contains("at the configured 0.50"), "{rec}");
-        // Polling with nothing changed does not recompute.
-        let computed = SAVED_COMPUTED.load(Ordering::Relaxed);
-        let (_, v2) = call(&st, get("/v1/benchmark")).await;
-        assert_eq!(advice(&v2), a);
-
-        // A saved threshold: Now is the new value, P/R/F1 evaluated there exactly.
-        let (s, j) = call(
-            &st,
-            post("/v1/benchmark/apply-threshold", "model=m&threshold=0.35"),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{j}");
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        assert!(SAVED_COMPUTED.load(Ordering::Relaxed) > computed);
-        let a = advice(&v);
-        let best = a["best"]["threshold"].as_f64().unwrap() as f32;
-        assert_eq!(best, 0.35);
-        assert_eq!(a["now"]["threshold"].as_f64().unwrap() as f32, 0.35);
-        assert_eq!(a["now"]["source"], "preds");
-        assert_eq!(
-            (
-                &a["now"]["point"]["tp"],
-                &a["now"]["point"]["fp"],
-                &a["now"]["point"]["fn"]
-            ),
-            (
-                &serde_json::json!(3),
-                &serde_json::json!(0),
-                &serde_json::json!(0)
-            )
-        );
-        assert_eq!(a["now"]["point"]["f1"], a["best"]["point"]["f1"]);
-        // The run's own threshold is kept as history.
-        assert_eq!(a["configured"]["threshold"].as_f64().unwrap() as f32, 0.5);
-        assert!(a["by_dataset"][0]["now"]["f1"].is_number());
-        let rec = v["results"]["models"][0]["recommendation"]
-            .as_str()
-            .unwrap();
-        assert!(rec.contains("(the configured threshold)"), "{rec}");
-        // The per-model config view shows it too.
-        let cm = v["config"]["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["name"] == "m")
-            .unwrap()
-            .clone();
-        assert_eq!(cm["confidenceThreshold"].as_f64().unwrap() as f32, 0.35);
-
-        // Another config change (a different threshold): recomputed at that value.
-        st.config
-            .update("test", |c| {
-                c.models
-                    .iter_mut()
-                    .find(|m| m.name.as_deref() == Some("m"))
-                    .unwrap()
-                    .confidence_threshold = Some(0.42);
-                Ok(())
-            })
-            .unwrap();
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        let a = advice(&v);
-        assert_eq!(a["now"]["threshold"].as_f64().unwrap() as f32, 0.42);
-        assert_eq!(a["now"]["point"]["tp"], 2);
-
-        // The search's "configured" columns are at the current value too.
-        let (s, v) = call(&st, post("/v1/benchmark/threshold-search", "")).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        let r = &v["results"][0];
-        assert_eq!(r["now"]["threshold"].as_f64().unwrap() as f32, 0.42);
-        assert_eq!(r["now"]["tp"], 2);
-        assert_eq!(r["configured"]["threshold"].as_f64().unwrap() as f32, 0.5);
-        assert_eq!(
-            r["by_dataset"][0]["now"]["threshold"].as_f64().unwrap() as f32,
-            0.42
-        );
-        assert!(
-            v["csv"]
-                .as_str()
-                .unwrap()
-                .contains("\nm,ort:coreml,f1,0.42,"),
-            "{}",
-            v["csv"]
-        );
-    }
-    /// The status keeps the config's per-model view (profiles, sources), whether the results
-    /// were measured on other GPUs, and the goal as the views name it.
-    #[tokio::test]
-    async fn status_shows_the_config_view_and_the_goal() {
-        let st = state();
-        let cfg_path = st.config_path.clone();
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        assert_eq!(v["otherHardware"], false);
-        assert_eq!(v["goal"]["optimizeFor"], "f1");
-        assert_eq!(v["goal"]["summary"], "F1");
-        assert_eq!(
-            v["config"]["models"][0]["deviceThresholds"],
-            serde_json::json!({})
-        );
-        assert_eq!(v["config"]["models"][0]["thresholdSource"], "global");
-        // Measured on other hardware (an empty summary never matches this machine).
-        profile_results(Default::default())
-            .save(&results_path(&cfg_path))
-            .unwrap();
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        assert_eq!(v["otherHardware"], true);
-        profile_results(crate::benchmark::report::HardwareSummary::current())
-            .save(&results_path(&cfg_path))
-            .unwrap();
-        st.config
-            .update("test", |c| {
-                c.models[0].device_thresholds.insert("ort:cpu".into(), 0.5);
-                c.models[0].confidence_threshold = Some(0.45);
-                c.benchmark.goal.optimize_for = "f2".parse().unwrap();
-                Ok(())
-            })
-            .unwrap();
-        let (_, v) = call(&st, get("/v1/benchmark")).await;
-        assert_eq!(v["otherHardware"], false);
-        assert_eq!(
-            v["config"]["models"][0]["deviceThresholds"],
-            serde_json::json!({"ort:cpu": 0.5})
-        );
-        assert_eq!(v["config"]["models"][0]["thresholdSource"], "model");
-        assert_eq!(v["goal"]["metric"], "F2");
-    }
-}
+mod tests;

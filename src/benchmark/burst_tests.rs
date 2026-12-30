@@ -10,29 +10,11 @@ use crate::backend::spec::Device;
 use crate::benchmark::images::{GroundTruth, SetImage, SetKind};
 use crate::benchmark::{Bench, Job, is_cancelled};
 use crate::model::{ModelFamilyKind, PostParams};
-use std::path::{Path, PathBuf};
-
-/// A temp folder removed on drop.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        let d = std::env::temp_dir().join(format!("bop-burst-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        Self(d)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_dirs::TempDir;
+use std::path::Path;
 
 /// Model input of the fake.
 const INPUT: (u32, u32) = (64, 64);
-/// Generous bound for what should take well under a second (CI runners stall for seconds).
-const SLACK_MS: f64 = 600.0;
 
 fn jpeg(dir: &Path, name: &str, seed: u8) -> SetImage {
     let img = crate::image::RgbImage {
@@ -175,50 +157,49 @@ fn hand_latencies(cameras: usize, images: usize, interval: f64, service: f64) ->
 /// of 150 ms give 150, 300, 350, 500, 550, 700 ms; the triggers last 750 and 900 ms.
 #[test]
 fn open_loop_latency_includes_the_queue_wait_from_the_intended_time() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     slow(&script, 6, 150);
     let b = burst(load(2, 3, 100), &rt, &cfg, 1);
     let mut bench = bench(&s);
     bench.burst = Some(&b);
-    let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let started = Instant::now();
+    let r = bench.run_exact(&rt, &job(&dir), cpu()).unwrap();
+    let whole_run = started.elapsed().as_secs_f64() * 1000.0;
     let br = r.burst.expect("a burst result");
     assert_eq!(br.error, None, "{:?}", br.notes);
     assert_eq!((br.requests, br.answered, br.triggers), (6, 6, 2));
     assert!(br.refused.is_empty(), "{:?}", br.refused);
+    assert!(!br.left_behind);
     let hand = hand_latencies(2, 3, 100.0, 150.0);
     assert_eq!(hand, vec![150.0, 300.0, 350.0, 500.0, 550.0, 700.0]);
     // Nearest rank over the six: p50 = the 3rd, p95 = p99 = max = the 6th.
     let l = &br.latency_ms;
-    // What a request costs beyond the fake's 150 ms (sleep overshoot, thread wake-ups): the first
-    // answer never queues, so its latency is one service. On one slot that cost adds up in FIFO
-    // order, once per request served before an answer: the hand's k-th latency becomes
-    // `hand + k * extra` (a loaded 3-core macOS CI VM measured min 275, p50 669, max 1318 ms:
-    // 103-125 ms per request, past a flat slack at the 6th). The lower bounds stay the hand's.
-    let extra = (l.min - 150.0).max(0.0);
-    for (got, want, served) in [
-        (l.min, 150.0, 1.0),
-        (l.p50, 350.0, 3.0),
-        (l.p95, 700.0, 6.0),
-        (l.max, 700.0, 6.0),
+    // The hand's times are lower bounds. Above them the machine decides: a CI VM stalled one of the
+    // later requests for 700 ms, which no figure taken from the others foretells. So the only upper
+    // bound is what holds anywhere, the time the whole run took
+    // (`the_summary_counts_from_the_intended_time` checks the exact arithmetic without a clock).
+    for (got, want) in [
+        (l.min, 150.0),
+        (l.p50, 350.0),
+        (l.p95, 700.0),
+        (l.max, 700.0),
     ] {
         assert!(
-            got >= want - 5.0 && got <= want + served * extra + SLACK_MS,
-            "latency {got} ms, hand {want} ms, {extra} ms per request ({l:?})"
+            got >= want - 5.0 && got <= whole_run,
+            "latency {got} ms, hand {want} ms, the run took {whole_run} ms ({l:?})"
         );
     }
     let t = &br.trigger_ms;
-    assert!(
-        t.min >= 745.0 && t.min <= 750.0 + 5.0 * extra + SLACK_MS,
-        "first trigger {t:?}"
-    );
-    assert!(
-        t.max >= 895.0 && t.max <= 900.0 + 6.0 * extra + SLACK_MS,
-        "last trigger {t:?}"
-    );
+    for (got, want) in [(t.min, 750.0), (t.max, 900.0)] {
+        assert!(
+            got >= want - 5.0 && got <= whole_run,
+            "trigger {got} ms, hand {want} ms, the run took {whole_run} ms ({t:?})"
+        );
+    }
     assert!(
         br.max_queue_depth >= 2,
         "two requests were waiting at once: {}",
@@ -289,18 +270,18 @@ fn the_summary_counts_from_the_intended_time() {
 /// either answered or refused.
 #[test]
 fn a_full_queue_refuses_and_is_counted_by_reason() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     // A queue of one request: 8 cameras at once overflow it.
     let cfg = config(1);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     slow(&script, 8, 300);
     let b = burst(load(8, 1, 100), &rt, &cfg, 1);
     let mut bench = bench(&s);
     bench.burst = Some(&b);
     let br = bench
-        .run_exact(&rt, &job(&dir.0), cpu())
+        .run_exact(&rt, &job(&dir), cpu())
         .unwrap()
         .burst
         .unwrap();
@@ -330,11 +311,11 @@ fn a_full_queue_refuses_and_is_counted_by_reason() {
 /// down (its backend dropped) long before the scripted burst would have ended.
 #[test]
 fn a_cancel_mid_burst_stops_it_and_tears_the_worker_down() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     // 20 requests of 500 ms on one slot: 10 s uncancelled.
     slow(&script, 20, 500);
     let b = burst(load(4, 5, 200), &rt, &cfg, 3);
@@ -349,7 +330,7 @@ fn a_cancel_mid_burst_stops_it_and_tears_the_worker_down() {
     bench.burst = Some(&b);
     bench.cancel = Some(&cancel);
     bench.progress = Some(&progress);
-    let e = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap_err();
+    let e = bench.run_exact(&rt, &job(&dir), cpu()).unwrap_err();
     let after = cancelled_at.lock().unwrap().expect("cancelled").elapsed();
     assert!(is_cancelled(&e), "{e:#}");
     assert!(
@@ -365,13 +346,13 @@ fn a_cancel_mid_burst_stops_it_and_tears_the_worker_down() {
 /// one), and after the run every copy the run made is dropped: the worker's thread ended.
 #[test]
 fn no_third_copy_and_everything_is_dropped_after() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(2, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     // The serving worker's copy of the model, alive through the whole run.
     let serving = script.compile(
         &LoadRequest {
-            path: dir.0.join("fake.onnx"),
+            path: dir.join("fake.onnx"),
             requested: "openvino:cpu".into(),
             gpu_precision: None,
             no_cache: false,
@@ -382,12 +363,12 @@ fn no_third_copy_and_everything_is_dropped_after() {
     );
     assert_eq!(script.alive(), 1);
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     slow(&script, 4, 20);
     let b = burst(load(2, 2, 50), &rt, &cfg, 2);
     let mut bench = bench(&s);
     bench.burst = Some(&b);
-    let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let r = bench.run_exact(&rt, &job(&dir), cpu()).unwrap();
     let br = r.burst.unwrap();
     assert_eq!((br.requests, br.answered), (8, 8), "{:?}", br.refused);
     assert_eq!(script.compiles().len(), 3, "serving, timed run, burst");
@@ -412,18 +393,18 @@ fn no_third_copy_and_everything_is_dropped_after() {
 /// A worker that cannot load is the result's error, and the timed run's result stands.
 #[test]
 fn a_worker_that_does_not_load_is_recorded_and_the_run_goes_on() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     let mut b = burst(load(2, 2, 50), &rt, &cfg, 1);
     b.faults.load = Some(Arc::new(|_c: &Candidate| {
         anyhow::bail!("out of device memory (fake)")
     }));
     let mut bench = bench(&s);
     bench.burst = Some(&b);
-    let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let r = bench.run_exact(&rt, &job(&dir), cpu()).unwrap();
     assert_eq!(r.images, 3, "the timed run stands");
     let br = r.burst.unwrap();
     let e = br.error.as_deref().unwrap();
@@ -460,13 +441,13 @@ fn the_schedule_is_open_loop() {
 /// Your cameras' frames come first, the pool is capped and spread over each group.
 #[test]
 fn the_frame_pool_takes_your_cameras_first() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let cams = set(
         crate::benchmark::cameras::ID,
-        vec![jpeg(&dir.0, "c0.jpg", 1), jpeg(&dir.0, "c1.jpg", 2)],
+        vec![jpeg(&dir, "c0.jpg", 1), jpeg(&dir, "c1.jpg", 2)],
     );
     let many: Vec<SetImage> = (0..100)
-        .map(|i| jpeg(&dir.0, &format!("p{i}.jpg"), 3))
+        .map(|i| jpeg(&dir, &format!("p{i}.jpg"), 3))
         .collect();
     let public = set("coco-cctv", many);
     let (pool, skipped) = frame_pool(&[public.clone(), cams.clone()]);
@@ -488,7 +469,7 @@ fn the_frame_pool_takes_your_cameras_first() {
     );
     // A missing file is skipped, not fatal.
     let mut gone = cams;
-    gone.images[0].path = Some(dir.0.join("missing.jpg"));
+    gone.images[0].path = Some(dir.join("missing.jpg"));
     let (pool, skipped) = frame_pool(&[gone]);
     assert_eq!((pool.len(), skipped), (1, 1));
 }
@@ -502,6 +483,8 @@ fn the_result_text_names_the_load_and_the_refusals() {
         interval_ms: 500,
         requests: 96,
         answered: 94,
+        triggers: 24,
+        triggers_incomplete: 2,
         ..BurstResult::default()
     };
     r.latency_ms.p95 = 480.0;
@@ -511,6 +494,48 @@ fn the_result_text_names_the_load_and_the_refusals() {
     assert!(t.starts_with("burst 8 x 4 x 500 ms"), "{t}");
     assert!(t.contains("p95 480 ms") && t.contains("p95 1.6 s"), "{t}");
     assert!(t.contains("2 refused (queue_full 2)"), "{t}");
+    // Some answers, but to no trigger all of them: no last answer, never "0 ms".
+    r.triggers_incomplete = 24;
+    r.trigger_ms.p95 = 0.0;
+    let t = r.describe();
+    assert!(
+        t.contains("p99 0 ms; no trigger answered completely; 96 requests"),
+        "{t}"
+    );
+    assert!(!t.contains("last answer"), "{t}");
+}
+
+/// A burst nobody answered has no latency: it says so instead of "p95 0 ms". More than 5% refused
+/// is too many, exactly 5% is not, and no request sent proves nothing.
+#[test]
+fn a_burst_without_an_answer_and_the_refusal_limit() {
+    let mut r = BurstResult {
+        cameras: 8,
+        images: 4,
+        interval_ms: 500,
+        requests: 96,
+        ..BurstResult::default()
+    };
+    r.refused.insert("queue_full".into(), 96);
+    assert_eq!(
+        r.describe(),
+        "burst 8 x 4 x 500 ms: no answer (96 requests, all refused: queue_full 96)"
+    );
+    for (refused, requests, too_many) in [
+        (4, 96, false),
+        (5, 96, true),
+        (5, 100, false),
+        (6, 100, true),
+        (1, 19, true),
+        (0, 0, false),
+        (0, 96, false),
+    ] {
+        assert_eq!(
+            refused_too_many(refused, requests),
+            too_many,
+            "{refused} of {requests}"
+        );
+    }
 }
 
 /// A test fault that blocks its thread until `release` is set (at most `limit`).
@@ -537,14 +562,14 @@ fn wait_all_dropped(script: &FakeScript, limit: Duration) -> bool {
 /// reset) is left behind after the bounded wait, recorded in the result, and the run goes on.
 #[test]
 fn a_hung_worker_thread_is_left_behind_after_a_bounded_wait() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = Config {
         request_timeout_secs: 1,
         ..config(0)
     };
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     slow(&script, 4, 10);
     let release = Arc::new(AtomicBool::new(false));
     let mut b = burst(load(1, 1, 50), &rt, &cfg, 1);
@@ -557,7 +582,7 @@ fn a_hung_worker_thread_is_left_behind_after_a_bounded_wait() {
     let mut bench = bench(&s);
     bench.burst = Some(&b);
     let t = Instant::now();
-    let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let r = bench.run_exact(&rt, &job(&dir), cpu()).unwrap();
     let took = t.elapsed();
     release.store(true, Ordering::SeqCst);
     let br = r.burst.unwrap();
@@ -570,6 +595,7 @@ fn a_hung_worker_thread_is_left_behind_after_a_bounded_wait() {
         "{:?}",
         br.notes
     );
+    assert!(br.left_behind);
     assert_eq!(br.requests, 1);
     assert!(wait_all_dropped(&script, Duration::from_secs(10)));
 }
@@ -578,11 +604,11 @@ fn a_hung_worker_thread_is_left_behind_after_a_bounded_wait() {
 /// left to finish in the background (its copy is dropped when it ends) and the run goes on.
 #[test]
 fn a_load_past_its_timeout_or_a_cancel_is_left_to_finish_in_the_background() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     for cancel_it in [false, true] {
         let release = Arc::new(AtomicBool::new(false));
         let mut b = burst(load(2, 2, 50), &rt, &cfg, 1);
@@ -604,7 +630,7 @@ fn a_load_past_its_timeout_or_a_cancel_is_left_to_finish_in_the_background() {
         bench.cancel = Some(&cancel);
         bench.progress = Some(&progress);
         let t = Instant::now();
-        let out = bench.run_exact(&rt, &job(&dir.0), cpu());
+        let out = bench.run_exact(&rt, &job(&dir), cpu());
         let took = t.elapsed();
         release.store(true, Ordering::SeqCst);
         assert!(
@@ -623,6 +649,7 @@ fn a_load_past_its_timeout_or_a_cancel_is_left_to_finish_in_the_background() {
                 br.notes
             );
             assert_eq!(br.requests, 0);
+            assert!(br.left_behind);
         }
         assert!(wait_all_dropped(&script, Duration::from_secs(10)));
     }
@@ -632,7 +659,7 @@ fn a_load_past_its_timeout_or_a_cancel_is_left_to_finish_in_the_background() {
 /// worker dropped later as late counts once, and answered + refused == requests.
 #[test]
 fn a_request_timed_out_twice_counts_once() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     // Server timeout 2 s + grace; the first inference takes 3.2 s (the stuck watchdog would
@@ -642,14 +669,14 @@ fn a_request_timed_out_twice_counts_once() {
         request_timeout_secs: 2,
         ..config(0)
     };
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     slow(&script, 1, 3200);
     slow(&script, 4, 10);
     let b = burst(load(2, 2, 3500), &rt, &cfg, 1);
     let mut bench = bench(&s);
     bench.burst = Some(&b);
     let br = bench
-        .run_exact(&rt, &job(&dir.0), cpu())
+        .run_exact(&rt, &job(&dir), cpu())
         .unwrap()
         .burst
         .unwrap();
@@ -672,16 +699,16 @@ fn a_request_timed_out_twice_counts_once() {
 /// R5: a timer runtime that does not start is the burst's error; the timed result stands.
 #[test]
 fn a_timer_runtime_that_does_not_start_is_the_bursts_error() {
-    let dir = Dir::new();
+    let dir = TempDir::new("burst");
     let script = FakeScript::new(1, INPUT);
     let rt = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
     let cfg = config(0);
-    let s = sets(&dir.0);
+    let s = sets(&dir);
     let mut b = burst(load(2, 2, 50), &rt, &cfg, 1);
     b.runtime_fault = true;
     let mut bench = bench(&s);
     bench.burst = Some(&b);
-    let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let r = bench.run_exact(&rt, &job(&dir), cpu()).unwrap();
     assert_eq!(r.images, 3, "the timed run stands");
     let br = r.burst.unwrap();
     let e = br.error.as_deref().unwrap_or_default();

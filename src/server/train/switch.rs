@@ -5,7 +5,8 @@
 
 use crate::benchmark::{BenchmarkResults, configured_device, find_model, results_path};
 use crate::config::{Config, ModelConfig};
-use crate::server::form::field;
+use crate::server::answer::{Refused, json_error};
+use crate::server::form::{Params, field, missing};
 use crate::server::train::MODELS;
 use crate::server::train::runs::{flash, records};
 use crate::server::{AppState, DevicesSnapshot, blocking, devices_snapshot};
@@ -13,7 +14,7 @@ use crate::training::autolabel::catalog::{ModelClasses, model_classes};
 use crate::training::job::TrainOutput;
 use crate::training::switch::{self, Side, Suggestion, SwitchDiff};
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -58,8 +59,9 @@ impl<'a> Devices<'a> {
 
 /// What the page's threshold line shows, and what "Use as" with `use_threshold` saves: the
 /// Tune view's cross-validated suggestion of the model on the device it runs on, for the saved
-/// goal ([`crate::benchmark::eval::tune::suggestions`], the rule of every other save; see
-/// [`switch::suggest`]).
+/// goal ([`crate::benchmark::eval::tune::suggestions`], see [`switch::suggest`]). Unlike the
+/// Benchmark's saves of several ([`crate::benchmark::eval::tune::to_save`]) it does not leave out a
+/// pick on images the model trained on.
 pub(in crate::server) fn suggestion_for(
     state: &AppState,
     cfg: &Config,
@@ -117,7 +119,7 @@ pub(in crate::server) struct Preview {
 
 #[derive(Deserialize)]
 pub(in crate::server) struct PreviewQuery {
-    id: String,
+    id: Option<String>,
 }
 
 /// The classes of `name` for one side of the diff, from `all` (or `fallback` for a trained
@@ -194,15 +196,23 @@ pub(in crate::server) fn preview_of(
 }
 
 /// `GET /v1/train/switch-preview?id=<run>`: what "Use as default" would change, nothing
-/// saved. 404 for an unknown run or one without a model.
+/// saved. 400 without an `id`, 404 for an unknown run or one without a model; the page reads
+/// `error` of either.
 pub(in crate::server) async fn preview(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<PreviewQuery>,
+    query: Result<Params<PreviewQuery>, Refused>,
 ) -> Response {
+    let id = match query.and_then(|Params(q)| q.id.ok_or_else(|| missing("id"))) {
+        Ok(id) => id,
+        Err(e) => {
+            let (status, message) = e.into_parts();
+            return json_error(status, message);
+        }
+    };
     blocking(move || {
-        let rec = records(&state).into_iter().find(|r| r.id == q.id);
+        let rec = records(&state).into_iter().find(|r| r.id == id);
         let answer = rec
-            .ok_or_else(|| anyhow::anyhow!("no run {}", q.id))
+            .ok_or_else(|| anyhow::anyhow!("no run {id}"))
             .and_then(|r| preview_of(&state, &r));
         match answer {
             Ok(p) => Json(p).into_response(),
@@ -280,6 +290,11 @@ mod tests {
         assert_eq!(Some(s.threshold), on_cpu.threshold);
         assert_eq!(s.device.as_deref(), Some("openvino:cpu"));
         assert!(!s.confirm);
+        // P17 is a rule of the benchmark's saves: a new default gets its threshold all the same.
+        results.models[0].trained_on_share = Some(0.4);
+        results.save(&results_path(&state.config_path)).unwrap();
+        let trained = suggestion_for(&state, &cfg, &m).unwrap();
+        assert_eq!((trained.threshold, trained.confirm), (s.threshold, false));
         // Too little data: the same pick, with the confirmation.
         let (mut small, preds) = crate::benchmark::eval::tests::fixture(3, 10);
         small.models[0].datasets = vec!["heldout-ipcam-general".into()];

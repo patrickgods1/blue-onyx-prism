@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="278" viewBox="0 0 760 278" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Fine-tuned on one camera setup: RF-DETR nano</title>
+<desc id="d">Bar chart: stock RF-DETR nano against the same model fine-tuned on one home's cameras, scored on 318 held-out frames from those cameras. AP50 0.63 to 0.91, AP50-95 0.50 to 0.74, F1 0.61 to 0.86.</desc>
+<rect x="0.5" y="0.5" width="759" height="277" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24.0" y="38.0" font-size="16" fill="#191919" text-anchor="start" font-weight="600">Fine-tuned on one camera setup: RF-DETR nano</text>
+<text x="24.0" y="58.0" font-size="12" fill="#666666" text-anchor="start">In-domain: one home's 4 cameras, 318 held-out frames · Apple M1, ort:coreml · higher is better</text>
+<rect x="24.0" y="71.0" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="42.0" y="81.0" font-size="12" fill="#191919" text-anchor="start">Stock RF-DETR nano</text>
+<rect x="185.0" y="71.0" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="203.0" y="81.0" font-size="12" fill="#191919" text-anchor="start">Fine-tuned</text>
+<line x1="83.0" y1="106.0" x2="83.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="83.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">0.0</text>
+<line x1="204.0" y1="106.0" x2="204.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="204.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">0.2</text>
+<line x1="325.0" y1="106.0" x2="325.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="325.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">0.4</text>
+<line x1="446.0" y1="106.0" x2="446.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="446.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">0.6</text>
+<line x1="567.0" y1="106.0" x2="567.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="567.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">0.8</text>
+<line x1="688.0" y1="106.0" x2="688.0" y2="236.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="688.0" y="250.0" font-size="11" fill="#666666" text-anchor="middle">1.0</text>
+<text x="704.0" y="250.0" font-size="11" fill="#666666" text-anchor="start">score</text>
+<text x="73.0" y="129.0" font-size="12" fill="#191919" text-anchor="end">AP50</text>
+<path d="M83.0,110.0 H459.0 Q463.0,110.0 463.0,114.0 V120.0 Q463.0,124.0 459.0,124.0 H83.0 Z" fill="#257de0"/>
+<text x="469.0" y="121.0" font-size="11" fill="#191919" text-anchor="start">0.63</text>
+<path d="M83.0,126.0 H628.9 Q632.9,126.0 632.9,130.0 V136.0 Q632.9,140.0 628.9,140.0 H83.0 Z" fill="#f47230"/>
+<text x="638.9" y="137.0" font-size="11" fill="#191919" text-anchor="start">0.91</text>
+<text x="73.0" y="175.0" font-size="12" fill="#191919" text-anchor="end">AP50-95</text>
+<path d="M83.0,156.0 H379.7 Q383.7,156.0 383.7,160.0 V166.0 Q383.7,170.0 379.7,170.0 H83.0 Z" fill="#257de0"/>
+<text x="389.7" y="167.0" font-size="11" fill="#191919" text-anchor="start">0.50</text>
+<path d="M83.0,172.0 H528.5 Q532.5,172.0 532.5,176.0 V182.0 Q532.5,186.0 528.5,186.0 H83.0 Z" fill="#f47230"/>
+<text x="538.5" y="183.0" font-size="11" fill="#191919" text-anchor="start">0.74</text>
+<text x="73.0" y="221.0" font-size="12" fill="#191919" text-anchor="end">F1</text>
+<path d="M83.0,202.0 H446.3 Q450.3,202.0 450.3,206.0 V212.0 Q450.3,216.0 446.3,216.0 H83.0 Z" fill="#257de0"/>
+<text x="456.3" y="213.0" font-size="11" fill="#191919" text-anchor="start">0.61</text>
+<path d="M83.0,218.0 H598.1 Q602.1,218.0 602.1,222.0 V228.0 Q602.1,232.0 598.1,232.0 H83.0 Z" fill="#f47230"/>
+<text x="608.1" y="229.0" font-size="11" fill="#191919" text-anchor="start">0.86</text>
+<line x1="83.0" y1="106.0" x2="83.0" y2="236.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="24.0" y="266.0" font-size="11" fill="#666666" text-anchor="start">Source: docs/research/fine-tune-own-cameras-2026-11.md · blue-onyx-prism 0.2.0 · 2026-11-23</text>
+</svg>

@@ -7,21 +7,14 @@ use crate::backend::detect::ComputeCapability;
 use crate::resources::export::fake::{Fake, arg_after};
 use crate::resources::export::train::TrainLane;
 use crate::resources::export::{ChildFailed, Cmd};
+use crate::training::ledger::{Checkpoint, Ledger};
 use crate::training::service::{self, RunState, TrainingService};
 use std::sync::{Arc, Mutex};
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-train-job-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("train-job-{tag}")))
 }
 
 /// What the fake training script does.
@@ -32,6 +25,10 @@ struct TrainFake {
     mps: bool,
     /// Block in training until cancelled.
     hang: bool,
+    /// While it blocks: fail once the run's `work` is gone, as a trainer whose drive goes does.
+    needs_work: bool,
+    /// And write a checkpoint again before it fails, at the same path: in the drive's place.
+    makes_work_again: bool,
     /// Fail the training with these output lines.
     fail_lines: Vec<&'static str>,
     /// Report these classes instead of the dataset's.
@@ -126,7 +123,7 @@ impl CommandRunner for TrainFake {
             on_line(&format!("trainer line {i}"));
         }
         if export_only {
-            if self.hang {
+            if self.hang && !self.needs_work {
                 while !cancel.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -145,7 +142,7 @@ impl CommandRunner for TrainFake {
                 r#"@train {"event":"start","device":"mps","train_images":20,"valid_images":2,"epochs":2}"#,
             );
         }
-        if self.hang {
+        if self.hang && !export_only {
             // Like the script: an epoch, then waiting; the stop file (Finish now) ends training.
             on_line(r#"@train {"event":"epoch","epoch":1,"epochs":2,"loss":2.0,"map":0.3}"#);
             let stop = arg_after(cmd, "--stop-file").unwrap();
@@ -158,6 +155,18 @@ impl CommandRunner for TrainFake {
                         r#"@train {"event":"stop","reason":"finish","epoch":1,"best_epoch":1,"best":0.3}"#,
                     );
                     break;
+                }
+                let work = arg_after(cmd, "--work").unwrap();
+                if self.needs_work && !work.exists() {
+                    if self.makes_work_again {
+                        std::fs::create_dir_all(work.join("run/weights")).unwrap();
+                        std::fs::write(work.join("run/weights/best.pt"), b"another").unwrap();
+                    }
+                    return Err(anyhow::Error::new(ChildFailed {
+                        program: "python".into(),
+                        status: "exit status: 1".into(),
+                        lines: vec!["FileNotFoundError: last.pt".to_string()],
+                    }));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -609,7 +618,7 @@ fn a_run_trains_installs_registers_and_benchmarks() {
     // The same name again is refused before anything runs.
     let n = fake.inner.runs.load(Ordering::SeqCst);
     let (again, _) = run(&j, &fake, &hooks, &AtomicBool::new(false));
-    assert!(again.unwrap_err().message.contains("already exists"));
+    assert!(again.unwrap_err().message.contains("already exist in"));
     assert_eq!(fake.inner.runs.load(Ordering::SeqCst), n);
 }
 
@@ -649,6 +658,57 @@ fn rfdetr_and_transformers_runs_pass_their_weights() {
         );
         assert!(train.display().contains(&format!("--trainer {trainer}")));
         assert_eq!(out.benchmark, None);
+    }
+}
+
+/// N75: the class file, one of the two files a person copies to another machine, says what the
+/// service cannot see in the outputs: the real `train_model.py` names family and size in it, after
+/// a training and with `--export-only`. Its training, export and PyTorch are replaced, so this
+/// needs only Python.
+#[test]
+fn the_script_names_the_family_in_its_class_file() {
+    use crate::training::progress::test_python;
+    let Some(python) = test_python::python3("train_model.py class file") else {
+        return;
+    };
+    let t = tmp("script-class-file");
+    for f in ["classes.txt", "train.txt", "valid.txt"] {
+        std::fs::write(t.0.join(f), "cat\n").unwrap();
+    }
+    let code = r#"
+import importlib.util, sys
+from pathlib import Path
+script, data, more = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
+spec = importlib.util.spec_from_file_location("train_model", script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+def export(a, *_):
+    yaml = a.out_dir / f"{a.name}.yaml"
+    yaml.write_text("NAMES:\n  - cat\n", encoding="utf-8")
+    return {"onnx": "x", "yaml": yaml, "family": "rfdetr", "names": ["cat"]}
+m.train_rfdetr = m.export_only = export
+m.pick_device = lambda *_: "cpu"
+m.device_info = dict
+m.watch_parent = lambda: None
+m.load_export_module = lambda _: None
+sys.argv = [script, "--trainer", "rfdetr", "--family", "rfdetr", "--size", "nano", "--name", "night", "--weights", "w",
+            "--data", str(data), "--out-dir", str(data), "--work", str(data / "work"), "--export-script", "e", *more]
+sys.exit(m.main())
+"#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/train_model.py");
+    let data = t.0.to_str().unwrap();
+    for more in [&[][..], &["--export-only", data][..]] {
+        let args = [&["-I", "-c", code, script, data][..], more].concat();
+        test_python::run(python, &args, "");
+        let text = std::fs::read_to_string(t.0.join("night.yaml")).unwrap();
+        // By line: Python ends them with CR LF on Windows.
+        let lines: Vec<&str> = text.lines().collect();
+        let want = ["NAMES:", "  - cat", "family: rfdetr", "size: nano"];
+        assert_eq!(lines, want, "{more:?}");
+        // The reader of 0.3.0 is this one: it takes the names and ignores the rest.
+        let names = crate::model::classes::parse_class_names(&text).unwrap();
+        assert_eq!(names, ["cat"]);
+        assert!(crate::model::record::trained_rfdetr(&t.0.join("night.onnx")).0);
     }
 }
 
@@ -1314,7 +1374,7 @@ fn a_run_installs_into_the_chosen_folder() {
     );
     // The same name again in that folder is refused before anything runs.
     let (again, _) = run(&j, &fake, &hooks, &AtomicBool::new(false));
-    assert!(again.unwrap_err().message.contains("already exists"));
+    assert!(again.unwrap_err().message.contains("already exist in"));
 }
 
 #[test]
@@ -1827,11 +1887,22 @@ fn finish_now_writes_the_stop_file_and_the_run_exports_its_best_epoch() {
     svc.shutdown();
 }
 
+/// What `j`'s training left, as the ledger would have it.
+fn kept_of(j: &TrainJob) -> Option<Checkpoint> {
+    Checkpoint::read(
+        j.request.recipe.family.trainer(),
+        &super::super::retry::work_dir(&j.run_dir),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
 /// `j` as the failed run it would become: the checkpoint it would export.
 fn retry_of(j: &TrainJob) -> TrainJob {
     let mut j = j.clone();
     j.export_only = Some(ExportRetry {
         checkpoint: super::super::retry::work_dir(&j.run_dir).join("run/weights/best.pt"),
+        kept: kept_of(&j),
         train_seconds: Some(3600.0),
         device: "NVIDIA RTX".into(),
     });
@@ -2004,6 +2075,7 @@ fn a_failed_run_frees_its_scratch_and_keeps_what_a_retry_reads() {
     let mut again = j.clone();
     again.export_only = Some(ExportRetry {
         checkpoint: ckpt.clone(),
+        kept: kept_of(&j),
         train_seconds: None,
         device: "mps".into(),
     });
@@ -2156,9 +2228,18 @@ fn a_run_stopped_for_exit_keeps_its_checkpoint_and_can_be_retried() {
 #[test]
 fn a_run_that_finds_no_thread_fails_and_a_retry_goes_back_to_its_failure() {
     let t = tmp("gone");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
+    // A run the ledger has as failed with this checkpoint: the retry gets as far as the thread.
+    let weights = j.run_dir.join("work/run/weights");
+    std::fs::create_dir_all(&weights).unwrap();
+    std::fs::write(weights.join("best.pt"), b"w").unwrap();
+    let (ledger, folder) = (Ledger::in_root(&t.0), t.0.join("training"));
+    assert!(ledger.open(&j.id, &folder, TrainFamily::Yolo26).unwrap());
+    assert!(ledger.fail(&j.id, &folder, kept_of(&j)).unwrap());
     let fake = Arc::new(TrainFake::new());
-    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let svc =
+        TrainingService::start_with(fake.clone(), fake.clone(), Arc::new(NoHooks), None, ledger);
     svc.end_thread_only();
     let id = j.id.clone();
     let e = svc.enqueue(j.clone()).unwrap_err();
@@ -2242,7 +2323,8 @@ fn a_run_that_panics_fails_in_its_stage_and_the_next_one_runs() {
 #[test]
 fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
     let t = tmp("retry-svc");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
@@ -2275,13 +2357,21 @@ fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
 
     // A cancelled retry: back to failed, checkpoint there, ready for another.
     let t = tmp("retry-cancel");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
         ..TrainFake::new()
     });
-    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let ledger = || Ledger::in_root(&t.0);
+    let svc = TrainingService::start_with(
+        fake.clone(),
+        fake.clone(),
+        Arc::new(NoHooks),
+        None,
+        ledger(),
+    );
     let again = retry_of(&j);
     let id = svc.enqueue(j).unwrap();
     assert_eq!(
@@ -2292,11 +2382,17 @@ fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
         hang: true,
         ..TrainFake::new()
     });
-    let svc2 = TrainingService::start(hang.clone(), hang.clone(), Arc::new(NoHooks), None);
+    let svc2 = TrainingService::start_with(
+        hang.clone(),
+        hang.clone(),
+        Arc::new(NoHooks),
+        None,
+        ledger(),
+    );
     // The record moves with the store in real use; here a second queue gets the same run.
     let mut rec = svc.get(&id).unwrap();
     rec.state = RunState::Failed;
-    let store = t.0.join("runs.json");
+    let store = t.0.join("training/runs.json");
     std::fs::write(&store, serde_json::to_vec(&vec![rec]).unwrap()).unwrap();
     svc2.set_store(&store).unwrap();
     svc2.enqueue_retry(again).unwrap();
@@ -2672,7 +2768,8 @@ fn a_cancel_during_the_benchmark_keeps_the_registered_model() {
     svc.shutdown();
 
     let t = tmp("cancel-bench-retry");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
@@ -2841,6 +2938,34 @@ fn the_seeds_of_a_group_link_the_first_seeds_dataset_and_other_groups_do_not() {
             .map(|f| std::fs::read(d.join("data").join(f)).unwrap())
     };
     assert_eq!(lists(&ids[0].1), lists(&ids[1].1));
+    svc.shutdown();
+}
+
+/// A run may link its images to an earlier run's, which then frees less: once its dataset is prepared,
+/// the kept sizes of the runs are measured again.
+#[test]
+fn a_prepared_dataset_forgets_the_sizes_of_the_other_runs() {
+    use crate::training::retry::{disk_use, sizes::PageSizes};
+    let t = tmp("prepared-sizes");
+    let fake = Arc::new(TrainFake::new());
+    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let train = |id: &str| {
+        let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+        j.id = id.into();
+        j.name = format!("night-yolo26n-{id}");
+        j.run_dir = t.0.join("training").join(id);
+        let id = svc.enqueue(j).unwrap();
+        let r = svc.wait(&id, Duration::from_secs(60)).unwrap();
+        assert_eq!(r.state, RunState::Done, "{:?}", r.error);
+        r
+    };
+    let first = train("first");
+    let size = || PageSizes::for_page().of(&first).unwrap().total;
+    let before = size();
+    std::fs::write(first.run_dir.join("more.bin"), [0u8; 5000]).unwrap();
+    train("second");
+    assert_eq!(size(), before + 5000);
+    assert_eq!(size(), disk_use(&first.run_dir));
     svc.shutdown();
 }
 
@@ -3423,6 +3548,10 @@ fn a_finish_request_carries_over_to_the_out_of_memory_retry() {
     );
 }
 
+mod batch;
+mod folder;
+mod put_in_place;
+mod retries;
 mod transcript;
 
 /// The log cap: lines up to the cap are written, the line that crosses it becomes the one cut

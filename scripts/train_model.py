@@ -16,9 +16,10 @@ Trainers (`--trainer`):
   transformers  RT-DETRv2 (`RTDetrV2ForObjectDetection`) and D-FINE (`DFineForObjectDetection`),
                 Apache-2.0, with transformers' `Trainer` on the prepared COCO JSON, then torch.onnx:
                 `pixel_values [1,3,S,S]` (RGB 0..1, no normalization) -> `logits [1,Q,C]`,
-                `pred_boxes [1,Q,4]` (family `detr`).
+                `pred_boxes [1,Q,4]` (family `detr`). Its Trainer takes every GPU it sees, so
+                it is shown only the one `--device` names (`own_card`).
 
-Prepared dataset (`--data`, written by the service, see docs/TRAINING.md):
+Prepared dataset (`--data`, written by the service, see docs/training/export.md "What a run writes"):
 
     classes.txt                 one class per line; class id = line number (0-based)
     images/<file>               every image, unique names
@@ -39,7 +40,7 @@ the averages over the well-supported classes (`map_sup`, `map50_sup`, `f2_sup`, 
 `iou` (`mean_iou`), `mem_gb` (peak GPU memory), `img_s` (training images per second), `gpu_util`
 (the GPU's busy share, CUDA only) and `data_wait` (share of the training time waiting for batches,
 `EpochMeter`); the service
-maps the keys to stable ids (src/training/progress.rs). Night augmentation
+maps the keys to stable ids (src/training/progress/metrics.rs). Night augmentation
 (`--aug-dark`, `--aug-noise`, `--aug-gray`: per-image probabilities) is applied on the fly to the
 training batches (Ultralytics, transformers) or to one extra copy of each training image chosen by
 those probabilities (rfdetr).
@@ -127,7 +128,7 @@ SELECT_KEYS = {
 # A class counts in the class averages a run selects its epoch and converges on only with at least
 # this many validation boxes (`supported_rows`): with fewer, one box flipping moves the class by
 # more than 5 points, and a class of 1-7 boxes would weigh as much as hundreds of persons. Twin:
-# `MIN_CLASS_GT` in src/benchmark/metrics.rs (parity-tested).
+# `MIN_CLASS_GT` in src/benchmark/metrics/summary.rs (parity-tested).
 MIN_CLASS_BOXES = 20
 # The metrics with a supported-class twin `<id>_sup` (`class_metrics`; `iou` is pooled over the
 # matched boxes of every class, so it has none).
@@ -146,16 +147,19 @@ def log(msg: str) -> None:
 
 
 def jsonable(v):
-    """`v` as plain JSON for an event: a NaN or an infinity as None (JSON has neither, and the
-    service drops a whole line holding the bare token), a numpy / torch scalar or array as its
-    Python value (`tolist`), dicts, lists and tuples item by item, anything else as its text (a
-    Path)."""
-    if v is None or isinstance(v, (bool, int, str)):
+    """`v` as plain JSON for a line the service reads: a NaN or an infinity as None, half of a
+    surrogate pair in a text (a title cut inside an emoji, a file name that is not UTF-8) as
+    U+FFFD (the service drops a whole line holding one of them), a numpy / torch scalar or array
+    as its Python value (`tolist`), dicts, lists and tuples item by item, anything else as its
+    text (a Path). Three scripts hold a copy (scripts/ci/test_parent_watch.py compares them)."""
+    if v is None or isinstance(v, (bool, int)):
         return v
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, dict):
-        return {str(k): jsonable(x) for k, x in v.items()}
+        return {jsonable(str(k)): jsonable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [jsonable(x) for x in v]
     tolist = getattr(v, "tolist", None)
@@ -164,7 +168,7 @@ def jsonable(v):
             return jsonable(tolist())
         except Exception:
             pass
-    return str(v)
+    return jsonable(str(v))
 
 
 def event(kind: str, **fields) -> None:
@@ -250,13 +254,13 @@ def halves(values):
 def metric_rising(trend, min_delta: float) -> bool:
     """Whether the selected metric is still rising over `trend` (its smoothed values, in epoch
     order): the later half's mean exceeds the earlier half's by more than `min_delta` (`halves`;
-    too few values: False). The twin of src/training/progress.rs `metric_rising`."""
+    too few values: False). The twin of src/training/progress/rule.rs `metric_rising`."""
     h = halves(trend)
     return h is not None and h[1] > h[0] + float(min_delta)
 
 
 class Convergence:
-    """When to stop training (one rule for every trainer; src/training/progress.rs
+    """When to stop training (one rule for every trainer; src/training/progress/rule.rs
     `convergence_run` is its twin, parity-tested). `update(epoch, value)` once per validated
     epoch with the value of the selected metric (`Selection`, None when there is none; `label`
     names it in the logs): "finish" when the stop file exists, "converged"
@@ -394,7 +398,7 @@ def pick_metric(metrics: dict, metric: str):
     `Selection.key`) in an epoch's `metrics`, under any trainer's key. `map` is mAP 50-95, else mAP
     50 (`map_sup`: else `map50_sup`); both may be None. A macro F or the mean IoU without a key (or
     not finite) is 0.0: nothing matched at that validation. The Rust twin is
-    src/training/progress.rs `rule_values_by`."""
+    src/training/progress/rule.rs `rule_values_by`."""
     def first(keys):
         return next((metrics[k] for k in keys if k in metrics), None)
 
@@ -725,6 +729,23 @@ def self_check(trainer: str, device: str = "auto") -> int:
     return 0
 
 
+def own_card(device: str, visible: str | None) -> str | None:
+    """The `CUDA_VISIBLE_DEVICES` that shows PyTorch only the card `--device` names (`auto` and
+    `cuda`: the first), None when it names none. `visible` is the variable now, None when unset. N
+    counts within that list, in the order `CUDA_DEVICE_ORDER` gives (the service's own count); an
+    entry (a number, `GPU-...`, `MIG-...`) stays as it is, and an empty list stays empty."""
+    w = device.strip().lower()
+    n = "0" if w in ("auto", "cuda") else w[5:] if w.startswith("cuda:") else ""
+    if not n.isdecimal():
+        return None
+    if visible is None:
+        return n
+    cards = [c.strip() for c in visible.split(",")]
+    if int(n) >= len(cards):
+        fail(f"--device {device}: CUDA_VISIBLE_DEVICES is '{visible}', which has no such card; count N within that list, from 0")
+    return cards[int(n)]
+
+
 def pick_device(want: str, allow_cpu: bool) -> str:
     import torch
 
@@ -740,7 +761,7 @@ def pick_device(want: str, allow_cpu: bool) -> str:
     if w == "cuda":
         w = "cuda:0"
     if w.startswith("cuda") and not torch.cuda.is_available():
-        fail(f"--device {want}: PyTorch sees no CUDA device (driver too old for CUDA 12, or no NVIDIA GPU)")
+        fail(f"--device {want}: PyTorch sees no CUDA device (driver too old for CUDA 12, no NVIDIA GPU, or no GPU with that number)")
     if w == "mps" and not torch.backends.mps.is_available():
         fail("--device mps: MPS is not available (macOS 14+ on Apple silicon)")
     if w == "cpu" and not allow_cpu:
@@ -1034,7 +1055,7 @@ def mean_iou(ious) -> dict:
 def supported_rows(counts, min_boxes: int = MIN_CLASS_BOXES):
     """The indexes of the classes a class average is taken over: those with at least `min_boxes`
     ground-truth boxes (`counts`, in class order), and False; when none has, every class with
-    ground truth and True (fell back). Twin of src/benchmark/metrics.rs `supported`."""
+    ground truth and True (fell back). Twin of src/benchmark/metrics/summary.rs `supported`."""
     m = max(1, int(min_boxes))
     strong = [i for i, n in enumerate(counts) if n >= m]
     if not strong:
@@ -1046,7 +1067,7 @@ def ap_from_matches(scores, matched, n_gt):
     """AP of one class, 101-point interpolated precision (COCO): `scores` / `matched` (1 = a true
     positive) of every detection of the class over all images, `n_gt` its ground-truth boxes. None
     when `n_gt` is 0. Detections sort by score, highest first (ties keep their order); the precision
-    envelope is taken from the right; the sum runs left to right. Twin of src/benchmark/metrics.rs
+    envelope is taken from the right; the sum runs left to right. Twin of src/benchmark/metrics/summary.rs
     `average_precision` (parity-tested, exact)."""
     if n_gt <= 0:
         return None
@@ -2358,6 +2379,15 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
     except Exception as e:  # a changed rfdetr internal
         selection.fall_back(f"rfdetr's best checkpoint cannot follow it ({type(e).__name__}: {e})")
 
+    def best_end_from_zero(cb, trainer, pl_module):
+        """rfdetr's hook once its high-water mark started below zero. At the end of training rfdetr 1.13
+        reads a mark of exactly 0.0 as "never improved" and writes the final weights over the kept
+        epoch, so a kept zero is recorded as the smallest number above it."""
+        out = orig_best_end(cb, trainer, pl_module)
+        if cb._best_ema == 0.0:
+            cb._best_ema = sys.float_info.min
+        return out
+
     def best_on_validation_end(cb, trainer, pl_module):
         if trainer.sanity_checking:
             return orig_best_end(cb, trainer, pl_module)
@@ -2374,14 +2404,14 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
         value = rfdetr_value(trainer, scalar_metrics(metrics))
         if selection.key == "map":  # fell back just now: mAP's best starts here
             cb._best_ema = -1.0
-            return orig_best_end(cb, trainer, pl_module)
+            return best_end_from_zero(cb, trainer, pl_module)
         for key in (cb.monitor, cb._monitor_ema):
             if key in metrics and value is not None:
                 t = metrics[key]
                 metrics[key] = torch.tensor(value, dtype=t.dtype, device=t.device)
                 value = metrics[key].item()  # as the callback compares it
         selected.update(epoch=trainer.current_epoch + 1, value=value)
-        return orig_best_end(cb, SelectedMetrics(trainer, metrics), pl_module)
+        return best_end_from_zero(cb, SelectedMetrics(trainer, metrics), pl_module)
 
     if orig_best_end is not None:
         best_model.BestModelCallback.on_validation_end = best_on_validation_end
@@ -2540,8 +2570,8 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
     event("phase", phase="export", detail="exporting checkpoint_best_total.pth to ONNX")
     # One model at a time from here: the trained one (with its Lightning trainer, optimizer and
     # persistent DataLoader workers) goes before the export loads the checkpoint, the export's
-    # PyTorch model before ONNX Runtime checks the file (`release_model`), rfdetr's own model
-    # before the comparison session.
+    # PyTorch model before ONNX Runtime checks the file (`release_model`), the ONNX Runtime
+    # sessions before rfdetr's own model is built for the comparison.
     del model
     return export_rfdetr_best(a, ckpt, device, names, em)
 
@@ -2590,6 +2620,16 @@ def export_rfdetr_best(a, ckpt: Path, device: str, names: list[str], em) -> dict
     )
     ex.work.mkdir(parents=True, exist_ok=True)
     out = em.export_rfdetr(a.name, "rfdetr", a.imgsz, ex)
+    slice_logits(a.name, out["onnx"], len(names))
+    em.stamp_coreml_cache_key(out["onnx"])
+    x = em.synthetic_image(a.imgsz)
+    mean = np.array(em.IMAGENET_MEAN, dtype=np.float32)[None, :, None, None]
+    std = np.array(em.IMAGENET_STD, dtype=np.float32)[None, :, None, None]
+    x = ((x - mean) / std).astype(np.float32)
+    got = em.compare_with_onnxruntime(a.name, out["onnx"], {"pixel_values": x}, {})
+    if got["logits"].shape[-1] != len(names):
+        fail(f"{a.name}: logits have {got['logits'].shape[-1]} classes after the cut, expected {len(names)}")
+    order = onnx_candidate_order(a.name, out["onnx"], {"pixel_values": x}, em.export_threads_from_env())
     # The export goes through transformers' RfDetrForObjectDetection: compare it with rfdetr's own model.
     # Built at the run's own resolution and position-embedding size: a size's defaults (Nano 384 /
     # 24 patches) would make rfdetr resize a checkpoint trained at another imgsz on load, and the
@@ -2598,22 +2638,21 @@ def export_rfdetr_best(a, ckpt: Path, device: str, names: list[str], em) -> dict
     shape = {k: mc[k] for k in ("resolution", "positional_encoding_size") if mc.get(k) is not None}
     native = getattr(rfdetr, cls_name)(pretrain_weights=str(ckpt), num_classes=len(names), **shape)
     net = native.model.model.eval().float().cpu()
-    x = em.synthetic_image(a.imgsz)
-    mean = np.array(em.IMAGENET_MEAN, dtype=np.float32)[None, :, None, None]
-    std = np.array(em.IMAGENET_STD, dtype=np.float32)[None, :, None, None]
-    x = ((x - mean) / std).astype(np.float32)
-    with torch.no_grad():
+    with torch.no_grad(), tied_candidates_in_order(order) as ties:
         ref = net(torch.from_numpy(x))
+    if ties["moved"]:
+        log(f"{a.name}: {ties['moved']} tied candidates compared in ONNX Runtime's order (scores within {ties['gap']:.1e})")
+    elif ties["gap"] is None and order is not None:
+        log(f"{a.name}: rfdetr picked its candidates another way: compared in its own order")
+    elif ties["gap"] is not None and not ties["gap"] <= TIE_GAP:
+        log(f"{a.name}: the candidates' scores differ by {ties['gap']:.1e}, no tie: compared in rfdetr's own order")
     ref_logits = ref["pred_logits"].numpy()
     ref_boxes = ref["pred_boxes"].numpy()
     del native, net, ref
     free_memory(device)
-    slice_logits(a.name, out["onnx"], len(names))
-    em.stamp_coreml_cache_key(out["onnx"])
     # The boxes too: their shape and finiteness here, their values below (QA-074).
-    got = em.compare_with_onnxruntime(a.name, out["onnx"], {"pixel_values": x}, {"pred_boxes": ref_boxes})
-    if got["logits"].shape[-1] != len(names):
-        fail(f"{a.name}: logits have {got['logits'].shape[-1]} classes after the cut, expected {len(names)}")
+    if got["pred_boxes"].shape != ref_boxes.shape or not np.all(np.isfinite(got["pred_boxes"])):
+        fail(f"{a.name}: ONNX Runtime boxes {got['pred_boxes'].shape} are not finite or not shaped as PyTorch's {ref_boxes.shape}")
     sig = lambda v: 1 / (1 + np.exp(-v))
     ref_named = ref_logits[..., : len(names)]
     diff = float(np.abs(np.sort(sig(ref_named).ravel())[-20:] - np.sort(sig(got["logits"]).ravel())[-20:]).max())
@@ -2636,6 +2675,75 @@ def export_disagrees(diff: float, tolerance: float) -> bool:
     """Whether an export check's difference fails it: above `tolerance`, or not a number at all
     (a NaN compares False with everything, so `diff > tolerance` alone lets it pass)."""
     return not math.isfinite(diff) or diff > tolerance
+
+
+# Largest class-logit difference at which two encoder candidates count as tied. Measured on trained
+# RF-DETR nano models: ONNX Runtime and PyTorch differ by up to 3e-5, weights off by 0.1% by 1e-2
+# and more.
+TIE_GAP = 1e-3
+
+
+def onnx_candidate_order(name: str, onnx_path: Path, feeds: dict, threads: int | None = None):
+    """The encoder candidates ONNX Runtime picks for `feeds`, best first: the indices of the
+    graph's one `TopK` node, read from a copy of the graph in memory that has them as an output (its
+    other outputs stay bit for bit the same). None when the graph has no single `TopK`."""
+    import onnx
+    import onnxruntime as ort
+
+    model = onnx.load(str(onnx_path))
+    nodes = [n for n in model.graph.node if n.op_type == "TopK"]
+    if len(nodes) != 1:
+        log(f"{name}: {len(nodes)} TopK nodes in the graph, expected 1: candidates compared in rfdetr's own order")
+        return None
+    out = nodes[0].output[1]
+    model.graph.output.append(onnx.helper.make_tensor_value_info(out, onnx.TensorProto.INT64, None))
+    so = ort.SessionOptions()
+    if threads:
+        so.intra_op_num_threads = threads
+    return ort.InferenceSession(model.SerializeToString(), so, providers=["CPUExecutionProvider"]).run([out], feeds)[0]
+
+
+@contextlib.contextmanager
+def tied_candidates_in_order(order):
+    """While rfdetr's own model runs for the export check: its encoder's `torch.topk` returns the
+    candidates in `order` (ONNX Runtime's, [`onnx_candidate_order`]) where the two lists differ only
+    by ties. RF-DETR gives the n-th best candidate the n-th learned query, so two candidates with
+    all but equal scores that change places get other boxes, by several px, though both runtimes are
+    right: on pictures without objects that failed one check in four. An order whose scores are not
+    the best ones within `TIE_GAP` is a real difference: then rfdetr's own order stays and the check
+    compares as before. Yields `gap` (the largest score difference between the two lists, None when
+    no such `topk` ran) and `moved` (how many candidates changed places)."""
+    import numpy as np
+    import torch
+
+    found = {"gap": None, "moved": 0}
+    if order is None:
+        yield found
+        return
+    orig = torch.topk
+
+    def topk(x, *args, **kwargs):
+        r = orig(x, *args, **kwargs)
+        picked = r[1].detach().cpu().numpy()
+        # One picture: rfdetr's list may have a query-group dimension more than the graph's.
+        if found["gap"] is not None or picked.size != order.size or picked.shape[-1] != order.shape[-1]:
+            return r
+        scores, mine = x.detach().cpu().numpy(), order.reshape(picked.shape)
+        if len(set(mine.ravel().tolist())) != mine.size or mine.min() < 0 or mine.max() >= scores.shape[-1]:
+            found["gap"] = math.inf
+            return r
+        theirs = np.take_along_axis(scores, mine, -1)
+        found["gap"] = float(np.abs(theirs - r[0].detach().cpu().numpy()).max())
+        if not found["gap"] <= TIE_GAP:
+            return r
+        found["moved"] = int((picked != mine).sum())
+        return torch.return_types.topk((torch.from_numpy(theirs), torch.from_numpy(mine)))
+
+    torch.topk = topk
+    try:
+        yield found
+    finally:
+        torch.topk = orig
 
 
 def query_box_difference(ref_scores, ref_boxes, got_scores, got_boxes, k: int = 20) -> float:
@@ -3096,6 +3204,13 @@ def export_transformers_model(a, model, device: str, names: list[str], em) -> di
 # ---------------------------------------------------------------------------------------------
 
 
+def record_family(a, out: dict) -> None:
+    """Add the family (the service's word) and the size to the class file. The service reads the family when
+    it loads the model: a trained RF-DETR's outputs look like D-FINE's. The size is kept as a fact."""
+    with open(out["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"family: {out['family']}\nsize: {a.size}\n")
+
+
 def export_only(a, names: list[str], em) -> dict:
     """`--export-only`: the checkpoint of an earlier run to ONNX, without training (see the module
     docs). Runs on the CPU: the export never needed the GPU, and a retry should not need one."""
@@ -3146,13 +3261,23 @@ def main() -> int:
     t0 = time.time()
     if a.export_only is not None:
         out = export_only(a, names, em)
+        record_family(a, out)
         event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
               imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device="cpu")
         return 0
-    device = pick_device(a.device, a.allow_cpu)
+    # transformers' Trainer has no option for the card: it trains on every one it sees
+    # (`DataParallel`). So it sees only the chosen one, which is then `cuda:0`. Set before PyTorch's
+    # first look at the GPUs: CUDA reads the variable once.
+    card = own_card(a.device, os.environ.get("CUDA_VISIBLE_DEVICES")) if a.trainer == "transformers" else None
+    if card:  # an empty list hides every card and stays: writing it would unset it on Windows
+        os.environ["CUDA_VISIBLE_DEVICES"] = card
+    chosen = pick_device(a.device, a.allow_cpu)
+    device = "cuda:0" if card and chosen.startswith("cuda") else chosen
+    if device != chosen:
+        log(f"training on {chosen} alone: PyTorch sees no other GPU and calls it GPU 0 in its messages")
     if device == "mps":
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-    event("start", trainer=a.trainer, family=a.family, size=a.size, device=device, classes=names,
+    event("start", trainer=a.trainer, family=a.family, size=a.size, device=chosen, classes=names,
           train_images=len(train), valid_images=len(valid), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, **device_info())
     if a.select_metric != "map":
         log(f"best epoch and convergence by {SELECT_LABELS[a.select_metric]} (--select-metric {a.select_metric})")
@@ -3163,8 +3288,9 @@ def main() -> int:
         out = train_rfdetr(a, device, names, em)
     else:
         out = train_transformers(a, device, names, em)
+    record_family(a, out)
     event("done", onnx=str(out["onnx"]), yaml=str(out["yaml"]), family=out["family"], classes=out["names"],
-          imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device=device)
+          imgsz=a.imgsz, seconds=round(time.time() - t0, 1), device=chosen)
     return 0
 
 

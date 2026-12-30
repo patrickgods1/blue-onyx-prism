@@ -74,7 +74,7 @@ fn set_preshutdown_requested() -> bool {
 /// ([`remove_data`]): the MSI's uninstall (`REMOVEDATA=1`, run as SYSTEM by
 /// `scripts\data_folder.ps1` after its trust check passed), and an administrator deleting an
 /// archive install's data root or an earlier version's install folder (`uninstall_service.ps1`
-/// and README "Upgrading an archive install" name the command). Any folder below a drive root.
+/// and docs/guides/install.md "Upgrading an archive install" name the command). Any folder below a drive root.
 #[cfg(windows)]
 const REMOVE_DATA_FOLDER: &str = "--remove-data-folder";
 
@@ -323,6 +323,7 @@ mod remove_data {
 #[cfg(any(windows, test))]
 mod event_log_gate {
     use blue_onyx_prism::logthrottle::Throttle;
+    use blue_onyx_prism::resources::export::CHILD_LOG_TARGET;
     use blue_onyx_prism::sync::LockExt;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -333,11 +334,6 @@ mod event_log_gate {
     use tracing_subscriber::filter::{LevelFilter, Targets};
     use tracing_subscriber::layer::Context;
 
-    /// Target of a model export's child-process output lines (`resources::export::exporter`):
-    /// a uv install and the Python export print hundreds, each `\r` redraw of a progress bar
-    /// counting as one. Kept in the export's in-memory tail and the file log at debug.
-    pub const EXPORT_CHILD_TARGET: &str = "blue_onyx_prism::resources::export::child";
-
     /// Smallest gap between two INFO / WARN event log records of one call site. The crate's
     /// throttle interval for per-request lines ([`blue_onyx_prism::logthrottle::DEFAULT_EVERY`]).
     pub const EVERY: Duration = blue_onyx_prism::logthrottle::DEFAULT_EVERY;
@@ -346,7 +342,8 @@ mod event_log_gate {
     /// so the map is bounded by the code; past this the rest share one throttle.
     const MAX_CALLSITES: usize = 4096;
 
-    /// The event log layer's filter: INFO and above, nothing of [`EXPORT_CHILD_TARGET`], and
+    /// The event log layer's filter: INFO and above, nothing of a model export's child process
+    /// ([`CHILD_LOG_TARGET`]: kept in the export's in-memory tail and the file log at debug), and
     /// per call site at most one INFO / WARN record per [`EVERY`]. ERROR always passes (one
     /// shared `error!` site can carry distinct failures, e.g. one per model).
     #[derive(Debug)]
@@ -369,7 +366,7 @@ mod event_log_gate {
             Self {
                 targets: Targets::new()
                     .with_default(LevelFilter::INFO)
-                    .with_target(EXPORT_CHILD_TARGET, LevelFilter::OFF),
+                    .with_target(CHILD_LOG_TARGET, LevelFilter::OFF),
                 sites: Mutex::new(HashMap::new()),
                 overflow: Throttle::new(EVERY),
                 clock,
@@ -485,7 +482,7 @@ mod service {
     use blue_onyx_prism::config::{Config, LogFormat, LogLevel};
     use blue_onyx_prism::panic::ExitSignal;
     use blue_onyx_prism::sync::LockExt;
-    use blue_onyx_prism::{resolve_path, runner, system_info};
+    use blue_onyx_prism::{runner, system_info};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::process::ExitCode;
@@ -692,11 +689,7 @@ mod service {
             Ok((c, _)) => {
                 // Log lines, file names and pages follow the config's zone from the first line.
                 blue_onyx_prism::clock::set(c.timezone);
-                (
-                    c.log_level,
-                    c.log_path.as_deref().map(resolve_path),
-                    c.log_format,
-                )
+                (c.log_level, c.log_path.clone(), c.log_format)
             }
             Err(_) => (LogLevel::Info, None, LogFormat::Text),
         };
@@ -940,8 +933,10 @@ mod service {
                 return ServerExit::Unexpected;
             }
         };
+        let process = runner::OsProcess::from(log);
+        // `run_service` may have tied it to a folder already, and the first run may not get far.
+        process.note_folders(first.as_ref().ok().map(|(config, _)| config));
         let mut loaded = Some(first);
-        let mut active_level: Option<LogLevel> = None;
         let mut last_error: Option<String> = None;
         let mut retry = runner::BindRetry::new(runner::BIND_GIVE_UP);
         let mut exit = ServerExit::Stopped;
@@ -953,13 +948,6 @@ mod service {
 
             let result = match loaded.take().unwrap_or_else(|| load_config(&config_path)) {
                 Ok((config, path)) => {
-                    if active_level.is_some_and(|l| l != config.log_level)
-                        && let Err(e) = log.set_level(config.log_level)
-                    {
-                        warn!("{e:#}");
-                    }
-                    blue_onyx_prism::clock::change(config.timezone);
-                    active_level = Some(config.log_level);
                     let on_bound = {
                         let (bound, events) = (bound.clone(), events.clone());
                         Box::new(move |_port: u16| {
@@ -971,7 +959,7 @@ mod service {
                         &rt,
                         config,
                         path,
-                        log.clone(),
+                        process.clone(),
                         attempt.clone(),
                         on_bound,
                     )
@@ -1046,7 +1034,8 @@ mod service {
 
 #[cfg(test)]
 mod tests {
-    use super::event_log_gate::{EVERY, EXPORT_CHILD_TARGET, Gate};
+    use super::event_log_gate::{EVERY, Gate};
+    use blue_onyx_prism::resources::export::CHILD_LOG_TARGET;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use tracing_subscriber::Layer;
@@ -1099,8 +1088,8 @@ mod tests {
             }
             got(3);
             tracing::debug!("debug never");
-            tracing::info!(target: "blue_onyx_prism::resources::export::child", "Collecting torch");
-            tracing::error!(target: "blue_onyx_prism::resources::export::child", "child error");
+            tracing::info!(target: CHILD_LOG_TARGET, "Collecting torch");
+            tracing::error!(target: CHILD_LOG_TARGET, "child error");
             got(0);
         });
         assert_eq!(
@@ -1108,12 +1097,5 @@ mod tests {
             11,
             "the other layer saw every line"
         );
-    }
-
-    /// The exporter still logs its child lines under the target the gate turns off.
-    #[test]
-    fn the_export_child_target_matches_the_exporter() {
-        let src = include_str!("../resources/export/exporter.rs");
-        assert!(src.contains(&format!("target: \"{EXPORT_CHILD_TARGET}\"")));
     }
 }

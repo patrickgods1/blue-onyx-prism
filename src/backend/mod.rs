@@ -36,6 +36,7 @@ pub mod detect;
 pub mod device;
 #[cfg(test)]
 pub mod fake;
+pub(crate) mod hang;
 #[cfg(windows)]
 pub mod job;
 pub mod libs;
@@ -95,15 +96,50 @@ pub struct OrtOptions {
     pub cuda_libs_dir: Option<PathBuf>,
 }
 
+/// The ONNX Runtime library this process holds: `ort` never lets go of the first one it opened.
+/// None: none so far (or a build without ONNX Runtime).
+pub fn held_onnxruntime() -> Option<PathBuf> {
+    #[cfg(feature = "onnxruntime")]
+    let held = self::ort::held_library();
+    #[cfg(not(feature = "onnxruntime"))]
+    let held = None;
+    held
+}
+
 impl OrtOptions {
     /// Locate the ONNX Runtime library these options select (the same lookup the runtime
-    /// loads from, so status pages report the library actually in use).
+    /// loads from, so status pages report the library actually in use). Once this process holds
+    /// one, it is the answer whatever the options say: no other can be loaded, and a folder that
+    /// was mistyped or removed since must not end its use.
     pub fn lookup(&self) -> libs::OrtLookup {
+        let mut found = self.find();
+        found.library = held_onnxruntime().or(found.library);
+        found
+    }
+
+    /// What a process that holds no library yet would load.
+    pub(crate) fn find(&self) -> libs::OrtLookup {
         match &self.default_dir {
             Some(d) => libs::find_onnxruntime_with(self.onnxruntime_dir.as_deref(), d),
             None => libs::find_onnxruntime(self.onnxruntime_dir.as_deref()),
         }
     }
+}
+
+/// What to tell when the options lead to another ONNX Runtime library (`found`) than the one the
+/// process keeps (`held`).
+#[cfg(any(feature = "onnxruntime", test))]
+fn unused_library(held: Option<&Path>, found: Option<&Path>) -> Option<String> {
+    let (held, found) = (held?, found?);
+    let file = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (file(held) != file(found)).then(|| {
+        format!(
+            "this process keeps the ONNX Runtime it loaded first, {}; restart the service or the \
+             program to use {}",
+            held.display(),
+            found.display()
+        )
+    })
 }
 
 /// What to load. The device comes separately as a [`DeviceSpec`] / [`Candidate`].
@@ -165,6 +201,19 @@ pub struct RuntimeInfo {
     pub has_gpu: bool,
 }
 
+/// OpenVINO was not loaded because there is no library of it. Any other error of [`OvCore::new`]
+/// means that there is one (it does not load), or that its folder was refused.
+#[derive(Debug)]
+struct NoOpenVino(String);
+
+impl fmt::Display for NoOpenVino {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoOpenVino {}
+
 /// Owns the OpenVINO `Core`. One per process; models are loaded sequentially through it.
 pub struct OvCore {
     core: openvino::Core,
@@ -183,10 +232,23 @@ impl fmt::Debug for OvCore {
 
 impl OvCore {
     pub fn new(opts: &CoreOptions) -> Result<Self> {
-        libs::prepare_environment(opts.openvino_dir.as_deref()).map_err(anyhow::Error::msg)?;
+        let dir = opts.openvino_dir.as_deref();
+        libs::prepare_environment(dir).map_err(anyhow::Error::msg)?;
+        // Asked before the load: a virus scanner may take the library away because of it.
+        let there = libs::openvino_source(dir).is_some();
+        let held = libs::holds_a_library();
         let core = openvino::Core::new().map_err(|e| {
-            anyhow::anyhow!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics())
+            if !held {
+                libs::note_loaded();
+            }
+            let text = format!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics());
+            if there {
+                anyhow::Error::msg(text)
+            } else {
+                NoOpenVino(text).into()
+            }
         })?;
+        libs::note_loaded();
         let available = core
             .available_devices()
             .map(|v| v.iter().map(|d| d.to_string()).collect())
@@ -594,8 +656,8 @@ impl std::fmt::Display for SessionDead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}; the inference runtime is in an unknown state; reload the model (the worker \
-             does this automatically) or restart the service",
+            "{}; the inference runtime is in an unknown state; a model that was serving is reloaded \
+             automatically; otherwise reload it, and restart the service if this repeats",
             self.reason
         )
     }
@@ -630,11 +692,13 @@ pub struct Runtimes {
     ort: Option<self::ort::OrtRuntime>,
     /// Why ONNX Runtime could not be initialized (`{e:#}`).
     ort_error: Option<String>,
+    /// See [`Self::library_found`].
+    library_found: bool,
     /// Detected once per process ([`detect::hardware`]).
     hw: HardwareInfo,
     /// What each runtime offers, captured at construction.
     probe: RuntimeProbe,
-    /// Measured `auto` order per model path (benchmark speed order, fastest first), see
+    /// Measured `auto` order per model path (`benchmark::speed_order`), see
     /// [`Self::set_measured_orders`].
     measured: HashMap<PathBuf, Vec<Device>>,
     /// Test runtime: every plan is one `openvino:cpu` candidate compiled by this script.
@@ -658,9 +722,13 @@ impl Runtimes {
             "CPU inference threads: {}",
             cpu_threads::describe(opts.intra_threads)
         );
+        let mut library_found = true;
         let (ov, ov_error) = match OvCore::new(opts) {
             Ok(core) => (Some(core), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
+            Err(e) => {
+                library_found = !e.is::<NoOpenVino>();
+                (None, Some(format!("{e:#}")))
+            }
         };
         let openvino = match &ov {
             Some(core) => core.probe(),
@@ -669,7 +737,12 @@ impl Runtimes {
 
         #[cfg(feature = "onnxruntime")]
         let (ort, ort_error, ort_probe) = {
+            let found = ort_opts.find().library;
+            if let Some(text) = unused_library(held_onnxruntime().as_deref(), found.as_deref()) {
+                tracing::info!("{text}");
+            }
             let lookup = ort_opts.lookup();
+            library_found |= lookup.library.is_some();
             match &lookup.library {
                 None => (
                     None,
@@ -727,6 +800,7 @@ impl Runtimes {
             #[cfg(feature = "onnxruntime")]
             ort,
             ort_error,
+            library_found,
             hw,
             probe,
             measured: HashMap::new(),
@@ -745,11 +819,22 @@ impl Runtimes {
             #[cfg(feature = "onnxruntime")]
             ort: None,
             ort_error: Some("fake runtime".into()),
+            library_found: true,
             hw: HardwareInfo::default(),
             probe: RuntimeProbe::default(),
             measured: HashMap::new(),
             fake: Some(script),
         }
+    }
+
+    /// The fake lists an OpenVINO CPU, so that its plan can run.
+    #[cfg(test)]
+    pub(crate) fn with_openvino_cpu(mut self) -> Self {
+        self.probe.openvino = select::OpenVinoProbe {
+            error: None,
+            devices: vec![select::OvDevice::named("CPU")],
+        };
+        self
     }
 
     pub fn hardware(&self) -> &HardwareInfo {
@@ -773,7 +858,7 @@ impl Runtimes {
     }
 
     /// Per-model measured `auto` orders (model path as passed to [`Self::plan`] -> devices,
-    /// fastest first; from `benchmark.json`, see `benchmark::auto_orders`). Replaces any earlier
+    /// best first; from `benchmark.json`, see `benchmark::auto_orders`). Replaces any earlier
     /// orders; explicit device specs are unaffected.
     pub fn set_measured_orders(&mut self, orders: HashMap<PathBuf, Vec<Device>>) {
         self.measured = orders;
@@ -801,6 +886,12 @@ impl Runtimes {
             .context("initializing OpenVINO")),
             _ => Err(anyhow::anyhow!("{err}").context("initializing OpenVINO")),
         }
+    }
+
+    /// A library of some runtime was there to load, whether it loaded or not. A folder that was
+    /// refused ([`load_guard::admit`]) counts as one. False: another try would find nothing either.
+    pub fn library_found(&self) -> bool {
+        self.library_found
     }
 
     /// ONNX Runtime was loaded.
@@ -1027,6 +1118,28 @@ mod tests {
             full_name: full.into(),
             device_type: Some(ty.into()),
         }
+    }
+
+    #[test]
+    fn a_library_that_is_not_used_is_named() {
+        let dir = crate::test_dirs::TempDir::new("backend-unused");
+        let (held, found) = (dir.join("a.so"), dir.join("b.so"));
+        std::fs::write(&held, b"").unwrap();
+        let text = unused_library(Some(&held), Some(&found)).unwrap();
+        let [held_text, found_text] = [&held, &found].map(|p| p.display().to_string());
+        assert!(
+            text.contains(&held_text) && text.contains(&found_text),
+            "{text}"
+        );
+        assert!(
+            text.contains("restart the service or the program"),
+            "{text}"
+        );
+        // The same file, spelled in another way, or nothing to compare.
+        let same = dir.join(".").join("a.so");
+        assert_eq!(unused_library(Some(&held), Some(&same)), None);
+        assert_eq!(unused_library(Some(&held), None), None);
+        assert_eq!(unused_library(None, Some(&found)), None);
     }
 
     #[test]

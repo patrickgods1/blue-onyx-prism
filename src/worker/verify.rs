@@ -51,6 +51,9 @@ pub(super) struct LaneCtx {
     /// The budget the crops and frame copies sent to the verifier are charged to
     /// ([`super::frames`]).
     pub(super) frames: &'static crate::server::body_budget::UploadBudget,
+    /// What a test makes go wrong in the lane ([`super::TestFaults::verify`]).
+    #[cfg(test)]
+    pub(super) faults: super::TestFaults,
 }
 
 /// A request whose candidates wait for the verifier.
@@ -168,10 +171,9 @@ impl Lane {
 impl Drop for Lane {
     fn drop(&mut self) {
         self.tx = None;
-        if let Some(j) = self.join.take()
-            && j.join().is_err()
-        {
-            warn!("verify thread panicked");
+        if let Some(j) = self.join.take() {
+            // A panic is in the log already (`crate::panic`).
+            let _ = j.join();
         }
     }
 }
@@ -333,6 +335,10 @@ fn debug_verifier_error(ctx: &LaneCtx, request_id: &str, message: &str) {
 
 /// Send `p`'s checks to its verifier; finished at once when nothing could be sent.
 fn start(ctx: &LaneCtx, p: Box<Pending>, active: &mut Vec<Active>) {
+    #[cfg(test)]
+    if let Some(fault) = &ctx.faults.verify {
+        fault();
+    }
     let Some(cfg) = p.live.verify.clone() else {
         // Not reachable (`finish` only hands over with `verify` set).
         complete(ctx, p, &[], None, String::new());

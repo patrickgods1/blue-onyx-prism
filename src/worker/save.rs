@@ -9,6 +9,12 @@
 //! thread's own throttle, with the error of the save that gets through and the count held back:
 //! such a write fails at once, so the queue never fills and every frame would log.
 //!
+//! A panic while one image is saved costs that image only: it is caught, and the thread goes on at
+//! once with the next one and a new [`Budget`]. The panic hook logs a line for each
+//! ([`crate::panic`]); only the thread's own warning is throttled. Should the thread end all the
+//! same, the next image starts another one, at most once per [`SPAWN_BACKOFF`]
+//! ([`Global::submit`]); the images in between are not saved ([`Submitted::Stopped`]).
+//!
 //! The worker and its verify lane both hand an answered request on through [`After`] (the
 //! collector's record first, then the save, both after the reply), and build the save with
 //! [`SaveJob::for_answer`].
@@ -31,12 +37,14 @@
 //! is queued and end; what is still queued then is logged as lost, never silently. The next save
 //! after a flush starts a new thread (the Windows service restarts in process).
 
+use super::SPAWN_BACKOFF;
 use crate::api::Prediction;
 #[cfg(test)]
 use crate::image::RgbImage;
 use crate::metrics::LogThrottle;
 use crate::sync::LockExt;
-use crossbeam_channel::{Receiver, Sender, TrySendError};
+use crossbeam_channel::{Receiver, Sender};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -243,10 +251,12 @@ impl After {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Submitted {
     Queued,
-    /// The queue was full (or the writer gone); `warned` when this drop logged the warning.
+    /// The queue was full; `warned` when this drop logged the warning.
     Dropped {
         warned: bool,
     },
+    /// No writer thread takes saves: it has ended, or could not start ([`Global::submit`] warns).
+    Stopped,
 }
 
 /// The writer's queue.
@@ -254,8 +264,8 @@ pub(super) enum Submitted {
 pub(crate) struct Saver {
     tx: Sender<SaveJob>,
     dropped: AtomicU64,
-    log: LogThrottle,
-    clock: Instant,
+    /// Throttle of the "queue is full" warning.
+    full_log: LogThrottle,
     /// Saves queued and not written yet (the writer counts down after each write).
     queued: Arc<AtomicUsize>,
 }
@@ -267,8 +277,7 @@ impl Saver {
         let saver = Self {
             tx,
             dropped: AtomicU64::new(0),
-            log: LogThrottle::default(),
-            clock: Instant::now(),
+            full_log: LogThrottle::default(),
             queued: Arc::default(),
         };
         (saver, rx)
@@ -281,11 +290,13 @@ impl Saver {
         self.queued.fetch_add(1, Ordering::AcqRel);
         match self.tx.try_send(job) {
             Ok(()) => Submitted::Queued,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+            Err(e) => {
                 self.queued.fetch_sub(1, Ordering::AcqRel);
                 self.dropped.fetch_add(1, Ordering::Relaxed);
-                let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let held_back = self.log.allow(now);
+                if e.is_disconnected() {
+                    return Submitted::Stopped;
+                }
+                let held_back = self.full_log.allow_now();
                 if let Some(held_back) = held_back {
                     warn!(
                         model = %model,
@@ -331,31 +342,41 @@ pub enum Flushed {
 const FLUSH_POLL: Duration = Duration::from_millis(10);
 
 impl Writer {
-    /// A saver whose `image-save` thread writes every queued save (None: no thread).
-    fn start(capacity: usize) -> Option<Self> {
-        let (saver, rx) = Saver::unstarted(capacity);
+    /// A saver whose `image-save` thread writes every queued save. `new_budget` makes the thread's
+    /// [`Budget`], at its start and after each panic, which may have left the old one half changed.
+    fn start(new_budget: impl Fn() -> Budget + Send + 'static) -> std::io::Result<Self> {
+        let (saver, rx) = Saver::unstarted(QUEUE);
         let queued = saver.queued.clone();
-        let spawned = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("image-save".into())
             .spawn(move || {
                 let failures = LogThrottle::default();
-                let mut budget = Budget::default();
+                let panics = LogThrottle::default();
+                let mut budget = new_budget();
                 let clock = Instant::now();
                 while let Ok(job) = rx.recv() {
-                    write_logged(job, &failures, &mut budget, clock);
+                    let model = job.model.clone();
+                    // Unwind safe: the job is gone after a panic, the budget is replaced, and the
+                    // throttle holds only atomics.
+                    let wrote = catch_unwind(AssertUnwindSafe(|| {
+                        write_logged(job, &failures, &mut budget, clock)
+                    }));
                     queued.fetch_sub(1, Ordering::AcqRel);
+                    if let Err(payload) = wrote {
+                        budget = new_budget();
+                        if let Some(held_back) = panics.allow_now() {
+                            warn!(
+                                model = %model,
+                                similar_since_last_warning = held_back,
+                                "saving an annotated image panicked ({}); it may be missing; \
+                                 the detection was answered; this is a bug, please report the log",
+                                crate::panic::payload_message(payload.as_ref())
+                            );
+                        }
+                    }
                 }
-            });
-        match spawned {
-            Ok(thread) => Some(Self { saver, thread }),
-            Err(e) => {
-                warn!(
-                    "could not start the image-save thread ({e}); save_image_path images are \
-                     not written; the system is out of threads or memory; restart the service"
-                );
-                None
-            }
-        }
+            })?;
+        Ok(Self { saver, thread })
     }
 
     /// Close the queue and wait, until `deadline`, for the thread to write what is queued.
@@ -388,38 +409,69 @@ impl Writer {
 
 /// The process-wide writer.
 #[derive(Debug)]
-enum Global {
-    /// Not started yet, or flushed: the next save starts it.
-    Idle,
-    Running(Writer),
-    /// Its thread could not start (warned once); saves are dropped until the next flush.
-    Failed,
+struct Global {
+    /// None: not started yet, flushed, or its thread could not start.
+    writer: Option<Writer>,
+    /// Paces the starts of its thread.
+    starts: LogThrottle,
 }
 
-static GLOBAL: Mutex<Global> = Mutex::new(Global::Idle);
+impl Global {
+    const fn new() -> Self {
+        Self {
+            writer: None,
+            starts: LogThrottle::new(SPAWN_BACKOFF),
+        }
+    }
+
+    /// Queue `job`, on a new thread when none runs and the last start is [`SPAWN_BACKOFF`] ago.
+    fn submit(&mut self, job: SaveJob, now: Instant) -> Submitted {
+        if let Some(ended) = self.writer.take_if(|w| w.thread.is_finished()) {
+            let lost = ended.saver.queued.load(Ordering::Acquire);
+            warn!(
+                lost,
+                "the image-save thread has ended (the log says why); {lost} queued \
+                 save_image_path image(s) are lost; starting it again, at most once per {} s",
+                SPAWN_BACKOFF.as_secs()
+            );
+        }
+        if self.writer.is_none()
+            && let Some(skipped) = self.starts.allow_at(now)
+        {
+            match Writer::start(Budget::default) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => warn!(
+                    similar_since_last_warning = skipped,
+                    "could not start the image-save thread ({e}); save_image_path images are \
+                     not written; trying again in {} s; the system is out of threads or memory",
+                    SPAWN_BACKOFF.as_secs()
+                ),
+            }
+        }
+        match &self.writer {
+            Some(w) => w.saver.submit(job),
+            None => Submitted::Stopped,
+        }
+    }
+}
+
+static GLOBAL: Mutex<Global> = Mutex::new(Global::new());
 
 /// Queue `job` on `to`, else on the process-wide saver (started on first use).
 pub(super) fn submit(to: Option<&Saver>, job: SaveJob) -> Submitted {
     if let Some(s) = to {
         return s.submit(job);
     }
-    let mut g = GLOBAL.lock_recover();
-    if matches!(*g, Global::Idle) {
-        *g = Writer::start(QUEUE).map_or(Global::Failed, Global::Running);
-    }
-    match &*g {
-        Global::Running(w) => w.saver.submit(job),
-        Global::Idle | Global::Failed => Submitted::Dropped { warned: false },
-    }
+    GLOBAL.lock_recover().submit(job, Instant::now())
 }
 
 /// Stop the process-wide saver: write what is queued, until `deadline` (see the module doc).
 /// Saves submitted meanwhile go to a new writer.
 pub(crate) fn flush(deadline: Instant) -> Flushed {
-    let taken = std::mem::replace(&mut *GLOBAL.lock_recover(), Global::Idle);
-    match taken {
-        Global::Running(w) => w.finish(deadline),
-        Global::Idle | Global::Failed => Flushed::Drained,
+    let taken = std::mem::replace(&mut *GLOBAL.lock_recover(), Global::new());
+    match taken.writer {
+        Some(w) => w.finish(deadline),
+        None => Flushed::Drained,
     }
 }
 
@@ -507,283 +559,4 @@ pub(super) fn write_logged(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    fn job(dir: &std::path::Path) -> SaveJob {
-        SaveJob {
-            model: "m".into(),
-            dir: dir.to_path_buf(),
-            image_name: "cam1.jpg".into(),
-            img: super::super::frames::Kept::unaccounted(RgbImage {
-                width: 8,
-                height: 8,
-                rgb: vec![100; 8 * 8 * 3],
-            }),
-            predictions: Vec::new(),
-            save_ref: false,
-            upload: None,
-            max_mb: 0,
-            max_age_days: 0,
-            data_root: dir.parent().unwrap_or(dir).join("data-root"),
-        }
-    }
-
-    /// A budget on a drive with plenty of room.
-    fn roomy() -> Budget {
-        Budget::with_free(Box::new(|_| Some(u64::MAX)))
-    }
-
-    /// A full queue drops the save, counted; only the first drop of an interval warns.
-    #[test]
-    fn a_full_queue_drops_with_one_warning() {
-        let dir = crate::test_dirs::TempDir::unmade("save-test");
-        let (saver, rx) = Saver::unstarted(1);
-        assert_eq!(saver.submit(job(&dir)), Submitted::Queued);
-        assert_eq!(saver.submit(job(&dir)), Submitted::Dropped { warned: true });
-        assert_eq!(
-            saver.submit(job(&dir)),
-            Submitted::Dropped { warned: false },
-            "rate-limited"
-        );
-        assert_eq!(saver.dropped(), 2);
-        // The queued one is written by whoever drains the queue.
-        write(rx.try_recv().unwrap());
-        assert!(dir.join("cam1_od.jpg").is_file());
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            ["cam1_od.jpg"],
-            "written in place by a rename, no temporary file"
-        );
-        assert!(rx.try_recv().is_err(), "the dropped ones are gone");
-        // A writer that is gone drops too.
-        drop(rx);
-        assert!(matches!(saver.submit(job(&dir)), Submitted::Dropped { .. }));
-    }
-
-    fn files_in(dir: &std::path::Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .map(|d| {
-                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
-    }
-
-    /// RA-075: a stop writes what is queued and ends the thread (before, the thread was
-    /// detached and queued saves were lost without a word).
-    #[test]
-    fn finish_writes_the_queue_and_ends_the_thread() {
-        let dir = crate::test_dirs::TempDir::unmade("save-flush");
-        let w = Writer::start(4).unwrap();
-        for name in ["a.jpg", "b.jpg", "c.jpg"] {
-            let j = SaveJob {
-                image_name: name.into(),
-                ..job(&dir)
-            };
-            assert_eq!(w.saver.submit(j), Submitted::Queued);
-        }
-        let queued = w.saver.queued.clone();
-        assert_eq!(
-            w.finish(Instant::now() + Duration::from_secs(30)),
-            Flushed::Drained
-        );
-        assert_eq!(files_in(&dir), ["a_od.jpg", "b_od.jpg", "c_od.jpg"]);
-        assert_eq!(queued.load(Ordering::Acquire), 0);
-    }
-
-    /// Past the deadline the saves still queued are reported (and logged), and the thread is
-    /// left to finish on its own.
-    #[test]
-    fn finish_past_the_deadline_reports_what_is_left() {
-        let dir = crate::test_dirs::TempDir::unmade("save-late");
-        let w = Writer::start(4).unwrap();
-        // Large frames: encoding them takes long enough that none is done at once.
-        let big = || RgbImage {
-            width: 2000,
-            height: 2000,
-            rgb: vec![90; 2000 * 2000 * 3],
-        };
-        for name in ["a.jpg", "b.jpg", "c.jpg"] {
-            let j = SaveJob {
-                image_name: name.into(),
-                img: super::super::frames::Kept::unaccounted(big()),
-                ..job(&dir)
-            };
-            assert_eq!(w.saver.submit(j), Submitted::Queued);
-        }
-        let queued = w.saver.queued.clone();
-        let Flushed::Left(n) = w.finish(Instant::now()) else {
-            panic!("drained at once");
-        };
-        assert!((1..=3).contains(&n), "{n}");
-        // The thread goes on writing them.
-        let t = Instant::now();
-        while queued.load(Ordering::Acquire) > 0 {
-            assert!(t.elapsed() < Duration::from_secs(60), "never written");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// The process-wide saver starts again after a flush (the Windows service restarts in
-    /// process).
-    #[test]
-    fn the_global_saver_starts_again_after_a_flush() {
-        let dir = crate::test_dirs::TempDir::unmade("save-global");
-        let deadline = || Instant::now() + Duration::from_secs(30);
-        // Another test's registry shutdown may flush the global saver at the same time, and
-        // then writes this test's save itself: wait for the file rather than for this flush.
-        let written = |want: &[&str]| {
-            let t = Instant::now();
-            while files_in(&dir) != want {
-                assert!(
-                    t.elapsed() < Duration::from_secs(30),
-                    "{:?}",
-                    files_in(&dir)
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        assert_eq!(submit(None, job(&dir)), Submitted::Queued);
-        assert_eq!(flush(deadline()), Flushed::Drained);
-        written(&["cam1_od.jpg"]);
-        let again = SaveJob {
-            image_name: "cam2.jpg".into(),
-            ..job(&dir)
-        };
-        assert_eq!(submit(None, again), Submitted::Queued, "a new writer");
-        assert_eq!(flush(deadline()), Flushed::Drained);
-        written(&["cam1_od.jpg", "cam2_od.jpg"]);
-    }
-
-    /// RA-110: a save that fails at once (here: its folder is a file) warns once per interval,
-    /// not per frame, and the next warning counts the ones held back.
-    #[test]
-    fn failed_writes_warn_once_per_interval() {
-        let root = crate::test_dirs::TempDir::new("save-fail");
-        let dir = root.join("blocker");
-        std::fs::write(&dir, b"not a folder").unwrap();
-        let throttle = LogThrottle::default();
-        let clock = Instant::now();
-        let warned: Vec<Option<u64>> = (0..10)
-            .map(|_| write_logged(job(&dir), &throttle, &mut roomy(), clock))
-            .collect();
-        assert_eq!(warned.first(), Some(&Some(0)), "{warned:?}");
-        assert!(warned.iter().skip(1).all(Option::is_none), "{warned:?}");
-        assert_eq!(throttle.held_back(), 9);
-        // A write that works logs nothing and holds nothing back.
-        let ok = crate::test_dirs::TempDir::unmade("save-ok");
-        assert_eq!(write_logged(job(&ok), &throttle, &mut roomy(), clock), None);
-        assert_eq!(throttle.held_back(), 9);
-        // Past the interval (a clock started that long ago), the next failure reports the 9.
-        let earlier = Instant::now()
-            .checked_sub(crate::metrics::LOG_THROTTLE_INTERVAL * 2)
-            .unwrap();
-        assert_eq!(
-            write_logged(job(&dir), &throttle, &mut roomy(), earlier),
-            Some(9)
-        );
-    }
-
-    /// S1: below the free-space floor a save is refused (nothing written), warned through its
-    /// own throttle (the write failures' is untouched); back above it, saves go on.
-    #[test]
-    fn a_save_below_the_free_space_floor_is_refused() {
-        let dir = crate::test_dirs::TempDir::unmade("save-floor");
-        let free = std::sync::Arc::new(AtomicU64::new(FREE_FLOOR_BYTES - 1));
-        let probe = free.clone();
-        let mut budget = Budget::with_free(Box::new(move |_| Some(probe.load(Ordering::Relaxed))));
-        let failures = LogThrottle::default();
-        let clock = Instant::now();
-        for _ in 0..3 {
-            assert_eq!(write_logged(job(&dir), &failures, &mut budget, clock), None);
-        }
-        assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
-        assert_eq!(
-            budget.floor_log.held_back(),
-            2,
-            "one warning, two held back"
-        );
-        assert_eq!(failures.held_back(), 0);
-        free.store(FREE_FLOOR_BYTES, Ordering::Relaxed);
-        write_logged(job(&dir), &failures, &mut budget, clock);
-        assert_eq!(files_in(&dir), ["cam1_od.jpg"]);
-    }
-
-    /// S1: the running count of the folder's own bytes starts from what is there and makes the
-    /// thread prune once it passes the cap by the slack: the oldest saved images go, foreign files
-    /// stay, and the count follows the prune.
-    #[test]
-    fn the_running_count_prunes_past_the_cap() {
-        const MB: u64 = 1024 * 1024;
-        let dir = crate::test_dirs::TempDir::new("save-count");
-        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-        for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg", "user.jpg"] {
-            let p = dir.join(name);
-            std::fs::write(&p, vec![0u8; (4 * MB) as usize]).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&p)
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
-        }
-        // Cap 1 MB: 12 MB of own files is past 1 MB + 8 MB of slack.
-        assert_eq!(slack(MB), 8 * MB);
-        let mut budget = roomy();
-        let mut j = job(&dir);
-        j.max_mb = 1;
-        write_logged(j, &LogThrottle::default(), &mut budget, Instant::now());
-        assert_eq!(files_in(&dir), ["cam1_od.jpg", "user.jpg"]);
-        let own = std::fs::metadata(dir.join("cam1_od.jpg")).unwrap().len();
-        assert_eq!(budget.bytes, Some(own));
-        // Under the cap the count only grows.
-        let mut j = job(&dir);
-        j.max_mb = 1;
-        j.image_name = "cam2.jpg".into();
-        write_logged(j, &LogThrottle::default(), &mut budget, Instant::now());
-        assert!(budget.bytes.unwrap() > own);
-        assert_eq!(files_in(&dir).len(), 3);
-    }
-
-    /// S1 review: a save_image_path that is, holds or lies inside a protected folder of the data
-    /// root (a config file can hold one) is never pruned by the thread, however far past the cap.
-    #[test]
-    fn the_thread_never_prunes_a_protected_folder() {
-        const MB: u64 = 1024 * 1024;
-        let root = crate::test_dirs::TempDir::new("save-protected");
-        for dir in [root.to_path_buf(), root.join("tools")] {
-            std::fs::create_dir_all(root.join("auth")).unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
-            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-            for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg"] {
-                let p = dir.join(name);
-                std::fs::write(&p, vec![0u8; (4 * MB) as usize]).unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(&p)
-                    .unwrap()
-                    .set_modified(old)
-                    .unwrap();
-            }
-            let mut j = job(&dir);
-            j.max_mb = 1;
-            j.data_root = root.to_path_buf();
-            write_logged(j, &LogThrottle::default(), &mut roomy(), Instant::now());
-            let files = files_in(&dir);
-            for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg", "cam1_od.jpg"] {
-                assert!(
-                    files.iter().any(|f| f == name),
-                    "{}: {files:?}",
-                    dir.display()
-                );
-            }
-        }
-    }
-}
+mod tests;

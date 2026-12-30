@@ -2,15 +2,771 @@
 
 All notable changes to Blue Onyx Prism are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Finding IDs (`RR-*`) point to
-`docs/PRODUCTION_REVIEW.md`, which has the evidence behind each entry.
+`docs/history/PRODUCTION_REVIEW.md`, which has the evidence behind each entry.
 
 ## [Unreleased]
 
-The release-readiness review (phases 1-10, PRs #121-#131 and this phase), grouped by what you will notice.
+## [0.3.1] - 2026-12-20
+
+A maintenance release: newer packages for the model export and training environments, and a fix for RF-DETR
+training. Nothing to change in your settings. The OpenVINO and ONNX Runtime versions are those of 0.3.0.
+
+### Changed
+
+- **Tray app:** `tray-icon` 0.28 and `tao` 0.38. On Windows the app no longer keeps using the processor after the
+  pointer left its icon; on macOS a Control-click opens the menu too.
+- **Model export and training environments: newer Python packages (#187).** Ultralytics 8.4.227, transformers 5.26.0,
+  huggingface-hub 2.6.0; for training also rfdetr 1.13.0, ultrafast-pycocotools 0.1.20, SciPy 1.18.1, PyAV 19.0.2 and
+  yt-dlp 2026.11.23; the toolchain's uv is 0.13.13. Both environments rebuild once, at their next use. Models you
+  exported stay valid: the new exporters write the same graphs.
+- **Both environments run Python 3.13 instead of 3.11**, which gets security fixes only until October 2027 (3.13:
+  October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
+  touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
+
+- **The commands for the first account, a forgotten password, the API token and the SAM 3 login say how to run
+  them on your system, with a Copy button.** "Run this as the service's account" said little to someone who is no
+  administrator by trade. The pages now say which window to open and what it asks for. In Docker they show
+  the `docker exec` line instead of a `sudo` line that cannot work there. The sign-in page says how to reset a
+  forgotten password on each system, with a link to the guide.
+- **A machine that cannot train a model says so before you collect.** Home, the Collect tab and *Suggested next*
+  say it beside *Turn on collecting*, and that the frames can be trained on another machine. It used to come up
+  only once an export was ready.
+- **Config's Night / IR section says what acts by day too.** Only the two thresholds are for night. The person
+  width/height limits, the potted plant rule and static-box suppression work in daylight as well, where a width/height
+  limit can lose a person who lies, sits or crouches. Nothing changed in what they do.
+- **Linux: the comments in the service's unit file say to put your own settings in a drop-in**
+  (`sudo systemctl edit blue-onyx-prism`), which updates keep, not in the file itself.
+
+### Fixed
+
+- **`ort:cuda` can be chosen while the service runs on DirectML.** With ONNX Runtime CUDA installed too, the
+  Config page greyed it out as not available. Now you can choose it, and it says that the service has to be
+  restarted ([Troubleshooting](docs/guides/troubleshooting.md#an-ort-device-shows-as-unavailable)). The other way
+  round as well.
+- **OpenVINO is not downloaded beside the one that `OPENVINO_INSTALL_DIR` names.** The service uses that one, so its
+  own download was never used. When OpenVINO is not in the folder the variable names, Home and the log say so.
+- **An OpenVINO that loads but does not work is named in the error.** It is damaged or too old. On Linux and macOS
+  the message said that it was not found, as it did of one that does not load. With `auto_download` off, Home now
+  links to the download when the service's own copy is damaged.
+- **`ort:cuda:N` no longer shows the name of a hidden card** when `CUDA_VISIBLE_DEVICES` hides some of several
+  cards.
+- **A download no longer replaces a model of your own.** A model you trained and saved under the name of a
+  catalog model (`IPcam-general.onnx`) was overwritten without a copy when its class file (`.yaml`) was
+  missing: at the next start of the service, after a device change, or by a download you started. A model
+  saved over a downloaded one was at risk at the next update of the catalog. Now such a download stops before
+  it starts and says which file is in the way and what to do; your model is used as it is
+  ([Models](docs/guides/models.md#catalog-models)). A downloaded model file that is damaged looks the same, so
+  it is no longer repaired by itself: delete it and download again. A missing or empty one still is.
+- **An export no longer replaces a model of your own.** A model saved over one you had exported
+  (`yolo26n.onnx`) was deleted when that model had to be exported again after an update. Such an export now
+  stops before it downloads anything and says which file is in the way and what to do
+  ([Models](docs/guides/models.md#what-an-export-does)).
+- **A power cut right after a download or an export no longer leaves a broken file that counts as installed.**
+  The files are written out to the disk before they count. On Windows an antivirus that holds a new file for a
+  moment no longer makes an install fail.
+- **Remove and delete files… keeps the class file another model needs.** With `cam.onnx` and `cam.xml` in the
+  models folder, removing one deleted `cam.yaml` too, and the other then ran with the wrong class names.
+  *Delete files…* of a catalog model did the same.
+- **Delete files… no longer deletes a model of your own under the name of a downloaded or exported one.** It
+  went by the file name, so a model you trained and saved as `IPcam-general.onnx` or `yolo26n.onnx` was
+  deleted with ours. It now stays, and so do a model you exported by hand and an OpenVINO model
+  (`yolo26n.xml`); the page says which file is yours.
+- **A class file you edited is no longer replaced or deleted**, by a download, an export or *Delete files…*. It
+  stops the next download or export of that model until you move it away or delete it. *Delete files…* also
+  keeps a class file that another model in the config uses.
+- **Runtimes in use, and exported models during an export or a training, are not removed.** An exported model
+  could be deleted while an export or a training was reading its weights, and OpenVINO, ONNX Runtime or the
+  CUDA libraries while a `benchmark` on the command line or a second copy of the service had them loaded. Both
+  are refused now, with the reason.
+- **A download no longer fills the disk.** It stops before it would leave less than 1 GB free, and says how
+  much to free and where. Free space is checked before the download, and for an archive again before it is
+  unpacked; what is downloaded by then is kept for the next try
+  ([The disk is full](docs/guides/troubleshooting.md#the-disk-is-full)).
+- **Setting up the training environment or the export toolchain no longer fills the disk.** Auto-label, the overlap
+  check, the dataset check, a footage import and a model export set up what they need, up to 6.5 GB, without asking
+  for free space. Now they stop before they download anything when less than 1 GB would stay free, and say how much
+  to free and where. An outdated environment that is replaced counts as free space, for a training run too, which
+  could be refused for space it did not need.
+- **A training run or an import is no longer refused with "0 B free" on a network folder** whose server does not
+  tell its size.
+- **The server no longer restarts again and again when an antivirus program deletes a downloaded runtime.** Each
+  install was deleted, downloaded again and loaded with a restart, without end. After three installs that were
+  gone again it is no longer downloaded. The model then runs on another device where it can, or says why it does
+  not run and what to do. **Download** (Config > Resources) tries again.
+- **A changed `download_dir` applies to downloads too after *Restart server*.** Archives were still stored in the
+  old folder until the service itself was restarted, so a full disk stayed full. *Restart server* also gets
+  downloads going again after an internal error stopped them.
+- **A download asked for right after its job was cancelled is no longer lost.** While the cancelled one was still
+  stopping, the new request did nothing. Now the download starts again once the old one has stopped.
+- **The diagnostics zip of the web page has the logs of the folder in use.** After a changed `log_path`, and
+  before the restart that applies it, the zip looked in the new folder and held no log files.
+- **With an OpenVINO of your own system in use, the service's own copy is no longer downloaded for a change of
+  device while `auto_download` is off**, and the server no longer restarts for one that it cannot use.
+- **A command run without the right to read the service's config file no longer answers for an empty one.**
+  `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
+  They now say that the file could not be read, how to run the command on your system, and where the guide says
+  [how to give files back to the service](docs/guides/troubleshooting.md#the-service-may-not-read-its-own-files).
+- **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
+  and the service's config file, and that the service has to be restarted afterwards. The short one looked at
+  another config file.
+- **A deleted HTTPS certificate is reported in the log.** When `cert.pem`, `key.pem` or a file of your own
+  certificate was deleted while the service ran, nothing said so until the next start, which made a new
+  certificate or, with your own files, left the web UI down. The log now names the missing file, and the service
+  keeps using the certificate it has until it is restarted. Files it was not allowed to read are used soon after
+  you give it the right, without a restart.
+- **Sign-in comes back by itself when the accounts file could not be read for a moment**, because an antivirus
+  held it or its rights were wrong. It stayed closed until the file changed or the service was restarted.
+- **The page for the first account no longer waits when another process holds the accounts lock.** It could take
+  30 seconds to open.
+- **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
+  outside it reaches.
+- **With `bind_address` set to one network address of the server, the addresses shown are the ones that answer.**
+  `setup-code`, `tls-fingerprint` and the log named `https://localhost:32169/`, where nothing answers then, and
+  `diagnostics` left out the running service's devices and metrics. A new HTTPS certificate now names that address
+  too; the one you have stays until you run `tls-regenerate`. With `127.0.0.1` the two commands list only `localhost`,
+  and with the default `0.0.0.0` no IPv6 address of the server, which the service does not answer on.
+- **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
+  you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
+  the log said so. The next save on any page then replaced the file, with every other edit in it, and without
+  a save the service did not come up at its next start. Now a red box on every page says what is wrong, and
+  goes away once the file is repaired. The Config page asks before it saves over such a file, and your file is
+  kept beside the new one as `<config file>.bad-<date>-<time>`; every page says where for 10 minutes. When no
+  copy can be kept, nothing is saved. A file the service cannot read is no longer saved over either. A file
+  saved with a UTF-8 byte order mark, as some Windows editors do, now works.
+  [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after an
+  edit.
+- **A misspelled setting in the config file is no longer dropped without a word.** `confidence_treshold` did
+  nothing, and the next save removed it from the file; only for the `collect` section was the log meant to say
+  so, and at a start it did not. Now the log and a grey box on every page name each setting this version does
+  not know, with the one you probably meant. The file is still used. The models JSON on the Config page says
+  which settings it left out of a save
+  ([Troubleshooting](docs/guides/troubleshooting.md#a-page-says-the-config-file-has-a-setting-it-does-not-know)).
+- **The warning about an overlap rule that names the same label twice is in the log of a start too.** It was
+  written before the log was open.
+- **Restart server no longer ends the service when the config file lists no models.** Such a file now means
+  the default model wherever the service reads it, as it did at a start: the model runs as soon as you save
+  the file. The file itself changes only at the next save on a page, or at the next start. `fetch` and
+  `list-resources` count that model too, and say so when there is no config file at the path they were given.
+- **RF-DETR training no longer fails at its final export check although the model is fine.** Where two candidates
+  had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
+  for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way
+  keeps its checkpoint: **Retry export** finishes it.
+- **An RF-DETR model you trained detects as it should.** Added with *Add to config* or without choosing a
+  family, it was run as a D-FINE model. And OpenVINO ran it in half precision on a GPU or an ARM CPU, where
+  such a model can lose most of its confidence; now it uses full precision, which is slower. On the machine
+  that trained it the model needs no change. For a model trained with 0.3.0 or earlier and copied from another
+  machine as `.onnx` and `.yaml`, add the line `family: rfdetr` at the end of the `.yaml` and restart the
+  server ([how and why](docs/guides/models.md#adding-a-model-by-path)). Benchmark such models again and save
+  their threshold again: saved results, also in Tune and History, and a threshold picked from them are from
+  before, and it may now be too low.
+- **An export can no longer empty an image of the dataset.** With *X-AnyLabeling: also the unreviewed frames
+  sent to review* ticked, a frame sent back to review while the export ran was exported twice, and the second
+  copy went through a hard link onto the dataset's own image, which was left with 0 bytes. Such a frame is now
+  exported once, and an export never writes over a file that is there.
+- **A training dataset never mixes up two held-out images with nearly the same name.** In your own YOLO
+  folder, an image in `val` and one in `test` whose names differ only in upper and lower case (`IMG_1.jpg`,
+  `img_1.jpg`) are one file on most disks, and the second was written over the first, which could be your own
+  image. Two that differ only in the ending (`a.jpg`, `a.png`) shared one label file. The second one now gets
+  a name of its own.
+- **A list of held-out images that cannot be read stops the training run.** In a YOLO folder of your own, a
+  `heldout.txt` or `test.txt` saved as UTF-16 (what `>` in Windows PowerShell 5.1 writes), or one that another
+  program held at that moment, was ignored without a word: the images you had set aside for testing were trained
+  on. Now the run stops and names the file; save it as UTF-8. Names in the list that match no image are counted in
+  a warning. A folder of images or labels, an image or an `export.json` that is there but cannot be read stops the
+  run too; such images were left out, and a frame could train as empty. A `manifest.json` that is no manifest is
+  named in a warning. The page shows these warnings before you queue the run, and so does `train prepare --dry-run`
+  ([Input](docs/training/export.md#input-review-exports)).
+- **A class list saved with a byte order mark no longer makes a second class.** Old Notepad and `Out-File -Encoding
+  utf8` put an invisible mark at the start of `classes.txt`. The first class then stood twice in the class picker,
+  or the model learned a "person" that matched no alert in Blue Iris. A benchmark on such a folder of your own
+  images had the same fault. If you trained on such a folder, train again.
+- **A power cut right after `train prepare` no longer leaves a dataset with empty files.** An empty label file means
+  "no objects", so a training on it would have learned wrong. On Windows an antivirus that holds a new image for a
+  moment no longer makes a training run fail while it writes its images.
+- **A camera day is never trained on and tested on because two exports split it differently.** With several
+  exports ticked, one could hold a day out while another had other frames of the same camera and day to train
+  on. Frames of one day are near copies, so the scores read too high. Such a day is now used for testing only,
+  and the run names the days and the exports. When nothing is left to train on, the run is refused, and says
+  which export to leave out, or to use alone, where that helps.
+  A new run of such mixed exports has another held-out set, so its scores no longer compare with those of
+  older runs. Runs of exports that agree are unchanged.
+- **Review no longer loses or misplaces an edit made while a save is on its way.** The frame could still be
+  edited until the next one was on screen, and such an edit was lost without a word; a held arrow key moved a
+  box of the next frame, and a save during a drag kept the half-way position. Now the page pauses from the
+  save until the next frame is there, and shows it when that takes a moment. After 20 s without an answer it
+  is free again, with your edits, and says that the save may or may not have arrived.
+- **A refused save in Review stays with its frame.** When the frame changed since you opened it, the message
+  names it and **Reload frame** can be pressed at once (it was covered for about 8 s). Back or Next can no
+  longer leave the frame meanwhile.
+  Saving again after the next frame failed to load, and reloading the page during a save, no longer say that
+  someone else changed the frame.
+- **Accept or Reject this spot on all frames now changes the frame on screen at once.** It used to wait for
+  the other frames, so a save in between stored the box as it was before. It stops when you change that box
+  while the other frames are counted.
+- **A decision made in Review while you drag a box is kept.** With the mouse button still down, a key such as
+  Reject could be lost when a second finger or a save stopped the drag, and Delete could move another box to
+  the deleted one's place. Now any other key ends the drag where the box is.
+- **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
+  used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
+  work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the
+  file's version. Folders exported by an older version hold no record of the export, so their files are listed
+  too wherever they differ from Review.
+- **An X-AnyLabeling import no longer rejects boxes you never saw there.** A box that was found or accepted after
+  the export, or left out of the export because it was flagged for a decision, was missing from the file and so
+  counted as rejected: training then took a real object for a false alarm. Such boxes are now left out of the
+  labels; the result says how many and on which frames, and the log names those frames. A box you removed in
+  X-AnyLabeling is still a rejection, unless an older version made the folder: then only boxes that were accepted
+  count as rejected, since it is not known what the files showed.
+- **A box you only adjusted in X-AnyLabeling is no longer a false alarm.** Its old place counted as rejected
+  although the object is there. It is now a duplicate.
+- ***Import unchecked files too* leaves a file alone when boxes on its frame still wait for your decision.** The
+  frame used to become reviewed without anybody having seen them.
+- **An X-AnyLabeling import says which files it cannot use.** A second file for the same frame (a backup copy)
+  and a damaged file of an exported frame are now errors in the result. Before, the backup could overwrite the
+  other file's labels, and the damaged file was skipped without a word.
+- **A file X-AnyLabeling marked as failed is counted as unchecked in an import.** It used to be skipped
+  without a word. *Import unchecked files too* never imports it.
+- **The dataset's clean-up never deletes images you put into a day folder yourself.** They were taken for
+  collected frames and went with the oldest once the folder passed its size or age limit. They stay now, also
+  with a LabelMe file beside them, do not count toward the limit, and the Collect tab shows them on their own.
+- **The dataset's clean-up no longer deletes past a program that is writing labels.** When a command such as
+  `blue-onyx-prism train autolabel` held the dataset's lock for more than 30 s, the clean-up went on without it,
+  and could delete a frame whose labels were being saved. Now it stops and deletes the rest at its next pass. The
+  log says so, and the Collect tab under *Last error* when no error stands there. While such a program hangs,
+  saving frames is no longer held up for 10 s each either.
+- **The clean-up takes only the deleted frames out of the dataset's list.** The other frames of that day lost what a
+  newer version had noted about them, and damaged entries were thrown away. On a network share, a frame whose image
+  could not be looked at just then, or whose share was gone for a moment, lost its entry, and Collect and Review
+  no longer showed it. Now every other entry stays as it is. `blue-onyx-prism repair-index` brings back frames that
+  were lost this way.
+- **The clean-up no longer keeps a frame for ever because a class name was only spelled another way.** A model's
+  `motorbike` that became your list's `motorcycle` counted as your decision. The clean-up may now delete frames it
+  kept before for this reason only, and *Too small* on the Refine tab now hides such boxes too.
+- **A box whose class name was only spelled another way is no longer taken for one you changed.** Among boxes
+  stacked on one object, such a box was kept instead of one with a better score. The dataset check suggested no
+  other class and no tighter box for it; the next check can, and may count more loose labels. After the next
+  review export, frames showing nothing but such boxes at a parked spot count toward the 20 kept per spot, so
+  training may leave some out.
+- **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
+  said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
+  the message after it now give that number.
+- **The bulk accept question counts what it will do.** It names the frames, the boxes that are accepted and the
+  waiting boxes that are rejected, and leaves out frames that would fail. A frame it cannot accept, because all its
+  boxes are of classes you do not want, is now left as it is; its boxes used to be rejected without a word. Such
+  frames no longer use up the number of frames one run takes, so they cannot hold up the frames behind them.
+- **No training run starts while the drive of the folder under review is unplugged.** The list of camera days kept
+  out of training for good is in that folder, and a missing folder was read as an empty list. The run and its
+  preview now say what is missing. This also holds for a folder you chose that was never created: create it if
+  nothing was ever collected there. *Retry export* works without the drive.
+- **The collector never makes the dataset folder again when its drive is gone.** With the drive unplugged, frames
+  went into a new folder of the same name on the system disk. Now nothing is saved until the drive is back;
+  detection goes on, Home and Collect name the folder, and collecting starts again by itself. An import into such
+  a folder is refused before it starts. This also holds when the dataset folder is a link to the drive, and when
+  something else, saved images for example, has made the drive's folder again. If you delete a dataset folder you
+  chose while the service runs, create it again yourself. For the same reason
+  `blue-onyx-prism train import` creates no dataset folder while one you chose (`collect.dir` or `collect.review_dir`) is
+  not there; it still imports into a folder that exists.
+- **The finished frames of an auto-label that crashed are kept while the drive is gone.** With the dataset folder
+  itself under review, they were deleted at the next start without having been written.
+- **A save says that the drive is gone.** When it went during the save, Review said that someone else had changed
+  the frame, and reloading it dropped your edits. The edits now stay, and you can save again when the drive is
+  back.
+- **Review and auto-label say that the folder is missing instead of "nothing found".** With the drive of the folder
+  under review unplugged, the bulk tools, the camera spots, auto-label with its preview and the overlap check
+  answered as if nothing matched, and a spot could make an empty folder in the drive's place. A class list saved
+  meanwhile says that the waiting boxes were not rejected, and how to have it done later.
+- **An image that is missing or cannot be read no longer stops labelling with a model.** The other frames are
+  labelled. The frame itself is left as it was, and the summary says how many frames got no result and names
+  the first.
+- **Auto-label says what it left out.** A run in which no frame got a result ended as done, and files it could
+  not read were mentioned only in the preview. When the labelled frames cannot be put in the review queue, the
+  error now says that they are saved and where to find them. *Find missing labels* now also says how many
+  unreviewed frames stay out because of their own limit.
+- **Self-training no longer sends a frame back to review for a box you already rejected.** When a newly trained
+  model found that box again, the frame went back as "1 new box" and left your exports, with nothing on it to
+  decide. A box that was rejected as a duplicate, by a rule, by score or class in bulk, or by saving the frame
+  can still bring the frame back. So can a model's hint (such as a box below the threshold) that you rejected by
+  itself without a reason: it is stored like one that saving rejected.
+- **An import no longer takes in the dataset's own pictures.** A folder that holds the dataset or the training
+  folder, a whole drive for example, brought them in a second time, so that they could be used for training and for
+  testing. Those folders are now left out, and an import of one of them is refused. Of the folder under review and
+  the one the frames are saved to, only the frames are left out; clips beside them are still read. To add an image you
+  put into the dataset folder yourself, copy it to another folder first
+  ([Import](docs/training/import.md#sources)).
+- **A video you imported before is not imported a second time.** Under another name, date or camera, its frames could
+  be used both for training and for testing, which makes a model look better than it is. An import now skips such a
+  video, and all but one of several copies in one folder, and names it with the date it came in. The preview
+  leaves it out too. To import a video again, delete the frames it left; the message names the files. Videos
+  imported before this version are not recognised. A video from the web is known by its file, and from some large
+  sites (YouTube, for example) also by the site's ID
+  ([Import](docs/training/import.md#sources)).
+- **A video from an ordinary web page no longer leaves a piece of its URL's query in the frames' records.** For a
+  page with a plain video tag, that piece could be a token.
+- **An image that goes or cannot be read during an import no longer stops it.** It is left out and counted.
+  Folders that cannot be read are counted too, and a chosen folder that cannot be read is named as the error.
+- **An import that stops while it writes says how many frames are already in the dataset.** This also holds
+  after a Cancel. For a video URL it also names the frames to delete before you import it again: they would come in
+  twice. When the frames cannot be put in the review queue, it says that they are there and where to find them.
+- **A dataset check or overlap check no longer ends as done when the drive went.** With the drive of the folder
+  under review unplugged during the check, it could end with "0 frames checked". Now it fails and names the
+  folder. The exception is a Linux mount point used as the folder itself, which stays behind empty. The
+  overlap check also says how many files it could not read, before it starts and at the end.
+- **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
+  button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
+  of the button did nothing; now it starts the run.
+- **Turning the update check on or off no longer asks for a restart.** `check_updates` always applied at once, but
+  the pages counted it as a change that waits for a restart.
+- **Settings that need the service or the program restarted say so until that is done.** The note for a changed
+  `log_path` or `log_format` went away after **Restart server**, although that does not apply them. A changed
+  `openvino_dir` or `onnxruntime_dir` was said to need only **Restart server**, which cannot replace a library that
+  is already loaded. The message after a save and the note at the top of the pages now say which restart is needed,
+  and the restart buttons show only when they would apply something. The note also stays when the Windows service
+  starts its server again in the same process, for example after a failed start.
+- **`--force-cpu` and `--save-ref-image` stay on until the program ends.** *Restart server* or an edit of the
+  config file switched them off. Now only the end of the program does, or you on the Config page.
+  They are still never written to the file by themselves.
+- **A `log_level` edited in the config file applies within 2 s.** The pages showed the new level at once, but the
+  log kept the old one until *Restart server*. The Windows service now also takes the level of a config file that
+  was repaired after a failed start.
+- **After a restart that fails, the time zone and log level in use are again those the pages show.** Times and file
+  names could go on in the time zone of the file that was not used.
+- **A log level set on the Logs page right before or during a restart of the server stays.** The restart could put
+  the old one back.
+- **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
+  mistyped or removed from the config, and no other install was found, the `ort:` devices were gone. The
+  library in use now stays in use until the service or the program is restarted.
+- **No false advice about `OPENVINO_INSTALL_DIR` on Windows.** After **Restart server** with a changed
+  `openvino_dir`, the log and the status page told you to unset a variable that the service had set itself.
+- **The fingerprint a command prints is the one of the certificate in use.** When the service started for the first
+  time, or renewed its HTTPS certificate, while `setup-code`, `tls-fingerprint` or `tls-regenerate` ran, each could
+  make a certificate of its own, and the printed fingerprint did not match the browser's. Now they take turns and
+  use the one that is there; `tls-regenerate` still always makes a new one, and the service switches to it. A
+  certificate with less than 30 days left is still renewed by the service, which changes its fingerprint.
+- **A GPU that stopped answering is no longer tried again and again.** The model was loaded on the same GPU
+  again after 10 s, and each try could keep another copy of it in GPU memory. Now the model runs on the CPU
+  (or another GPU) until the driver answers or the service is restarted, and Home says so. A benchmark in the
+  service does not start on such a GPU, and labelling with one of your models uses the next device.
+  In a benchmark, the row of such a GPU now says that saving the run replaces the model's earlier results on
+  every device (History keeps them), and advises to benchmark all its devices again once the GPU answers.
+  Home also says so when the model had left that GPU for lack of memory and it stopped answering at a later try.
+- **A model no longer keeps loading for good when its GPU stops answering in the middle of the load.** When one
+  of its first inferences failed while another never returned, the model could stay at "initializing" until a
+  restart, and so could the models after it. Now it goes on to the next device.
+- **A second GPU is no longer passed over while the service frees models on another one.** After several stopped
+  loads at once, a model could land on the CPU although the second GPU was fine.
+- **Annotated images go on being saved after an internal error in one of them.** Such an error ended the saving
+  until a restart, and the log said that the queue was full. Now only that image can be missing.
+- **The check by a second model (`verify`) comes back after an internal error in it.** It stayed off until the
+  model was loaded again. The requests being checked at that moment still get an error; later ones are answered
+  unchecked until it runs again, about 10 s at most.
+- **Compare no longer calls a model clearly worse after one camera day.** With labelled objects on a single
+  camera day (a single image on the built-in sets) every difference looked certain. Now such results show
+  without a ±, the models share a rank, and the headline says that there are too few camera days to tell
+  them apart. Their order stays. This also holds for the held-out frames of a model you trained, and a
+  threshold picked on a single day asks before it is saved. History calls
+  no such difference better or worse, also for older runs that were saved with a ± of 0.
+- **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
+  while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
+- **Compare no longer calls a model the best when none found anything.** With a score of 0.00 for every model it
+  still named one, and for ROC AUC with 0.50, which is guessing. Now it says that none is the best, and so do the
+  report and the command line; without any accuracy score they say that the order is by speed, and a fast model
+  that found nothing is no longer their best either. The note on a flat curve names this as its first reason; it spoke
+  only of the night model.
+- **Compare no longer calls a model fast that refuses requests in the burst test.** Its time covered the
+  answered requests only, and with no answer at all Compare showed the time of one image at a time
+  instead. Now more than 5% refused requests is "too slow", with or without a speed budget, the chip says
+  why, and a burst without an answer reads "no answer". Such a model moves down on Compare, and under *Best
+  first* on Home and Stats, without a new run. History compares the refused requests too. Its older entries
+  did not record them, so their burst times show without a verdict. The CSV has the burst test in three new
+  columns at its end.
+- **Benchmarks on held-out and exported frames count by camera day, as on Your cameras.** Each frame counted
+  on its own, so a threshold was judged on near copies of the frames it was picked on, and the ± came out too
+  small. Saved results change at once, without a new run: the ± is usually wider. With fewer than 4 camera
+  days the figures are marked low confidence; they can also be higher than before, because they are then counted
+  on the frames the threshold was picked on. Tune, its *Save all* and *Use as default* ask before they save such a
+  threshold, and `--apply-threshold` saves it with a note. Frames without a known camera or date
+  still count one by one. History does not judge the goal metric against older runs on frames that are neither
+  Your cameras nor a built-in set.
+- **History no longer calls a model more accurate because its labels were corrected.** When the images or their
+  labels changed between two runs, their accuracy shows without a verdict, with the reason. Speed is still judged
+  when both runs have the same number of images; runs of another number never compared, and still do not.
+  The report names no best model when the labels changed between its models. The Trained models tab says when the
+  runs of a group were not scored on the same images and labels, and its Comparison does not compare them. Runs
+  saved before 0.3.1 did not record their labels and are judged as before.
+- **A Comparison of training runs that says *not comparable* no longer marks the best values.** Only the time
+  still has one, and the runs are in the order they were queued instead of best first.
+- **The recommended device is one that keeps up with a burst.** The fastest device was recommended even when it
+  refused most requests of its burst test. Now another device that is as accurate is recommended, and the text
+  names each one that was passed over and what it refused. When all of them refuse too many, it is the one that
+  refused the smallest share. This needs a new benchmark with the burst test.
+- **`auto` prefers a GPU that keeps up with a burst too.** Among devices that are as accurate, one that refused more
+  than 5% of the requests of its burst test now comes after those that kept up; it is still used when they cannot
+  run. The CPU stays last, as before. The order is worked out from the saved results at each start, so after this
+  update a model on `auto` can move to another device without a new benchmark, also to another one than those
+  results still recommend. To keep a device, choose it for the model on the Config page.
+- **The benchmark report, and the command line after a run, name the threshold that Tune saves.** Both
+  printed the best one of another calculation, which Tune does not save. They now list the value per model
+  and device with the images it was picked on, or why there is none, and say how to save it;
+  `--apply-threshold` benchmarks again and saves what that run picks, unless you add `--threshold-search`.
+  The old figures stay, marked as the curve on all frames. The recommendation no longer names the old value,
+  also not that of results you already have.
+- **Tune, `--apply-threshold` and the API's `all=1` no longer save a threshold picked on images the model was
+  trained on without a word.** It can be too high or too low for new images. *Save all* on Tune left it out
+  already; now `--apply-threshold` and `all=1` do too, also with `confirm=1`, and name the model with the reason.
+  *Save* on Tune asks first, and `--threshold-search` shows the reason. When the record of a model's training
+  cannot be read, they say that instead, on Your cameras. Frames that the benchmark left out because the model
+  had seen them do not count. Not changed: a value you choose yourself, the threshold that is saved when a
+  trained model becomes the default, and the value the Config page fills in when you choose another device.
+- **An Undo on Tune that failed can be pressed again.** It took its own button away. *Save all* and *Save thresholds
+  only* also wait for each other now: the second took the Undo of the first away.
+- **With several models, the report says "Best" only when all of them were scored on the same images** and
+  trained on none of them. A model you trained counts as scored on the same images when it saw none of Your
+  cameras' frames.
+- **ROC AUC on Compare no longer counts a frame as a sure alert because of a fixed night threshold.** With *As
+  served* and a night threshold, a weak detection on a night frame ranked above every other frame.
+- **ROC AUC and Youden's J show no ± when all frames without an object are from one camera day**, and the
+  grade is no goal figure without a labelled object: it was the speed's alone.
+- **Compare no longer ranks a model that trained on frames of an export shown together with Your cameras.**
+- **Compare and Tune say which classes they count.** Compare takes the ones all models have, Tune the model's
+  own, so one model can show two figures.
+- **An As served result missing on Compare no longer says that its model is not in the config.** It says how to
+  run it.
+- **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
+  nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
+  device, or with the Download button for a model that had failed without it, was installed but not used: the
+  model stayed on another device or failed until someone restarted. The same happened when a model was
+  switched to a runtime downloaded earlier. The server now restarts itself to load it, and the message after
+  such a switch says so. The large CUDA downloads count too when you fetch them by hand with
+  `allow_large_downloads` off: one restart, once both are installed. If another build of ONNX Runtime is in
+  use already, restart the service or the program yourself.
+- **A damaged runtime no longer makes the server restart over and over.** When a file of a runtime in use was
+  deleted (by antivirus software, for example), the repaired copy waited beside it for the next start of the
+  service, but the server restarted itself again and again to load it. Now it does not, and the log says to
+  restart the service or the program.
+- **The server no longer ends when a restart finds no runtime that loads.** If an installed runtime turns out not
+  to work and there is no other, the server keeps serving its pages and the models show why they failed. Before,
+  the program ended, and a service was started again and again. A service also starts when there is no runtime at
+  all; one that is there but does not load still ends the start, and the service tries again.
+- **Restart server no longer loses saved settings.** When the new settings could not start (an `openvino_dir`
+  whose library does not load) or the config file was damaged, the server went back to the settings of its last start, and
+  the next save wrote those over the file. Now it goes back to what ran, with everything saved and applied
+  since.
+- **A deleted or mistyped `openvino_dir` or `onnxruntime_dir` no longer keeps the service from starting.** When
+  the folder was missing, empty or without the library, the service could stop at every start, or restart over
+  and over, for example after the folder of a release archive was deleted. Now it uses the runtime it downloads
+  (until that is there, an OpenVINO that is installed on the system), and Home and the log say which setting to
+  correct. Your config is not changed.
+- **With `auto_download` off, models run on the OpenVINO of the system.** They failed as missing a download
+  although that one was loaded and worked.
+- **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
+  loaded yet: *Restart server* is enough.
+- **A repaired or updated runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of
+  the CUDA libraries that had lost a file while in use was never used, also not after a restart of the service, and
+  an update of a runtime no model uses stayed beside the old one. The model, the Download button and the
+  *Resources* row now say that a restart of the service or the program is needed, and in a server that runs as
+  administrator or root, that only a start without those rights does it.
+- **Linux packages: the service runs the package's program after a change from the release archive.** The unit
+  file of the archive's install script stayed in `/etc/systemd/system` and hid the package's. The deb and rpm
+  packages now rename it, or print a warning with the commands when it was edited.
+- **Linux, macOS: importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the
+  system's temp folder.** One could stay when a version of the video broke off after its first part, for example
+  because its key was missing. You can delete old ones.
+- **Windows: saving no longer fails because an antivirus or the search indexer has the file open for a moment.**
+  Labels, records and benchmark results are now tried again for up to a second, as the config file already was.
+- **Files can be saved again on drives that refuse a change of file rights** (some network shares and other
+  mounts on Linux and macOS). The first save of a file worked there and every later one failed.
+- **A review export is on the disk before it appears.** After a power cut just after an export, its folder could
+  be there with empty files. An empty label file means "nothing here", so a training run would have learned the
+  objects of those frames as background. A large export takes longer for it,
+  on a hard disk clearly so.
+- **Frames imported on the command line are counted while the service runs.** After `blue-onyx-prism train import`
+  the Collect tab, the Train area's strip and Home went on without them, often until a restart. While a page is
+  open, the strip and Home now show them within a minute or two; reload the Collect tab to see them there. An
+  import on the Import tab is counted too when the collector was busy at its end.
+- **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
+  counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
+  the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
+  the dataset folder is no longer counted twice.
+- **The list of training runs is no longer lost when the training folder's drive was not connected.** When the
+  service had started, or a job was started, before the drive was there, it took the list for empty. The next stop
+  or job then wrote that over the real one: the scores, settings and comparisons of every run and the job history
+  were gone (models and run folders stayed). Now the service waits for the drive, starts no job meanwhile and says
+  which folder it misses, on the Train tabs too, which said "No trained model yet". With the drive back the runs
+  show without a restart. A run that was interrupted before, or whose drive went away while it trained, keeps its
+  **Retry export**. A review export into the missing folder is refused too. One to another folder no longer adds
+  held-out days to a camera that has too few, because a run on that drive may have trained on them. A
+  `training.dir` you write into the config file is now made only when the folder above it exists; otherwise create
+  the training folder yourself ([Training folder](docs/training/train.md#training-folder)).
+- **Several training runs are queued together, or none is.** With several scenes, seeds or models, one refused
+  run (a name that already trains, for example) made the Train tab say "Not queued" although the runs before
+  it were queued and started. Now nothing starts then. `blue-onyx-prism train run` with the same model given
+  twice also ends before anything is queued; it used to leave a run that made no model in the list.
+- **Training no longer replaces or deletes a file of your own.** A class file `mycams.yaml` in the models folder,
+  with no `mycams.onnx` beside it, was overwritten when you trained a model named `mycams`, and deleted when its
+  install failed. So was a `mycams.provenance.json`, and the class names of an OpenVINO model `mycams.xml` were
+  replaced. Now the run is refused before it trains, and the message names the files in the way. If one appears
+  during the training, it stays, and the run keeps its **Retry export**
+  ([Install](docs/training/train.md#install-register-and-benchmark)).
+- **A trained model is no longer installed in the place of a drive that is not connected.** With a folder on a USB
+  drive or a network share in *Install the model in*, the model could end up on the system disk below the mount
+  point, out of sight once the drive was back. Now the run fails and says that the folder is not available
+  ([Install](docs/training/train.md#install-register-and-benchmark) has the one exception, on Linux). The command
+  `train run --install-dir` makes a new folder outside the data folder only when the one above it exists, and so
+  does a run for a `models_dir` that is set to a folder outside it.
+- **The Jobs tab says why Cancel, Finish now, Pause and Resume do nothing while a `train` command runs.** It
+  shows the command's jobs with these buttons, and they answered that there is no such job. Now they say that
+  another process runs it, and *Finish now* says how to finish that training early and keep its best epoch.
+  Ctrl+C in the command cancels all its jobs, and a cancelled training makes no model.
+- **The Trained models tab opens quickly with many runs.** Every view read all files of every finished run to show
+  how much space deleting them frees: about a second for 50 runs on a fast SSD, longer on other disks. Sizes are
+  now kept for up to 10 minutes, and a view stops measuring after a moment. Some rows may then have no size yet,
+  and *Remove and delete files* works without it. The Jobs tab does the same for failed and cancelled runs.
+- **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
+  instead of 0 B.
+- **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label
+  run or a selection on the Collect tab was deleted meanwhile, none was queued and the import or run failed. Now the
+  others are queued and the message names the deleted ones. An auto-label that crashed is also no longer
+  written to the label files again at every clean-up because of such a frame.
+- **What an auto-label had finished when it crashed is no longer lost or left out of the review queue.** A frame that
+  could not be looked at was taken for a deleted one, and so was every frame when the dataset's drive was not
+  mounted and its mount point was empty; the finished boxes were then thrown away. Now they are kept and tried again
+  at the next clean-up, which no longer writes on the frames that are done. Frames the run had written before it
+  crashed are now queued for review too.
+- **Folders that cannot be read no longer change the camera days held out for good.** An export could take a camera
+  whose held-out days were in such a folder for one without any, and hold out more of its days for good. Now it adds
+  none and says why.
+- **A camera day that a training run used, or that a queued run may use, is no longer held out for good.** An export
+  could put such a day on the list of days kept for testing only. Training then lost it, and the model that had
+  trained on it was compared on its own training frames. When the records of the runs cannot be read, an export adds
+  only the days its split always holds out, and says so. Days that are on the list stay there
+  ([Camera days held out for good](docs/training/export.md#camera-days-held-out-for-good)).
+- **An export no longer holds out more days because the frames of the held-out ones could not be used.** When their
+  label files could not be read, had a class you took off the class list, or were sent back to review, their
+  camera counted as one without held-out days, and up to two more of its days were kept from training for good. The
+  report now names those days and says what to do. The held-out tag in the benchmark's "Your cameras" follows the
+  same rule, so it can move to another day.
+- **An export with a class filter adds no camera days to those held out for good.** Each one could take up to two
+  more days of a camera from training, often the few with the rare class it was made for. Days on the list are
+  still held out. When a camera has fewer than two held-out days in such an export, the report says so.
+- **The dataset's sizes are right again soon after a network share dropped for a moment.** Frames of a day whose
+  files were not found then could count as images you put there by hand, outside the size limit, for up to a day.
+  And while the dataset is within its size limit, one day folder that can never be read no longer makes the service
+  read all of it every hour.
+- **Collect no longer says that collecting is stopped after you changed its settings.** After a stop for a full disk
+  the reason stayed until the next frame was saved. Now it goes when you change the collection settings; if the disk
+  is still full, it comes back with the next frame to save.
+- **Frames whose list cannot be read are no longer taken for none.** While another program or a missing right keeps a
+  day's `index.jsonl`, the review queue or a folder from being read, Review counts it as unreadable, the log names it
+  once, and it is read again as soon as that works. *Rescan folder* and `blue-onyx-prism repair-index` no longer call
+  such frames unlisted and say how many files and folders they could not read (`repair-index` names them), an export
+  says that frames are missing, and an auto-label over a queue it cannot read says that instead of "no frame matches".
+- **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
+  edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
+  frames at once does the same, and leaves a frame to you when such a box is all it has.
+- **A device that may not use the detection API can no longer cost Blue Iris its connection while the server is
+  overloaded.** With many refused uploads that never finished, such a device could make the server close Blue Iris's
+  connection after a 503 answer, and Blue Iris's next request on it could fail.
+- **An upload refused because uploads hold too much memory is always answered 503.** When the rest of such an upload
+  did not arrive, the answer was 200 with "Request body not received", and it counted as `body_timeout` instead of
+  `upload_budget` in the metrics.
+- **A refused new account keeps the username you typed.** After every error of *Add an account* on the Config page
+  the field was empty. The passwords still have to be typed again.
+- **Without JavaScript, the Config page's answers are complete.** After a form was saved or refused, the API token
+  card, the *you* beside your account or both could be missing (after *Rotate token* also with JavaScript). After a
+  refused save of the server settings the HTTPS port was the old one again, and the next save kept that. A refused
+  form now has the status of the error (such as 400 or 409) instead of 200. This also goes for a script that posts to
+  `/config` or `/config/models` without `Accept: application/json`.
+- **`no` and an empty value switch a setting off in `POST /config`**, as on the other routes. They switched on
+  `force_cpu`, `allow_large_downloads` and the other on / off settings of that form.
+- **For scripts: a request whose URL cannot be read gets a JSON answer.** Some routes answered a field given
+  twice, or `/v1/train/switch-preview` without its `id`, in plain text. A detection request with a model name that
+  cannot be read now gets the usual detection response, and a `/static/` name that cannot be read is a 404
+  instead of a 400.
+- **Benchmark results that cannot be read are no longer shown as "run a benchmark first".** When `benchmark.json`
+  was damaged, or another program held it, Compare, Tune and Images looked as if nothing had ever been measured.
+  Now they and the Config page say what is wrong with which file. History does the same for
+  `benchmark-history.json` and no longer shows the last results as if they were all there is. A delete in History
+  could then even save an empty history; it is refused now. The ranks on Home and Stats, the benchmark's frame
+  pictures and `GET /v1/benchmark` also stayed empty after the file could be read again, for as long as something
+  kept asking for them; now they come back.
+- **A benchmark run no longer loses earlier results that History does not have.** After an update of the
+  runtimes the first run drops the earlier results of every model. When History held none for a model, for
+  instance because they came from 0.1.0, and that run failed, or was of another model, they were gone. Now they
+  go into History first, and when it cannot take them, a copy of the results file keeps them. A failed run of
+  a model whose earlier result was not in History replaced it in the same way.
+- **Removing a model, or a Re-score of Your cameras, no longer loses results this version cannot read**, such as
+  those a later version saved for another model. The file is copied aside first, as a benchmark run does.
+- **A file in an image folder that does not read as an image no longer fails the benchmark.** It is left out with a
+  warning. (A damaged image whose first bytes are still good can fail it as before.)
+  A PNG named `.jpg` in a folder with YOLO labels is no longer left out. A `manifest.json` that lists `objects` for
+  only some images says that they are not used.
+- **A threshold search (`--threshold-search`, `POST /v1/benchmark/threshold-search`) with the tag `night`, `day` or
+  `ir` covers the same frames as the run's own columns.** It went by the tags in `manifest.json` only, so a folder
+  without tags had no night frames.
+- **History's sentence also says when a run did better or worse in the burst test.** It could read "speed about the
+  same" for a run that refused many requests.
+- **Cancel works while a benchmark waits to save.** When another process held the results file, it had no effect
+  for up to ten minutes. And a service stopped at that moment no longer says that a device may have hung.
+- **A network share that is switched off no longer makes Home and Stats wait** when the images of a benchmark lie on
+  it.
+- **`POST /v1/benchmark/history/delete` with an empty `model` or `run_id` deletes nothing.** With `all=1`, an unset
+  variable in a script deleted the whole history, or every run of the model.
+- **A review export that a training in another process may use is not removed.** While a
+  `blue-onyx-prism train` command ran and its list of runs could not be read, *Remove* on the Storage card deleted
+  the export under it. Now it says why not, also when no such command runs and the list cannot be read.
+- ***Clear* on the Storage card names what it could not delete**, for example an old log file that is open in another
+  program. It said "nothing to clear".
+- **The Train area says when files or folders could not be read.** They were left out without a word, so the
+  status strip, the Dataset tab and the Findings, Static objects and Coverage cards of Refine showed counts
+  that were too low. Now each says how many it could not read. An export whose `export.json` cannot be read is
+  marked on the Dataset and Train tabs, and the strip no longer calls every reviewed frame new since that
+  export. Review's Recommended order uses your held-out days and training results again as soon as their files
+  can be read; before, that took a change of the file or a restart.
+- **Review no longer answers from half a list for a moment after an internal error.** When reading a big folder
+  stopped on such an error, the next frame and the counts could come from the part read so far.
+- **RT-DETRv2 and D-FINE train on the GPU you chose.** On a machine with two or more NVIDIA GPUs they took all of
+  them, whatever the choice. This is not yet tried on such a machine.
+- **A video URL whose title ends in half an emoji can be imported.** After the whole download the import failed
+  with "yt-dlp reported no downloaded file", at every try. A video length that is not a number did the same.
+- ***Finish now* is no longer lost when you click it just as a training restarts after running out of memory.**
+- **Retry export works for a run that was given a certain GPU which was since taken out or got another number**, as
+  long as the machine still has one it can train on. The export itself runs on the CPU. When no training environment
+  for a GPU of this machine is installed, it asks for `allow_large_downloads` instead of downloading several GB.
+- **The batch suggested from an earlier run on an NVIDIA GPU counts all the memory it needs.** On some cards it was
+  twice what fits, and the training then ran out of memory and started again with half of it.
+- **Folders of finished trainings are no longer called lost when the list of runs could not be read.** With a
+  damaged, locked or newer `runs.json`, `train list` and the Storage card said that an earlier version had lost
+  their records, and to delete them if you do not need them. Now they name the file that is in the way and say to
+  keep the folders until that is solved, also while a training uses one of them. When every record could be read,
+  they say what such a folder may be: a run you removed from the list, for example.
+- **When the service stops, a running training is told at once, also with a slow or hung training drive.** It was
+  told only after the list of runs was written, which could take all the time there was. A training that had
+  failed just before the stop keeps its own error instead of "interrupted".
+- **Cancel, Finish now and Pause no longer say that there is no such run** when a training has just ended and its
+  checkpoint is still being checked. They say that it has ended.
+- **A failed run says why it has no *Retry export*** when the list of trainings made here cannot be read. The
+  button was missing without a word.
+- **`train prepare --public` checks your datasets and the output folder before it downloads the public night
+  images.** A wrong dataset folder, or an output folder that is not empty, was reported only after the large
+  download.
+- **A lock file in the training folder that cannot be opened is named.** The Jobs tab said that a `train`
+  command was using the folder, and to press Ctrl+C there.
+- **The dataset check no longer says that no training has finished, or that a run's folder is gone, when the list
+  of runs could not be read.** It names the file.
+- **The tray / menu bar app follows a changed port.** After a change of `port` or `bind_address` it said
+  "starting (waiting for the web server)" until you quit it and opened it again; now it finds the new one by
+  itself, where it may read the service's config file (on macOS it usually may not). When nothing answers for
+  a minute it says so and names the address it asks
+  ([Tray / menu bar icon](docs/guides/install.md#tray--menu-bar-icon)). Started with `--port`, it keeps that
+  port and follows only `bind_address`.
+- ***Open Web UI* of the tray / menu bar app opens the right page after a change of `https_port`.** It went to
+  the old port, and on macOS usually to 32169 whatever the port was.
+- **The tray / menu bar app says when it and the service are of different versions**, in its tooltip, for
+  example when it stayed open during an update.
+- **Tune's *Save all suggested* saves the thresholds that Tune suggests.** It saved Compare's, which are picked on
+  the classes that all compared models have, so adding or removing another model could change what was saved for this
+  one. The table now shows the same values as the model's own view, and *Save all* leaves out what cannot be saved,
+  such as a model that is no longer in the config, and says why.
+- **Saving a threshold on the Benchmark pages no longer fixes the device of every model.** *Save all suggested* wrote
+  the current device into each model's settings, also where you had chosen none, so these models no longer followed
+  the global device. If you used it: on the Config page, choose *Global* as the device again for the models that
+  shall follow it. After Undo the page also forgets the device you had chosen.
+- **Saving a device on the Benchmark page says when it starts a download.** It said "Reloading the models on their new
+  devices", also while the runtime for the device was still being downloaded. The answer also says when a model was
+  not reloaded, and where your config file is kept when a save replaced it.
+- **The Goal dialog saves the goal and the accuracy weight together or not at all.** When the weight was refused, the
+  goal was saved all the same, and the message said that nothing was. It also says when the saved results could not be
+  re-ranked for the new goal.
+- **The benchmark's History never shows another device's figures under the chosen one, and names figures of another
+  goal.** An F1 and a recall at a target looked like one series, and the saved threshold's line mixed the devices it
+  was recorded for (a run that does not say for which shows "-"). The comparison of two runs has the earlier run first,
+  and a missing value is no longer called "within noise".
+- **History no longer compares Grades with different accuracy weights.** After a change of the weight, a run could look
+  better or worse with the same detections. Such a Grade now shows with its weight, as one of another goal. Runs saved
+  before this version do not say their weight and are compared as before.
+- **Compare says why a model has no result on these images** instead of "not run": its last run may have failed, or
+  kept no predictions. p95, p50 and p99 say whether they are the time of the burst test or of one image at a time.
+- **A benchmark report is no longer written from half the results.** When the results or the stored predictions cannot
+  be read, *Save report* says so and what to do. While the predictions cannot be read, *Save as default* on the Run step
+  and saving the accuracy weight in the Goal dialog no longer replace the saved results' exact thresholds with rough
+  ones.
+- **The Run step no longer asks for an image set when a folder of your own is ticked.** It says that it does not know
+  the number of images.
+- **The Run step lists a run's warnings,** such as images that were left out, while the run goes and after it. They were
+  only in the log and in the answer of `GET /v1/benchmark`.
+- **The command `diagnostics` saves the zip of the running service**, with its recent log, the same as the web
+  page. On Linux and in Docker its zip had no log at all unless `log_path` is set. When the service does not
+  answer, it still makes one from the files, and says why and where the log is. Log files that it may not read
+  are named; it called them missing.
+- **`benchmark --threshold-search` with `--apply`, `--apply-threshold` or `--report` does what these say.**
+  With stored predictions it only searched and left the other options out without a word. Devices recommended
+  on other hardware are not saved, and options that do nothing without a run are named.
+- **`benchmark --apply` and `--apply-threshold` name each model they did not change, with the reason.** They
+  said that the config already had the recommended devices or confidences also when there was nothing they
+  could save. `--apply` no longer asks for a restart: a running server loads the models on their new devices
+  by itself.
+- **History's trend chart shows a Grade inside the chart.** Its scale ended at 1, but a Grade goes up to 4, so the
+  points were drawn above the chart. A Youden's J below 0 was drawn below it, on Tune too.
+- **`POST /v1/benchmark/apply` with `all=1` no longer saves devices that were measured on other hardware.** The same
+  name can mean another device on this machine. It is refused with the reason, as `--apply` does; a `model` with a
+  `device` is saved as before. Thresholds from such results are still saved, and the answer and the Tune page say where
+  they come from.
+- **`benchmark --json` prints one JSON document.** With `--threshold-search` it was two, or tables between
+  them, and a download wrote its progress into it. When saving the results, `--apply` or `--report` fails
+  after the run, the document is still printed, with the error in it.
+- **`benchmark --iou` refuses 0 and 1 at once**, not after the run.
+- **A folder typed for `benchmark --images`, `--gt` or `--dataset dir:` is looked for in the current folder**,
+  as every other path on the command line. A relative one was looked for in the data folder. A folder in the
+  data folder keeps its short name (`dir:pics`) when you type a relative path to it, so its results stay with
+  those of the config's set.
+- **The benchmark in the terminal agrees with the Compare page.** The ± is the larger side of the interval, a
+  row that is not ranked shows `-` instead of a rank, and figures counted on the frames their threshold was
+  picked on are no longer called cross-validated, on the page neither.
+- **`benchmark` shows its progress also when it runs one device per model**, not only with `--all-devices`.
+- **`benchmark` says so when the results of earlier runs cannot be read**, instead of leaving their figures
+  out of the comparison and the report.
+- **`benchmark --rescore --report` is refused.** It wrote no report and did not say so.
+- **`blue-onyx-prism-benchmark` uses the `timezone` of your config**, as `blue-onyx-prism benchmark` does.
+- **A command's error is shown once**, not a second time as a log line. When it names another command
+  (`blue-onyx-prism setup-code`), a line below says how to type it on your system. So do the log lines about
+  signing in and the API token.
+- **A problem while `benchmark` saves its results is shown once in the terminal**, not as a log line and again
+  as a warning.
+- **`list-resources` no longer says that everything is installed when something is missing that it cannot
+  download.** It says that there is nothing to download, and the list above it has the reason.
+
+### Security
+
+- Exports and training switch off transformers' Hub kernels (`USE_HUB_KERNELS=NO`): since 5.25 it loads compute code
+  from the Hugging Face Hub by default. The scripts already ran offline, so none was ever fetched.
+
+### Internal
+
+- The installer tests also upgrade from 0.2.0, not only from the latest release.
+- The newer tray crates bring `glib` 0.22, which ends the advisory GHSA-wrw7-89jp-8q8g on the dependency list. No
+  build ever contained `glib`: it belongs to the Linux side of the tray crates, and the tray app is Windows and macOS only.
+
+## [0.3.0] - 2026-12-19
+
+Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** before installing over 0.2.0.
 
 ### Upgrading
 
-- **ONNX Runtime CUDA 1.32.0** (was 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
+- **OpenVINO 2026.5.0** (0.2.0 shipped 2026.4.0; development builds since had 2026.4.1). The runtime is updated in place, or, while a running service
+  has it loaded, at its next start (244 MB on Windows, 85 MB on Linux x86_64); the Docker image
+  moves to `openvino/ubuntu24_runtime:2026.5.0`. The Linux archive still needs only glibc 2.27, and
+  Intel's notes for 2026.5 drop no GPU: the UHD 630 (Gen9.5) still runs `openvino:gpu`, and every
+  model checked still agrees with the CPU (the benchmark's rule). On the GPU (f16), YOLOv5 and
+  YOLOv9 detections are bit-identical; YOLO26 and the DETRs differ slightly (a few boxes scored near
+  the threshold change sides; yolo26s now keeps 73 of the CPU's 74 confident boxes, 70 before) and
+  run faster (on a UHD 630: yolo26s 65 -> 46 ms, RT-DETRv2-S 178 -> 115 ms, D-FINE-S 106 -> 79 ms,
+  MegaDetector RT-DETR 214 -> 127 ms; YOLOv5, YOLOv9 and RF-DETR within 5%). The first start after
+  the update compiles each GPU model again (once; about a minute for eight models on a UHD 630); the
+  earlier compiled file stays beside the new one in the model's cache folder. CPU results are
+  bit-identical. Models need no new export: the service's exports are ONNX, and IR files made with
+  OpenVINO 2026.4 load unchanged. For exporting by hand, the OpenVINO Python package is
+  `openvino==2026.5.0`.
+- **ONNX Runtime CUDA 1.32.0** (0.2.0 shipped 1.31.0; development builds since had 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
   while a running service has it loaded, at its next start (291 MB on Windows, 446 MB on Linux, both
   under the `allow_large_downloads` gate). It still has kernels for the GTX 10-series (compute
   capability 6.1 on Windows, 6.0 and up on Linux) and uses the same `nvidia-cuda-libs` (CUDA 12.8,
@@ -85,13 +841,54 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   dropdown, Benchmark, Train), the command without administrator rights (Linux and macOS: `sudo -u
   blueonyx ...`), or a runtime in an admin-only folder (`openvino_dir` / `onnxruntime_dir`).
   Commands that load nothing (`admin-token`, `user`, `setup-code`, `tls-*`, `hf-*`, `service`,
-  `download-models`, `setup-*`, `list-resources`, `diagnostics`, ...) are unchanged, and the
+  `download-models`, `setup-*`, `list-resources`, `diagnostics`, ...) do not check these folders (the
+  ones that write have a rule of their own on Linux and macOS, next), and the
   Windows service and services running as their own account are never refused. An elevated run
   also leaves a downloaded runtime update for the next ordinary start, compiles models without the
   model cache (slower first loads), `train retry-export` checks the run's `work` folder, and a
-  container run as user 0 is checked like root. Not only elevated: `fetch --resource
+  container run as user 0 is checked like root (the image's own OpenVINO and ONNX Runtime pass: both belong
+  to root). Not only elevated: `fetch --resource
   model:<name>` and the `train` jobs that only run tools now look for a system CUDA install by its
-  files instead of loading its libraries. README "Commands run as administrator or root".
+  files instead of loading its libraries. On Windows a drive root above the folder (`C:\`) may
+  give others the right to delete it, which some PCs give Authenticated Users and which cannot
+  delete or rename a drive root. README "Commands run as administrator or root".
+- **Breaking (Linux and macOS): root no longer writes in a data folder of another account.** Every
+  command that changes or creates a file (`user add`, `setup-code`, `admin-token`, `hf-login`,
+  `download-models`, `fetch`, `setup-*`, `add-model`, `repair-index`, the `train` jobs, ...), and
+  `diagnostics`, refuses
+  under plain `sudo` when the config file, the data folder, a folder it writes to or anything above them
+  belongs to an account other than root or the user who ran `sudo`. That is every installed layout. Run it
+  as the service's account: `sudo -u blueonyx ...` (macOS: `sudo -u _blueonyx ...`); the message names the
+  account. Change scripts that run `sudo blue-onyx-prism ...`. The service itself, `service ...`, commands
+  that only read, and containers (`BOP_IN_CONTAINER=1`, now set in the image too) are not affected. See
+  "Commands that write, run as root" in docs/guides/network-and-accounts.md.
+- **Linux and macOS archives: the files belong to root.** The 0.2.0 `.tar.gz` files carried the build
+  machine's account number, so unpacked by root (`sudo tar`) the programs could belong to another account
+  of that number. Give such a folder to root once: `sudo chown -R root: <folder>`.
+- **macOS: `stdout.log` moves to `/var/log/blue-onyx-prism-launchd`**, a folder of root's (the system
+  rotates that file as root). The old file stays in `/var/log/blue-onyx-prism` and can be deleted; the daily
+  logs do not move.
+- **Linux packages need `util-linux`** (for `runuser` and `setsid`; every distribution installs it by default).
+  Install scripts and packages (macOS too) now stop the service first and end everything else that runs as its
+  account; removing a Linux package and `--purge` do that too.
+  A command you started by hand as that account is ended as well, and not started again.
+- **Windows MSI: the firewall rules name the service's program** (`blue-onyx-prism-service.exe`), so they open
+  the ports for nothing else; so do the rules of `install_service.ps1`. A `PORT=` or `HTTPS_PORT=` given to setup
+  is remembered for later upgrades and repairs. 0.2.0 did not remember it: if you installed 0.2.0 with
+  `PORT=`, pass it once more when you upgrade. Otherwise its old rule stays and is open to any program;
+  remove it in an elevated PowerShell with `Remove-NetFirewallRule -DisplayName "Blue Onyx Prism (<port>)"`.
+- **Web UI: class files are `.yaml` or `.yml` only.** Adding a model, or changing its `classes`, no longer
+  takes another kind of file, nor one inside the data folder's `auth`, `tools`, `openvino` or `onnxruntime`.
+  Entries already in the config keep working, and the config file and `add-model` take any name.
+- **Import refuses a video URL with a user name or password in it**: download such a video yourself and
+  import the file. 0.2.0 also wrote the full URL of an import into the logs, the list of jobs
+  (`training/tasks.json`) and the import records, and the upgrade does not clean those: if you imported a URL
+  with a password or a token in it, change that password or let the token expire.
+- **A browser page that posts to the detection API under a host name needs that name in `allowed_hosts`**
+  (403 otherwise). IP addresses and `localhost` need nothing; Blue Iris, `curl` and scripts are not affected.
+- **The open routes no longer give the reason of a failure.** Detection answers, the `detail` of `/v1/status` and
+  a failed `/v1/status/updateavailable` point to the server's log. The JSON fields are unchanged, and the
+  signed-in Home and Test pages still show the reason.
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now
@@ -120,22 +917,18 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   BlueOnyxPrismService; Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old`. OpenVINO,
   ONNX Runtime, the models, the tools and the cache download, export or build again. Do not copy
   the old config back: set your settings and models again, and copy back only your dataset, with
-  `robocopy ... /E /XJ /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
-  leaves junctions and permissions behind). An old version installed into a folder other than
+  `robocopy ... /E /XJD /XJF /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
+  leaves junctions, symbolic links and permissions behind). An old version installed into a folder other than
   `C:\Program Files\Blue Onyx Prism` stops setup too: uninstall it first, after setting its data
   folder aside (its uninstall deletes it). `REMOVEDATA=1` deletes the folder only when it passes the same check, and
   deletes it by handle (`blue-onyx-prism-service.exe --remove-data-folder`, run as SYSTEM): a
   junction, symbolic link or mount point in it is deleted as the link and never followed, even
   one the service's account swaps in during the delete (`rd /s` would have followed it).
-- Windows MSI: the service gets its own SID (`NT SERVICE\BlueOnyxPrismService`, still running as
-  LocalService), and the data folder, `auth` and `tools\hf` are granted to that SID instead of
-  LocalService, which every service running as LocalService shares. The service can no longer
-  delete or rename the data folder or `auth` themselves, and the files it creates are no longer
-  granted to LocalService itself, nor can their owner (LocalService) re-permission them (an OWNER
-  RIGHTS entry). This is defence in depth, not isolation: the service still runs in LocalService's
-  logon session, so another process running as LocalService can reach the service's process.
-  Running the service as its virtual account is a later change. An upgrade moves the earlier
-  permissions over. On a data folder of a pre-release build that granted LocalService, every file
+- Windows MSI: the data folder, `auth` and `tools\hf` are granted to the service's own SID
+  (`NT SERVICE\BlueOnyxPrismService`, the account it now runs as, see above) instead of LocalService,
+  which other Windows services share. The service can no longer delete or rename the data folder or
+  `auth` themselves, nor change the permissions of the files it creates (an OWNER RIGHTS entry). An
+  upgrade moves the earlier permissions over. On a data folder of a pre-release build that granted LocalService, every file
   and folder with explicit permissions, a protected DACL or a NULL DACL (a `training` folder with
   its own DACL, the config, anything another LocalService process could have re-permissioned) is
   reset to inherit the data folder's, never following a link; one it cannot reset is named in a
@@ -185,7 +978,9 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   `blue-onyx-prism setup-code` prints on the server (or `blue-onyx-prism user add <name>`).
 - **Breaking: the plain HTTP port (32168) serves Blue Iris only**: the detection API, `/v1/status`,
   `/v1/status/updateavailable`, a minimal `/v1/config` and static files. Browsers opening a page
-  there are redirected to HTTPS; other requests get 403. Blue Iris needs no change.
+  there are redirected to HTTPS; other requests get 403, except Blue Iris's online check (`GET /`
+  from a non-browser), which gets a short JSON line naming the HTTPS address. Blue Iris needs no
+  change.
 - **Breaking: the plain HTTP port refuses `Authorization` on every path**, the detection API
   included (403, before anything is compared): a token sent there travels in clear text. A script
   that sent one to the detection API on port 32168 must drop the header (the API needs none).
@@ -294,6 +1089,9 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   two upstream changes so its proposals stay as they were: its RF-DETR keeps the traced inference
   (rfdetr 1.12 changed `inference()`), and its MegaDetector keeps Ultralytics' NMS overlap of 0.7
   (Ultralytics lowered the default to 0.5 in 8.4.208).
+- **Retry export needs a run trained by this version.** Training runs that failed earlier can no longer
+  be exported again with **Retry export** or `train retry-export`: there is no record of what they
+  left. Train them again. The same goes for runs in a training folder that was moved or renamed.
 
 ### Added
 
@@ -540,7 +1338,16 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - `download_dir`, `onnxruntime_dir` and `openvino_dir` can no longer be changed from the web UI (they choose libraries the service loads). Moving the data folder means editing the config file and restarting.
 - One-off flags (`--force-cpu`, `--save-ref-image`) are no longer written to the config file.
 - Uploads: 10 s read deadline, a per-address limit on bodies still arriving and a 1 GiB byte budget across in-flight uploads (503 `upload_budget`). Blue Iris's total request count is never capped.
-- URL import refuses internal addresses and hosts, by name and after resolving.
+- URL import refuses internal addresses and hosts: by name, after resolving, and again for every connection of the download, so a redirect, a playlist segment or a changed DNS answer cannot lead there. yt-dlp loads no plugins and starts no other program (ffmpeg, a JavaScript runtime). Before, it loaded plugins from `\etc\yt-dlp*` at the top of the drive, where any Windows account may create folders. The URL's user name, password, query and fragment no longer reach logs, titles, `imports.jsonl` or the provenance; for a site yt-dlp knows, the provenance keeps the page URL the site itself reports.
+- DNS rebinding and the detection API: a POST that a browser sends is answered only under an IP address, `localhost` or an `allowed_hosts` name. Before, any web page opened on a PC of the network could send images there by pointing a name of its own at the server.
+- Plain HTTP connections have limits (0.2.0 had none, so one device on the network could keep Blue Iris from getting answers): 256 to 2048 in total, following the in-flight cap and the process's open-file limit; 32 per address, more only for an address `detection_clients` allows; never more than half for one address; and 64 always kept for the server's own machine. The systemd unit sets `LimitNOFILE=4096:524288`.
+- Detection answers, `/v1/status` and `/v1/status/updateavailable`, which every device on the network can call, no longer contain the text of internal errors (paths, library names, a proxy's address).
+- A model's class file is never quoted in an error, and the web UI takes only `.yaml` / `.yml` files outside the program's own folders; errors in YOLO and COCO label files name the line only. Before, a signed-in user could read a part of another file through the error text.
+- Review exports, import frames, model installs (by a retried export too) and benchmark reports refuse a folder inside the data folder's `auth`, `tools`, `openvino` or `onnxruntime`.
+- Linux and macOS installers: what they make or change inside the data folder is done as the service's account, not as root, after the service and everything else of that account has ended. Handing over the files of an earlier account follows no link and leaves out a file that has another name outside the folder. Before, links planted in the folder by whoever controlled the service's account could make the installer change files elsewhere.
+- `sudo blue-onyx-prism diagnostics` refuses a config or log folder of another account, whose links could put a file only root may read into the zip, and the zip is readable by the account that made it only.
+- Commands run as root open the files of secrets and downloads without following links and set owner and permissions through the open file. On Windows an elevated command holds the `auth` and `tools\hf` folders while it sets their permissions, and an elevated command never ends leftover processes from the list in the data folder, which the service's account can write (as root only when the data folder is root's).
+- The MSI runs its helper programs without a console window.
 - Windows installer: protected ACL on the data folder, the service keeps only `SeChangeNotifyPrivilege`, and the firewall rule covers the local subnet on Domain and Private networks. After an upgrade, a PC on a Public network or Blue Iris on another subnet needs the manual rule in `packaging/windows/README.md`.
 - Docker base images are pinned by digest; the Hugging Face token folder is protected on Windows.
 - Models > Remove deletes only model files (`.onnx`, or `.xml` with its `.bin`, plus a `.yaml` classes file), and never a file inside `auth`, `tools`, `openvino` or `onnxruntime`, whatever the model entry names.
@@ -551,6 +1358,8 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - The training folder gets a protected ACL when it is created. A folder that Everyone, Users, Authenticated Users or Interactive may write in (on Unix: world-writable) is refused; a drive without ACLs (exFAT, FAT32) is accepted with a warning.
 - Dependencies: Pillow 13.0.0 for the benchmark helpers; rustix and pin-project-lite updated; the release job's checkout keeps no Git credentials; and the by-hand export steps install from the hashed lock.
 - RF-DETR training loads its base checkpoint with `torch.load(weights_only=True)`: tensors, plain values and an `argparse.Namespace` only. A `--weights` file holding other Python objects is refused with a message saying how to re-save it, where it was loaded with pickle before.
+- **Retry export** loads only a checkpoint that this installation's own training left. Loading a checkpoint can run code from it, so the data folder now keeps a list of the runs trained here (`.training-runs.json`) with the SHA-256 of what each failed run left. A retry is refused when a file was changed or added since, when the run finished or was cancelled, or when the training folder comes from another machine.
+- The sign-in and first-account forms must arrive within 10 seconds. A client that sends one slower gets a 408 answer and its connection is closed, so slow senders cannot hold the HTTPS connections.
 
 ### Data safety
 - Uninstalling keeps your dataset, reviewed labels and training runs. Removing them takes `REMOVEDATA=1`, `--purge` or `apt purge`; `KEEPDATA=1` wins. An installed 0.2.0 still uninstalls by its old rules: upgrade first, or pass `KEEPDATA=1`.
@@ -558,8 +1367,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - A damaged `runs.json` or `tasks.json` moves to `.corrupt-<time>` instead of being overwritten; one bad byte no longer empties an index.
 - A lost Cancel is fixed (a job read as Queued just as it started kept running).
 - Exports are built hidden and appear only when complete, and report lost frames and unreadable folders. A label read error is an error, not "no objects".
-- `<dataset root>/.labels.lock` covers label writes from the CLI and the service together; a held lock is never given up on.
+- `<dataset root>/.labels.lock` covers label writes from the CLI and the service together; a write waits up to 30 s for a held lock, then goes on without it and logs a warning, so a stopped program that still holds the lock cannot block saving.
 - An unavailable review folder is its own state on Review and the Train strip.
+- Saving a frame, on the Review tab or from a script, no longer replaces a label file that cannot be read or that a newer version of Blue Onyx Prism wrote: the save is refused and says why. A damaged label file is kept beside the new one as `<stem>.labels.json.corrupt-<time>`. 0.2.0 replaced such files and kept no copy.
+- A frame whose overlap suggestion had a very long explanation can be saved again.
 
 ### Reliability
 - **ONNX Runtime downloads work again.** github.com/microsoft/onnxruntime has answered 404 since
@@ -575,18 +1386,18 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
   declares 14.0 as its minimum (was 12.0).
+- A Windows MSI of the version already installed (a rebuilt one) now replaces it. Before, it was
+  installed beside it, with two entries in *Settings > Apps*.
 - The Windows MSI waits for the service to stop, and then for its process to end, before it
   replaces the program's files (up to 30 s for the stop and 60 s for the process; either one
   still going fails setup and leaves the installed version running). Only processes running as
   the service's account count, so another account's program of the same name cannot hold setup
   up: processes named `blue-onyx-prism-service.exe` whose token user is LocalService or the
   service's own SID (or cannot be read), and every process of `NT SERVICE\BlueOnyxPrismService`
-  (an install stops when those cannot be listed). A limit that stays
-  while the service runs as LocalService: any other LocalService process of that name can hold an
-  upgrade or repair for 60 s and then fail it (once the service runs as its own virtual account,
-  only its own processes count). Without the wait, a repair
-  with the service running replaced the files while the service was still exiting and took the CI
-  machine down.
+  (an install stops when those cannot be listed). LocalService counts because versions up to 0.2.0
+  ran the service as it, so one limit stays: another LocalService process of that name can hold an
+  upgrade or repair for 60 s and then fail it. Without the wait, a repair with the service running
+  replaced the files while the service was still exiting and took the CI machine down.
 - An uninstall of the Windows MSI, from this version on, waits up to 60 s for the service's
   process to end before it deletes the program's files and, with `REMOVEDATA=1`, the data folder;
   it never fails for it. The old version's removal inside an upgrade waits so only when that old
@@ -602,7 +1413,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - A newer ONNX Runtime pin no longer fails the models that run on the installed flavor: with `auto_download: false`, an outdated installed flavor (e.g. CUDA 1.31.0 under the 1.31.1 pin) left every model planned on it `Failed` with "updates available, the installed versions keep working". It is now an update that blocks nothing. Only an installed CUDA build with no kernels for the GPU still blocks, and the message says why. A `Failed` message now names only what blocks that model.
 - Dataset scans skip macOS AppleDouble files (`._<name>`) and `.DS_Store` from a folder copied off a Mac. They were read as damaged label files, flooding the debug log, and counted as frames and strays. Retention could also delete them. They are left on disk.
 - The benchmark runs each model's own device by default; several GPUs need `confirm_gpus=1` (CLI: `--confirm-gpus`), a queue job refuses it, and a breadcrumb names the last device after a hang. An empty `benchmark.devices` no longer sweeps every device.
-- An RF-DETR trained at a size other than its default (Nano 384, Small 512, ...) no longer fails at the export check ("the ONNX export's boxes and rfdetr's PyTorch model's disagree by 10.17 px" at 320): the check built rfdetr's reference model at the default size, which resized the trained position embeddings. The export itself was right; `train retry-export <run>` exports such a run now.
+- An RF-DETR trained at a size other than its default (Nano 384, Small 512, ...) no longer fails at the export check ("the ONNX export's boxes and rfdetr's PyTorch model's disagree by 10.17 px" at 320): the check built rfdetr's reference model at the default size, which resized the trained position embeddings. The export itself was right. A run that failed this way before this version must be trained again (see Upgrading).
 - A bug in the label lock (a lock held over 5 s was treated as broken) is fixed.
 - The test suite no longer has the flaky races found in phase 4; CI installs Python and node explicitly so a skipped test fails instead of passing.
 
@@ -645,6 +1456,8 @@ Previous release; its notes are on the
 
 First tagged release.
 
-[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.1...HEAD
+[0.3.1]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.0...0.3.1
+[0.3.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/patrickgods1/blue-onyx-prism/releases/tag/0.1.0

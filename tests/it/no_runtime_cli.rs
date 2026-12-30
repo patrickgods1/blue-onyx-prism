@@ -164,3 +164,87 @@ fn no_runtime_commands_never_load_a_runtime_or_start_a_tool() {
         }
     }
 }
+
+/// The error of a command that keeps a log stands on the terminal once: not as a log line as well.
+#[test]
+fn the_error_of_a_command_is_said_once() {
+    let dir = common::temp_dir("one-error-cli");
+    let config = junk_root(&dir);
+    let missing = dir.join("no-such-dataset");
+    let args = ["repair-index", "--dir", missing.to_str().unwrap()];
+    let (code, text) = run(&config, &args, &dir);
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(text.matches("is not a folder").count(), 1, "{text}");
+}
+
+/// A config file without models means the default one for these commands too, as it does for the
+/// service: the log sends people to them when its files are missing. The file stays as it is. A file
+/// that is not there is named, and needs nothing.
+#[test]
+fn a_config_without_models_needs_the_default_one() {
+    let dir = common::temp_dir("no-models-cli");
+    let config = junk_root(&dir);
+    let before = std::fs::read(&config).unwrap();
+    let (code, text) = run(&config, &["list-resources"], &dir);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("model 'IPcam-general'"), "{text}");
+    assert!(!text.contains("Everything the config needs"), "{text}");
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+
+    let missing = dir.join("mistyped.json");
+    let (code, text) = run(&missing, &["list-resources"], &dir);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("No config file at"), "{text}");
+    assert!(text.contains("mistyped.json"), "{text}");
+    assert!(!text.contains("IPcam-general'"), "{text}");
+    assert!(!missing.exists());
+}
+
+/// A config file this user may not even look for (Unix: the service's folder is 0750) is there: the
+/// commands end with an error that says how to run them, never with "everything is installed" or "no
+/// config file".
+#[cfg(unix)]
+#[test]
+fn a_config_file_in_a_closed_folder_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::temp_dir("closed-config-cli");
+    let config = junk_root(&dir);
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let file = closed.join("service.json");
+    std::fs::copy(&config, &file).unwrap();
+    let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads everything.
+    let refused = file.try_exists().is_err();
+    let hint = blue_onyx_prism::cli::shown::rights_hint();
+    let outs: Vec<_> = [
+        &["list-resources"][..],
+        &["fetch", "--for-config"],
+        &["setup-code"],
+        &["user", "list"],
+        &["admin-token"],
+        &["train", "list"],
+    ]
+    .map(|args| (args, run(&file, args, &dir)))
+    .into();
+    let diagnostics = run(&file, &["diagnostics"], &dir);
+    mode(0o700);
+    if !refused {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (args, (code, text)) in outs {
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if code == Some(0)
+            || !text.contains("service.json")
+            || !text.contains("ermission denied")
+            || !one_line.contains(&hint)
+        {
+            wrong.push(format!("{args:?} exited {code:?}: {text}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The bug report is still made (the error is a note in it).
+    assert_eq!(diagnostics.0, Some(0), "{}", diagnostics.1);
+}

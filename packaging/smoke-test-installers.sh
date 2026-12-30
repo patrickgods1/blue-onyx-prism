@@ -11,6 +11,9 @@
 # (also in <dir>/smoke-diagnostics-<rounds>.log; the workflow uploads both with the msiexec logs).
 # SMOKE_ROUNDS (Windows only, default 1,2,3,4,5,6,7,8): the rounds of smoke-test.ps1 to run; CI runs
 # each round as a step of its own, so the step list shows which round a lost runner was in.
+# SMOKE_REBUILT_DIR (Windows only, needed by round 9): a folder, as a Windows path (cygpath -w), with
+# exactly one .msi, a second build of the same version as the one in <dir>, and the four exes it was
+# built from; passed to smoke-test.ps1 as -RebuiltDir.
 set -euo pipefail
 
 DIR="${1:?Usage: $0 <dir>}"
@@ -23,7 +26,7 @@ one() { # exactly one file matching the glob
 }
 
 windows() {
-  local msi limit rounds tag log pid winpid seconds waited=0 rc=0 shown=0
+  local msi limit rounds tag log pid winpid seconds waited=0 rc=0 shown=0 rebuilt=()
   msi="$(one "$DIR/*.msi")"
   rounds="${SMOKE_ROUNDS:-1,2,3,4,5,6,7,8}"
   if [[ "$rounds" == *,* ]]; then limit="${SMOKE_TEST_TIMEOUT:-20m}"; else limit="${SMOKE_TEST_TIMEOUT:-10m}"; fi
@@ -32,12 +35,13 @@ windows() {
     *s) seconds="${limit%s}" ;;
     *) seconds="$limit" ;;
   esac
+  if [ -n "${SMOKE_REBUILT_DIR:-}" ]; then rebuilt=(-RebuiltDir "$SMOKE_REBUILT_DIR"); fi
   tag="${rounds//,/-}"
   log="$DIR/smoke-$tag.log"
   # -NonInteractive: a prompt fails instead of waiting; stdin from /dev/null: nothing reads the
   # runner's. Into a file, not the step's pipe: a process left behind cannot hold the step open.
   pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/smoke-test.ps1" -Msi "$msi" -Rounds "$rounds" \
-    </dev/null >"$log" 2>&1 &
+    ${rebuilt[@]+"${rebuilt[@]}"} </dev/null >"$log" 2>&1 &
   pid=$!
   winpid="$(cat "/proc/$pid/winpid" 2>/dev/null || true)"
   # What the log gained since the last call, as it is (a line cut in two goes on at the next

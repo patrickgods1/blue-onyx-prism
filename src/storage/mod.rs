@@ -48,7 +48,10 @@ pub fn size_of(p: &Path) -> u64 {
 /// (logged) when it could not be deleted.
 pub(crate) fn remove_counted(p: &Path, why: &str, out: &mut Vec<Removed>) -> bool {
     let bytes = size_of(p);
-    match crate::resources::manager::remove_any(p) {
+    let done = crate::resources::manager::remove_any(p);
+    // Also after a failure, which may have deleted some. Runs may share the files (an export's images).
+    crate::training::retry::sizes::forget();
+    match done {
         Ok(()) => {
             tracing::info!(
                 "storage: removed {} ({}): {why}",

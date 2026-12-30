@@ -2,7 +2,8 @@
 //! device results).
 
 use super::*;
-use crate::benchmark::{StageStats, Stats};
+use crate::benchmark::threshold::Objective;
+use crate::benchmark::{Detection, RunResult, StageStats, Stats};
 
 pub(crate) fn det(label: &str, conf: f32, b: [usize; 4]) -> Detection {
     Detection {
@@ -113,6 +114,7 @@ pub(crate) fn model(devices: Vec<DeviceResult>, configured: Option<&str>) -> Mod
         threshold: None,
         trained_on_share: None,
         left_out: None,
+        label_prints: Default::default(),
         served: None,
         stale_rules: None,
     };
@@ -154,6 +156,7 @@ pub(crate) fn with_sweep(
             .map(|&(confidence, tp)| SweepPred {
                 confidence,
                 after: f32::NEG_INFINITY,
+                score: confidence,
                 class: "person".into(),
                 tp,
                 small: false,

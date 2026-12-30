@@ -3,9 +3,10 @@
 //! its one script is the inlined table sorter `assets/sort.js`, so every table sorts by a click
 //! on a header opened from disk too, numeric cells carry their value as `data-v`). Both show the machine, the datasets, the cross-model ranking, and per model
 //! the device table with grades plus the recommended device's breakdown by dataset, tag and
-//! resolution, and the confidence-threshold sweep (best threshold per model, a compact
-//! P/R/F1/F2 table per model), and the frame-level ROC (AUC per class with the positive and
-//! negative frame counts, frame TPR / FPR at the configured and the best threshold).
+//! resolution, the confidence threshold to save per model and device ([`Saves`]), the
+//! confidence-threshold curve on all frames (its best value per model, a compact P/R/F1/F2 table
+//! per model; never what is saved), and the frame-level ROC (AUC per class with the positive and
+//! negative frame counts, frame TPR / FPR at the configured threshold and the curve's best).
 
 use super::grade::{
     ACCURACY_THRESHOLDS, AccuracyMetric, ROC_AUC_THRESHOLDS, SMALL_RECALL_WEIGHT,
@@ -18,6 +19,9 @@ use super::{AccuracyReport, Breakdown, RunResult};
 use anyhow::{Context, Result, bail};
 use std::fmt::Write as _;
 use std::path::Path;
+
+pub(crate) mod saves;
+pub use saves::Saves;
 
 /// A table: title, header, rows of cells.
 struct Table {
@@ -76,14 +80,15 @@ fn grade_cells(r: &RunResult) -> [String; 3] {
 fn device_row(m: &ModelResult, d: &DeviceResult) -> Vec<String> {
     let mut marks = Vec::new();
     if m.recommended.as_deref() == Some(d.device.as_str()) {
-        marks.push("recommended");
+        marks.push("recommended".to_string());
     }
     if m.configured.as_deref() == Some(d.device.as_str()) {
-        marks.push("configured");
+        marks.push("configured".to_string());
     }
     if m.fastest().is_some_and(|f| f.device == d.device) {
-        marks.push("fastest");
+        marks.push("fastest".to_string());
     }
+    marks.extend(d.burst_refusal());
     let mut device = d.device.clone();
     if !marks.is_empty() {
         device.push_str(&format!(" ({})", marks.join(", ")));
@@ -192,7 +197,7 @@ fn delta(a: Option<f64>, b: Option<f64>) -> String {
     }
 }
 
-/// The best-threshold summary across models.
+/// The best of each model's threshold curve, across models.
 fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
     let rows: Vec<(&ModelResult, &ThresholdAdvice)> = r
         .models
@@ -214,10 +219,10 @@ fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
             .join(", ")
     };
     Some(Section {
-        heading: "Best confidence threshold".into(),
+        heading: "Threshold curve on all frames".into(),
         level: 2,
         paragraphs: vec![
-            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the best one for the objective. The best threshold is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A pick fitted on pseudo ground truth (another model's detections) is shown, never applied. Apply with `benchmark --apply-threshold` or the Benchmark page. The server threshold is what a model reports; Blue Iris may send its own min_confidence per request (it then replaces the server threshold for that request), and each camera's minimum confidence filters the returned objects again."
+            "Per model on its recommended device: precision / recall / F1 (%, IoU 0.5) at the configured threshold and at the curve's best one for the objective. The curve pools every frame of the run, so its best is not the threshold that Tune saves: that one is in \"Confidence threshold to save\". The curve's best is exact on the 0.01 grid (every step from 0.05 is scored), the middle of the widest run of steps scoring within 0.002 of the best one; F2, precision:0.9 and youden show what those objectives would pick (youden over one sample per frame). A curve on pseudo ground truth (another model's detections) is marked relative."
                 .into(),
             "Frame level: a frame alerts for a class when its most confident prediction of the class reaches the threshold. ROC AUC is the macro mean over classes of the chance that a frame with the class scores higher than a frame without it (ties count half); TPR is the alert rate on frames with an object, FPR the false-alert rate on frames without one (classes pooled). Computed from the 0.05+ predictions: frames below 0.05 score 0, which can only understate the AUC slightly."
                 .into(),
@@ -233,7 +238,7 @@ fn threshold_summary(r: &BenchmarkResults) -> Option<Section> {
                 "P",
                 "R",
                 "F1",
-                "best",
+                "curve's best",
                 "P",
                 "R",
                 "F1",
@@ -330,14 +335,14 @@ fn group_table(title: &str, a: &ThresholdAdvice, groups: &[GroupPick]) -> Table 
     }
 }
 
-/// The "Confidence threshold" tables of one model.
+/// The threshold-curve tables of one model.
 fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &mut Vec<Table>) {
     let obj = a.objective().describe();
     match &a.best {
         Some(b) => {
             let c = a.now_point();
             let mut p = format!(
-                "Confidence threshold ({obj}, on {}): best {:.2} with P {} R {} F1 {}, configured {} with P {} R {} F1 {} (F1 {}).",
+                "Threshold curve on all frames ({obj}, on {}): best {:.2} with P {} R {} F1 {}, configured {} with P {} R {} F1 {} (F1 {}).",
                 a.device,
                 b.threshold,
                 pct(b.point.precision),
@@ -355,7 +360,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
                 ));
             }
             if let Some(why) = a.not_on_labels() {
-                p.push_str(&format!(" Not applied: {why}."));
+                p.push_str(&format!(" Relative: {why}."));
             }
             if let (Some(c), Some(f)) = (
                 c.and_then(|c| c.alert_rates().copied()),
@@ -375,7 +380,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
             paragraphs.push(p);
         }
         None => paragraphs.push(format!(
-            "Confidence threshold ({obj}, on {}): no ground truth for a curve.",
+            "Threshold curve on all frames ({obj}, on {}): no ground truth for a curve.",
             a.device
         )),
     }
@@ -386,7 +391,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
         extra.push(b.point);
     }
     tables.push(Table {
-        title: format!("Confidence threshold on {} (%, IoU 0.5)", a.device),
+        title: format!("Threshold curve on {} (%, IoU 0.5)", a.device),
         numbers: Numbers::default(),
         head: ["confidence", "P", "R", "F1", "F2", "FP / image", ""]
             .map(String::from)
@@ -396,7 +401,7 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
             .map(|p| {
                 let mut marks = Vec::new();
                 if best.is_some_and(|b| (b - p.threshold).abs() < 1e-6) {
-                    marks.push("best");
+                    marks.push("curve's best");
                 }
                 if (now - p.threshold).abs() < 1e-6 {
                     marks.push("configured");
@@ -415,14 +420,14 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
     });
     let groups: Vec<GroupPick> = a.by_dataset.iter().chain(&a.by_tag).cloned().collect();
     if !groups.is_empty() {
-        tables.push(group_table("Best threshold by dataset and tag", a, &groups));
+        tables.push(group_table("Curve's best by dataset and tag", a, &groups));
     }
     if !a.per_class.is_empty() {
-        tables.push(group_table("Best threshold by class", a, &a.per_class));
+        tables.push(group_table("Curve's best by class", a, &a.per_class));
     }
     if a.by_device.len() > 1 {
         tables.push(Table {
-            title: "Best threshold by device".into(),
+            title: "Curve's best by device".into(),
             numbers: Numbers::default(),
             head: ["device", "best", "P", "R", "F1"]
                 .map(String::from)
@@ -445,13 +450,14 @@ fn threshold_tables(a: &ThresholdAdvice, paragraphs: &mut Vec<String>, tables: &
     }
 }
 
-fn sections(r: &BenchmarkResults) -> Vec<Section> {
+fn sections(r: &BenchmarkResults, saves: &Saves<'_>) -> Vec<Section> {
     let mut out = vec![machine_section(r), datasets_section(r)];
     let ranking = r.ranking();
     let metric = r.accuracy_metric();
     if !ranking.is_empty() {
-        out.push(ranking_section(&ranking, metric));
+        out.push(ranking_section(&r.models, &ranking, metric));
     }
+    out.extend(saves.section(r));
     if let Some(s) = threshold_summary(r) {
         out.push(s);
     }
@@ -533,17 +539,20 @@ fn datasets_section(r: &BenchmarkResults) -> Section {
 }
 
 /// The models ranked on their recommended devices (`ranking` is not empty).
-fn ranking_section(ranking: &[super::report::RankRow], metric: AccuracyMetric) -> Section {
+fn ranking_section(
+    models: &[ModelResult],
+    ranking: &[super::report::RankRow],
+    metric: AccuracyMetric,
+) -> Section {
     Section {
         heading: "Best model for this machine".into(),
         level: 2,
         paragraphs: vec![format!(
             "Each model on its recommended device, ranked by overall grade, then accuracy, then \
              speed; accuracy graded by {}. Models with no class in the datasets are not \
-             scored for accuracy and rank last. Best: {} on {}.",
+             scored for accuracy and rank last. {}",
             metric.label(),
-            ranking.first().map_or("-", |r| r.model.as_str()),
-            ranking.first().map_or("-", |r| r.device.as_str())
+            super::report::best_text(models, ranking)
         )],
         tables: vec![Table {
             title: String::new(),
@@ -619,8 +628,8 @@ fn model_section(m: &ModelResult) -> Section {
         paragraphs.push(format!("Not benchmarked: {e}"));
     }
     paragraphs.push(match &m.recommended {
-        Some(d) => format!("Recommended device: {d} ({})", m.recommendation),
-        None => format!("No recommendation: {}", m.recommendation),
+        Some(d) => format!("Recommended device: {d} ({})", m.recommendation_text()),
+        None => format!("No recommendation: {}", m.recommendation_text()),
     });
     if !m.skipped.is_empty() {
         paragraphs.push(format!("Not runnable here: {}", m.skipped.join("; ")));
@@ -803,45 +812,36 @@ fn burst_table(m: &ModelResult) -> Option<Table> {
     if ran.is_empty() {
         return None;
     }
-    let ok = |b: &super::burst::BurstResult| b.error.is_none() && b.answered > 0;
     let rows: Vec<Vec<String>> = ran
         .iter()
         .map(|(dev, b)| {
             let mut row = vec![dev.to_string(), b.load_text(), b.requests.to_string()];
-            if !ok(b) {
-                row.push(format!(
-                    "not measured: {}",
-                    b.error.as_deref().unwrap_or("no request was answered")
-                ));
+            if let Some(e) = &b.error {
+                row.push(format!("not measured: {e}"));
                 row.resize(10, String::new());
                 return row;
             }
+            let time = |ms: f64| {
+                if b.answered > 0 {
+                    msf(ms)
+                } else {
+                    "no answer".into()
+                }
+            };
+            let last = |f: fn(&crate::benchmark::Stats) -> f64| {
+                b.last_answers().map_or_else(|| "-".into(), |t| msf(f(t)))
+            };
             let refused = b.refused_total();
             row.extend([
-                msf(b.latency_ms.p50),
-                msf(b.latency_ms.p95),
-                msf(b.latency_ms.p99),
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p50)
-                } else {
-                    "-".into()
-                },
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p95)
-                } else {
-                    "-".into()
-                },
+                time(b.latency_ms.p50),
+                time(b.latency_ms.p95),
+                time(b.latency_ms.p99),
+                last(|t| t.p50),
+                last(|t| t.p95),
                 if refused == 0 {
                     "0".into()
                 } else {
-                    format!(
-                        "{refused} ({})",
-                        b.refused
-                            .iter()
-                            .map(|(k, v)| format!("{k} {v}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
+                    format!("{refused} ({})", b.refused_by())
                 },
                 b.max_queue_depth.to_string(),
             ]);
@@ -984,9 +984,9 @@ fn md_escape(s: &str, cell: bool) -> String {
 }
 
 /// Markdown report.
-pub fn markdown(r: &BenchmarkResults) -> String {
+pub fn markdown(r: &BenchmarkResults, saves: &Saves<'_>) -> String {
     let mut out = String::from("# Blue Onyx Prism benchmark report\n\n");
-    for s in sections(r) {
+    for s in sections(r, saves) {
         let _ = writeln!(
             out,
             "{} {}\n",
@@ -1037,7 +1037,7 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Self-contained HTML report.
-pub fn html(r: &BenchmarkResults) -> String {
+pub fn html(r: &BenchmarkResults, saves: &Saves<'_>) -> String {
     let mut out = String::from(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -1059,7 +1059,7 @@ pub fn html(r: &BenchmarkResults) -> String {
          </style></head><body><main>\n<h1>Blue Onyx Prism benchmark report</h1>\n",
     );
     let mut index = 0;
-    for s in sections(r) {
+    for s in sections(r, saves) {
         let _ = writeln!(out, "<h{l}>{}</h{l}>", html_escape(&s.heading), l = s.level);
         for p in &s.paragraphs {
             let _ = writeln!(out, "<p>{}</p>", html_escape(p));
@@ -1118,316 +1118,19 @@ pub fn html(r: &BenchmarkResults) -> String {
 }
 
 /// Write the report for `path` by its extension (`.html`/`.htm` or `.md`/`.markdown`).
-pub fn write(r: &BenchmarkResults, path: &Path) -> Result<()> {
+pub fn write(r: &BenchmarkResults, saves: &Saves<'_>, path: &Path) -> Result<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let text = match ext.as_str() {
-        "html" | "htm" => html(r),
-        "md" | "markdown" => markdown(r),
+        "html" | "htm" => html(r, saves),
+        "md" | "markdown" => markdown(r, saves),
         _ => bail!("--report {}: use a .html or .md file name", path.display()),
     };
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The report names the classes AP and the macro ROC AUC average.
-    #[test]
-    fn accuracy_paragraphs_name_the_averaged_classes() {
-        use super::super::metrics::{ApBasis, Summary};
-        let run = super::super::report::test_support::run("openvino:cpu", 10.0, vec![]);
-        let basis = |classes: &[&str], fell_back: bool| ApBasis {
-            min_gt: 20,
-            classes: classes.iter().map(|c| c.to_string()).collect(),
-            fell_back,
-        };
-        let a = AccuracyReport {
-            ground_truth: "ground truth".into(),
-            relative: false,
-            classes: vec!["person".into(), "car".into(), "dog".into()],
-            threshold: 0.5,
-            overall: Summary {
-                ap_basis: Some(basis(&["person", "car"], false)),
-                ..Default::default()
-            },
-            by_dataset: vec![],
-            by_tag: vec![],
-            all_classes: None,
-            sweep: None,
-            frame_roc: Some(super::super::roc::FrameRoc {
-                auc_basis: Some(basis(&["person", "dog"], true)),
-                ..Default::default()
-            }),
-        };
-        let (mut paragraphs, mut tables) = (Vec::new(), Vec::new());
-        accuracy_tables(&run, &a, &mut paragraphs, &mut tables);
-        let text = paragraphs.join("\n");
-        assert!(
-            text.contains(
-                "AP50 and AP50-95 average over person, car (\u{2265} 20 objects each); classes \
-                 with fewer objects are scored in the By class table only."
-            ),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "The macro ROC AUC averages every class: none had 20 objects (counted in frames \
-                 with the class)."
-            ),
-            "{text}"
-        );
-        assert!(
-            grades_section(AccuracyMetric::Ap50).paragraphs[2]
-                .contains("at least 20 ground-truth objects")
-        );
-    }
-
-    /// A device's burst test is a table of the model's section (and its failure a row that
-    /// says why); a model without one has no such table.
-    #[test]
-    fn the_report_shows_the_burst_test() {
-        use super::super::burst::BurstResult;
-        use super::super::report::test_support::{dev, model, scene};
-        let mut d = dev("openvino:cpu", 20.0, scene());
-        let mut b = BurstResult {
-            cameras: 8,
-            images: 4,
-            interval_ms: 500,
-            bursts: 3,
-            requests: 96,
-            answered: 94,
-            triggers: 24,
-            triggers_incomplete: 2,
-            max_queue_depth: 12,
-            ..BurstResult::default()
-        };
-        b.latency_ms.p95 = 480.0;
-        b.trigger_ms.p95 = 1600.0;
-        b.refused.insert("queue_full".into(), 2);
-        d.run.as_mut().unwrap().burst = Some(b.clone());
-        let mut failed = dev("ort:coreml", 10.0, scene());
-        failed.run.as_mut().unwrap().burst = Some(BurstResult {
-            error: Some("its worker did not load on ort:coreml".into()),
-            ..b
-        });
-        let m = model(vec![d, failed], None);
-        let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
-        let md = markdown(&r);
-        assert!(md.contains("Burst test (ms)"), "{md}");
-        assert!(md.contains("8 x 4 x 500 ms"), "{md}");
-        assert!(
-            md.contains("| 480.0 |") && md.contains("| 1600.0 |"),
-            "{md}"
-        );
-        assert!(md.contains("2 (queue_full 2)"), "{md}");
-        assert!(
-            md.contains("not measured: its worker did not load on ort:coreml"),
-            "{md}"
-        );
-        assert!(html(&r).contains("Burst test (ms)"));
-        let plain = model(vec![dev("openvino:cpu", 20.0, scene())], None);
-        let r = BenchmarkResults::new(Default::default(), Default::default(), vec![plain]);
-        assert!(!markdown(&r).contains("Burst test"));
-    }
-
-    #[test]
-    fn reports_render_and_escape() {
-        let mut m = ModelResult::failed("<b>m</b>", "m.onnx", "file | missing".into());
-        m.datasets = vec!["sample".into()];
-        let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m])
-            .with_sets(&[super::super::images::ImageSet::sample()]);
-        let md = markdown(&r);
-        assert!(md.starts_with("# Blue Onyx Prism benchmark report"));
-        assert!(md.contains("## &lt;b&gt;m&lt;/b&gt;"), "{md}");
-        assert!(!md.contains("<b>"), "{md}");
-        assert!(md.contains("Not benchmarked: file | missing"));
-        // BM-08: block syntax, inline HTML and newlines in untrusted text are neutralized.
-        assert_eq!(md_text("# a\nb <c> & d"), "\\# a b &lt;c&gt; &amp; d");
-        assert_eq!(md_text("  * list"), "  \\* list");
-        assert_eq!(md_text("plain * mid"), "plain * mid");
-        // QA-060: no image or link mid-text either.
-        assert_eq!(
-            md_text("dir:/x/![a](http://h/i.png) [l](http://h)"),
-            "dir:/x/!\\[a](http://h/i.png) \\[l](http://h)"
-        );
-        assert_eq!(md_cell("e [x](u)"), "e \\[x](u)");
-        // The text's own backslash cannot undo the escape; a Windows path stays readable.
-        assert_eq!(md_text("a \\[x](u)"), "a \\\\\\[x](u)");
-        assert_eq!(md_text("C:\\models\\m.onnx"), "C:\\models\\m.onnx");
-        assert_eq!(md_cell("a \\| b"), "a \\\\\\| b");
-        assert_eq!(md_cell("| x"), "\\| x");
-        assert!(md.contains("| sample (Embedded sample"), "{md}");
-        assert!(md.contains("How grades are computed"));
-        let h = html(&r);
-        assert!(h.contains("&lt;b&gt;m&lt;/b&gt;") && !h.contains("<b>m</b>"));
-        assert!(h.contains("prefers-color-scheme"));
-        let dir = std::env::temp_dir().join(format!("bop-rep-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        write(&r, &dir.join("r.md")).unwrap();
-        write(&r, &dir.join("r.HTML")).unwrap();
-        assert!(write(&r, &dir.join("r.txt")).is_err());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// The HTML report's tables sort opened from disk: the sorter is inlined, every table has
-    /// its own `data-sort` key, the ranking table's numbers carry `data-v` (its rows stay in rank
-    /// order); Markdown is unchanged by it.
-    #[test]
-    fn the_html_report_sorts_its_tables() {
-        use super::super::report::test_support::{graded, model};
-        let mut a = model(vec![graded("openvino:cpu", 12.5, Some(0.9))], None);
-        a.model = "first".into();
-        let mut b = model(vec![graded("openvino:cpu", 40.0, Some(0.3))], None);
-        b.model = "second".into();
-        let r = BenchmarkResults::new(Default::default(), Default::default(), vec![b, a]);
-        let h = html(&r);
-        assert!(h.contains("<script>\n"), "the sorter is inline");
-        assert!(h.contains("root.PrismSort = {"));
-        assert!(h.contains("\n</script></body></html>\n"));
-        // Nothing inside the script closes it early.
-        let script = h.split("<script>").nth(1).unwrap();
-        assert_eq!(
-            script.matches("</").count(),
-            3,
-            "</script></body></html> only"
-        );
-        assert!(script.contains("PrismSort.attach"));
-        assert!(h.contains("<table data-sort=\"report-1\">"));
-        assert!(
-            h.contains("<th data-sort-first=\"desc\">overall</th>"),
-            "{h}"
-        );
-        let ranking = h
-            .split("Best model for this machine")
-            .nth(1)
-            .and_then(|s| s.split("</table>").next())
-            .unwrap();
-        assert!(ranking.contains("<th>#</th>"));
-        assert!(
-            ranking.contains("<td data-v=\"1\">1</td><td>first</td>"),
-            "{ranking}"
-        );
-        assert!(
-            ranking.contains("<td data-v=\"2\">2</td><td>second</td>"),
-            "{ranking}"
-        );
-        assert!(
-            ranking.contains("<td data-v=\"12.5\">12.5</td>"),
-            "{ranking}"
-        );
-        assert!(ranking.find("first").unwrap() < ranking.find("second").unwrap());
-        let md = markdown(&r);
-        assert!(!md.contains("data-v") && !md.contains("<script"), "{md}");
-        assert!(md.contains("| 1 | first |"), "{md}");
-    }
-
-    #[test]
-    fn threshold_sections() {
-        use super::super::metrics::{Counts, SWEEP_THRESHOLDS, ThresholdPoint};
-        use super::super::threshold::{GroupPick, Pick, ThresholdAdvice};
-        let pt = |t: f32| {
-            // Fewer detections as the threshold rises.
-            let tp = (10.0 * (1.0 - t)) as usize;
-            ThresholdPoint::new(
-                t,
-                Counts {
-                    tp,
-                    fp: (20.0 * (1.0 - t) * (1.0 - t)) as usize,
-                    fn_: 10 - tp,
-                },
-                4,
-            )
-            .with_frame(Some(super::super::roc::FrameRates::new(
-                (8.0 * (1.0 - t)) as usize,
-                (4.0 * (1.0 - t)) as usize,
-                8,
-                4,
-            )))
-        };
-        let pick = |t: f32, o: &str, met: bool| Pick {
-            objective: o.into(),
-            threshold: t,
-            point: pt(t),
-            met,
-            note: (!met).then(|| "unreachable".into()),
-            exact_threshold: Some(t + 0.004),
-            exact_score: Some(0.7),
-            plateau: Some([t - 0.05, t + 0.05]),
-            relative: false,
-        };
-        let mut m = ModelResult::failed("yolo26n", "m.onnx", String::new());
-        m.error = None;
-        m.threshold = Some(ThresholdAdvice {
-            objective: "f1".into(),
-            device: "ort:coreml".into(),
-            relative: false,
-            configured: pt(0.5),
-            best: Some(pick(0.37, "f1", true)),
-            alternatives: vec![
-                pick(0.37, "f1", true),
-                pick(0.21, "f2", true),
-                pick(0.9, "precision:0.9", false),
-                pick(0.33, "youden", true),
-            ],
-            curve: SWEEP_THRESHOLDS.iter().map(|&t| pt(t)).collect(),
-            exact: vec![],
-            by_dataset: vec![GroupPick {
-                key: "exdark-night".into(),
-                images: 2,
-                gt: 5,
-                relative: false,
-                configured: pt(0.5),
-                best: Some(pick(0.25, "f1", true)),
-                roc_auc: Some(0.912),
-                now: None,
-            }],
-            by_tag: vec![],
-            per_class: vec![],
-            by_device: vec![],
-            roc: Some(super::super::roc::FrameRoc {
-                auc: Some(0.934),
-                ..Default::default()
-            }),
-            now: None,
-        });
-        let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
-        let md = markdown(&r);
-        assert!(md.contains("## Best confidence threshold"), "{md}");
-        assert!(md.contains("| yolo26n | ort:coreml | f1 | 0.50 |"), "{md}");
-        // f2, precision:0.9 and youden picks, AUC, frame TPR / FPR at configured (0.50: 4 of 8,
-        // 2 of 4) and best (0.37: 5 of 8, 2 of 4), night.
-        assert!(
-            md.contains(
-                "| 0.21 | 0.90 (target not reached) | 0.33 | 93.4 | 50.0 / 50.0 | 62.5 / 50.0 | exdark-night 0.25 |"
-            ),
-            "{md}"
-        );
-        assert!(
-            md.contains("Frame TPR / FPR: 62.5 / 50.0 at the best"),
-            "{md}"
-        );
-        assert!(md.contains("| configured F1 | ROC AUC |"), "{md}");
-        assert!(md.contains("| 91.2 |"), "{md}");
-        assert!(
-            md.contains("ROC AUC metric: macro frame-level ROC AUC"),
-            "{md}"
-        );
-        assert!(md.contains("**Confidence threshold on ort:coreml (%, IoU 0.5)**"));
-        // 0.20..0.80 by 0.05 plus the off-grid best 0.37; marks on best and configured.
-        assert!(md.contains("| 0.37 |") && md.contains("| best |"), "{md}");
-        assert!(md.contains("| configured |"));
-        assert!(!md.contains("| 0.15 |") && md.contains("| 0.80 |"));
-        assert!(
-            md.contains("Best 0.01 step 0.37; near-optimal range"),
-            "{md}"
-        );
-        assert!(md.contains("min_confidence"));
-        let h = html(&r);
-        assert!(h.contains("<h2>Best confidence threshold</h2>"));
-    }
-}
+mod tests;

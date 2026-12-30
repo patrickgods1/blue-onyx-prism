@@ -9,14 +9,21 @@
 //! - **The fix comes from what the model waits for**, never from its message text: a failed model
 //!   that this generation's provision lists resources for ([`crate::resources::provision::
 //!   Provision::blocks`]) and the manager has not installed since waits for a download, with
-//!   auto download off ([`Why::Download`], [`why_failed`]); a
-//!   worker whose inference never returned is [`Why::Stuck`]; anything else did not load
-//!   ([`Why::Load`]).
+//!   auto download off ([`Why::Download`], [`why_failed`]). Our OpenVINO does not count where another
+//!   one runs (`pages::welcome::home_facts`). A worker whose inference never returned is
+//!   [`Why::Stuck`]; anything else did not load ([`Why::Load`]).
+//! - **A GPU that stopped answering is said although the model is Ready** ([`gpu_hung`]): it
+//!   serves on another device until the driver answers or the service is restarted. Only
+//!   while the GPU hangs: a model on a fallback for another reason says nothing.
 //!
-//! The handler (`pages::welcome`) reads the workers and the provision; everything here is a
-//! function of those facts and is unit-tested below.
+//! The handler (`pages::welcome`) reads the workers and the provision; [`gpu_hung`] reads one
+//! worker, everything else here is a function of those facts. Both are unit-tested in `home/tests.rs`.
 
 use super::status::Kind;
+use crate::backend::plan::LoadFailure;
+use crate::backend::spec::{Device, Target};
+use crate::sync::RwLockExt;
+use crate::worker::{Hung, WorkerHandle};
 
 /// Why a failed model failed, as far as a fix is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +79,35 @@ pub(super) struct Facts {
     pub(super) kind: Kind,
     /// Set when `kind` is [`Kind::Failed`].
     pub(super) why: Option<Why>,
+    /// Set when it is Ready away from a GPU that hangs ([`gpu_hung`]).
+    pub(super) gpu_hung: Option<String>,
+}
+
+/// What a model says that is Ready on another device because its GPU (or NPU) stopped answering and
+/// still does not (`hung`: [`crate::worker::hung_device`]); None for every other model. A GPU
+/// refused only because no reaper is free is not known to hang.
+pub(super) fn gpu_hung(w: &WorkerHandle, hung: impl Fn(&Device) -> Option<Hung>) -> Option<String> {
+    let better = w.better().filter(|_| w.state.is_ready())?;
+    let left = better.candidate.device;
+    if better.failure != LoadFailure::DeviceLost || !hung(&left).is_some_and(|h| h.hangs()) {
+        return None;
+    }
+    let kind = match left.target {
+        Target::Npu => "NPU",
+        _ => "GPU",
+    };
+    let device = w.device.read_recover();
+    let on = device.as_ref()?;
+    let cpu = crate::backend::spec::parse(&on.spec).is_ok_and(|s| s.is_cpu());
+    let on = if cpu {
+        "the CPU".to_string()
+    } else {
+        on.shown_spec()
+    };
+    Some(format!(
+        "The {kind} {left} stopped answering; running on {on} until that {kind} answers or the \
+         service is restarted"
+    ))
 }
 
 /// A link of the banner or of a failed row.
@@ -92,7 +128,7 @@ fn link(href: impl Into<String>, label: impl Into<String>) -> Link {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Banner {
     /// `error` (Blue Iris gets nothing and something must be done) or `note-info` (it is
-    /// loading), the page's tone classes.
+    /// loading, or serves away from a hung GPU), the page's tone classes.
     pub(super) tone: &'static str,
     pub(super) text: String,
     pub(super) links: Vec<Link>,
@@ -173,8 +209,8 @@ pub(super) fn clients_line(clients: &crate::config::DetectionClients) -> String 
     use crate::config::DetectionClients;
     match clients {
         DetectionClients::ThisMachine => "Answers Blue Iris on this machine only: for a Blue Iris \
-             on another machine, set detection_clients to \"lan\" in the config file (README \
-             \"Detection clients\")."
+             on another machine, set detection_clients to \"lan\" in the config file \
+             (docs/guides/network-and-accounts.md \"Detection clients\")."
             .to_string(),
         DetectionClients::Lan => "Answers Blue Iris from the local network \
              (detection_clients \"lan\")."
@@ -235,7 +271,14 @@ pub(super) fn view(models: &[Facts], default: Option<usize>, devices: &[String])
         return View {
             ready: true,
             line,
-            banner: None,
+            banner: d.gpu_hung.as_ref().map(|text| Banner {
+                tone: "note-info",
+                text: format!(
+                    "Blue Iris still gets detections. {text}. Restart server on the Config page \
+                     is not enough."
+                ),
+                links: vec![link("/logs", "See the log")],
+            }),
             running,
         };
     }
@@ -333,169 +376,4 @@ fn running_line(models: &[Facts], devices: &[String]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn facts(name: &str, kind: Kind) -> Facts {
-        Facts {
-            name: name.into(),
-            key: name.into(),
-            kind,
-            why: (kind == Kind::Failed).then_some(Why::Load),
-        }
-    }
-
-    #[test]
-    fn the_clients_line_follows_detection_clients() {
-        use crate::config::DetectionClients;
-        assert_eq!(
-            clients_line(&DetectionClients::ThisMachine),
-            "Answers Blue Iris on this machine only: for a Blue Iris on another machine, set \
-             detection_clients to \"lan\" in the config file (README \"Detection clients\")."
-        );
-        assert_eq!(
-            clients_line(&DetectionClients::Lan),
-            "Answers Blue Iris from the local network (detection_clients \"lan\")."
-        );
-        assert_eq!(
-            clients_line(&DetectionClients::List(vec![
-                "this machine".into(),
-                "192.168.1.20/32".into(),
-                "192.168.5.0/24".into()
-            ])),
-            "Answers Blue Iris from this machine, 192.168.1.20/32 and 192.168.5.0/24 only \
-             (detection_clients in the config file)."
-        );
-        assert_eq!(
-            clients_line(&DetectionClients::List(vec!["10.0.0.9/32".into()])),
-            "Answers Blue Iris from 10.0.0.9/32 only (detection_clients in the config file)."
-        );
-    }
-
-    #[test]
-    fn a_download_installed_since_is_no_reason() {
-        let w = |id: &str, installed| Waiting {
-            id: id.into(),
-            title: id.to_uppercase(),
-            installed,
-        };
-        // Blocked at the generation's start, installed since, then the load failed: a load.
-        assert_eq!(why_failed(false, vec![w("m", true)], true), Why::Load);
-        // Still missing: the download, only the missing ones listed.
-        assert_eq!(
-            why_failed(false, vec![w("m", true), w("r", false)], true),
-            Why::Download {
-                resources: vec![("r".into(), "R".into())],
-                auto_download_off: true
-            }
-        );
-        assert_eq!(why_failed(false, vec![], false), Why::Load);
-        assert_eq!(why_failed(true, vec![w("r", false)], true), Why::Stuck);
-    }
-
-    #[test]
-    fn ready_follows_the_default_model_alone() {
-        let ok = [facts("a", Kind::Ready), facts("b", Kind::Failed)];
-        let v = view(&ok, Some(0), &["openvino:cpu".into()]);
-        assert!(v.ready && v.banner.is_none());
-        assert_eq!(
-            v.line,
-            "Ready (1 other model did not load; see Models below)."
-        );
-        // `/v1/status` says degraded (ready) here; Home says not ready: the default failed.
-        let v = view(&ok, Some(1), &["openvino:cpu".into()]);
-        assert!(!v.ready);
-        assert_eq!(v.line, "Not ready: the default model b failed to load.");
-        let b = v.banner.unwrap();
-        assert_eq!(b.tone, "error");
-        assert!(
-            b.text.contains("/v1/vision/detection is answered by b"),
-            "{}",
-            b.text
-        );
-        let hrefs: Vec<&str> = b.links.iter().map(|l| l.href.as_str()).collect();
-        assert_eq!(hrefs, ["/logs", "/config#mrow-b", "/config#tab-models"]);
-    }
-
-    #[test]
-    fn a_lazy_default_serves_and_shows_no_banner() {
-        let v = view(&[facts("a", Kind::Lazy)], Some(0), &[]);
-        assert!(v.ready && v.banner.is_none());
-        assert_eq!(v.line, "Ready");
-        assert_eq!(v.running, "nothing yet: 1 model loads on the first request");
-    }
-
-    #[test]
-    fn a_loading_default_is_not_ready_with_an_info_banner() {
-        let v = view(&[facts("a", Kind::Initializing)], Some(0), &[]);
-        assert!(!v.ready);
-        assert_eq!(v.line, "Not ready: the default model a is still loading.");
-        let b = v.banner.unwrap();
-        assert_eq!(b.tone, "note-info");
-        assert!(b.links.is_empty());
-        assert_eq!(v.running, "nothing yet: 1 model loading");
-    }
-
-    #[test]
-    fn a_download_failure_links_the_resource_and_auto_download() {
-        let mut d = facts("a", Kind::Failed);
-        d.why = Some(Why::Download {
-            resources: vec![("ort-cuda".into(), "ONNX Runtime CUDA".into())],
-            auto_download_off: true,
-        });
-        let v = view(&[d.clone()], Some(0), &[]);
-        let b = v.banner.unwrap();
-        assert!(b.text.contains("auto download is off"), "{}", b.text);
-        assert_eq!(
-            b.links,
-            [
-                link(
-                    "/config#resource-ort-cuda",
-                    "Download ONNX Runtime CUDA (Config > Resources)"
-                ),
-                link(
-                    "/config#downloads",
-                    "Turn on auto download (Config > Server)"
-                ),
-            ]
-        );
-        assert_eq!(v.running, "nothing: no enabled model loaded");
-        let f = failure(&d.key, d.why.as_ref().unwrap());
-        assert_eq!(f.short, "a download it needs is missing");
-        // With auto download on, nothing to turn on.
-        let f = failure(
-            "a",
-            &Why::Download {
-                resources: vec![],
-                auto_download_off: false,
-            },
-        );
-        assert!(f.links.is_empty());
-    }
-
-    #[test]
-    fn a_stuck_default_says_so() {
-        let mut d = facts("a", Kind::Failed);
-        d.why = Some(Why::Stuck);
-        let v = view(
-            &[d, facts("b", Kind::Ready)],
-            Some(0),
-            &["openvino:cpu".into()],
-        );
-        assert_eq!(v.line, "Not ready: the default model a stopped answering.");
-        assert_eq!(v.running, "openvino:cpu (1 of 2 models loaded)");
-        let b = v.banner.unwrap();
-        assert_eq!(b.links.last().unwrap().href, "/config#tab-models");
-    }
-
-    #[test]
-    fn no_model_or_no_default() {
-        let v = view(&[], None, &[]);
-        assert_eq!(v.line, "Not ready: no model is enabled.");
-        assert_eq!(v.running, "nothing: no model is enabled");
-        assert_eq!(v.banner.unwrap().links[0].href, "/config#tab-models");
-        let v = view(&[facts("a", Kind::Ready)], None, &["openvino:cpu".into()]);
-        assert_eq!(v.line, "Not ready: there is no default model.");
-        assert_eq!(v.running, "openvino:cpu");
-    }
-}
+mod tests;

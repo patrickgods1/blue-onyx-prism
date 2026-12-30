@@ -4,7 +4,8 @@
 //! A [`Throttle`] lets a line through at most once per its interval and counts the ones it held
 //! back, so the line that gets through can say how many were dropped (`similar_since_last_warning`
 //! or `dropped`). It is lock-free and `const`-constructible, so a throttle can be a `static`
-//! (one per kind of line in a module) or a field (one per model, in `metrics::ModelMetrics`).
+//! (one per kind of line in a module) or a field (one per model, in `metrics::ModelMetrics`). It
+//! paces other work the same way: the starts of a thread that keeps ending (`worker::SPAWN_BACKOFF`).
 //!
 //! Why it matters: the Windows service sends every INFO+ line to the Event Log
 //! (`ReportEventW` per line) and the file log caps a day at 200 MB, so an unthrottled warning

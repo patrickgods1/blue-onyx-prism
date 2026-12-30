@@ -1,7 +1,7 @@
 //! Blue Onyx Prism (formerly Blue Onyx OpenVINO): a Blue Iris / CodeProject.AI compatible
 //! object detection service on native OpenVINO, with ONNX Runtime as a second runtime.
 //!
-//! Module map (see CLAUDE.md):
+//! Module map (how the parts fit and their rules: docs/ARCHITECTURE.md):
 //! - [`accounts`]  the web UI's accounts: `auth/users.json`, password policy, Argon2id, lockout, setup code
 //! - [`admin_token`] the token remote administration needs: its file, creation and rotation
 //! - [`api`]       wire structs for the CodeProject.AI compatible JSON API
@@ -33,6 +33,7 @@
 //! - [`service_ctl`] start / stop / restart / query the installed service (SCM, launchd, systemd)
 //! - [`tray`]      the tray / menu bar app's logic (Windows, macOS)
 //! - [`metrics`]   request/latency counters and Prometheus rendering
+//! - [`local_url`] where this machine reaches its own service, from the config's `bind_address`
 //! - [`logbuf`]    in-memory ring of recent log events for the web UI's Logs page
 //! - [`logthrottle`] the one rate limiter for log lines a lasting fault would repeat
 //! - [`panic`]     the panic hook every binary installs: panics go to the log
@@ -53,6 +54,7 @@
 //! - [`system_info`] best-effort host information for logs and the status page
 //! - [`parallel`]  work-stealing maps on scoped threads (import analysis, dataset walks)
 //! - [`fsx`]       atomic writes, file-lock waits and safe on-disk names shared by every writer
+//! - `idle_cache`  a process-wide cache whose entries go once nobody read them for a while
 //! - [`json_aside`] setting a damaged JSON store aside (training's records, the benchmark's files)
 //! - [`text`]      byte caps on UTF-8 text on a char boundary (client-chosen names, log messages)
 //! - `test_dirs`   (tests only) scratch folders removed on drop
@@ -110,9 +112,11 @@ pub mod diagnostics;
 pub mod download;
 pub mod fsx;
 pub mod geom;
+pub(crate) mod idle_cache;
 pub mod image;
 pub mod image_stats;
 pub mod json_aside;
+pub mod local_url;
 pub mod logbuf;
 pub mod logthrottle;
 pub mod main_thread;

@@ -1,9 +1,16 @@
 //! Setting a damaged JSON store aside: the one policy every store of the data root follows when
-//! its file cannot be used (audit 2026-11, phase 7: QA-126). Training's `runs.json` /
-//! `tasks.json` ([`crate::training::task`], tag `corrupt`) and the benchmark's `benchmark.json`,
-//! `benchmark-history.json` and `benchmark-preds.json` ([`crate::benchmark::report`], tag `bad`)
-//! use these primitives; each keeps its own contract around them (training never fails a load,
-//! the benchmark refuses the save).
+//! its file cannot be used (audit 2026-11, phase 7: QA-126). Who uses these primitives, each with
+//! its own contract around them:
+//!
+//! - training's `runs.json` / `tasks.json` ([`crate::training::task`], tag `corrupt`): a load never
+//!   fails;
+//! - the training ledger ([`crate::training::ledger`], tag `corrupt`);
+//! - the benchmark's `benchmark.json`, `benchmark-history.json` and `benchmark-preds.json`
+//!   ([`crate::benchmark::report`], tag `bad`): the save is refused;
+//! - a review save of a label file ([`crate::collect::labels::write_checked`], tag `corrupt`): copied,
+//!   never moved;
+//! - a save over a config file the service cannot use
+//!   ([`crate::config_store::ConfigStore::update`], tag `bad`): copied, never moved.
 //!
 //! The policy:
 //!
@@ -20,10 +27,10 @@
 //!   holds the same bytes ([`Aside::AlreadyCopied`]), so a file held for a while does not leave a
 //!   new copy on every load.
 //! - **What a load drops is kept before a save can lose it:** [`keep_copy`] (bytes the caller
-//!   chose, e.g. the records this build cannot read) and [`copy_aside`] (the whole file, streamed),
-//!   both deduplicated by content against the existing asides of the tag and written through a
-//!   temporary file of their own ([`crate::fsx`]). A caller that cannot keep the copy saves
-//!   nothing.
+//!   chose, e.g. the records this build cannot read; [`keep_copy_with`] for a copy only this account
+//!   may read) and [`copy_aside`] (the whole file, streamed), all deduplicated by content against the
+//!   existing asides of the tag and written through a temporary file of their own ([`crate::fsx`]).
+//!   A caller that cannot keep the copy saves nothing.
 //!
 //! Asides are user data: nothing deletes them (the storage sweep matches neither tag); the logs
 //! tell the user to restore one by hand. Std + [`crate::fsx`] + [`crate::clock`] (for the
@@ -105,7 +112,7 @@ pub fn aside_path(path: &Path, tag: &str) -> PathBuf {
 }
 
 /// The existing asides of `path` with `tag` (regular files only).
-fn asides(path: &Path, tag: &str) -> Vec<PathBuf> {
+pub(crate) fn asides(path: &Path, tag: &str) -> Vec<PathBuf> {
     let prefix = aside_prefix(path, tag);
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -163,11 +170,22 @@ fn holds(file: &Path, bytes: &[u8]) -> bool {
 /// holds exactly these bytes. Returns the aside and whether it was written now. Written through
 /// a temporary file of its own ([`crate::fsx::write_atomic`]): a crash leaves no half copy.
 pub fn keep_copy(path: &Path, bytes: &[u8], tag: &str) -> std::io::Result<(PathBuf, bool)> {
+    keep_copy_with(path, bytes, tag, &crate::fsx::Options::default())
+}
+
+/// [`keep_copy`] written as `opts` say ([`crate::fsx::Options::private`]: readable by this account
+/// alone, for a file not everyone may read; the plain copy gets a new file's default rights).
+pub fn keep_copy_with(
+    path: &Path,
+    bytes: &[u8],
+    tag: &str,
+    opts: &crate::fsx::Options<'_>,
+) -> std::io::Result<(PathBuf, bool)> {
     if let Some(found) = asides(path, tag).into_iter().find(|a| holds(a, bytes)) {
         return Ok((found, false));
     }
     let aside = aside_path(path, tag);
-    crate::fsx::write_atomic(&aside, bytes)?;
+    crate::fsx::write_atomic_with(&aside, bytes, opts)?;
     Ok((aside, true))
 }
 
@@ -257,124 +275,4 @@ pub fn move_or_copy_aside_with(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_dirs::TempDir;
-
-    fn listed(path: &Path, tag: &str) -> Vec<PathBuf> {
-        let mut v = asides(path, tag);
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn missing_is_none_and_a_folder_is_unreadable() {
-        let dir = TempDir::new("json-aside-read");
-        let p = dir.join("store.json");
-        assert!(read_retrying(&p).unwrap().is_none());
-        assert!(open_retrying(&p).unwrap().is_none());
-        std::fs::write(&p, b"[1]").unwrap();
-        assert_eq!(read_retrying(&p).unwrap().unwrap(), b"[1]");
-        let mut s = String::new();
-        open_retrying(&p)
-            .unwrap()
-            .unwrap()
-            .read_to_string(&mut s)
-            .unwrap();
-        assert_eq!(s, "[1]");
-        std::fs::remove_file(&p).unwrap();
-        std::fs::create_dir(&p).unwrap();
-        assert!(read_retrying(&p).is_err());
-        assert!(open_retrying(&p).is_err());
-    }
-
-    /// QA-057: two asides in the same second get two names; the first keeps the plain one.
-    #[test]
-    fn a_second_aside_in_the_same_second_gets_its_own_name() {
-        let dir = TempDir::new("json-aside-names");
-        let p = dir.join("benchmark.json");
-        std::fs::write(&p, b"one").unwrap();
-        let (a, how) = move_or_copy_aside(&p, "bad").unwrap();
-        assert_eq!(how, Aside::Moved);
-        std::fs::write(&p, b"two").unwrap();
-        let (b, _) = move_or_copy_aside(&p, "bad").unwrap();
-        assert_ne!(a, b);
-        assert_eq!(std::fs::read(&a).unwrap(), b"one");
-        assert_eq!(std::fs::read(&b).unwrap(), b"two");
-        let plain = a.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(plain.len(), "benchmark.json.bad-".len() + 15, "{plain}");
-    }
-
-    /// QA-058 / QA-187: a rename that always fails leaves the original, writes one copy, and a
-    /// second try adds none.
-    #[test]
-    fn a_failed_rename_copies_once() {
-        let dir = TempDir::new("json-aside-copy");
-        let p = dir.join("tasks.json");
-        std::fs::write(&p, b"damaged").unwrap();
-        let refuse = |_: &Path, _: &Path| -> std::io::Result<()> {
-            Err(std::io::Error::other("held by another process"))
-        };
-        let (a, how) = move_or_copy_aside_with(&p, "corrupt", &refuse).unwrap();
-        assert_eq!(how, Aside::Copied);
-        assert_eq!(how.verb(), "copied to");
-        assert_eq!(std::fs::read(&p).unwrap(), b"damaged", "the original stays");
-        assert_eq!(std::fs::read(&a).unwrap(), b"damaged");
-        let (b, how) = move_or_copy_aside_with(&p, "corrupt", &refuse).unwrap();
-        assert_eq!((b.clone(), how), (a.clone(), Aside::AlreadyCopied));
-        assert_eq!(listed(&p, "corrupt"), [a]);
-        // Other bytes are another copy.
-        std::fs::write(&p, b"damaged again").unwrap();
-        let (c, how) = move_or_copy_aside_with(&p, "corrupt", &refuse).unwrap();
-        assert_eq!(how, Aside::Copied);
-        assert_eq!(std::fs::read(&c).unwrap(), b"damaged again");
-        assert_eq!(listed(&p, "corrupt").len(), 2);
-        // No temporary file is left.
-        assert!(
-            std::fs::read_dir(dir)
-                .unwrap()
-                .flatten()
-                .all(|e| !crate::fsx::is_temp_name(&e.file_name().to_string_lossy()))
-        );
-    }
-
-    #[test]
-    fn keep_copy_and_copy_aside_dedupe_by_content_per_tag() {
-        let dir = TempDir::new("json-aside-keep");
-        let p = dir.join("runs.json");
-        std::fs::write(&p, b"whole file").unwrap();
-        let (a, new) = keep_copy(&p, b"[{\"id\":\"x\"}]", "corrupt").unwrap();
-        assert!(new);
-        let (b, new) = keep_copy(&p, b"[{\"id\":\"x\"}]", "corrupt").unwrap();
-        assert!(!new);
-        assert_eq!(a, b);
-        // The whole file is other bytes: a copy of its own; then deduplicated.
-        let (c, new) = copy_aside(&p, "corrupt").unwrap();
-        assert!(new);
-        assert_eq!(std::fs::read(&c).unwrap(), b"whole file");
-        assert!(!copy_aside(&p, "corrupt").unwrap().1);
-        // Another tag never matches this one's asides.
-        assert!(copy_aside(&p, "bad").unwrap().1);
-        assert_eq!(listed(&p, "corrupt").len(), 2);
-        assert_eq!(listed(&p, "bad").len(), 1);
-        assert!(p.is_file(), "copying never moves the file");
-    }
-
-    #[test]
-    fn same_content_compares_every_byte() {
-        let dir = TempDir::new("json-aside-same");
-        let a = dir.join("a");
-        let b = dir.join("b");
-        let big: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
-        std::fs::write(&a, &big).unwrap();
-        std::fs::write(&b, &big).unwrap();
-        assert!(same_file_content(&a, &b));
-        let mut other = big.clone();
-        *other.last_mut().unwrap() ^= 1;
-        std::fs::write(&b, &other).unwrap();
-        assert!(!same_file_content(&a, &b));
-        std::fs::write(&b, &big[..100]).unwrap();
-        assert!(!same_file_content(&a, &b));
-        assert!(!same_file_content(&a, &dir.join("missing")));
-    }
-}
+mod tests;

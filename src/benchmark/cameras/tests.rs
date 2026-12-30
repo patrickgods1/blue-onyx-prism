@@ -12,23 +12,7 @@ use crate::collect::labels::{
     self, BoxState, LabelBox, LabelFile, RejectReason, Source as BoxSource, Status,
 };
 use crate::config::{Config, DatasetRef, ModelConfig};
-
-/// A temp folder removed on drop.
-struct Tmp(PathBuf);
-
-impl Tmp {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("bop-cameras-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_dirs::TempDir;
 
 pub(crate) fn lb(label: &str, b: [f32; 4], state: BoxState) -> LabelBox {
     LabelBox {
@@ -197,8 +181,8 @@ fn by_file(images: &[SetImage]) -> std::collections::BTreeMap<String, SetImage> 
 
 #[test]
 fn the_selection_is_the_dataset_exports_benchmark_manifest() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     every_kind(&dir);
     // The Dataset tab's export, benchmark format, every split (it also grows heldout-days.json,
@@ -208,7 +192,7 @@ fn the_selection_is_the_dataset_exports_benchmark_manifest() {
         &cfg.collect.classes,
         &labels::export::ExportRequest {
             formats: vec![labels::export::Format::Benchmark],
-            out_dir: t.0.join("export"),
+            out_dir: t.join("export"),
             split: SplitConfig::default(),
             benchmark_split: labels::export::BenchSplit::All,
             include_unreviewed: false,
@@ -322,10 +306,50 @@ fn the_selection_is_the_dataset_exports_benchmark_manifest() {
     assert_eq!(group_of(&["day".to_string()]), None);
 }
 
+/// The split tags follow the export's rule for a listed day that waits for review: it is the held-out side,
+/// so no other day is marked in its place. Skipped, it is not.
+#[test]
+fn a_listed_day_that_waits_for_review_is_the_held_out_side() {
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
+    let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
+    // Three days the default split trains on.
+    let days: Vec<String> = (1..=28)
+        .map(|d| format!("2026-11-{d:02}"))
+        .filter(|d| !export::hash_heldout("yard", d, f64::from(export::DEFAULT_HOLDOUT_FRACTION)))
+        .take(3)
+        .collect();
+    let person = || lb("person", [4.0, 4.0, 40.0, 40.0], BoxState::Accepted);
+    let frame = |day: &str| format!("day/yard/{day}/a");
+    for day in &days {
+        put(&dir, &frame(day), &reviewed(vec![person()]));
+    }
+    let list = serde_json::json!({"version": 1, "days": [
+        {"camera": "yard", "date": days[0], "added": "2026-11-18T00:00:00.000Z", "reason": "hash"}]});
+    std::fs::write(dir.join(labels::heldout::FILE), list.to_string()).unwrap();
+    let held = |status: Status| {
+        let f = LabelFile {
+            status,
+            ..reviewed(vec![person()])
+        };
+        labels::write(&labels_path(&dir, &frame(&days[0])), &f).unwrap();
+        let l = ready(load(&Source::of(&cfg)));
+        assert_eq!(l.set.images.len(), 2);
+        let val = "split:val".to_string();
+        l.set
+            .images
+            .iter()
+            .filter(|i| i.tags.contains(&val))
+            .count()
+    };
+    assert_eq!(held(Status::Unreviewed), 0);
+    assert_eq!(held(Status::Skipped), 1);
+}
+
 #[test]
 fn a_walk_takes_no_lock_and_writes_nothing() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     put(
         &dir,
@@ -366,9 +390,9 @@ fn walkdir(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
 
 #[test]
 fn a_missing_folder_is_folder_missing_and_an_empty_one_is_skipped() {
-    let t = Tmp::new();
-    let mut cfg = config(&t.0);
-    cfg.collect.review_dir = Some(t.0.join("unplugged"));
+    let t = TempDir::new("cameras");
+    let mut cfg = config(&t);
+    cfg.collect.review_dir = Some(t.join("unplugged"));
     let src = Source::of(&cfg);
     let l = load(&src);
     assert!(matches!(l, Load::Missing(_)), "{l:?}");
@@ -385,7 +409,7 @@ fn a_missing_folder_is_folder_missing_and_an_empty_one_is_skipped() {
     );
     assert!(r.cameras.is_none());
     // A folder without a reviewed frame: skipped too, never an error.
-    let cfg = config(&t.0);
+    let cfg = config(&t);
     std::fs::create_dir_all(cfg.collect.dir.as_ref().unwrap()).unwrap();
     let src = Source::of(&cfg);
     assert!(matches!(load(&src), Load::Empty(_)));
@@ -413,8 +437,8 @@ fn a_missing_folder_is_folder_missing_and_an_empty_one_is_skipped() {
 
 #[test]
 fn a_run_resolves_the_set_with_its_revisions_and_a_small_set_warns() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     every_kind(&dir);
     let src = Source::of(&cfg);
@@ -466,8 +490,8 @@ fn trained_model(cfg: &Config, run: &str, train: &[&str], valid: &[&str]) -> Mod
 
 #[test]
 fn a_trained_model_leaves_out_the_frames_it_trained_or_validated_on() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     every_kind(&dir);
     let set = ready(load(&Source::of(&cfg))).set;
@@ -595,6 +619,7 @@ pub(crate) fn scored_results(set: &ImageSet) -> (BenchmarkResults, crate::benchm
     run.eval_preds = eval_preds;
     let mut m = test_support::model(vec![d], None);
     m.datasets = vec![ID.into()];
+    m.label_prints = crate::benchmark::label_print::of_sets(std::slice::from_ref(set));
     m.finish();
     let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m.clone()])
         .with_sets(std::slice::from_ref(set));
@@ -613,8 +638,8 @@ fn recall(r: &BenchmarkResults) -> Option<f64> {
 
 #[test]
 fn the_snapshot_keeps_results_put_and_a_rescore_catches_up_with_label_edits() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let person = |x: f32| lb("person", [x, 4.0, x + 20.0, 40.0], BoxState::Accepted);
     for rel in [
@@ -628,8 +653,8 @@ fn the_snapshot_keeps_results_put_and_a_rescore_catches_up_with_label_edits() {
     let l = ready(load(&src));
     let (results, m) = scored_results(&l.set);
     assert_eq!(recall(&results), Some(1.0));
-    let results_path = t.0.join("benchmark.json");
-    let preds_path = t.0.join("benchmark-preds.json");
+    let results_path = t.join("benchmark.json");
+    let preds_path = t.join("benchmark-preds.json");
     let id = write_snapshot(
         &results_path,
         std::slice::from_ref(&l.set),
@@ -734,10 +759,10 @@ fn the_snapshot_keeps_results_put_and_a_rescore_catches_up_with_label_edits() {
 
 #[test]
 fn a_rescore_without_a_run_on_the_set_is_refused() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
-    let results_path = t.0.join("benchmark.json");
-    let preds_path = t.0.join("benchmark-preds.json");
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
+    let results_path = t.join("benchmark.json");
+    let preds_path = t.join("benchmark-preds.json");
     let e = rescore::rescore(&cfg, &results_path, &preds_path).unwrap_err();
     assert!(e.to_string().contains("no benchmark results"), "{e}");
     BenchmarkResults::new(Default::default(), Default::default(), Vec::new())
@@ -749,8 +774,8 @@ fn a_rescore_without_a_run_on_the_set_is_refused() {
 
 #[test]
 fn a_newer_snapshot_is_refused_and_a_missing_one_leaves_the_set_unscored() {
-    let t = Tmp::new();
-    let p = t.0.join(snapshot::FILE);
+    let t = TempDir::new("cameras");
+    let p = t.join(snapshot::FILE);
     std::fs::write(&p, r#"{"version": 99, "set": "cameras"}"#).unwrap();
     let e = GtSnapshot::load(&p).unwrap_err();
     assert!(format!("{e:#}").contains("newer format"), "{e:#}");
@@ -762,15 +787,15 @@ fn a_newer_snapshot_is_refused_and_a_missing_one_leaves_the_set_unscored() {
                         "objects": []}]}]}"#,
     )
     .unwrap();
-    let w = snapshot::overlay(&mut r, &t.0.join("benchmark.json")).unwrap();
+    let w = snapshot::overlay(&mut r, &t.join("benchmark.json")).unwrap();
     assert!(w.contains("missing"), "{w}");
     assert!(r.image_sets[0].images[0].objects.is_none());
 }
 
 #[test]
 fn only_review_frames_inside_the_folder_are_served() {
-    let t = Tmp::new();
-    let cfg = config(&t.0);
+    let t = TempDir::new("cameras");
+    let cfg = config(&t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let rel = "day/front/2026-11-01/a";
     put(
@@ -801,8 +826,8 @@ fn only_review_frames_inside_the_folder_are_served() {
 
 /// Three reviewed frames scored by `models` (each the same scored run of every frame), saved
 /// with their snapshot; returns (results path, preds path, review folder, config).
-fn saved_run(t: &Tmp, models: &[&str]) -> (PathBuf, PathBuf, PathBuf, Config) {
-    let cfg = config(&t.0);
+fn saved_run(t: &TempDir, models: &[&str]) -> (PathBuf, PathBuf, PathBuf, Config) {
+    let cfg = config(t);
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let person = lb("person", [4.0, 4.0, 24.0, 40.0], BoxState::Accepted);
     for rel in [
@@ -814,8 +839,8 @@ fn saved_run(t: &Tmp, models: &[&str]) -> (PathBuf, PathBuf, PathBuf, Config) {
     }
     let src = Source::of(&cfg);
     let l = ready(load(&src));
-    let results_path = t.0.join("benchmark.json");
-    let preds_path = t.0.join("benchmark-preds.json");
+    let results_path = t.join("benchmark.json");
+    let preds_path = t.join("benchmark-preds.json");
     let id = write_snapshot(
         &results_path,
         std::slice::from_ref(&l.set),
@@ -843,11 +868,82 @@ fn saved_run(t: &Tmp, models: &[&str]) -> (PathBuf, PathBuf, PathBuf, Config) {
     (results_path, preds_path, dir, cfg)
 }
 
+/// N155: a re-score gives a model the fingerprint of the labels now, that of a new run on the same
+/// frames; unchanged labels keep it. A device that could not be re-scored keeps figures of the
+/// labels before: then it is neither the one nor the other.
+#[test]
+fn a_rescore_renews_the_label_fingerprint() {
+    let t = TempDir::new("cameras");
+    let (results_path, preds_path, dir, cfg) = saved_run(&t, &["m"]);
+    let prints = || {
+        let r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        r.models[0].label_prints.clone()
+    };
+    let first = prints();
+    assert_eq!(first.len(), 1);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    assert_eq!(prints(), first, "nothing changed");
+    let add_person = |x: f32| {
+        labels::update(&labels_path(&dir, "day/front/2026-11-02/b"), |f| {
+            let mut f = f.unwrap();
+            f.boxes
+                .push(lb("person", [x, 4.0, x + 20.0, 40.0], BoxState::Accepted));
+            Ok(Some(f))
+        })
+        .unwrap();
+    };
+    let of_a_run = || crate::benchmark::label_print::of_sets(&[ready(load(&Source::of(&cfg))).set]);
+    add_person(40.0);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let second = prints();
+    assert_ne!(second, first);
+    assert_eq!(second, of_a_run());
+    // A second device, without stored predictions.
+    let mut r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+    let mut d = r.models[0].devices[0].clone();
+    d.device = "openvino:cpu".into();
+    r.models[0].devices.push(d);
+    r.save(&results_path).unwrap();
+    let done = rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    assert_eq!((done.runs, done.not_rescored.len()), (1, 1));
+    assert_eq!(prints(), second, "both devices are scored on these labels");
+    add_person(20.0);
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let mixed = prints();
+    assert_eq!(mixed.len(), 1);
+    assert!(mixed != second && mixed != of_a_run());
+}
+
+/// A result of a version before 0.3.1 gets its fingerprint when every device is re-scored, and none
+/// when one keeps figures of labels that are not known.
+#[test]
+fn a_rescore_of_an_older_result() {
+    for (devices, known) in [(1, true), (2, false)] {
+        let t = TempDir::new("cameras");
+        let (results_path, preds_path, _, cfg) = saved_run(&t, &["m"]);
+        let mut r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        r.models[0].label_prints.clear();
+        if devices == 2 {
+            let mut d = r.models[0].devices[0].clone();
+            d.device = "openvino:cpu".into();
+            r.models[0].devices.push(d);
+        }
+        r.save(&results_path).unwrap();
+        rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+        let r = BenchmarkResults::load(&results_path).unwrap().unwrap();
+        assert_eq!(
+            r.models[0].label_prints.contains_key(ID),
+            known,
+            "{devices}"
+        );
+    }
+}
+
 /// D1: a frame the walk could not read this time (its label file does not parse) is unknown,
 /// not "left": it keeps its place, its labels and its figures, and the re-score lists it.
 #[test]
 fn a_rescore_keeps_frames_it_could_not_read() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, preds_path, dir, cfg) = saved_run(&t, &["m"]);
     std::fs::write(labels_path(&dir, "day/back/2026-11-01/c"), b"{ not json").unwrap();
     let r = rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
@@ -882,7 +978,7 @@ fn a_rescore_keeps_frames_it_could_not_read() {
 /// the set stale on every load, and every retry would repeat it).
 #[test]
 fn a_rescore_with_damaged_preds_writes_nothing() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, preds_path, dir, cfg) = saved_run(&t, &["m"]);
     labels::update(&labels_path(&dir, "day/front/2026-11-02/b"), |f| {
         let mut f = f.unwrap();
@@ -902,11 +998,30 @@ fn a_rescore_with_damaged_preds_writes_nothing() {
     assert_eq!(std::fs::read(&results_path).unwrap(), results_before);
 }
 
+/// A re-score saves the whole results file: a result this version cannot read is copied aside
+/// first.
+#[test]
+fn a_rescore_keeps_a_copy_of_results_it_cannot_read() {
+    let t = TempDir::new("cameras");
+    let (results_path, preds_path, _dir, cfg) = saved_run(&t, &["m", "later"]);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&results_path).unwrap()).unwrap();
+    v["models"][1]["devices"] = "of a later version".into();
+    let whole = v.to_string();
+    std::fs::write(&results_path, &whole).unwrap();
+    rescore::rescore(&cfg, &results_path, &preds_path).unwrap();
+    let after = BenchmarkResults::load(&results_path).unwrap().unwrap();
+    assert_eq!(after.models.len(), 1);
+    let kept = crate::json_aside::asides(&results_path, crate::benchmark::report::ASIDE_TAG);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), whole);
+}
+
 /// QA-051: a run's snapshot save sets a snapshot this build does not read (a newer build's)
 /// aside with its bytes, as `benchmark.json` is, instead of writing over it.
 #[test]
 fn a_run_sets_a_newer_snapshot_aside_before_writing_its_own() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, _preds, _dir, cfg) = saved_run(&t, &["m"]);
     let gt_path = snapshot::path_beside(&results_path);
     let newer = br#"{"version": 99, "set": "cameras"}"#;
@@ -925,7 +1040,7 @@ fn a_run_sets_a_newer_snapshot_aside_before_writing_its_own() {
     )
     .unwrap();
     assert!(id.is_some());
-    let asides: Vec<PathBuf> = std::fs::read_dir(&t.0)
+    let asides: Vec<PathBuf> = std::fs::read_dir(&t)
         .unwrap()
         .flatten()
         .filter(|e| {
@@ -944,16 +1059,16 @@ fn a_run_sets_a_newer_snapshot_aside_before_writing_its_own() {
 /// another set.
 #[test]
 fn a_rescore_of_another_folder_or_class_list_is_refused() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, preds_path, _dir, mut cfg) = saved_run(&t, &["m"]);
     cfg.collect.classes.push("bicycle".into());
     let e = rescore::rescore(&cfg, &results_path, &preds_path).unwrap_err();
     assert!(format!("{e:#}").contains("run the benchmark"), "{e:#}");
-    let mut cfg2 = config(&t.0);
-    cfg2.collect.dir = Some(t.0.join("elsewhere"));
-    std::fs::create_dir_all(t.0.join("elsewhere")).unwrap();
+    let mut cfg2 = config(&t);
+    cfg2.collect.dir = Some(t.join("elsewhere"));
+    std::fs::create_dir_all(t.join("elsewhere")).unwrap();
     put(
-        &t.0.join("elsewhere"),
+        &t.join("elsewhere"),
         "day/front/2026-11-01/a",
         &reviewed(vec![lb(
             "person",
@@ -969,7 +1084,7 @@ fn a_rescore_of_another_folder_or_class_list_is_refused() {
 /// writes, a hand edit) is reported, not scored silently.
 #[test]
 fn a_snapshot_of_another_save_marks_the_set_stale() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, _preds, _dir, cfg) = saved_run(&t, &["m"]);
     let (_, w) = BenchmarkResults::load_with_warnings(&results_path).unwrap();
     assert!(w.is_empty(), "{w:?}");
@@ -991,7 +1106,7 @@ fn a_snapshot_of_another_save_marks_the_set_stale() {
 /// still score: the earlier models re-score and compare on their frames.
 #[test]
 fn a_smaller_later_run_keeps_the_frames_of_earlier_runs() {
-    let t = Tmp::new();
+    let t = TempDir::new("cameras");
     let (results_path, preds_path, _dir, cfg) = saved_run(&t, &["m1", "m2"]);
     // m2 alone on the first two frames.
     let src = Source::of(&cfg);
@@ -1018,7 +1133,7 @@ fn a_smaller_later_run_keeps_the_frames_of_earlier_runs() {
     let mut merged = BenchmarkResults::merge(prev, new);
     snapshot::stamp(&mut merged, &id);
     merged.save(&results_path).unwrap();
-    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[m2]);
+    let warnings = crate::benchmark::search::save_beside(&results_path, &merged, &[&m2]).warnings;
     assert!(warnings.is_empty(), "{warnings:?}");
     let back = BenchmarkResults::load(&results_path).unwrap().unwrap();
     let set = back.image_set(ID).unwrap();

@@ -3,7 +3,10 @@
 Releases are built by `.github/workflows/release.yml` (Windows, Linux, macOS archives plus the
 native installers: MSI, deb, rpm and pkg, with a `.sha256` each) and published by hand from the
 draft it creates. Each build job installs, checks and uninstalls its installers on the runner
-(`packaging/smoke-test-installers.sh`); a failed smoke test fails the release.
+(`packaging/smoke-test-installers.sh`). On Linux and macOS it then does the same with the service from the
+archive it uploads (`packaging/release/archive-smoke-test.sh`). On Windows it tests the archive's install
+scripts with this build's programs, not the `.zip` itself (`packaging/windows/zip-smoke-test.ps1`). A failed
+smoke test fails the release.
 
 ## Keeping dependencies current
 
@@ -16,9 +19,9 @@ when a bump is due, each in one issue kept current:
 - **Upstream updates available** (`scripts/ci/check_deps.py upstream`): catalog runtimes, uv, VC++
   runtime and the Python pins with a release that is due: newer than the pin, from before the day two
   weeks ago (what a lock cutoff of that day admits) and, for Python, one that installs on the
-  environments' Python 3.11 and fits what the other pins declare (Requires-Dist, e.g. rfdetr's
+  environments' Python 3.13 and fits what the other pins declare (Requires-Dist, e.g. rfdetr's
   `train` extra caps torchmetrics, hotcoco and vernier); torch and torchvision, which the CUDA train
-  locks take from download.pytorch.org, also need a cp311 wheel on every lane of those locks (`cu126`,
+  locks take from download.pytorch.org, also need a cp313 wheel on every lane of those locks (`cu126`,
   `cu130`, read from their file names) for each platform the lane's locks cover, so a release built only for
   newer CUDA (torch 2.15) waits, while a patch that ships for the lanes is due. Newer releases that are not due yet are listed
   with the reason and the day they become due, and do not keep the issue open. Pins held back on
@@ -33,6 +36,12 @@ Bumping a pin:
    it), never from a web page alone; update every platform's part together. Run
    `cargo run -- list-resources --check-urls` and `cargo test resources`. OpenVINO: bump the
    Dockerfile's `openvino/ubuntu24_runtime` tag and digest in the same commit (CI checks the tag).
+   A `.0` release lives in Intel's `packages/<year>.<minor>/` folder, a patch in
+   `packages/<year>.<minor>.<patch>/`. Read the release notes for GPU generations dropped (the
+   UHD 630 is Gen9.5) and Linux build changes, check that the Linux x86_64 archive's libraries need
+   no newer `GLIBC_` / `GLIBCXX_` than the catalog comment says, and that the Windows archive still
+   has every file the extract whitelist keeps (`extract/openvino.rs`); then run the Intel iGPU check
+   below on the bump's branch, not only before tagging.
 2. Python: change the `==` pin in `scripts/requirements-model-export.txt` / `-train.txt`, regenerate
    the locks with the pinned uv (`scripts/model-export/gen_locks.sh`, `gen_train_locks.sh`, a cutoff at
    least two weeks old; `gen_train_locks.sh` first runs `check_deps.py conflicts`, since uv never sees
@@ -47,12 +56,14 @@ Bumping a pin:
 
 ## Before tagging
 
-1. CI is green on `main` (build-test on all three OSes, including the OpenVINO CPU,
-   ONNX Runtime CPU, macOS CoreML smoke tests; the Windows DirectML smoke test is informational
-   until it is made required). `release.yml` checks this itself: its first job (`ci-green`,
-   `packaging/release/wait-ci-green.sh`) refuses to build unless every check of the tagged commit
-   passed, waiting up to 80 minutes for running ones. Tag only a commit whose CI already finished
-   green, or the release waits, then refuses.
+1. CI is green on `main` (build-test on all three OSes, including the OpenVINO CPU, ONNX Runtime CPU, macOS
+   CoreML smoke tests; the Windows DirectML smoke test is informational until it is made required).
+   `release.yml` checks this itself. Its first job (`ci-green`, `packaging/release/wait-ci-green.sh`)
+   refuses to build unless a push to `main` ran `ci.yml` on the tagged commit and every check, and the
+   latest run of every other workflow that ran on it, passed; a cancelled run did not pass. A pull
+   request's run does not count: it tests the merge, not the commit. It waits up to 100 minutes for
+   running ones. Tag only a commit whose workflows already finished green, or the release waits for them and
+   refuses if one does not pass in time.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
    version, or the release workflow fails.
 3. Manual NVIDIA check (CUDA/TensorRT cannot run on hosted runners). The pinned CUDA build of ONNX
@@ -63,18 +74,31 @@ Bumping a pin:
    With the release build and `setup-onnxruntime --flavor cuda` installed (plus CUDA 12 / cuDNN 9, or
    `fetch --resource nvidia-cuda-libs`):
 
+   <a id="reports-for-a-release"></a>**Reports for a release are public**, so they use the built-in image
+   sets only: a report names its image sets, its models and their paths, and the default sets include
+   *Your cameras*, whose results are broken down by camera name. Both options below are needed:
+   `--dataset` picks the sets, and `--no-save` keeps earlier runs out (without it the report also shows
+   the models already in `benchmark.json`, with the sets they ran on). Run it with a config that lists
+   only catalog models, such as a freshly extracted archive's, never a model trained on your own frames.
+
    ```sh
    # Linux
    ./blue-onyx-prism list-devices | grep -F 'ort:cuda'            # must be listed as runnable
-   ./blue-onyx-prism benchmark --all-devices --confirm-gpus --report cuda.html   # refused without the flag on two GPU devices
+   # Two GPU devices are refused without --confirm-gpus.
+   ./blue-onyx-prism benchmark --all-devices --confirm-gpus --no-save \
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report cuda.html
    grep -qF 'ort:cuda' cuda.html || { echo "FAIL: no ort:cuda row, CUDA was not exercised"; exit 1; }
+   ! grep -qF 'Your cameras' cuda.html || { echo "FAIL: the report names your cameras, do not publish it"; exit 1; }
    ```
 
    ```powershell
    # Windows (Turing or newer)
    .\blue-onyx-prism.exe list-devices
-   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --report cuda.html   # refused without the flag on two GPU devices
+   # Two GPU devices are refused without --confirm-gpus.
+   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --no-save `
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report cuda.html
    if (-not (Select-String -Path cuda.html -SimpleMatch 'ort:cuda' -Quiet)) { throw "FAIL: no ort:cuda row, CUDA was not exercised" }
+   if (Select-String -Path cuda.html -SimpleMatch 'Your cameras' -Quiet) { throw "FAIL: the report names your cameras, do not publish it" }
    ```
 
    The step fails, and the release waits, when the report has no `ort:cuda` row with results:
@@ -87,9 +111,15 @@ Bumping a pin:
 
    ```powershell
    .\blue-onyx-prism.exe list-devices                     # openvino:gpu runnable, and the auto pick
-   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --report igpu.html   # openvino:gpu and ort:directml count as two
+   # openvino:gpu and ort:directml count as two GPU devices, refused without --confirm-gpus.
+   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --no-save `
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report igpu.html
    if (-not (Select-String -Path igpu.html -SimpleMatch 'openvino:gpu' -Quiet)) { throw "FAIL: no openvino:gpu row" }
+   if (Select-String -Path igpu.html -SimpleMatch 'Your cameras' -Quiet) { throw "FAIL: the report names your cameras, do not publish it" }
    ```
+
+   This box serves the cameras, so its own config is the wrong one here:
+   [reports for a release are public](#reports-for-a-release).
 
    Confirm the `openvino:gpu` rows agree with the CPU reference (`ok`) and are faster than
    `openvino:cpu`, and that a second start loads from `cache/` in seconds. Keep `igpu.html` for
@@ -110,9 +140,10 @@ Bumping a pin:
 5. YOLO26 (manual: its weights are AGPL-3.0, so CI never exports them and the YOLO26 parts of the
    integration tests are skipped there). Export `yolo26n` and `yolo26s` to IR with the Python env
    (`scripts/export_model.py --name yolo26n yolo26s --out-dir <root>/models`) and run the real-model
-   tests against them: `BLUE_ONYX_TEST_ROOT=<root> cargo test --release -- --ignored --test-threads=1`
-   (`<root>` also holds `openvino/` and `onnxruntime/`). `families_http` and `multi_model_http`
-   must report the YOLO26 parts as run, not "not present: skipping".
+   tests against them:
+   `BLUE_ONYX_TEST_ROOT=<root> cargo test --release -- --ignored --skip measure_ --test-threads=1`
+   (`<root>` also holds `openvino/`, `onnxruntime/` and, in `models/`, IPcam-general and `rt-detrv2-s`).
+   `families_http` and `multi_model_http` must report the YOLO26 parts as run, not "not present: skipping".
 
 ## When a CI job fails with no failed step
 
@@ -132,7 +163,14 @@ see whether it goes away: read the step's log, reproduce it, and fix the cause.
 `The hosted runner lost communication with the server` is a different case: the annotation says a
 workflow can cause it by killing or starving the runner, so it is not GitHub's until shown otherwise.
 It leaves no step log, so look at what the step could do to the machine first (RR-T11 in
-`docs/PRODUCTION_REVIEW.md`).
+`docs/history/PRODUCTION_REVIEW.md`).
+
+A run that is itself `cancelled` (not `failure`) is told apart by its annotation, shown on the run's page:
+
+- `Canceling since a higher priority waiting request for ... exists`: a newer push to the pull request
+  replaced the run. Look at the newer run; do not rerun the old one.
+- `The job has exceeded the maximum execution time of ...`: the job hit its own `timeout-minutes`. That
+  is a failure like a step's time limit (below), even when a newer run happens to exist.
 
 A step that reports it timed out hit its `timeout-minutes` in `ci.yml`, at least twice that
 step's slowest green run. Treat it as a hang: the `has been running for over 60 seconds` lines of
@@ -157,7 +195,11 @@ the log name the test.
 
 ## Publishing
 
-8. Attach `cuda.html` and `igpu.html` to the draft release, edit the notes, and publish it.
+8. Open `cuda.html` and `igpu.html` and read the *Datasets* table and the model names: attach a report
+   only when it lists nothing but the built-in sets and catalog models
+   ([why](#reports-for-a-release)). A report made any other way is never attached, quoted or committed;
+   a release without one is fine.
+9. Edit the notes and publish the draft.
 
 ## Verifying a download (for users; link it from the release notes)
 

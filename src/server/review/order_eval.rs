@@ -3,8 +3,8 @@
 //! scene and camera) and after it ([`queue::build`] with a [`Steer`]: no spot table, then the
 //! folder's own, then with held-out steering: the folder's `heldout-days.json`, read only, and the
 //! hash split), tallied over the first 100 and 500 frames served, with how many are on held-out
-//! days by camera and by class. Does nothing unless `BOP_ORDER_EVAL_DIR` names the folder, so the
-//! `--ignored` runs of CI pass it by. Only reads: `queue::build`, the spot table's walk
+//! days by camera and by class. Needs `BOP_ORDER_EVAL_DIR`, the
+//! folder; CI leaves it out (`--skip measure_`). Only reads: `queue::build`, the spot table's walk
 //! ([`queue::reviewed_obs`], the service's path for a folder without an index) and
 //! [`crate::collect::labels::heldout::load`] write nothing, and no review index is made.
 //!
@@ -274,11 +274,9 @@ fn random_slots_hold(q: &Queue, upto: usize) -> (usize, usize) {
 
 #[test]
 #[ignore = "a measurement on a real review folder: set BOP_ORDER_EVAL_DIR, see the file's first lines"]
-fn the_recommended_order_before_and_after_the_need_model() {
-    let Ok(dir) = std::env::var("BOP_ORDER_EVAL_DIR") else {
-        println!("skipped: BOP_ORDER_EVAL_DIR is not set");
-        return;
-    };
+fn measure_the_recommended_order_before_and_after_the_need_model() {
+    let dir =
+        std::env::var_os("BOP_ORDER_EVAL_DIR").expect("BOP_ORDER_EVAL_DIR names a review folder");
     let dir = PathBuf::from(dir);
     let config = std::env::var("BOP_ORDER_EVAL_CONFIG")
         .ok()
@@ -338,6 +336,7 @@ fn the_recommended_order_before_and_after_the_need_model() {
         ..base.clone()
     };
     let (old_ms, old) = median_of_3(|| queue::build_legacy(&dir, &base));
+    assert!(!old.items.is_empty(), "no frame in {}", dir.display());
     let (new_empty_ms, new_empty) = median_of_3(|| queue::build(&dir, &with(&empty)));
     let (new_ms, new) = median_of_3(|| queue::build(&dir, &with(&real)));
     let (held_ms, steered) = median_of_3(|| queue::build(&dir, &with(&held)));

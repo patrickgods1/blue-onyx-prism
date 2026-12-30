@@ -18,18 +18,10 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Tmp(crate::test_dirs::TempDir);
 
 fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-refine-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+    Tmp(crate::test_dirs::TempDir::new(&format!("refine-{tag}")))
 }
 
 /// A labelled car on every frame.
@@ -288,12 +280,17 @@ type OnCall = Box<dyn FnMut(&[Image]) + Send>;
 #[derive(Default)]
 struct PredictorFake {
     calls: AtomicUsize,
+    /// The calls whose model has the record of a trained RF-DETR beside it.
+    with_record: AtomicUsize,
     /// What each call was asked: (model, frames).
     asked: Mutex<Vec<(FoldModel, Vec<String>)>>,
     /// Called during the first call: a reviewer saving frames while the check runs.
     meanwhile: Mutex<Option<Meanwhile>>,
     /// Called during every call.
     on_call: Mutex<Option<OnCall>>,
+    /// Answers only the images that are there, like the real one
+    /// ([`crate::training::autolabel::relabel::skipping_unreadable`]).
+    only_there: bool,
 }
 
 impl FoldPredictor for PredictorFake {
@@ -307,6 +304,9 @@ impl FoldPredictor for PredictorFake {
         assert_eq!(threshold, judge::MATCH_MIN_SCORE);
         assert!(model.onnx.is_file() && model.yaml.is_file());
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if crate::model::record::trained_rfdetr(&model.onnx).0 {
+            self.with_record.fetch_add(1, Ordering::SeqCst);
+        }
         self.asked.lock().unwrap().push((
             model.clone(),
             images.iter().map(|i| i.frame.clone()).collect(),
@@ -332,6 +332,7 @@ impl FoldPredictor for PredictorFake {
         Ok(Detections {
             frames: images
                 .iter()
+                .filter(|i| !self.only_there || i.path.is_file())
                 .map(|i| (i.frame.clone(), dets.clone()))
                 .collect(),
             device: "ort:cuda".into(),
@@ -575,6 +576,8 @@ fn a_check_writes_suggestions_and_the_report_and_nothing_else() {
     assert_eq!(fake.trains.load(Ordering::SeqCst), 4);
     let asked = predictor.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 4);
+    // The backend runs a fold model in f32 by its record.
+    assert_eq!(predictor.with_record.load(Ordering::SeqCst), 4);
     let mut checked: Vec<String> = asked.iter().flat_map(|(_, f)| f.clone()).collect();
     checked.sort();
     let mut all = rels.clone();
@@ -1351,8 +1354,24 @@ fn an_unavailable_review_folder_is_not_an_empty_dataset() {
         "{why}"
     );
     assert!(!why.contains("review more frames"), "{why}");
-    assert!(super::super::preview_text(&p).contains("is not available"));
+    let text = super::super::preview_text(&p);
+    assert!(
+        text.contains("is not available") && !text.contains("0 frames"),
+        "{text}"
+    );
+    // Refused in the check's own words, not a training run's.
+    let e = plan_refine(&cfg, RefineRequest::default(), &host())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.starts_with("The folder under review is not available"),
+        "{e}"
+    );
+    // And at its start, when the drive went while it was queued.
+    std::fs::create_dir_all(&gone).unwrap();
     let mut job = plan_refine(&cfg, RefineRequest::default(), &host()).unwrap();
+    std::fs::remove_dir_all(t.0.join("unplugged-drive")).unwrap();
     job.min_frames = 4;
     job.predictor = Some(Arc::new(PredictorFake::default()));
     let fake = trainer();
@@ -1369,6 +1388,130 @@ fn an_unavailable_review_folder_is_not_an_empty_dataset() {
     // The folder there: a check runs.
     let p = super::super::preview(&config(&t.0), &RefineRequest::default(), &host()).unwrap();
     assert!(!p.folder_missing);
+}
+
+/// N150: the folder under review goes while a fold model judges its frames. The fold fails and names
+/// the folder: it is no fold in which every frame was unreadable, and it does not count as done.
+#[test]
+fn a_folder_that_goes_during_a_folds_pass_fails_the_fold() {
+    for (at, gone_images) in [(1, true), (4, true), (4, false)] {
+        let t = tmp("folder-goes");
+        let (dir, away) = (t.0.join("review"), t.0.join("away"));
+        dataset(&dir);
+        let mut cfg = config(&t.0);
+        cfg.collect.review_dir = Some(dir.clone());
+        let predictor = Arc::new(PredictorFake {
+            // Off: the answers come and the writes find no folder.
+            only_there: gone_images,
+            ..PredictorFake::default()
+        });
+        let (from, to, mut calls) = (dir.clone(), away.clone(), 0);
+        *predictor.on_call.lock().unwrap() = Some(Box::new(move |_| {
+            calls += 1;
+            if calls == at {
+                crate::fsx::rename_waiting(&from, &to).unwrap();
+            }
+        }));
+        let mut job = plan_refine(&cfg, RefineRequest::default(), &host()).unwrap();
+        job.min_frames = 4;
+        job.predictor = Some(predictor);
+        let e = format!("{:#}", run(&job, &trainer()).unwrap_err());
+        assert!(e.starts_with(&format!("fold {at} of 4: ")), "{e}");
+        assert!(
+            e.contains("The folder under review is not available"),
+            "{e}"
+        );
+        assert!(e.contains(&dir.display().to_string()), "{e}");
+        assert_eq!(
+            e.contains(&format!(
+                "The suggestions of the {} finished fold(s) were still saved",
+                at - 1
+            )),
+            at > 1,
+            "{e}"
+        );
+        assert!(!dir.exists(), "nothing is made in its place");
+    }
+}
+
+/// The folder under review goes between two folds: the next fold names it, and is no fold whose
+/// frames were all deleted.
+#[test]
+fn a_folder_that_goes_between_two_folds_fails_the_next_one() {
+    let t = tmp("folder-goes-between");
+    let (dir, away) = (t.0.join("review"), t.0.join("away"));
+    dataset(&dir);
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let predictor = Arc::new(PredictorFake::default());
+    let mut job = plan_refine(&cfg, RefineRequest::default(), &host()).unwrap();
+    job.min_frames = 4;
+    job.predictor = Some(predictor.clone());
+    let fake = trainer();
+    let e = job
+        .run(
+            TaskContext {
+                runner: &fake,
+                fetcher: &fake,
+            },
+            &mut |r| {
+                // The fold's last report: its writes are over.
+                if let TaskReport::Stage { stage, detail, .. } = r
+                    && stage == "checking fold 1 of 4"
+                    && detail.ends_with(" changed")
+                {
+                    crate::fsx::rename_waiting(&dir, &away).unwrap();
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(
+        e.starts_with("fold 2 of 4: The folder under review is not available"),
+        "{e}"
+    );
+    assert!(
+        e.contains("The suggestions of the 1 finished fold(s) were still saved"),
+        "{e}"
+    );
+    assert_eq!(
+        predictor.calls.load(Ordering::SeqCst),
+        1,
+        "no model is trained or asked for it"
+    );
+    assert!(!dir.exists(), "nothing is made in its place");
+}
+
+/// Every image of a fold goes during its pass, the folder stays: the fold does not count as done.
+#[test]
+fn a_fold_none_of_whose_images_can_be_read_fails() {
+    let t = tmp("images-go");
+    let dir = t.0.join("dataset");
+    dataset(&dir);
+    let predictor = Arc::new(PredictorFake {
+        only_there: true,
+        ..PredictorFake::default()
+    });
+    let mut calls = 0;
+    *predictor.on_call.lock().unwrap() = Some(Box::new(move |images: &[Image]| {
+        calls += 1;
+        if calls == 2 {
+            for i in images {
+                std::fs::remove_file(&i.path).unwrap();
+            }
+        }
+    }));
+    let job = plan(&t.0, &predictor);
+    let e = format!("{:#}", run(&job, &trainer()).unwrap_err());
+    assert!(
+        e.starts_with("fold 2 of 4: the fold model gave no result for any of its "),
+        "{e}"
+    );
+    assert!(
+        e.contains("The suggestions of the 1 finished fold(s) were still saved"),
+        "{e}"
+    );
 }
 
 // QA-040 / QA-136: the fold-safety check finds a leaked long-named frame by name in a dataset
@@ -2263,7 +2406,7 @@ fn a_full_check_with_the_look_ends_as_it_did() {
         "looking closer at 12 loose labels 6/7 71% setting up the environment",
         "looking closer at 12 loose labels 6/7 71% downloading uv: checking the toolchain",
         "looking closer at 12 loose labels 6/7 71% downloading uv: uv is installed",
-        "looking closer at 12 loose labels 6/7 71% installing Python 3.11: reusing the Python environment",
+        "looking closer at 12 loose labels 6/7 71% installing Python 3.13: reusing the Python environment",
         "looking closer at 12 loose labels 6/7 73% installing the pinned Python packages: packages already installed",
     ]
     .map(String::from)
@@ -2464,7 +2607,7 @@ struct DumpLine<'a> {
 
 /// A [`FoldPredictor`] that appends what `inner` found to `file` as JSONL, one line per frame,
 /// flushed per call (a cancelled run keeps the finished folds). Calibration data of
-/// [`refine_real_on_a_copy`] (`BOP_REFINE_DUMP`); test code only.
+/// [`measure_refine_real_on_a_copy`] (`BOP_REFINE_DUMP`); test code only.
 struct DumpPredictor {
     inner: Arc<dyn FoldPredictor>,
     file: PathBuf,
@@ -2623,11 +2766,10 @@ fn the_dump_writes_a_line_per_frame_and_appends() {
 /// fold model found on each frame to that file as JSONL ([`DumpPredictor`]; emptied at the start).
 #[test]
 #[ignore = "needs a GPU, the training environment and a copy of a dataset"]
-fn refine_real_on_a_copy() {
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+fn measure_refine_real_on_a_copy() {
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let mut job = plan_refine(
         &cfg,
@@ -2825,15 +2967,14 @@ fn a_distribution_prints_its_quantiles_and_buckets() {
 /// `tighten` suggestions into the copy, printing what was looked at and found and the distribution
 /// of IoU(L, Z) and of Z's area over L's.
 #[test]
-#[ignore = "needs a copy of a dataset and a detection dump of refine_real_on_a_copy"]
-fn refine_replay_on_a_copy() {
-    let (Some(path), Some(dump)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_REFINE_REPLAY").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG and BOP_REFINE_REPLAY must both be set");
-        return;
-    };
+#[ignore = "needs a copy of a dataset and a detection dump of measure_refine_real_on_a_copy"]
+fn measure_refine_replay_on_a_copy() {
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let dump =
+        std::env::var_os("BOP_REFINE_REPLAY").expect("BOP_REFINE_REPLAY names a detection dump");
+    let dump = PathBuf::from(dump);
     let zoom = std::env::var("BOP_REFINE_ZOOM").as_deref() == Ok("1");
     let started = Instant::now();
     let cfg = Config::load(&path).unwrap();
@@ -2849,7 +2990,8 @@ fn refine_replay_on_a_copy() {
     )
     .unwrap();
     // The look's crop list and answers go to a temporary folder, not the training folder.
-    job.work = std::env::temp_dir().join(format!("bop-refine-replay-{}", job.id));
+    let work = crate::test_dirs::TempDir::unmade("refine-replay");
+    job.work = work.to_path_buf();
     let s = job.select();
     if let Some(why) = &s.refused {
         panic!("{why}");
@@ -2953,7 +3095,6 @@ fn refine_replay_on_a_copy() {
             &AtomicBool::new(false),
             &mut acc,
         );
-        let _ = std::fs::remove_dir_all(&job.work);
         println!(
             "closer look: {:.1} s; zoomed {} of {}; cancelled {}; failed {:?}",
             look.elapsed().as_secs_f64(),
@@ -3058,18 +3199,17 @@ fn refine_replay_on_a_copy() {
 
 /// The static spots of a copy of a dataset at several spot IoUs and dwell shares (the measurement
 /// behind [`statics::SPOT_IOU`] and [`statics::MIN_DAY_SHARE`]): `BOP_REFINE_CONFIG=<config file>
-/// cargo test --lib static_spots_measure -- --ignored --nocapture`. Reads the reviewed frames of
+/// cargo test --lib measure_static_spots -- --ignored --nocapture`. Reads the reviewed frames of
 /// the folder under review as the check selects them; writes nothing. With `BOP_PLAN_EXPORT=<a
 /// Dataset tab export>` it also plans a training run on that export (plan only, nothing written)
 /// with the static cap off and at 20, and prints what each trains on.
 #[test]
 #[ignore = "needs a copy of a dataset"]
-fn static_spots_measure_on_a_copy() {
+fn measure_static_spots_on_a_copy() {
     use crate::collect::labels::statics::{self, Table};
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let (classes, hidden) = (&cfg.collect.classes, &cfg.collect.hidden_classes);
@@ -3080,6 +3220,11 @@ fn static_spots_measure_on_a_copy() {
         &super::super::RefineFrames::default(),
         4,
         0,
+    );
+    assert!(
+        !s.frames.is_empty(),
+        "no reviewed frame in {}",
+        dir.display()
     );
     let wanted = Wanted { classes, hidden };
     let obs = statics::observations(&s.frames, &wanted);
@@ -3302,7 +3447,7 @@ fn static_spots_measure_on_a_copy() {
 
 /// What a size floor does to a copy of a dataset (the measurement behind `collect.size_floor`'s
 /// default being off and the Refine tab's offer): `BOP_REFINE_CONFIG=<config file>
-/// BOP_FLOOR_OUT=<an empty scratch folder outside the dataset> cargo test --lib size_floor_measure
+/// BOP_FLOOR_OUT=<an empty scratch folder outside the dataset> cargo test --lib measure_size_floor
 /// -- --ignored --nocapture`. Reads the reviewed frames of the folder under review; counts the
 /// boxes under the floor (`BOP_FLOOR=<px>,<input>`, default 10,384); then exports the folder into
 /// `BOP_FLOOR_OUT` with the floor off and on (YOLO only, images copied or linked there: never into
@@ -3311,17 +3456,16 @@ fn static_spots_measure_on_a_copy() {
 /// point `BOP_FLOOR_OUT` at a folder someone uses.
 #[test]
 #[ignore = "needs a copy of a dataset"]
-fn size_floor_measure_on_a_copy() {
+fn measure_size_floor_on_a_copy() {
     use crate::collect::labels::SizeFloor;
     use crate::collect::labels::export::{self as ex, ExportRequest, Format};
     use crate::training::dataset::{self, IgnoreMode};
-    let (Some(path), Some(out)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_FLOOR_OUT").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG or BOP_FLOOR_OUT is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let out =
+        std::env::var_os("BOP_FLOOR_OUT").expect("BOP_FLOOR_OUT names an empty scratch folder");
+    let out = PathBuf::from(out);
     let floor = std::env::var("BOP_FLOOR")
         .ok()
         .and_then(|v| {
@@ -3340,6 +3484,7 @@ fn size_floor_measure_on_a_copy() {
     let classes = &cfg.collect.classes;
     let started = Instant::now();
     let c = ex::floor_counts(&dir, classes, floor);
+    assert!(c.frames > 0, "no reviewed frame in {}", dir.display());
     println!(
         "=== {} at floor {} px / input {} ({} ms) ===",
         dir.display(),
@@ -3494,6 +3639,20 @@ fn the_shared_write_step_keeps_each_checks_words() {
         model.none_written(5, "disk full"),
         "none of the 5 frames mine checked could be written (disk full); nothing was saved"
     );
+    assert_eq!(
+        fold.none_read(5),
+        "fold 2 of 4: the fold model gave no result for any of its 5 frame(s) (no image could be \
+         read); nothing of this fold was saved"
+    );
+    assert_eq!(
+        model.none_read(5),
+        "mine gave no result for any of the 5 frame(s) (no image could be read); nothing was saved"
+    );
+    assert_eq!(
+        fold.folder_gone("The folder went.", 3),
+        "fold 2 of 4: The folder went. The suggestions of 3 frame(s) were written before it went."
+    );
+    assert_eq!(model.folder_gone("The folder went.", 0), "The folder went.");
     let e = anyhow!("no room").context("writing the list");
     assert_eq!(
         fold.not_kept(&e),

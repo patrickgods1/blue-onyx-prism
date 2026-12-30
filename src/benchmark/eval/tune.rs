@@ -10,21 +10,26 @@
 //!
 //! Saving: never for a pick on another model's detections (pseudo labels: relative,
 //! [`crate::benchmark::threshold::NOT_ON_LABELS`]) or a target not met on its bound; a
-//! low-confidence pick may be saved after a confirmation (`confirm`).
+//! low-confidence pick may be saved after a confirmation (`confirm`). A pick on images its model
+//! trained on, or may have, is saved alone after a confirmation and never by a save of several
+//! ([`TuneView::trained_on`], [`to_save`]). The page's table and its Save all show and save the same
+//! views' suggestions ([`Pick`]).
 
-use super::assess::{Assessment, FLAT_NOTE, Input, assess};
+use super::assess::{Assessment, FLAT_NOTE, assess};
 use super::compare::GoalView;
+use super::frames::Frames;
 use super::goal::{Goal, objective_short};
 use super::pick::{bound, met, score, target, value};
 use super::stats::Estimate;
 use super::tally::sum_all;
+use crate::benchmark::combos::Parts;
 use crate::benchmark::combos::sets::{CompareSet, compare_sets};
 use crate::benchmark::images::GroundTruth;
-use crate::benchmark::metrics::{ClassMap, EvalImage, image_counts};
-use crate::benchmark::report::BenchmarkResults;
+use crate::benchmark::metrics::{ClassMap, image_counts};
+use crate::benchmark::report::{BenchmarkResults, ImageInfo};
 use crate::benchmark::search::{StoredPreds, StoredRun};
 use crate::benchmark::threshold::{NOT_ON_LABELS, grid};
-use crate::benchmark::{RunResult, eval_input, frame_classes, is_reference};
+use crate::benchmark::{RunResult, eval_input, is_reference};
 use crate::registry::normalize_name;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -72,6 +77,8 @@ pub struct GridRow {
     pub score: Option<f64>,
     /// The target's bound here (None without a target).
     pub bound: Option<f64>,
+    /// The tuning objective's value ([`super::pick::value`]), whether its target is met or not.
+    pub value: Option<f64>,
 }
 
 /// The suggested confidence.
@@ -85,7 +92,7 @@ pub struct Suggestion {
     /// The objective's value at the suggestion on every frame (in-sample).
     pub in_sample: Option<f64>,
     /// The goal's tuning objective as the procedure scores on frames it did not see
-    /// (out-of-fold; in-sample when low confidence), with its 95% interval.
+    /// (out-of-fold; in-sample when `folds` is 0), with its 95% interval.
     pub metric: Option<Estimate>,
 }
 
@@ -129,6 +136,8 @@ pub struct TuneView {
     pub empty_frames: usize,
     pub groups: usize,
     pub folds: usize,
+    /// See [`super::assess::Assessment::partly_in_sample`].
+    pub partly_in_sample: bool,
     pub classes: Vec<String>,
     pub grid: Vec<GridRow>,
     pub suggested: Option<Suggestion>,
@@ -146,7 +155,16 @@ pub struct TuneView {
     pub not_savable: Option<String>,
     /// Save asks for a confirmation first (low confidence).
     pub confirm: bool,
+    /// Why the suggestion may not fit new images: its model trained on the ones it was picked on,
+    /// or that cannot be told ([`Parts::pick_caution`]). Save asks before it saves the suggestion,
+    /// a save of several leaves it out. Only of a view that was asked for it ([`build_for`]).
+    pub trained_on: Option<String>,
     pub elapsed_ms: f64,
+    /// What the groups are: `camera days`, `images`, or `camera days and single images`.
+    pub group_unit: String,
+    /// Which classes are counted here and whose they are ("Counted: person, car: this model's own
+    /// classes.").
+    pub classes_note: String,
 }
 
 /// The run of `model` to tune ([`StoredPreds::run_for`], the rule Search uses) and its result.
@@ -187,64 +205,35 @@ fn counted(map: &ClassMap, goal: &Goal) -> Vec<String> {
     v
 }
 
-/// One frame of a combo's tune set.
-#[derive(Debug)]
-struct TuneFrame<'a> {
-    set: &'a str,
-    file: &'a str,
-    tags: &'a [String],
-    scene: Option<crate::image_stats::Scene>,
-    eval: EvalImage,
-    frame_classes: Vec<String>,
-    group: String,
-    width: u32,
-    height: u32,
-}
-
-/// The frames of `run` on `cs` in the model's own label space, counted classes only.
+/// The frames of `run` on `cs` in the model's own label space, counted classes only, and per
+/// frame its set's id and its image.
 fn frames_of<'a>(
     cs: &CompareSet<'a>,
     run: &StoredRun,
     map: &ClassMap,
     classes: &[String],
-) -> Vec<TuneFrame<'a>> {
+) -> (Frames, Vec<(&'a str, &'a ImageInfo)>) {
     let index: HashMap<(&str, &str), usize> = run
         .images
         .iter()
         .enumerate()
         .map(|(k, i)| ((i.set.as_str(), i.file.as_str()), k))
         .collect();
-    cs.images
-        .iter()
-        .filter_map(|img| {
-            let k = *index.get(&(img.set.id.as_str(), img.info.file.as_str()))?;
-            let gt = img.info.objects.as_deref()?;
-            let (_, mut eval, allowed) =
-                eval_input(map, img.set.scored_labels.as_deref(), gt, &run.preds(k));
-            eval.gt.retain(|g| classes.contains(&g.label));
-            eval.preds.retain(|p| classes.contains(&p.label));
-            if let Some(a) = &mut eval.annotated {
-                a.retain(|c| classes.contains(c));
-            }
-            let mut fc = frame_classes(map, allowed.as_deref());
-            fc.retain(|c| classes.contains(c));
-            Some(TuneFrame {
-                width: img.info.width,
-                height: img.info.height,
-                set: img.set.id.as_str(),
-                file: img.info.file.as_str(),
-                tags: &img.info.tags,
-                scene: img.info.scene,
-                eval,
-                frame_classes: fc,
-                group: img
-                    .info
-                    .group
-                    .clone()
-                    .unwrap_or_else(|| format!("{}/{}", img.set.id, img.info.file)),
-            })
-        })
-        .collect()
+    let mut frames = Frames::default();
+    let mut infos = Vec::new();
+    for img in &cs.images {
+        let (set, info) = (img.set.id.as_str(), img.info);
+        let (Some(&k), Some(gt)) = (
+            index.get(&(set, info.file.as_str())),
+            info.objects.as_deref(),
+        ) else {
+            continue;
+        };
+        let (_, eval, _) = eval_input(map, img.set.scored_labels.as_deref(), gt, &run.preds(k));
+        frames.push(set, info, eval, classes);
+        infos.push((set, info));
+    }
+    (frames, infos)
 }
 
 /// The sets `run` covers (its images of each, real labels first): (set, its images in the run).
@@ -291,7 +280,9 @@ struct Prepared<'a> {
     set: CompareSet<'a>,
     sets: Vec<String>,
     classes: Vec<String>,
-    frames: Vec<TuneFrame<'a>>,
+    frames: Frames,
+    /// Per frame: its set's id and its image.
+    infos: Vec<(&'a str, &'a ImageInfo)>,
     relative: bool,
 }
 
@@ -333,7 +324,7 @@ fn prepare<'a>(
             map.classes.join(", ")
         );
     }
-    let frames = frames_of(&chosen, run, &map, &classes);
+    let (frames, infos) = frames_of(&chosen, run, &map, &classes);
     let relative = chosen.datasets.iter().any(|d| !d.ground_truth.is_real());
     Ok(Prepared {
         run,
@@ -342,6 +333,7 @@ fn prepare<'a>(
         sets: ids,
         classes,
         frames,
+        infos,
         relative,
     })
 }
@@ -351,29 +343,61 @@ fn assess_prepared(
     goal: &Goal,
     weights: crate::benchmark::grade::Weights,
 ) -> Assessment {
-    let images: Vec<EvalImage> = p.frames.iter().map(|f| f.eval.clone()).collect();
-    let fcs: Vec<Vec<String>> = p.frames.iter().map(|f| f.frame_classes.clone()).collect();
-    let groups: Vec<String> = p.frames.iter().map(|f| f.group.clone()).collect();
-    assess(Input {
-        images: &images,
-        frame_classes: &fcs,
-        groups: &groups,
-        classes: &p.classes,
-        goal,
-        // The set's p50, as Compare grades it.
-        p50_ms: p.rr.and_then(|r| {
-            super::compare::p50_on(&r.per_image, p.frames.iter().map(|f| (f.set, f.file)))
-        }),
-        weights,
-        relative: p.relative,
-    })
+    // The set's p50, as Compare grades it.
+    let p50_ms = p.rr.and_then(|r| {
+        let keys = p.infos.iter().map(|(set, i)| (*set, i.file.as_str()));
+        super::compare::p50_on(&r.per_image, keys)
+    });
+    assess(
+        p.frames
+            .input(&p.classes, goal, p50_ms, weights, p.relative),
+    )
 }
 
-/// The Tune view (see the module docs).
+/// [`TuneView::classes_note`]. It names what Compare counts otherwise, since the two pages then
+/// show other figures for one combo.
+fn classes_note(p: &Prepared<'_>, goal: &Goal) -> String {
+    let limit = if goal.classes.is_empty() {
+        ""
+    } else {
+        ", limited to the goal's"
+    };
+    let split = |c: &String| crate::benchmark::combos::score::fold(c) != c;
+    let vehicle = if p.classes.iter().any(split) {
+        " Compare counts car, truck and bus as one vehicle."
+    } else {
+        ""
+    };
+    format!(
+        "Counted: {}: this model's own classes{limit}.{vehicle}",
+        p.classes.join(", ")
+    )
+}
+
+/// The Tune view (see the module docs), without [`TuneView::trained_on`].
 pub fn build(
     results: &BenchmarkResults,
     preds: &StoredPreds,
     req: Request<'_>,
+) -> Result<TuneView> {
+    view_of(results, preds, req, None)
+}
+
+/// [`build`] with [`TuneView::trained_on`], from the training records in `parts`.
+pub fn build_for(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    req: Request<'_>,
+    parts: &Parts,
+) -> Result<TuneView> {
+    view_of(results, preds, req, Some(parts))
+}
+
+fn view_of(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    req: Request<'_>,
+    parts: Option<&Parts>,
 ) -> Result<TuneView> {
     let started = std::time::Instant::now();
     let p = prepare(results, preds, req.model, req.device, req.set, req.goal)?;
@@ -412,18 +436,21 @@ pub fn build(
             fpr: x.fpr(),
             score: score(o, x),
             bound: bound(o, x),
+            value: value(o, x),
         })
         .collect();
-    // The tuning objective's out-of-fold value and interval (the goal metric when the goal is
-    // a threshold objective; else recomputed for the tuning objective).
-    let metric = if req.goal.optimize_for.rank_only() {
+    // The tuning objective's out-of-fold value and interval, and whether they rest on too little
+    // (the goal metric's when the goal is a threshold objective; else recomputed for the tuning
+    // objective: the pick is what is saved here).
+    let (metric, low_confidence) = if req.goal.optimize_for.rank_only() {
         let tuned = Goal {
             optimize_for: super::goal::Optimize::Threshold(o),
             ..req.goal.clone()
         };
-        assess_prepared(&p, &tuned, req.weights).metric
+        let tuned = assess_prepared(&p, &tuned, req.weights);
+        (tuned.metric, tuned.low_confidence)
     } else {
-        a.metric
+        (a.metric, a.low_confidence.clone())
     };
     let suggested = a.suggested.and_then(|s| {
         Some(Suggestion {
@@ -476,6 +503,10 @@ pub fn build(
     } else {
         None
     };
+    let trained_on = parts.zip(results.find(req.model)).and_then(|(parts, m)| {
+        let files = p.infos.iter().map(|(_, i)| i.file.as_str());
+        parts.pick_caution(m, &p.set.datasets, files)
+    });
     let devices: Vec<String> = preds
         .runs_of(req.model)
         .iter()
@@ -492,15 +523,18 @@ pub fn build(
         goal: GoalView::of(req.goal),
         objective: o.to_string(),
         objective_name: objective_short(o),
-        frames: p.frames.len(),
+        frames: p.infos.len(),
         objects: a.objects,
         empty_frames: points.first().map_or(0, |x| x.empty),
         groups: a.groups.len(),
         folds: if a.in_sample { 0 } else { a.cv.k },
+        partly_in_sample: a.partly_in_sample(),
         classes: p.classes.clone(),
         grid: grid_rows,
         suggested,
-        low_confidence: a.low_confidence.clone(),
+        confirm: low_confidence.is_some(),
+        low_confidence,
+        trained_on: trained_on.map(str::to_string),
         pick_informative: a.pick_informative(),
         flat_note: (!a.pick_informative()).then(|| FLAT_NOTE.to_string()),
         target: target_state,
@@ -513,12 +547,97 @@ pub fn build(
         relative: p.relative,
         savable: not_savable.is_none(),
         not_savable,
-        confirm: a.low_confidence.is_some(),
         elapsed_ms: started.elapsed().as_secs_f64() * 1e3,
+        group_unit: p.frames.group_unit().to_string(),
+        classes_note: classes_note(&p, req.goal),
     })
 }
 
-/// One combo's suggested confidence as every "apply all" writes it ([`suggestions`]).
+/// One combo in the Tune page's table: its own Tune view on the shown set and goal, so the table,
+/// the card and Save all hold the same suggestion (a Compare row's is picked on the classes every
+/// compared model knows).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pick {
+    pub model: String,
+    pub device: String,
+    /// The suggestion.
+    pub threshold: Option<f32>,
+    pub plateau: Option<[f32; 2]>,
+    /// Why it must not be saved ([`TuneView::not_savable`]); None = savable.
+    pub not_savable: Option<String>,
+    pub low_confidence: Option<String>,
+    /// Why Save all leaves it out though it can be saved alone ([`TuneView::trained_on`]).
+    pub trained_on: Option<String>,
+    /// The confidence saved for the combo now ([`TuneView::saved`]).
+    pub saved: Option<f32>,
+    /// The figures there; None without a saved value or when it is off the grid.
+    pub at_saved: Option<PickPoint>,
+    pub at_suggested: Option<PickPoint>,
+}
+
+/// The figures at one grid value ([`GridRow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickPoint {
+    /// The tuning objective's value.
+    pub value: Option<f64>,
+    pub fa100: Option<f64>,
+}
+
+impl Pick {
+    pub fn of(v: &TuneView) -> Self {
+        let suggested = v.suggested.as_ref();
+        let saved = v.saved.as_ref().map(|s| s.threshold);
+        Self {
+            model: v.model.clone(),
+            device: v.device.clone(),
+            threshold: suggested.map(|s| s.threshold),
+            plateau: suggested.map(|s| s.plateau),
+            not_savable: v.not_savable.clone(),
+            low_confidence: v.low_confidence.clone(),
+            trained_on: v.trained_on.clone(),
+            saved,
+            at_saved: saved.and_then(|t| PickPoint::at(v, t)),
+            at_suggested: suggested.and_then(|s| PickPoint::at(v, s.threshold)),
+        }
+    }
+
+    /// The pick of a combo whose Tune view failed: nothing to save, and why.
+    pub fn failed(model: &str, device: &str, why: &str) -> Self {
+        Self {
+            model: model.to_string(),
+            device: device.to_string(),
+            threshold: None,
+            plateau: None,
+            not_savable: Some(format!("not savable: {why}")),
+            low_confidence: None,
+            trained_on: None,
+            saved: None,
+            at_saved: None,
+            at_suggested: None,
+        }
+    }
+}
+
+impl PickPoint {
+    /// At the grid value nearest `t`, which rounds to it (a saved value has two decimals).
+    fn at(v: &TuneView, t: f32) -> Option<Self> {
+        v.grid
+            .iter()
+            .min_by(|a, b| {
+                let far = |r: &GridRow| (r.threshold - t).abs();
+                far(a).total_cmp(&far(b))
+            })
+            .filter(|r| (r.threshold - t).abs() <= 0.006)
+            .map(|r| Self {
+                value: r.value,
+                fa100: r.fa100,
+            })
+    }
+}
+
+/// One combo's suggested confidence ([`suggestions`]), as every "apply all" writes it ([`to_save`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggested {
     pub model: String,
@@ -526,9 +645,9 @@ pub struct Suggested {
     /// The suggestion; None when nothing could be picked (or the view failed: `refusal`).
     pub threshold: Option<f32>,
     /// Why it must not be saved (pseudo labels, a target not met on its bound, a flat curve, no
-    /// pick); None = savable.
+    /// pick; in [`to_save`] also [`TuneView::trained_on`]); None = savable.
     pub refusal: Option<String>,
-    /// Too little data to cross-validate: saved only when asked for (the page confirms first).
+    /// Too little data to rely on: saved only when asked for (the page confirms first).
     pub low_confidence: Option<String>,
     /// The model's recommended device of the saved results.
     pub recommended: bool,
@@ -562,14 +681,40 @@ impl PickFigures {
 
 /// The suggested confidence of every bare combo (no `+served` variant) with stored
 /// predictions, models in result order, devices in stored order, limited to `only` (normalized
-/// names): the Tune view's pick ([`build`] on its default set), the one rule behind the page,
-/// `apply-threshold` / `apply-profiles` `all=1` and the CLI's `--apply-threshold`.
+/// names): the Tune view's pick ([`build`] on its default set). It does not look at what a model
+/// trained on: *Use as default* saves the threshold of a trained model all the same. A save of
+/// several takes [`to_save`].
 pub fn suggestions(
     results: &BenchmarkResults,
     preds: &StoredPreds,
     goal: &Goal,
     weights: crate::benchmark::grade::Weights,
     only: Option<&[String]>,
+) -> Vec<Suggested> {
+    suggested_by(results, preds, goal, weights, only, None)
+}
+
+/// The [`suggestions`] as a save of several takes them (`apply-threshold` / `apply-profiles` `all=1`,
+/// the CLI's `--apply-threshold`) and the report lists them: one that was picked on images its model
+/// trained on, or may have, is refused with that reason. `parts` holds the training records.
+pub fn to_save(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    goal: &Goal,
+    weights: crate::benchmark::grade::Weights,
+    only: Option<&[String]>,
+    parts: &Parts,
+) -> Vec<Suggested> {
+    suggested_by(results, preds, goal, weights, only, Some(parts))
+}
+
+fn suggested_by(
+    results: &BenchmarkResults,
+    preds: &StoredPreds,
+    goal: &Goal,
+    weights: crate::benchmark::grade::Weights,
+    only: Option<&[String]>,
+    parts: Option<&Parts>,
 ) -> Vec<Suggested> {
     let mut out = Vec::new();
     for m in &results.models {
@@ -589,12 +734,12 @@ pub fn suggestions(
                 weights,
                 saved: None,
             };
-            out.push(match build(results, preds, req) {
+            out.push(match view_of(results, preds, req, parts) {
                 Ok(v) => Suggested {
                     model: m.model.clone(),
                     device: run.device.clone(),
                     threshold: v.suggested.as_ref().map(|s| s.threshold),
-                    refusal: v.not_savable.clone(),
+                    refusal: v.not_savable.clone().or_else(|| v.trained_on.clone()),
                     low_confidence: v.low_confidence.clone(),
                     recommended,
                     figures: PickFigures::of(&v),
@@ -735,7 +880,7 @@ pub fn images(
             .find_map(|t| t.strip_prefix(prefix))
             .map(str::to_string)
     };
-    let scene_of = |f: &TuneFrame<'_>| {
+    let scene_of = |f: &ImageInfo| {
         f.scene.map(|s| s.as_str().to_string()).or_else(|| {
             ["day", "night", "ir"]
                 .iter()
@@ -744,20 +889,21 @@ pub fn images(
         })
     };
     let mut cameras: Vec<String> = p
-        .frames
+        .infos
         .iter()
-        .filter_map(|f| tag(f.tags, "camera:"))
+        .filter_map(|(_, f)| tag(&f.tags, "camera:"))
         .collect();
     cameras.sort();
     cameras.dedup();
     let cameras_set = p.set.id == crate::benchmark::cameras::ID;
     let mut frames: Vec<ExampleFrame> = p
-        .frames
+        .infos
         .iter()
-        .filter(|f| camera.is_none_or(|c| tag(f.tags, "camera:").as_deref() == Some(c)))
-        .filter(|f| scene.is_none_or(|s| scene_of(f).as_deref() == Some(s)))
-        .filter_map(|f| {
-            let (c, kept, m) = image_counts(&f.eval, threshold);
+        .zip(&p.frames.images)
+        .filter(|((_, f), _)| camera.is_none_or(|c| tag(&f.tags, "camera:").as_deref() == Some(c)))
+        .filter(|((_, f), _)| scene.is_none_or(|s| scene_of(f).as_deref() == Some(s)))
+        .filter_map(|(&(set, f), eval)| {
+            let (c, kept, m) = image_counts(eval, threshold);
             let top_false = kept
                 .iter()
                 .zip(&m.pred)
@@ -770,22 +916,21 @@ pub fn images(
                 Kind::All => true,
             };
             wanted.then(|| ExampleFrame {
-                set: f.set.to_string(),
-                file: f.file.to_string(),
+                set: set.to_string(),
+                file: f.file.clone(),
                 width: f.width,
                 height: f.height,
                 review: cameras_set
-                    .then(|| crate::collect::labels::export::parse_flat_name(f.file))
+                    .then(|| crate::collect::labels::export::parse_flat_name(&f.file))
                     .flatten()
                     .map(|rel| rel.jpg()),
-                camera: tag(f.tags, "camera:"),
+                camera: tag(&f.tags, "camera:"),
                 scene: scene_of(f),
-                date: tag(f.tags, "date:"),
+                date: tag(&f.tags, "date:"),
                 missed: c.fn_,
                 false_positives: c.fp,
                 top_false,
-                gt: f
-                    .eval
+                gt: eval
                     .gt
                     .iter()
                     .zip(&m.gt_matched)
@@ -867,9 +1012,13 @@ pub struct GoalSnap {
     /// The suggested confidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
-    /// In-sample figures (too little data to cross-validate).
+    /// The figures rest on too little data ([`super::assess::Assessment::low_confidence`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub low_confidence: bool,
+    /// The camera days (images where none is known) that hold its labelled objects
+    /// ([`super::assess::Assessment::object_days`]); None in entries of versions before 0.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_days: Option<usize>,
     /// Frames and objects it rests on.
     #[serde(default)]
     pub frames: usize,
@@ -878,11 +1027,62 @@ pub struct GoalSnap {
     /// The classes counted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// The accuracy share a grade was weighted with ([`crate::benchmark::grade::Weights`], 0 to
+    /// 1); None for another metric, and in entries of versions before 0.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_weight: Option<f64>,
 }
 
-/// One frame of [`run_snapshot`]: real labels, its evaluation input, its frame classes, its
-/// cross-validation group and its (set id, file).
-type SnapFrame<'a> = (bool, EvalImage, Vec<String>, String, (&'a str, &'a str));
+impl GoalSnap {
+    /// Whether `other` is the metric of the same goal: the same metric over the same classes, a
+    /// grade with the same accuracy weight. An entry that does not say its weight counts as the
+    /// same. Figures of two goals do not compare.
+    pub fn same_goal(&self, other: &Self) -> bool {
+        // The shares are quotients read back from text: equal but for the last digits.
+        let same_weight = self
+            .accuracy_weight
+            .zip(other.accuracy_weight)
+            .is_none_or(|(a, b)| (a - b).abs() < 1e-6);
+        self.optimize_for == other.optimize_for && self.classes == other.classes && same_weight
+    }
+
+    /// The goal in words beside `other`, which is another one ([`Self::same_goal`]): the metric's
+    /// name, and when both have that, what else is different. Two weights are told apart: with two
+    /// decimals, and more only where those are the same.
+    pub fn name_beside(&self, other: &Self) -> String {
+        let name = self.metric_name();
+        if name != other.metric_name() {
+            return name;
+        }
+        match self.accuracy_weight {
+            Some(w) if self.classes == other.classes => {
+                let text = |w: f64, digits: usize| format!("{w:.digits$}");
+                let theirs = other.accuracy_weight.unwrap_or(w);
+                let digits = (2..=7)
+                    .find(|&d| text(w, d) != text(theirs, d))
+                    .unwrap_or(2);
+                format!("{name} with accuracy weight {}", text(w, digits))
+            }
+            _ => format!("{name} over other classes"),
+        }
+    }
+
+    /// The goal metric's short name ("F1"); as stored when this version does not know it.
+    pub fn metric_name(&self) -> String {
+        self.optimize_for
+            .parse::<super::goal::Optimize>()
+            .map_or_else(|_| self.optimize_for.clone(), |o| o.short())
+    }
+
+    /// The 95% interval; None without one, and for one without width, with low confidence, of a
+    /// version before 0.3.1 (no [`Self::object_days`]): those stored it for a run on one camera
+    /// day, where it says nothing ([`super::assess::Assessment::too_few`]).
+    pub fn interval(&self) -> Option<(f64, f64)> {
+        self.low
+            .zip(self.high)
+            .filter(|(l, h)| self.object_days.is_some() || !self.low_confidence || l != h)
+    }
+}
 
 /// The [`GoalSnap`] of `run` (the stored form of a device run) over every frame it scored with
 /// real labels (else every scored frame, relative); None when nothing is scored. A grade's
@@ -897,7 +1097,7 @@ pub fn run_snapshot(
 ) -> Option<GoalSnap> {
     let sets: HashMap<&str, &crate::benchmark::report::ImageSetInfo> =
         image_sets.iter().map(|s| (s.id.as_str(), s)).collect();
-    let infos: HashMap<(&str, &str), &crate::benchmark::report::ImageInfo> = image_sets
+    let infos: HashMap<(&str, &str), &ImageInfo> = image_sets
         .iter()
         .flat_map(|s| {
             s.images
@@ -910,58 +1110,38 @@ pub fn run_snapshot(
     if classes.is_empty() {
         return None;
     }
-    let mut frames: Vec<SnapFrame<'_>> = Vec::new();
+    let mut scored = Vec::new();
     for (k, img) in run.images.iter().enumerate() {
-        let Some(set) = sets.get(img.set.as_str()) else {
+        let Some(&set) = sets.get(img.set.as_str()) else {
             continue;
         };
         if matches!(&set.ground_truth, GroundTruth::Pseudo(r) if is_reference(r, &run.model)) {
             continue;
         }
-        let Some(info) = infos.get(&(img.set.as_str(), img.file.as_str())) else {
+        let Some(&info) = infos.get(&(img.set.as_str(), img.file.as_str())) else {
             continue;
         };
-        let Some(gt) = &info.objects else { continue };
-        let (_, mut eval, allowed) =
-            eval_input(&map, set.scored_labels.as_deref(), gt, &run.preds(k));
-        eval.gt.retain(|g| classes.contains(&g.label));
-        eval.preds.retain(|p| classes.contains(&p.label));
-        if let Some(a) = &mut eval.annotated {
-            a.retain(|c| classes.contains(c));
+        if let Some(gt) = &info.objects {
+            scored.push((k, set, info, gt));
         }
-        let mut fc = frame_classes(&map, allowed.as_deref());
-        fc.retain(|c| classes.contains(c));
-        let group = info
-            .group
-            .clone()
-            .unwrap_or_else(|| format!("{}/{}", set.id, info.file));
-        frames.push((
-            set.ground_truth.is_real(),
-            eval,
-            fc,
-            group,
-            (img.set.as_str(), img.file.as_str()),
-        ));
     }
-    let real = frames.iter().any(|f| f.0);
-    frames.retain(|f| f.0 == real);
-    if frames.is_empty() {
+    let real = scored
+        .iter()
+        .any(|(_, set, _, _)| set.ground_truth.is_real());
+    scored.retain(|(_, set, _, _)| set.ground_truth.is_real() == real);
+    if scored.is_empty() {
         return None;
     }
-    let images: Vec<EvalImage> = frames.iter().map(|f| f.1.clone()).collect();
-    let fcs: Vec<Vec<String>> = frames.iter().map(|f| f.2.clone()).collect();
-    let groups: Vec<String> = frames.iter().map(|f| f.3.clone()).collect();
-    let p50_ms = super::compare::p50_on(per_image, frames.iter().map(|f| f.4));
-    let a = assess(Input {
-        images: &images,
-        frame_classes: &fcs,
-        groups: &groups,
-        classes: &classes,
-        goal,
-        p50_ms,
-        weights,
-        relative: !real,
-    });
+    let mut frames = Frames::default();
+    for &(k, set, info, gt) in &scored {
+        let (_, eval, _) = eval_input(&map, set.scored_labels.as_deref(), gt, &run.preds(k));
+        frames.push(&set.id, info, eval, &classes);
+    }
+    let keys = scored
+        .iter()
+        .map(|(_, set, info, _)| (set.id.as_str(), info.file.as_str()));
+    let p50_ms = super::compare::p50_on(per_image, keys);
+    let a = assess(frames.input(&classes, goal, p50_ms, weights, !real));
     let m = a.metric?;
     Some(GoalSnap {
         optimize_for: goal.optimize_for.to_string(),
@@ -971,8 +1151,11 @@ pub fn run_snapshot(
         high: m.high,
         confidence: a.suggested_threshold(),
         low_confidence: a.low_confidence.is_some(),
-        frames: images.len(),
+        object_days: Some(a.object_days),
+        frames: scored.len(),
         objects: a.objects,
         classes,
+        accuracy_weight: (goal.optimize_for == super::goal::Optimize::Grade)
+            .then(|| weights.accuracy_share()),
     })
 }

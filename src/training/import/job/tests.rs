@@ -13,18 +13,13 @@ use crate::training::service::{RunState, TrainingService};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-struct Tmp(PathBuf);
+mod repeats;
+mod writing;
 
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+pub(super) struct Tmp(pub(super) crate::test_dirs::TempDir);
 
-fn tmp(tag: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("bop-import-job-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+pub(super) fn tmp(tag: &str) -> Tmp {
+    Tmp(crate::test_dirs::TempDir::new(&format!("import-job-{tag}")))
 }
 
 /// A synthetic frame: pattern `i` (distinct dHashes), gray (IR) or coloured (day); the size of
@@ -110,6 +105,14 @@ struct ImportFake {
     /// while it runs.
     embed_fails: bool,
     embed_cancel: bool,
+    /// What the `--url-file` of `fetch-url` said, and the file.
+    url_files: Mutex<Vec<(PathBuf, serde_json::Value)>>,
+    /// The site `fetched` names, when not the default one.
+    site: Option<serde_json::Value>,
+    /// The bytes `fetch-url` writes, when not the default ones.
+    url_video: Option<&'static str>,
+    /// `fetch-url` fails.
+    fetch_fails: bool,
 }
 
 /// `k` of a fake video `v<k>.mp4` (0 for any other name).
@@ -311,7 +314,19 @@ impl CommandRunner for ImportFake {
             let out = arg_after(cmd, "--out").unwrap();
             std::fs::create_dir_all(&out).unwrap();
             let f = out.join("video.mp4");
-            std::fs::write(&f, b"video").unwrap();
+            std::fs::write(&f, self.url_video.unwrap_or("video")).unwrap();
+            let url_file = arg_after(cmd, "--url-file").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(&url_file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "only the service reads the URL");
+            }
+            let asked = serde_json::from_slice(&std::fs::read(&url_file).unwrap()).unwrap();
+            self.url_files.lock().unwrap().push((url_file, asked));
+            if self.fetch_fails {
+                anyhow::bail!("exit code: 1");
+            }
             if self.url_progress {
                 for bytes in [1_500_000, 3_000_000] {
                     on_line(&format!(
@@ -319,12 +334,14 @@ impl CommandRunner for ImportFake {
                     ));
                 }
             }
-            on_line(&format!(
-                "@import {}",
-                serde_json::json!({"event": "fetched", "file": f, "size": 5, "title": "A street",
-                    "uploader": "someone", "license": "Creative Commons Attribution license (reuse allowed)",
-                    "webpage_url": "https://example.org/v/1", "extractor": "generic"})
-            ));
+            let mut ev = serde_json::json!({"event": "fetched", "file": f, "size": 5, "title": "A street",
+                "uploader": "someone", "license": "Creative Commons Attribution license (reuse allowed)",
+                "webpage_url": "https://example.org/v/1", "extractor": "generic"});
+            if let Some(site) = &self.site {
+                let o = ev.as_object_mut().unwrap();
+                o.extend(site.as_object().unwrap().clone());
+            }
+            on_line(&format!("@import {ev}"));
         } else if cmd.args.iter().any(|a| a == "embed") {
             if self.embed_cancel {
                 cancel.store(true, Ordering::SeqCst);
@@ -376,7 +393,14 @@ impl Fetcher for ImportFake {
         progress: &mut dyn FnMut(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<()> {
-        self.inner.fetch(res, dir, progress, cancel)
+        self.inner.fetch(res, dir, progress, cancel)?;
+        // The inner fake gives every file the same bytes: these would be one video six times.
+        if res.id.starts_with("import-data:") {
+            for p in res.parts {
+                std::fs::write(dir.join(p.file_name), p.file_name).unwrap();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -778,6 +802,79 @@ fn a_url_import_records_the_site_and_the_confirmed_licence() {
     assert!(fetch[0].display().contains("--max-height 1080"));
 }
 
+/// Every file under `dir` that holds `text`.
+fn files_with(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            hits.extend(files_with(&p, text));
+        } else if String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains(text) {
+            hits.push(p);
+        }
+    }
+    hits
+}
+
+/// A signed URL reaches the helper in a private file, removed after the download, and nothing
+/// else: no argument, report, result, title or file of the import names its query.
+#[test]
+fn a_url_imports_query_stays_out_of_arguments_reports_and_records() {
+    let t = tmp("url-secret");
+    let root = &t.0;
+    let url = "https://cdn.example.org/v/1.mp4?sig=s3cr3t&e=9#s3cr3t";
+    let shown = "https://cdn.example.org/v/1.mp4";
+    let request = || {
+        let mut req = ImportRequest::new(ImportSource::Url(url.into()));
+        req.license = Some("CC BY 4.0".into());
+        req.license_confirmed = true;
+        req.selection = Selection::Dhash;
+        req.frames = 2;
+        req.keep_work = true;
+        req
+    };
+    let job = plan_import(&config(root), request(), &host()).unwrap();
+    assert!(job.title().contains(shown), "{}", job.title());
+    let fake = ImportFake {
+        site: Some(serde_json::json!({"webpage_url": url, "id": "1.mp4?sig=s3cr3t&e=9#s3cr3t"})),
+        ..ImportFake::new(4, 0)
+    };
+    let (r, reports) = run_reports(&job, &fake);
+    let out = r.unwrap();
+    let (file, asked) = fake.url_files.lock().unwrap()[0].clone();
+    assert_eq!(asked, serde_json::json!({"url": url, "shown": shown}));
+    assert!(file.starts_with(&job.work) && job.work.is_dir());
+    assert!(
+        !file.exists(),
+        "the URL's file is removed after the download"
+    );
+    let said = format!(
+        "{}{}{}{reports:?}{:?}",
+        job.title(),
+        out.summary,
+        out.result,
+        fake.cmds.lock().unwrap()
+    );
+    assert!(!said.contains("s3cr3t"), "{said}");
+    let rec = &records(&root.join("dataset"))[0];
+    let p = rec.provenance.as_ref().unwrap();
+    assert_eq!(p.url.as_deref(), Some(shown));
+    assert_eq!(p.site.as_ref().unwrap()["webpage_url"], shown);
+    assert_eq!(p.site.as_ref().unwrap()["id"], "1.mp4");
+    assert_eq!(files_with(root, "s3cr3t"), Vec::<PathBuf>::new());
+
+    // Also when the download fails.
+    let job = plan_import(&config(root), request(), &host()).unwrap();
+    let fake = ImportFake {
+        fetch_fails: true,
+        ..ImportFake::new(4, 0)
+    };
+    let (r, reports) = run_reports(&job, &fake);
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(!format!("{e}{reports:?}").contains("s3cr3t"), "{e}");
+    assert_eq!(files_with(root, "s3cr3t"), Vec::<PathBuf>::new());
+}
+
 /// Audit 2026-11 phase 9 (Q:training-jobs-9), pinned before the self-check, URL download and
 /// embedding blocks moved out of `stages`: what a URL import with the SigLIP 2 selection reports
 /// from the self-check to the end of the selection, byte for byte.
@@ -844,41 +941,6 @@ fn the_self_check_line_names_the_versions_and_the_hardware_decoders() {
         self_check_line(&serde_json::json!({"event": "self_check", "av": 18}), "off"),
         "PyAV ? (FFmpeg ?), yt-dlp ?; hardware decoders: none; video decoding: off"
     );
-}
-
-#[test]
-fn the_site_info_leaves_out_the_event_and_file_and_warns_on_another_licence() {
-    let ev = serde_json::json!({"event": "fetched", "file": "/w/download/v.mp4", "title": "A",
-        "license": "Creative Commons Attribution license (reuse allowed)"});
-    let (site, warning) = site_info(&ev, "CC BY 4.0");
-    assert_eq!(
-        site,
-        serde_json::json!({"title": "A",
-            "license": "Creative Commons Attribution license (reuse allowed)"})
-    );
-    assert_eq!(
-        warning.as_deref(),
-        Some(
-            "the site reports the licence \"Creative Commons Attribution license (reuse \
-             allowed)\"; you confirmed \"CC BY 4.0\" (both are in the provenance)"
-        )
-    );
-    // The same licence, either inside the other (case aside), none or an empty one: no warning.
-    for (reported, confirmed) in [
-        ("CC BY 4.0", "cc by 4.0"),
-        ("CC BY 4.0 International", "CC BY 4.0"),
-        ("cc by", "CC BY 4.0"),
-        ("", "CC BY 4.0"),
-    ] {
-        let ev = serde_json::json!({"event": "fetched", "license": reported});
-        assert_eq!(
-            site_info(&ev, confirmed).1,
-            None,
-            "{reported} / {confirmed}"
-        );
-    }
-    let (site, warning) = site_info(&serde_json::json!({"event": "fetched"}), "CC BY 4.0");
-    assert_eq!((site, warning), (serde_json::json!({}), None));
 }
 
 #[test]
@@ -950,11 +1012,11 @@ fn imports_run_on_the_training_queue_and_can_be_cancelled_while_queued() {
     svc.shutdown();
 }
 
-/// `n` empty video files `v0.mp4`.. in `dir` (one camera: `import`).
+/// `n` video files `v0.mp4`.. in `dir` (one camera: `import`), no two the same.
 fn videos(dir: &Path, n: usize) {
     std::fs::create_dir_all(dir).unwrap();
     for k in 0..n {
-        std::fs::write(dir.join(format!("v{k}.mp4")), b"v").unwrap();
+        std::fs::write(dir.join(format!("v{k}.mp4")), format!("v{k}")).unwrap();
     }
 }
 
@@ -1014,7 +1076,8 @@ fn the_parts_of_a_segmented_blue_iris_recording_are_not_duplicates_of_each_other
     // Six one-minute parts of one recording, all named after its start time (as Blue Iris
     // exports them), each with the same two pictures of a fixed camera.
     for k in 1..=6 {
-        std::fs::write(clips.join(format!("Back.20261010_160000_{k}.mp4")), b"v").unwrap();
+        let f = clips.join(format!("Back.20261010_160000_{k}.mp4"));
+        std::fs::write(f, format!("part {k}")).unwrap();
     }
     let job = plan_import(&config(root), path_request(clips), &host()).unwrap();
     let mut fake = ImportFake::new(2, 0);
@@ -1062,7 +1125,7 @@ fn each_video_gets_its_share_of_the_budget_as_max_frames() {
         "Porch.20240101_020202.mp4",
         "Porch.20240101_030303.mp4",
     ] {
-        std::fs::write(clips.join(f), b"v").unwrap();
+        std::fs::write(clips.join(f), f).unwrap();
     }
     for i in 0..2 {
         std::fs::write(
@@ -1157,29 +1220,6 @@ fn videos_stopped_at_their_share_are_one_warning() {
     assert!(
         stopped[0].starts_with("3 of 3 videos stopped at their share (1,500 frames each)"),
         "{w:?}"
-    );
-}
-
-#[test]
-fn the_capped_warning_names_counts_and_the_quota_range() {
-    assert_eq!(capped_warning(&[], 5, 1500), None);
-    let one = capped_warning(&[9999], 1, 1500).unwrap();
-    assert!(
-        one.starts_with(
-            "1 of 1 video stopped at their share (9,999 frames each); the rest of that video"
-        ),
-        "{one}"
-    );
-    let range = capped_warning(&[3333, 9999, 3333], 40, 10_000).unwrap();
-    assert!(
-        range.starts_with(
-            "3 of 40 videos stopped at their share (3,333-9,999 frames); the rest of those videos"
-        ),
-        "{range}"
-    );
-    assert!(
-        range.ends_with("at most 20,000 candidate frames, at most 10,000 per video)"),
-        "{range}"
     );
 }
 
@@ -1543,124 +1583,6 @@ fn the_task_cancel_reaches_the_running_helpers() {
     assert_eq!(fake.script_cmds("extract").len(), 1);
 }
 
-#[test]
-fn extract_events_parse_with_and_without_the_source_fields() {
-    let ev = serde_json::json!({"event": "frame", "file": "f_000001.jpg", "t": 1.5, "w": 640,
-        "h": 360, "sw": 1920, "sh": 1080, "pts": 101.5, "n": 2537, "full": false});
-    assert_eq!(
-        Found::parse(&ev),
-        Some(Found {
-            file: "f_000001.jpg".into(),
-            t: 1.5,
-            pts: Some(101.5),
-            n: Some(2537),
-            width: 1920,
-            height: 1080,
-            full: false,
-        })
-    );
-    // An event without them: the stored frame is the full one.
-    let old = serde_json::json!({"event": "frame", "file": "f.jpg", "t": 2.0, "w": 48, "h": 32});
-    let f = Found::parse(&old).unwrap();
-    assert!(f.full && (f.width, f.height) == (48, 32) && f.pts.is_none());
-    assert!(Found::parse(&serde_json::json!({"file": "f.jpg"})).is_none());
-}
-
-/// The embeddings file is read into one flat `Vec<f32>` (no copy of the bytes or a `Vec` per row
-/// left alive, audit 2026-11, RA-101), and the selection picks what it picked from the rows.
-#[test]
-fn embeddings_read_flat_and_pick_the_same_frames() {
-    let t = tmp("embeddings");
-    let (n, dim) = (40usize, 5usize);
-    // Unit rows on a few clusters, one far off.
-    let rows: Vec<Vec<f32>> = (0..n)
-        .map(|i| {
-            let mut v: Vec<f32> = (0..dim)
-                .map(|j| ((i % 4 + j) as f32 * 0.7).sin() + if i == 17 { 3.0 } else { 0.0 })
-                .collect();
-            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-            v.iter_mut().for_each(|x| *x /= norm);
-            v
-        })
-        .collect();
-    let path = t.0.join("emb.f32");
-    // Over two read chunks.
-    let big = EMBED_READ_CHUNK / 4 / dim + 3;
-    let many: Vec<Vec<f32>> = (0..big).map(|i| rows[i % n].clone()).collect();
-    let bytes: Vec<u8> = many
-        .iter()
-        .flatten()
-        .flat_map(|f| f.to_le_bytes())
-        .collect();
-    std::fs::write(&path, &bytes).unwrap();
-    let (flat, d) = read_embeddings(&path, big, Some(dim as u64)).unwrap();
-    assert_eq!(d, dim);
-    assert_eq!(flat, many.concat(), "every float, in order");
-    assert_eq!(
-        flat.capacity(),
-        flat.len(),
-        "one allocation of the exact size"
-    );
-    assert_eq!(
-        read_embeddings(&path, big, None).unwrap().1,
-        dim,
-        "dim from the size"
-    );
-    // The rows of the fixture: the picks equal k-center over the rows themselves.
-    let bytes: Vec<u8> = rows
-        .iter()
-        .flatten()
-        .flat_map(|f| f.to_le_bytes())
-        .collect();
-    std::fs::write(&path, &bytes).unwrap();
-    let (flat, d) = read_embeddings(&path, n, Some(dim as u64)).unwrap();
-    let hashes: Vec<u64> = (0..n as u64).collect();
-    let groups: Vec<&str> = (0..n)
-        .map(|i| if i % 3 == 0 { "ir" } else { "day" })
-        .collect();
-    for (total, balance) in [(7, false), (9, true), (n, true), (3, true)] {
-        let picked = select::pick(&groups, &hashes, Some((&flat, d)), total, balance);
-        assert_eq!(
-            picked,
-            pick_rows(&groups, &rows, total, balance),
-            "total {total} balance {balance}"
-        );
-    }
-    assert!(select::pick(&groups, &hashes, Some((&flat, d)), 7, false).contains(&17));
-    // A file of another size is refused, naming it.
-    std::fs::write(&path, &bytes[..bytes.len() - 4]).unwrap();
-    let e = read_embeddings(&path, n, Some(dim as u64)).unwrap_err();
-    assert!(
-        e.to_string().contains("are not 40 embeddings of 5 floats"),
-        "{e:#}"
-    );
-    assert_eq!(read_embeddings(&path, 0, None).unwrap(), (Vec::new(), 0));
-}
-
-/// The selection as it was over one `Vec` per row (before RA-101): per group's quota, k-center
-/// over the group's rows.
-fn pick_rows(groups: &[&str], rows: &[Vec<f32>], total: usize, balance: bool) -> Vec<usize> {
-    let mut members: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-    for (i, g) in groups.iter().enumerate() {
-        let key = if balance {
-            g.to_string()
-        } else {
-            String::new()
-        };
-        members.entry(key).or_default().push(i);
-    }
-    let avail = members.iter().map(|(k, v)| (k.clone(), v.len())).collect();
-    let q = select::quotas(&avail, total);
-    let mut out = Vec::new();
-    for (g, idx) in &members {
-        let vs: Vec<&[f32]> = idx.iter().map(|i| rows[*i].as_slice()).collect();
-        let k = q.get(g).copied().unwrap_or(0);
-        out.extend(select::k_center(&vs, k).into_iter().map(|p| idx[p]));
-    }
-    out.sort_unstable();
-    out
-}
-
 /// QA-108: two Blue Iris cameras `cam1` and `cam10` with a frame at the same time, `cam1`'s
 /// imported before and skipped: the import's record counts `cam10` only, and its scenes sum to the
 /// frames written.
@@ -1711,4 +1633,131 @@ fn a_skipped_frame_is_not_counted_beside_a_written_one_of_the_same_time() {
     let (scenes, cameras) = written_tally(&frames, &written);
     assert_eq!(cameras, ["cam10"]);
     assert_eq!(scenes.values().sum::<usize>(), rels.len());
+}
+
+/// P1: an import into a folder whose drive is gone is refused at its plan, and a queued one before
+/// its first stage; neither makes the folder.
+#[test]
+fn an_import_never_makes_the_folder_of_a_drive_that_is_gone() {
+    let t = tmp("gone-drive");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("snaps")).unwrap();
+    std::fs::write(root.join("snaps/Gate.20240101_120000.jpg"), jpeg(1, false)).unwrap();
+    let mut req = ImportRequest::new(ImportSource::Path(root.join("snaps")));
+    req.license_confirmed = true;
+    req.selection = Selection::Dhash;
+    let none = capability::capability(&HardwareInfo::new("linux", "x86_64", vec![]), None);
+    let drive = root.join("drive");
+    let mut cfg = config(root);
+    cfg.collect.dir = Some(drive.join("dataset"));
+    let e = plan_import(&cfg, req.clone(), &none)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(
+        e.contains(&drive.join("dataset").display().to_string()),
+        "{e}"
+    );
+    let mut other = req.clone();
+    other.out_dir = Some(drive.join("frames"));
+    let e = plan_import(&config(root), other, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(!drive.exists());
+    // A new folder in one that is not there either, no drive involved: what to do is said.
+    assert!(
+        e.contains(&format!("{}, the folder above it", drive.display())),
+        "{e}"
+    );
+    assert!(e.contains("create this folder if it is new"), "{e}");
+    // Something else makes the drive's folder again: still refused, for a folder said to be missing.
+    std::fs::create_dir(&drive).unwrap();
+    assert!(plan_import(&cfg, req.clone(), &none).is_err());
+    assert!(!drive.join("dataset").exists());
+    // Planned while it was there, gone when the queue comes to it.
+    cfg.collect.dir = Some(drive.join("new"));
+    let job = plan_import(&cfg, req, &none).unwrap();
+    std::fs::remove_dir(&drive).unwrap();
+    let (r, stages) = run(&job, &ImportFake::new(0, 0));
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.contains("is not available"), "{e}");
+    assert!(stages.is_empty(), "before any work: {stages:?}");
+    assert!(!drive.exists());
+    // Its folder is there: the same job writes its frame.
+    std::fs::create_dir_all(drive.join("new")).unwrap();
+    let (r, _) = run(&job, &ImportFake::new(0, 0));
+    assert_eq!(r.unwrap().result["frames"], 1);
+    assert_eq!(records(&drive.join("new")).len(), 1);
+}
+
+/// Review round 1 of P1: an import whose dataset folder goes while it writes (a volume that is the
+/// dataset folder, so its parent stays) names the folder and the frames it had written.
+#[test]
+fn an_import_whose_volume_goes_says_so_and_what_it_wrote() {
+    let t = tmp("detached");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("snaps")).unwrap();
+    std::fs::write(root.join("snaps/Gate.20240101_120000.jpg"), jpeg(1, false)).unwrap();
+    let mut req = ImportRequest::new(ImportSource::Path(root.join("snaps")));
+    req.license_confirmed = true;
+    req.selection = Selection::Dhash;
+    let volume = root.join("volume");
+    req.out_dir = Some(volume.clone());
+    let none = capability::capability(&HardwareInfo::new("linux", "x86_64", vec![]), None);
+    let job = plan_import(&config(root), req, &none).unwrap();
+    // The import makes the folder itself, and nothing has looked at it since.
+    let (r, _) = run(&job, &ImportFake::new(0, 0));
+    assert_eq!(r.unwrap().result["frames"], 1);
+    std::fs::remove_dir_all(&volume).unwrap();
+    let guard = disk::Guard::new(&job.work, &volume);
+    guard.note("1 frame was written before".into());
+    let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let e = job.explain(anyhow::Error::from(io).context("creating a folder"), &guard);
+    let e = e.to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(e.contains(&volume.display().to_string()), "{e}");
+    assert!(e.ends_with("1 frame was written before"), "{e}");
+}
+
+/// N84: a frame deleted between its write and the queueing (retention over its limit) fails no import:
+/// the others are queued, and the result names it.
+#[test]
+fn a_frame_deleted_before_it_is_queued_does_not_fail_the_import() {
+    let t = tmp("gone-before-queue");
+    let images = t.0.join("photos");
+    std::fs::create_dir_all(&images).unwrap();
+    for i in 0..3 {
+        std::fs::write(images.join(format!("p{i}.jpg")), jpeg(i, false)).unwrap();
+    }
+    let mut req = path_request(images);
+    req.frames = 3;
+    let job = plan_import(&config(&t.0), req, &host()).unwrap();
+    let dir = t.0.join("dataset");
+    let first = dir.clone();
+    crate::collect::layout::before_queueing(move || {
+        let image = crate::collect::layout::day_dirs(&first)
+            .iter()
+            .flat_map(|day| std::fs::read_dir(day).unwrap())
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "jpg"))
+            .unwrap();
+        std::fs::remove_file(image).unwrap();
+    });
+    let out = run(&job, &ImportFake::new(0, 0)).0.unwrap();
+    assert!(
+        out.summary
+            .contains("; 2 queued for review; 1 frame(s) are gone"),
+        "{}",
+        out.summary
+    );
+    assert!(
+        warnings(&out.result)
+            .iter()
+            .any(|w| w.starts_with("1 frame(s) are gone")),
+        "{}",
+        out.result
+    );
+    assert_eq!(records(&dir).len(), 2);
+    assert_eq!(write::read_imports(&dir).len(), 1, "the import is listed");
 }

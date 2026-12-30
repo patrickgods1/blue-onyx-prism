@@ -23,7 +23,7 @@
       <label class="wide">Folder <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="out_dir"><button type="button" class="browse secondary" data-browse="folder" data-target="out_dir" data-title="Choose the export folder" hidden>Browse&hellip;</button></span><span class="muted small">Empty = a new folder under <code>{{ exports_dir }}</code>; a folder with files in it gets a new <code>export-&lt;time&gt;</code> folder inside. Not the dataset folder itself.</span></label>
       <label>Held-out cameras (comma separated) <input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="holdout_cameras"></label>
       <label>Held-out days (YYYY-MM-DD, comma separated) <input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="holdout_days"></label>
-      <label>Else hold out this share of camera-days <input type="number" name="holdout_fraction" min="0" max="1" step="0.05" value="0.2"><span class="muted small">A camera day once held out stays held out (<code>heldout-days.json</code> in the review folder), and each camera gets two when it can. Only the default (0.2, no camera or day named) adds days; other settings hold out the listed ones too.</span></label>
+      <label>Else hold out this share of camera-days <input type="number" name="holdout_fraction" min="0" max="1" step="0.05" value="0.2"><span class="muted small">A camera day once held out stays held out (<code>heldout-days.json</code> in the review folder), and each camera gets two when it can. Only the default (0.2, no camera or day named) adds days, and only when no class is named below; other exports hold out the listed ones too.</span></label>
       <label>Benchmark set <select name="benchmark_split"><option value="val" selected>held-out frames</option><option value="all">all frames (includes training frames, so scores look better than they are)</option><option value="train">training frames (only to check a model learned them)</option></select></label>
       <label>Only frames with these classes (comma separated, empty = all) <input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="labels" placeholder="{{ classes_text }}"></label>
       <label class="check wide"><input type="checkbox" name="include_empty" checked> Include confirmed-empty frames</label>
@@ -36,18 +36,22 @@
 
 <div class="card" id="exports">
   <h2>Exports</h2>
-  {% if exports.is_empty() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% else %}
+  {% if let Some(p) = training_missing %}<p class="warn">{{ p }} Until then the exports in it are not listed.</p>{% endif %}
+  {% if exports.is_empty() %}{% if training_missing.is_none() %}<p class="muted">No export in <code>{{ exports_dir }}</code> yet: <a href="#export">export your reviewed frames</a> above. Benchmark sets of earlier exports stay on the Benchmark page after their folder is gone or moved.</p>{% endif %}{% else %}
   {% if more_exports > 0 %}<p class="muted small">The {{ exports_found - more_exports }} newest of {{ exports_found }} exports in <code>{{ exports_dir }}</code> are listed, here and on the Train tab.</p>{% endif %}
   <div class="scroll"><table class="rcards" data-sort="exports">
     <thead><tr><th>Export</th><th class="num">Frames</th><th>Split</th><th>Boxes</th><th>Formats</th><th></th></tr></thead>
-    <tbody>{% for e in exports %}<tr><td class="rc-title"><button type="button" class="term" data-tip="{{ e.path }}">{{ e.when }}</button>{% if e.saved %} <span class="muted small">saved on the Train tab</span>{% endif %}{% if e.missing %} <span class="chip warn">folder missing</span>{% endif %}</td><td class="num" data-label="Frames">{% if let Some(n) = e.frames %}{{ n }}{% else %}?{% endif %}</td><td data-label="Split">{{ e.split }}</td><td data-label="Boxes">{{ e.classes }}</td><td data-label="Formats">{{ e.formats }}</td><td class="rc-action">{% if !e.train_link.is_empty() %}<a class="small" href="{{ e.train_link }}">Train on it</a>{% endif %}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for e in exports %}<tr><td class="rc-title"><button type="button" class="term" data-tip="{{ e.path }}">{{ e.when }}</button>{% if e.saved %} <span class="muted small">saved on the Train tab</span>{% endif %}{% if e.missing %} <span class="chip warn">folder missing</span>{% else if e.report_unread %} <span class="chip warn">export.json gives no frame count</span>{% endif %}</td><td class="num" data-label="Frames">{% if let Some(n) = e.frames %}{{ n }}{% else %}?{% endif %}</td><td data-label="Split">{{ e.split }}</td><td data-label="Boxes">{{ e.classes }}</td><td data-label="Formats">{{ e.formats }}</td><td class="rc-action">{% if !e.train_link.is_empty() %}<a class="small" href="{{ e.train_link }}">Train on it</a>{% endif %}</td></tr>{% endfor %}</tbody>
   </table></div>
   {% endif %}
 </div>
 
 <div class="card" id="coverage">
   <h2>What your reviewed boxes cover</h2>
-  {% if counting %}<p class="muted">Still counting the frames. Reload in a moment.</p>
+  {% if let Some(line) = unread_line %}<p class="warn small" id="coverage-unread">{{ line }}</p>{% endif %}
+  {% if folder_missing %}<p class="muted">Not known while the folder under review is not available: <code>{{ dir }}</code>.</p>
+  {% else if counting %}<p class="muted">Still counting the frames. Reload in a moment.</p>
+  {% else if coverage.is_empty() && unread_line.is_some() %}<p class="muted">No reviewed boxes in what could be read of <code>{{ dir }}</code>.</p>
   {% else if coverage.is_empty() %}<p class="muted">No reviewed boxes yet in <code>{{ dir }}</code>: <a href="/train/review">review frames</a> to fill this table.</p>
   {% else %}
   <p class="muted">Boxes reviewed {% call ui::term("boxes_reviewed", "boxes reviewed") %}{% endcall %} on the {{ reviewed }} frames reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}, by class, scene and camera. A class with few boxes in a scene will be weak there.</p>
@@ -60,13 +64,19 @@
 
 <div class="card" id="xany-import">
   <h2>Import from X-AnyLabeling</h2>
-  <p class="muted">Reads the <code>.json</code> files of an exported <code>xanylabeling</code> folder after you edited them in X-AnyLabeling. A file counts once its image is checked there; its rectangles become the frame's boxes (boxes you deleted are kept as rejected).</p>
+  <p class="muted">Reads the <code>.json</code> files of an exported <code>xanylabeling</code> folder after you edited them in X-AnyLabeling. A file counts once its image is checked there; its rectangles become the frame's boxes (boxes you deleted are kept as rejected). A file you did not edit never replaces work done in Review. If you edited a file and the frame's labels changed here too since the export, Review's version stays and the file is listed here, so you can decide. A folder without a record of its export (exported before version 0.3.1) lists every file that differs from Review, also those you did not edit.</p>
   <form id="rv-import" class="inline-row">
     <label class="grow">Folder <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="dir" required><button type="button" class="browse secondary" data-browse="folder" data-target="dir" data-title="Choose the X-AnyLabeling folder" hidden>Browse&hellip;</button></span></label>
     <label class="check"><input type="checkbox" name="treat_unchecked_as_reviewed"> Import unchecked files too</label>
     <button type="submit">Import</button>
   </form>
-  <div id="rv-import-msg" class="review-report" role="status"></div>
+  <div id="rv-import-msg" class="review-report" role="status" tabindex="-1"></div>
+  <div id="rv-import-clashes" class="review-report" hidden>
+    <h3>Not imported: Review may hold newer work</h3>
+    <p>These files differ from their frames in Review. Review's version stays unless you import them anyway. The list names at most 50 files; the button imports all of them, also those not named.</p>
+    <button type="button" class="secondary" id="rv-import-anyway">Import anyway</button>
+    <ul id="rv-import-clash-list"></ul>
+  </div>
 </div>
 
 <div class="card">

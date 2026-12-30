@@ -15,7 +15,7 @@
     <label class="check"><input type="checkbox" name="failed" value="1"{% if history.failed_only %} checked{% endif %}> Failed only</label>
     <button type="submit" class="small secondary" data-no-js-only>Show</button>
   </form>
-  {% if history.rows.is_empty() %}<p class="muted">{{ history.empty }}{% if history.nothing_yet %} Start with an <a href="/train/import">import</a> or an <a href="/train/autolabel">auto-label run</a>.{% endif %}</p>{% else %}
+  {% if history.rows.is_empty() %}<p class="muted">{% if training_missing.is_some() %}Not known while the training folder is not available.{% else %}{{ history.empty }}{% if history.nothing_yet %} Start with an <a href="/train/import">import</a> or an <a href="/train/autolabel">auto-label run</a>.{% endif %}{% endif %}</p>{% else %}
   <div class="scroll">
   <table id="training-history" class="rcards" data-sort="jobs">
     <thead><tr><th>Job</th><th>State</th><th>Progress</th><th></th></tr></thead>
@@ -35,7 +35,7 @@
         {% else %}<div class="inline-row">{% if r.can_retry %}<form method="post" action="/train/jobs/retry-export" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Make the model from the best checkpoint this run left, without training again.">Retry export</button></form>{% endif %}
         <details class="row-menu"><summary aria-label="More actions for run {{ r.name }}">&hellip;</summary><div class="row-menu-items">
           <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small secondary">Remove from list</button></form>
-          {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
+          {% if r.files.there %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files{% if !r.files.size.is_empty() %} ({{ r.files.size }}){% endif %}</button></form>{% endif %}
         </div></details></div>{% endif %}
       </td>
     </tr>

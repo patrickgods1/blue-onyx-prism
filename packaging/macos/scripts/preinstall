@@ -1,6 +1,14 @@
 #!/bin/bash
 # Installer preinstall: stop the running daemon and the menu bar app so their files can be
-# replaced (upgrade). Both are started again by the postinstall.
+# replaced (upgrade). Both are started again by the postinstall, which learns from the mark that the
+# daemon was loaded (bop_stop_service in scripts/launchd_common.sh): an install that fails then loads
+# it again.
+MARK=/var/run/com.blueonyx.prism.was-up
+if launchctl print system/com.blueonyx.prism >/dev/null 2>&1; then
+  mkdir "$MARK" >/dev/null 2>&1 || true
+else
+  rmdir "$MARK" >/dev/null 2>&1 || true
+fi
 launchctl bootout system/com.blueonyx.prism >/dev/null 2>&1 || true
 uid="$(stat -f %u /dev/console 2>/dev/null || true)"
 if [ -n "$uid" ] && [ "$uid" != 0 ]; then

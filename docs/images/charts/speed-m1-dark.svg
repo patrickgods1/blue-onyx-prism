@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="450" viewBox="0 0 760 450" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Time per image, by model and device</title>
+<desc id="d">Bar chart of the p50 time per image on an Apple M1. On ort:coreml: IPcam-general 24 ms, D-FINE-S 50 ms, RF-DETR nano 53 ms, RT-DETRv2-S 66 ms, RF-DETR small 89 ms. On openvino:cpu: 42, 91, 90, 111 and 151 ms. On ort:cpu: 83, 140, 130, 259 and 233 ms.</desc>
+<rect x="0.5" y="0.5" width="759" height="449" rx="8" fill="#0d1117" stroke="#30363d"/>
+<text x="24.0" y="38.0" font-size="16" fill="#efefef" text-anchor="start" font-weight="600">Time per image, by model and device</text>
+<text x="24.0" y="58.0" font-size="12" fill="#9c9c9c" text-anchor="start">Apple M1 · p50 per image, 340 images (COCO-CCTV + ExDark-night) · lower is faster</text>
+<rect x="24.0" y="71.0" width="12" height="12" rx="3" fill="#338ced"/>
+<text x="42.0" y="81.0" font-size="12" fill="#efefef" text-anchor="start">ort:coreml (Apple GPU / Neural Engine)</text>
+<rect x="319.4" y="71.0" width="12" height="12" rx="3" fill="#e76624"/>
+<text x="337.4" y="81.0" font-size="12" fill="#efefef" text-anchor="start">openvino:cpu</text>
+<rect x="440.0" y="71.0" width="12" height="12" rx="3" fill="#00a888"/>
+<text x="458.0" y="81.0" font-size="12" fill="#efefef" text-anchor="start">ort:cpu</text>
+<line x1="123.4" y1="106.0" x2="123.4" y2="408.0" stroke="#272c33" stroke-width="1"/>
+<text x="123.4" y="422.0" font-size="11" fill="#9c9c9c" text-anchor="middle">0</text>
+<line x1="311.6" y1="106.0" x2="311.6" y2="408.0" stroke="#272c33" stroke-width="1"/>
+<text x="311.6" y="422.0" font-size="11" fill="#9c9c9c" text-anchor="middle">100</text>
+<line x1="499.8" y1="106.0" x2="499.8" y2="408.0" stroke="#272c33" stroke-width="1"/>
+<text x="499.8" y="422.0" font-size="11" fill="#9c9c9c" text-anchor="middle">200</text>
+<line x1="688.0" y1="106.0" x2="688.0" y2="408.0" stroke="#272c33" stroke-width="1"/>
+<text x="688.0" y="422.0" font-size="11" fill="#9c9c9c" text-anchor="middle">300</text>
+<text x="704.0" y="422.0" font-size="11" fill="#9c9c9c" text-anchor="start">ms</text>
+<text x="113.4" y="137.0" font-size="12" fill="#efefef" text-anchor="end">IPcam-general</text>
+<path d="M123.4,110.0 H164.2 Q168.2,110.0 168.2,114.0 V120.0 Q168.2,124.0 164.2,124.0 H123.4 Z" fill="#338ced"/>
+<text x="174.2" y="121.0" font-size="11" fill="#efefef" text-anchor="start">24</text>
+<path d="M123.4,126.0 H198.0 Q202.0,126.0 202.0,130.0 V136.0 Q202.0,140.0 198.0,140.0 H123.4 Z" fill="#e76624"/>
+<text x="208.0" y="137.0" font-size="11" fill="#efefef" text-anchor="start">42</text>
+<path d="M123.4,142.0 H276.3 Q280.3,142.0 280.3,146.0 V152.0 Q280.3,156.0 276.3,156.0 H123.4 Z" fill="#00a888"/>
+<text x="286.3" y="153.0" font-size="11" fill="#efefef" text-anchor="start">83</text>
+<text x="113.4" y="199.0" font-size="12" fill="#efefef" text-anchor="end">D-FINE-S</text>
+<path d="M123.4,172.0 H212.7 Q216.7,172.0 216.7,176.0 V182.0 Q216.7,186.0 212.7,186.0 H123.4 Z" fill="#338ced"/>
+<text x="222.7" y="183.0" font-size="11" fill="#efefef" text-anchor="start">50</text>
+<path d="M123.4,188.0 H291.0 Q295.0,188.0 295.0,192.0 V198.0 Q295.0,202.0 291.0,202.0 H123.4 Z" fill="#e76624"/>
+<text x="301.0" y="199.0" font-size="11" fill="#efefef" text-anchor="start">91</text>
+<path d="M123.4,204.0 H383.6 Q387.6,204.0 387.6,208.0 V214.0 Q387.6,218.0 383.6,218.0 H123.4 Z" fill="#00a888"/>
+<text x="393.6" y="215.0" font-size="11" fill="#efefef" text-anchor="start">140</text>
+<text x="113.4" y="261.0" font-size="12" fill="#efefef" text-anchor="end">RF-DETR nano</text>
+<path d="M123.4,234.0 H219.9 Q223.9,234.0 223.9,238.0 V244.0 Q223.9,248.0 219.9,248.0 H123.4 Z" fill="#338ced"/>
+<text x="229.9" y="245.0" font-size="11" fill="#efefef" text-anchor="start">53</text>
+<path d="M123.4,250.0 H288.8 Q292.8,250.0 292.8,254.0 V260.0 Q292.8,264.0 288.8,264.0 H123.4 Z" fill="#e76624"/>
+<text x="298.8" y="261.0" font-size="11" fill="#efefef" text-anchor="start">90</text>
+<path d="M123.4,266.0 H364.0 Q368.0,266.0 368.0,270.0 V276.0 Q368.0,280.0 364.0,280.0 H123.4 Z" fill="#00a888"/>
+<text x="374.0" y="277.0" font-size="11" fill="#efefef" text-anchor="start">130</text>
+<text x="113.4" y="323.0" font-size="12" fill="#efefef" text-anchor="end">RT-DETRv2-S</text>
+<path d="M123.4,296.0 H244.3 Q248.3,296.0 248.3,300.0 V306.0 Q248.3,310.0 244.3,310.0 H123.4 Z" fill="#338ced"/>
+<text x="254.3" y="307.0" font-size="11" fill="#efefef" text-anchor="start">66</text>
+<path d="M123.4,312.0 H328.7 Q332.7,312.0 332.7,316.0 V322.0 Q332.7,326.0 328.7,326.0 H123.4 Z" fill="#e76624"/>
+<text x="338.7" y="323.0" font-size="11" fill="#efefef" text-anchor="start">111</text>
+<path d="M123.4,328.0 H607.0 Q611.0,328.0 611.0,332.0 V338.0 Q611.0,342.0 607.0,342.0 H123.4 Z" fill="#00a888"/>
+<text x="617.0" y="339.0" font-size="11" fill="#efefef" text-anchor="start">259</text>
+<text x="113.4" y="385.0" font-size="12" fill="#efefef" text-anchor="end">RF-DETR small</text>
+<path d="M123.4,358.0 H287.1 Q291.1,358.0 291.1,362.0 V368.0 Q291.1,372.0 287.1,372.0 H123.4 Z" fill="#338ced"/>
+<text x="297.1" y="369.0" font-size="11" fill="#efefef" text-anchor="start">89</text>
+<path d="M123.4,374.0 H404.1 Q408.1,374.0 408.1,378.0 V384.0 Q408.1,388.0 404.1,388.0 H123.4 Z" fill="#e76624"/>
+<text x="414.1" y="385.0" font-size="11" fill="#efefef" text-anchor="start">151</text>
+<path d="M123.4,390.0 H557.7 Q561.7,390.0 561.7,394.0 V400.0 Q561.7,404.0 557.7,404.0 H123.4 Z" fill="#00a888"/>
+<text x="567.7" y="401.0" font-size="11" fill="#efefef" text-anchor="start">233</text>
+<line x1="123.4" y1="106.0" x2="123.4" y2="408.0" stroke="#474747" stroke-width="1"/>
+<text x="24.0" y="438.0" font-size="11" fill="#9c9c9c" text-anchor="start">Source: docs/research/performance-m1-2026-12.md · blue-onyx-prism 0.3.0 · 2026-12-17</text>
+</svg>

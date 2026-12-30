@@ -1,10 +1,11 @@
-//! Stage 1 of the overlap check: walk the label files ([`queue::labelled`]: reviewed frames need not
-//! be in the review queue) and list the open pairs that need an answer and the crops they share. The
-//! frame may change after this; [`super::write`] judges again under the write lock.
+//! Stage 1 of the overlap check: walk the label files ([`queue::labelled_map_checked`]: reviewed frames
+//! need not be in the review queue) and list the open pairs that need an answer and the crops they
+//! share. What the walk cannot read is counted ([`Selection::unreadable`]). The frame may change after
+//! this; [`super::write`] judges again under the write lock.
 
 use super::super::autolabel::FrameFilter;
 use crate::collect::labels::bulk::Wanted;
-use crate::collect::labels::{Frame, Status, overlaps, queue};
+use crate::collect::labels::{Frame, LabelFile, Status, overlaps, queue};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -61,6 +62,9 @@ pub struct Selection {
     pub no_room: usize,
     /// Frames with open pairs a reviewer skipped or checked.
     pub passed_over: usize,
+    /// Files and folders that could not be read (label files, the sidecars the filters need, day
+    /// folders): what they hold is left out.
+    pub unreadable: u64,
 }
 
 /// The work under `dir`: frames of `filter`, at most its `limit` with work, at most
@@ -74,15 +78,20 @@ pub fn select(dir: &Path, filter: &FrameFilter, wanted: &Wanted<'_>) -> Result<S
     let again = filter.again();
     let imported = filter.import().is_some();
     let keep = |_: &str| true;
-    let mut out = Selection::default();
+    // Only the frames with open pairs are kept.
+    let with_pairs = |rel: &str, l: LabelFile| {
+        let opens = overlaps::open_pairs(&l, wanted);
+        (!opens.is_empty()).then(|| (rel.to_string(), l, opens))
+    };
+    let (found, unreadable) = queue::labelled_map_checked(dir, &filters, &keep, &with_pairs);
+    let mut out = Selection {
+        unreadable,
+        ..Selection::default()
+    };
     let mut next = 0;
-    for (rel, l) in queue::labelled(dir, &filters, &keep) {
+    for (rel, l, opens) in found {
         if out.frame_count >= filter.limit {
             break;
-        }
-        let opens = overlaps::open_pairs(&l, wanted);
-        if opens.is_empty() {
-            continue;
         }
         if l.status == Status::Skipped || l.overlaps_checked {
             out.passed_over += 1;
@@ -91,12 +100,15 @@ pub fn select(dir: &Path, filter: &FrameFilter, wanted: &Wanted<'_>) -> Result<S
         let Some(frame) = Frame::resolve(dir, &rel) else {
             continue;
         };
-        if imported
-            && !frame
-                .record()
-                .is_ok_and(|r| filter.accepts_source(r.source.as_deref()))
-        {
-            continue;
+        if imported {
+            match frame.record() {
+                Ok(r) if filter.accepts_source(r.source.as_deref()) => {}
+                Ok(_) => continue,
+                Err(_) => {
+                    out.unreadable += 1;
+                    continue;
+                }
+            }
         }
         let mut todo: Vec<&overlaps::Open> = opens
             .iter()

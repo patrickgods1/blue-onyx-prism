@@ -10,7 +10,7 @@
 # the uid, when they are not writable.
 # A named volume for /app/models starts with the models baked in at build time; a bind mount
 # (e.g. -v $PWD/models:/app/models) replaces them with your own. `-p 127.0.0.1:...` keeps the port
-# on this host; for a Blue Iris on another machine use `-p 32168:32168` (see README, Docker).
+# on this host; for a Blue Iris on another machine use `-p <LAN address>:32168:32168` (see docs/guides/install.md, "Docker").
 
 # Base images are pinned by digest, the tag next to it says what it was; dependabot moves the
 # digests (.github/dependabot.yml). Multi-arch index of rust:1-bookworm, read 2026-11-06.
@@ -23,12 +23,15 @@ RUN cargo build --release --locked
 # Keep the tag equal to OPENVINO_VERSION in src/resources/catalog/mod.rs, and update the digest with it.
 # openvino/ubuntu24_runtime ships the OpenVINO runtime, Intel compute runtime (OpenCL) and sets
 # INTEL_OPENVINO_DIR, which openvino-finder honours.
-# Manifest of openvino/ubuntu24_runtime:2026.4.1 (amd64 only), read 2026-11-07.
-FROM openvino/ubuntu24_runtime:2026.4.1@sha256:ef00731944b89db0148ff41bae9ef5f581dc9a1a2de90b1dd9a8ce1af69dc7b5
+# Manifest of openvino/ubuntu24_runtime:2026.5.0 (amd64 only), read 2026-12-14.
+FROM openvino/ubuntu24_runtime:2026.5.0@sha256:2c30e8daebc5bec3dd605d028c018ce97c1bdaeb1a9a908c550d7fd7eb859f49
 USER root
 # tini: PID 1 of the container (ENTRYPOINT below), so the orphans of a killed training or export
 # process tree are reaped instead of staying zombies for the container's lifetime.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini && rm -rf /var/lib/apt/lists/*
+# The base image gives OpenVINO to its user, the one the service runs as below: root's instead, so that
+# the service cannot change the libraries it loads, and a container run as user 0 may load them.
+RUN chown -hR root:root /opt/intel && chmod -R go-w /opt/intel
 WORKDIR /app
 COPY --from=builder /src/target/release/blue-onyx-prism /app/blue-onyx-prism
 COPY --from=builder /src/target/release/blue-onyx-prism-benchmark /app/blue-onyx-prism-benchmark
@@ -57,6 +60,9 @@ USER openvino
 # system when freed. The binary sets both itself when unset; `docker run -e` values win.
 ENV MALLOC_ARENA_MAX=2 \
     MALLOC_MMAP_THRESHOLD_=8388608
+# What runs here is in a container, whoever starts it: `docker exec` does not see what the entrypoint
+# exports. The network rule and the root check of the commands that write data read it.
+ENV BOP_IN_CONTAINER=1
 # 32168: plain HTTP (Blue Iris, detection API); 32169: HTTPS (web UI, self-signed certificate in
 # the data volume, `tls-fingerprint` prints its fingerprint).
 EXPOSE 32168 32169

@@ -2,7 +2,7 @@
 //!
 //! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}` and `openvino/` under
 //! `common::test_root()` (a missing one fails the test). Run with
-//! `cargo test --test backend_cpu -- --ignored --nocapture` to see timings.
+//! `cargo test --test it backend_cpu -- --ignored --nocapture` to see timings.
 
 use crate::common;
 

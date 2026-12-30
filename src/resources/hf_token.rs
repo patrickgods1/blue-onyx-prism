@@ -15,6 +15,7 @@
 use super::catalog::{self, Gated, Resource};
 use super::export::train::TrainPaths;
 use super::manager;
+use crate::cli::shown::{self, CommandPlace, ShownCommand};
 use crate::config::Config;
 #[cfg(any(windows, test))]
 use crate::private_dir::acl;
@@ -36,8 +37,6 @@ pub const GATED_REPO: &str = "GatedRepo";
 
 /// How long [`probe`] and [`whoami`] wait for an answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Name of the CLI, beside the service exe.
-const CLI_NAME: &str = "blue-onyx-prism";
 
 /// Reads one environment variable.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -272,35 +271,35 @@ pub fn env_overrides_login(data_root: &Path) -> bool {
 }
 
 #[cfg(unix)]
-use crate::private_dir::chown_to;
+use crate::private_dir::{chown_to, nofollow};
 
 /// Unix: the token's folder `dir` (`tools/hf`) is 0700, and run as root (`sudo hf-login`) it and
 /// `tools` are handed to the data root's owner when root owns them, or the service could not
 /// read the token (nor add its own folders to a `tools` that root created). Who we are is read
 /// from the folder (no libc call): a folder made by root is root's. The token file itself is
 /// handed to the folder's owner by [`crate::private_dir::write_file`].
+///
+/// Both folders are opened as themselves ([`nofollow`]). A `tools` that is a link (to another
+/// disk) is fine for the service's account, but root does not work through one.
 #[cfg(unix)]
 fn hand_over_folder(data_root: &Path, dir: &Path) -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    use std::os::unix::fs::MetadataExt;
+    let folder = nofollow::open_dir(dir)
+        .and_then(|f| nofollow::set_mode(&f, 0o700).map(|()| f))
         .with_context(|| format!("restricting {}", dir.display()))?;
-    let me = std::fs::metadata(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .uid();
+    let (me, _) = nofollow::owner(&folder).with_context(|| format!("reading {}", dir.display()))?;
     let root_meta =
         std::fs::metadata(data_root).with_context(|| format!("reading {}", data_root.display()))?;
-    let Some((uid, gid)) = chown_to(me, (root_meta.uid(), root_meta.gid())) else {
+    let owner = (root_meta.uid(), root_meta.gid());
+    if chown_to(me, owner).is_none() {
         return Ok(());
-    };
-    let tools = dir.parent().unwrap_or(data_root);
-    for p in [tools, dir] {
-        let owned_by_root = std::fs::metadata(p).is_ok_and(|m| m.uid() == 0);
-        if owned_by_root {
-            chown(p, Some(uid), Some(gid))
-                .with_context(|| format!("giving {} to uid {uid}", p.display()))?;
-        }
     }
-    Ok(())
+    let tools = dir.parent().unwrap_or(data_root);
+    nofollow::open_dir(tools)
+        .and_then(|f| nofollow::hand_over(&f, owner))
+        .with_context(|| format!("giving {} to uid {}", tools.display(), owner.0))?;
+    nofollow::hand_over(&folder, owner)
+        .with_context(|| format!("giving {} to uid {}", dir.display(), owner.0))
 }
 
 /// What the user reads when the token's folder could not be protected (Windows; `why` from
@@ -361,7 +360,15 @@ fn save_with(
     let dir = path
         .parent()
         .context("the token file has no parent directory")?;
+    let tools = dir.parent().unwrap_or(data_root);
+    std::fs::create_dir_all(tools).with_context(|| format!("creating {}", tools.display()))?;
+    if crate::backend::load_guard::rights().is_elevated() {
+        // Not through a link another account may have put there.
+        crate::private_dir::refuse_link(tools)?;
+    }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // Held until the token is written; before any permission is read.
+    let _held = crate::private_dir::hold(&[tools, dir])?;
     let warning = protect(dir);
     if let Some(w) = &warning {
         tracing::warn!("{w}");
@@ -378,6 +385,12 @@ fn save_with(
 /// Delete the saved login. Returns whether there was one.
 pub fn remove_saved(data_root: &Path) -> Result<bool> {
     let path = saved_token_path(data_root);
+    let dir = path.parent().unwrap_or(data_root);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    // An elevated command deletes nothing behind a link the service's account put there.
+    let _held = crate::private_dir::hold(&[dir.parent().unwrap_or(data_root), dir])?;
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -576,128 +589,19 @@ pub fn sam3_parts_present(paths: &TrainPaths) -> bool {
 // The command shown
 // ---------------------------------------------------------------------------------------------
 
-/// Where the login has to happen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommandPlace<'a> {
-    /// `windows`, `linux`, `macos`.
-    pub os: &'a str,
-    /// Folder of the running exe: the CLI sits beside the service exe, which has no CLI, and it
-    /// is not on PATH.
-    pub exe_dir: &'a str,
-    pub config: &'a str,
-    /// Account of the running service (Unix), for `sudo -u`.
-    pub account: Option<&'a str>,
-}
-
-/// The login command and how to run it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LoginCommand {
-    pub command: String,
-    pub note: String,
-}
-
-/// Quoted for PowerShell, the default Windows terminal: `'` keeps `$` and backticks literal.
-fn powershell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-/// Quoted for a POSIX shell.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// An MSI install: the program under Program Files or the data under ProgramData.
-fn windows_system_install(place: &CommandPlace<'_>) -> bool {
-    let inside = |p: &str, what: &str| p.to_ascii_lowercase().contains(what);
-    inside(place.exe_dir, "\\program files") || inside(place.config, "\\programdata\\")
-}
-
-/// The command line that runs `subcommand` for the service at `place`, as the service's account.
-/// `--config` goes before the subcommand: it is not a global option. Docker has no shape here:
-/// `docker exec -it <name> ...`, in the docs.
-pub fn cli_command(place: &CommandPlace<'_>, subcommand: &str) -> String {
-    if place.os == "windows" {
-        let exe = format!(
-            "{}\\{CLI_NAME}.exe",
-            place.exe_dir.trim_end_matches(['\\', '/'])
-        );
-        return format!(
-            "& {} --config {} {subcommand}",
-            powershell_quote(&exe),
-            powershell_quote(place.config)
-        );
-    }
-    let exe = format!("{}/{CLI_NAME}", place.exe_dir.trim_end_matches('/'));
-    let fallback = if place.os == "macos" {
-        "_blueonyx"
-    } else {
-        "blueonyx"
-    };
-    let account = place
-        .account
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .unwrap_or(fallback);
-    let sudo = if account == "root" {
-        "sudo".to_string()
-    } else {
-        format!("sudo -u {}", sh_quote(account))
-    };
-    format!(
-        "{sudo} {} --config {} {subcommand}",
-        sh_quote(&exe),
-        sh_quote(place.config)
-    )
-}
-
-/// The command that signs in for the service at `place` ([`cli_command`]) and how to run it.
-pub fn login_command(place: &CommandPlace<'_>) -> LoginCommand {
-    const HIDDEN: &str = "It asks for the token and does not show what you paste; a read-only \
-                          token is enough.";
-    let command = cli_command(place, "hf-login");
-    if place.os == "windows" {
-        let how = if windows_system_install(place) {
-            "Run it in PowerShell from an elevated terminal (Run as administrator)."
-        } else {
-            "Run it in PowerShell."
-        };
-        return LoginCommand {
-            command,
-            note: format!("{how} {HIDDEN}"),
-        };
-    }
-    LoginCommand {
-        command,
-        note: format!(
-            "Run it as the service's account, so the service can read the token. {HIDDEN}"
-        ),
-    }
+/// The command that signs in for the service at `place` and how to run it ([`shown::shown`]).
+fn login_command(place: &CommandPlace<'_>) -> ShownCommand {
+    let mut c = shown::shown(place, "hf-login");
+    c.note.push_str(
+        " The command then asks for your Hugging Face token and does not show what you paste; a \
+         read-only token is enough.",
+    );
+    c
 }
 
 /// [`login_command`] for this process, serving the config at `config`.
-pub fn login_command_for(config: &Path) -> LoginCommand {
-    with_place_for(config, login_command)
-}
-
-/// [`cli_command`] for this process, serving the config at `config`.
-pub fn cli_command_for(config: &Path, subcommand: &str) -> String {
-    with_place_for(config, |place| cli_command(place, subcommand))
-}
-
-/// `f` on where this process's CLI runs for the config at `config`.
-fn with_place_for<T>(config: &Path, f: impl FnOnce(&CommandPlace<'_>) -> T) -> T {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(crate::exe_dir);
-    let config = std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf());
-    let account = process_env("USER").or_else(|| process_env("LOGNAME"));
-    f(&CommandPlace {
-        os: std::env::consts::OS,
-        exe_dir: &exe_dir.to_string_lossy(),
-        config: &config.to_string_lossy(),
-        account: account.as_deref(),
-    })
+pub fn login_command_for(config: &Path) -> ShownCommand {
+    shown::with_place(config, login_command)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -832,697 +736,4 @@ pub fn logout(config: &Config) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    const TOKEN: &str = "hf_NotARealTokenOnlyForTests123";
-
-    fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bop-hf-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
-        let m: HashMap<String, String> = pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |k: &str| m.get(k).cloned()
-    }
-
-    fn write(path: &Path, text: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    fn found(l: &Lookup) -> (&str, TokenSource) {
-        let t = l.token().unwrap_or_else(|| panic!("{l:?}"));
-        (t.secret(), t.source())
-    }
-
-    #[test]
-    fn lookup_order_and_source_labels() {
-        let root = tmp();
-        let cli = root.join("hf-home");
-        write(&cli.join("token"), "from-hf-home\n");
-        let path_file = root.join("elsewhere/my-token");
-        write(&path_file, "from-token-path");
-        let home = root.join("home");
-        write(&home.join(".cache/huggingface/token"), "from-home");
-        let xdg = root.join("xdg");
-        write(&xdg.join("huggingface/token"), "from-xdg");
-        let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let home_s = home.to_str().unwrap();
-        let xdg_s = xdg.to_str().unwrap();
-        let cli_s = cli.to_str().unwrap();
-        let path_s = path_file.to_str().unwrap();
-
-        // Every source set: each one wins until it is taken away.
-        let all = [
-            ("HF_TOKEN", "from-env"),
-            ("HF_TOKEN_PATH", path_s),
-            ("HF_HOME", cli_s),
-            ("XDG_CACHE_HOME", xdg_s),
-            (home_var, home_s),
-        ];
-        write(&saved_token_path(&root), "from-saved");
-        let l = lookup_with(&env_of(&all), &root);
-        assert_eq!(found(&l), ("from-env", TokenSource::Env));
-        let l = lookup_with(&env_of(&all[1..]), &root);
-        assert_eq!(found(&l), ("from-saved", TokenSource::Saved));
-        remove_saved(&root).unwrap();
-        let l = lookup_with(&env_of(&all[1..]), &root);
-        assert_eq!(found(&l), ("from-token-path", TokenSource::HfCli));
-        let l = lookup_with(&env_of(&all[2..]), &root);
-        assert_eq!(found(&l), ("from-hf-home", TokenSource::HfCli));
-        let l = lookup_with(&env_of(&all[3..]), &root);
-        assert_eq!(found(&l), ("from-xdg", TokenSource::HfCli));
-        let l = lookup_with(&env_of(&all[4..]), &root);
-        assert_eq!(found(&l), ("from-home", TokenSource::HfCli));
-        assert_eq!(lookup_with(&env_of(&[]), &root), Lookup::Missing);
-
-        assert!(TokenSource::Env.label().contains("HF_TOKEN"));
-        assert!(TokenSource::Saved.label().contains("hf-login"));
-        assert!(TokenSource::HfCli.label().contains("hf CLI"));
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn blank_sources_are_skipped_and_whitespace_trimmed() {
-        let root = tmp();
-        write(&saved_token_path(&root), "  \n");
-        let hf = root.join("hf");
-        write(&hf.join("token"), "  real-token\r\n");
-        let env = env_of(&[("HF_TOKEN", "   "), ("HF_HOME", hf.to_str().unwrap())]);
-        let l = lookup_with(&env, &root);
-        assert_eq!(found(&l), ("real-token", TokenSource::HfCli));
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// A file that exists but cannot be read is not "no file", and it stops the lookup. A
-    /// directory in its place fails to read on every OS without changing permissions.
-    #[test]
-    fn unreadable_file_is_told_apart_from_no_file() {
-        let root = tmp();
-        assert_eq!(lookup_with(&env_of(&[]), &root), Lookup::Missing);
-        std::fs::create_dir_all(saved_token_path(&root)).unwrap();
-        let hf = root.join("hf");
-        write(&hf.join("token"), "would-work");
-        let env = env_of(&[("HF_HOME", hf.to_str().unwrap())]);
-        let l = lookup_with(&env, &root);
-        match &l {
-            Lookup::Unreadable { source, path, .. } => {
-                assert_eq!(*source, TokenSource::Saved);
-                assert_eq!(path.as_deref(), Some(&*saved_token_path(&root)));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(l.problem().unwrap().contains("cannot be read"));
-        assert!(l.token().is_none());
-        std::fs::remove_dir_all(&root).ok();
-
-        // Not text, or not a token: unreadable too, and the content is not quoted.
-        let root = tmp();
-        let p = saved_token_path(&root);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
-        let l = lookup_with(&env_of(&[]), &root);
-        assert!(matches!(l, Lookup::Unreadable { .. }), "{l:?}");
-        std::fs::write(&p, "two words secret-bit").unwrap();
-        let l = lookup_with(&env_of(&[]), &root);
-        assert!(!format!("{l:?}{}", l.problem().unwrap()).contains("secret-bit"));
-        std::fs::remove_dir_all(&root).ok();
-        let l = lookup_with(&env_of(&[("HF_TOKEN", "bad token")]), &root);
-        assert!(matches!(
-            l,
-            Lookup::Unreadable {
-                source: TokenSource::Env,
-                path: None,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn debug_never_shows_the_value() {
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        let shown = format!("{t:?} {:?}", Lookup::Found(t.clone()));
-        assert!(!shown.contains(TOKEN), "{shown}");
-        assert!(shown.contains("Saved"), "{shown}");
-        assert_ne!(t.fingerprint(), TOKEN);
-        assert!(!t.fingerprint().contains(TOKEN));
-    }
-
-    #[test]
-    fn save_and_remove_round_trip() {
-        let root = tmp();
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        let path = save(&root, &t).unwrap().path;
-        assert_eq!(path, root.join("tools/hf/token"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), TOKEN);
-        save(&root, &HfToken::new("second", TokenSource::Saved).unwrap()).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(names, ["token"], "no temp file left");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        assert!(remove_saved(&root).unwrap());
-        assert!(!remove_saved(&root).unwrap());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// A login that is on disk already (an earlier `hf-login`, or written by hand) is replaced
-    /// in place: one file, the new value, no `.token.*.tmp` beside it.
-    #[test]
-    fn save_replaces_an_existing_token_and_leaves_no_temp_file() {
-        let root = tmp();
-        let path = saved_token_path(&root);
-        write(&path, "old-token");
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        assert_eq!(save(&root, &t).unwrap().path, path);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), TOKEN);
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(names, ["token"], "no temp file left");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// A save that cannot finish keeps the old login and leaves no copy of the new token behind.
-    #[test]
-    fn a_failed_save_keeps_the_old_login_and_leaves_no_temp_file() {
-        let root = tmp();
-        let target = saved_token_path(&root);
-        // A folder with something in it where the file goes: the rename cannot replace it.
-        write(&target.join("in-the-way"), "old");
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        assert!(save(&root, &t).is_err());
-        assert_eq!(
-            std::fs::read_to_string(target.join("in-the-way")).unwrap(),
-            "old"
-        );
-        let names: Vec<_> = std::fs::read_dir(target.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(names, ["token"], "no temp file left");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// The folder is protected before the token exists in it.
-    #[test]
-    fn the_folder_is_protected_before_the_token_is_written() {
-        let root = tmp();
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        let seen = std::cell::Cell::new(false);
-        let saved = save_with(&root, &t, &|dir| {
-            assert_eq!(dir, root.join("tools/hf"));
-            assert!(dir.is_dir());
-            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
-            seen.set(true);
-            None
-        })
-        .unwrap();
-        assert!(seen.get());
-        assert_eq!(saved.warning, None);
-        assert_eq!(std::fs::read_to_string(saved.path).unwrap(), TOKEN);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// An ACL that cannot be set does not lose the login, and the user is told.
-    #[test]
-    fn a_failed_acl_is_a_visible_warning_and_the_token_is_still_saved() {
-        let root = tmp();
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        let saved = save_with(&root, &t, &|dir| {
-            let refused: acl::Run<'_> = &|_, _| Err("Access is denied".to_string());
-            protect_or_warn(dir, Ok(None), refused)
-        })
-        .unwrap();
-        let warning = saved.warning.clone().unwrap();
-        assert!(warning.contains("Access is denied"), "{warning}");
-        assert!(warning.contains("Run as administrator"), "{warning}");
-        assert!(!warning.contains(TOKEN), "{warning}");
-        assert_eq!(std::fs::read_to_string(&saved.path).unwrap(), TOKEN);
-        let report = LoginReport {
-            name: "someone".to_string(),
-            path: saved.path,
-            access: Ok(Access::Granted),
-            warning: saved.warning,
-        };
-        assert!(
-            report.text(None).contains(&warning),
-            "{}",
-            report.text(None)
-        );
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// The token's folder as `protect_token_folder` protects it on Windows, with `run` as the
-    /// system tools.
-    fn protect_or_warn(
-        dir: &Path,
-        service: Result<Option<String>, String>,
-        run: acl::Run<'_>,
-    ) -> Option<String> {
-        acl::protect(dir, service, run, acl::ServiceAccess::Read)
-            .err()
-            .map(|why| unprotected_warning(dir, &why))
-    }
-
-    fn strings(args: &[std::ffi::OsString]) -> Vec<String> {
-        args.iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    type Calls = std::cell::RefCell<Vec<(String, Vec<String>)>>;
-
-    /// A fake of the tools: `whoami` and `sc` answer, the rest succeed; the calls are kept.
-    fn recording(calls: &Calls) -> impl Fn(&str, &[std::ffi::OsString]) -> Result<String, String> {
-        move |tool, args| {
-            calls.borrow_mut().push((tool.to_string(), strings(args)));
-            Ok(if tool == "whoami.exe" {
-                "\"pc\\me\",\"S-1-5-21-9-1001\"\r\n".to_string()
-            } else if tool == "sc.exe" {
-                // A service without its own SID: the case that grants LocalService.
-                "SERVICE_SID_TYPE:  NONE\r\n".to_string()
-            } else {
-                String::new()
-            })
-        }
-    }
-
-    #[test]
-    fn protect_runs_whoami_then_both_icacls_steps_and_no_argument_is_the_token() {
-        let root = tmp();
-        let calls = Calls::default();
-        let run = recording(&calls);
-        let t = HfToken::new(TOKEN, TokenSource::Saved).unwrap();
-        let saved = save_with(&root, &t, &|dir| {
-            let service = Ok(Some("NT AUTHORITY\\LocalService".to_string()));
-            protect_or_warn(dir, service, &run)
-        })
-        .unwrap();
-        assert_eq!(saved.warning, None);
-        let calls = calls.borrow();
-        let tools: Vec<_> = calls.iter().map(|(tool, _)| tool.as_str()).collect();
-        // `sc qsidtype` answered nothing the fake knows: LocalService.
-        assert_eq!(tools, ["whoami.exe", "sc.exe", "icacls.exe", "icacls.exe"]);
-        assert_eq!(calls[0].1, ["/user", "/fo", "csv", "/nh"]);
-        assert!(calls[3].1.contains(&"*S-1-5-19:(OI)(CI)RX".to_string()));
-        assert!(
-            calls[3]
-                .1
-                .contains(&"*S-1-5-21-9-1001:(OI)(CI)F".to_string())
-        );
-        for (_, args) in calls.iter() {
-            assert!(!args.iter().any(|a| a.contains(TOKEN)), "{args:?}");
-        }
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn env_override_is_reported_only_over_a_login_on_disk() {
-        let root = tmp();
-        let env = env_of(&[("HF_TOKEN", "from-env")]);
-        assert!(!env_overrides_login_with(&env, &root));
-        write(&saved_token_path(&root), "from-saved");
-        assert!(env_overrides_login_with(&env, &root));
-        assert!(!env_overrides_login_with(&env_of(&[]), &root));
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn refusals_follow_the_measured_answers() {
-        // Host only, gated header only, both.
-        assert_eq!(refusal(401, false, true), Some(Refusal::NeedsLogin));
-        assert_eq!(refusal(403, false, true), Some(Refusal::NeedsAccess));
-        assert_eq!(refusal(401, true, false), Some(Refusal::NeedsLogin));
-        assert_eq!(refusal(403, true, false), Some(Refusal::NeedsAccess));
-        assert_eq!(refusal(403, true, true), Some(Refusal::NeedsAccess));
-        // The CDN's own 403 (expired signature) is an ordinary failure.
-        assert_eq!(refusal(403, false, false), None);
-        assert_eq!(refusal(401, false, false), None);
-        for ok in [200, 206, 404, 429, 500] {
-            assert_eq!(refusal(ok, true, true), None, "{ok}");
-        }
-    }
-
-    #[test]
-    fn hosts_match_exactly() {
-        assert!(url_on_host("https://huggingface.co/x/y", HF_HOST));
-        assert!(url_on_host("https://HuggingFace.co/x", HF_HOST));
-        for other in [
-            "https://us.aws.cdn.hf.co/x",
-            "https://huggingface.co.evil.example/x",
-            "https://evil.example/huggingface.co",
-            "https://cdn.huggingface.co/x",
-            "not a url",
-        ] {
-            assert!(!url_on_host(other, HF_HOST), "{other}");
-        }
-    }
-
-    #[test]
-    fn messages_say_what_to_do_and_never_hold_the_token() {
-        let g = catalog::gated(catalog::SAM3_ID).unwrap();
-        let none = refusal_message(Refusal::NeedsLogin, g, None);
-        assert!(
-            none.contains("hf-login") && none.contains(g.repo_url),
-            "{none}"
-        );
-        assert!(none.contains("SAM License"), "{none}");
-        let bad = refusal_message(Refusal::NeedsLogin, g, Some(TokenSource::Env));
-        assert!(bad.contains("HF_TOKEN") && bad.contains("refused"), "{bad}");
-        for text in [&none, &bad] {
-            assert!(!text.contains(&format!("{CLI_NAME} hf-login")), "{text}");
-        }
-        let wait = refusal_message(Refusal::NeedsAccess, g, Some(TokenSource::Saved));
-        assert!(
-            wait.contains(g.repo_url) && wait.contains("no access"),
-            "{wait}"
-        );
-        assert!(wait.contains("fine-grained"), "{wait}");
-    }
-
-    #[test]
-    fn parts_present_needs_every_file_at_its_pinned_size() {
-        let res = sam3_resource().unwrap();
-        let dir = tmp();
-        assert!(!parts_present(res, &dir));
-        // Sparse files: the sizes count, not the bytes.
-        for p in res.parts {
-            let f = std::fs::File::create(dir.join(p.file_name)).unwrap();
-            f.set_len(p.size).unwrap();
-        }
-        assert!(parts_present(res, &dir));
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join("config.json"))
-            .unwrap();
-        f.set_len(1).unwrap();
-        drop(f);
-        assert!(!parts_present(res, &dir));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn sam3_is_not_ready_until_its_manifest_says_so() {
-        let root = tmp();
-        let paths = TrainPaths::new(&root, root.join("models"));
-        assert!(!sam3_ready(&paths));
-        assert!(!sam3_parts_present(&paths));
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn windows_command_shapes() {
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"C:\Users\Pat\Blue Onyx",
-            config: r"C:\Users\Pat\Blue Onyx\blue_onyx_prism_config.json",
-            account: None,
-        });
-        assert_eq!(
-            c.command,
-            r"& 'C:\Users\Pat\Blue Onyx\blue-onyx-prism.exe' --config 'C:\Users\Pat\Blue Onyx\blue_onyx_prism_config.json' hf-login"
-        );
-        assert!(c.note.contains("PowerShell") && !c.note.contains("elevated"));
-        assert!(c.note.contains("read-only"));
-
-        // MSI: the service exe's sibling, the service config, elevated.
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"C:\Program Files\Blue Onyx Prism\",
-            config: r"C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json",
-            account: Some("LOCAL SERVICE"),
-        });
-        assert_eq!(
-            c.command,
-            r"& 'C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe' --config 'C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json' hf-login"
-        );
-        assert!(c.note.contains("elevated terminal"), "{}", c.note);
-
-        // The data alone can be under ProgramData; a quote in a path is doubled.
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"D:\Pat's tools",
-            config: r"C:\ProgramData\x\c.json",
-            account: None,
-        });
-        assert!(
-            c.command
-                .starts_with(r"& 'D:\Pat''s tools\blue-onyx-prism.exe'")
-        );
-        assert!(c.note.contains("elevated terminal"));
-    }
-
-    #[test]
-    fn unix_command_shapes() {
-        let c = login_command(&CommandPlace {
-            os: "linux",
-            exe_dir: "/opt/blue-onyx-prism",
-            config: "/var/lib/blue-onyx-prism/blue_onyx_prism_config.json",
-            account: Some("blueonyx"),
-        });
-        assert_eq!(
-            c.command,
-            "sudo -u 'blueonyx' '/opt/blue-onyx-prism/blue-onyx-prism' --config \
-             '/var/lib/blue-onyx-prism/blue_onyx_prism_config.json' hf-login"
-        );
-        assert!(c.note.contains("service's account"));
-
-        // No account in the environment: the one the installers create, per OS.
-        let c = login_command(&CommandPlace {
-            os: "macos",
-            exe_dir: "/usr/local/blue-onyx-prism/",
-            config: "/Library/Application Support/c.json",
-            account: None,
-        });
-        assert_eq!(
-            c.command,
-            "sudo -u '_blueonyx' '/usr/local/blue-onyx-prism/blue-onyx-prism' --config \
-             '/Library/Application Support/c.json' hf-login"
-        );
-        let c = login_command(&CommandPlace {
-            os: "linux",
-            exe_dir: "/opt/x",
-            config: "/opt/x/it's.json",
-            account: Some(" "),
-        });
-        assert!(
-            c.command.starts_with("sudo -u 'blueonyx' "),
-            "{}",
-            c.command
-        );
-        assert!(
-            c.command.contains(r"'/opt/x/it'\''s.json'"),
-            "{}",
-            c.command
-        );
-
-        // A service running as root: no `-u`.
-        let c = login_command(&CommandPlace {
-            os: "linux",
-            exe_dir: "/opt/x",
-            config: "/opt/x/c.json",
-            account: Some("root"),
-        });
-        assert!(c.command.starts_with("sudo '/opt/x/"), "{}", c.command);
-    }
-
-    #[test]
-    fn subcommand_comes_after_config() {
-        for os in ["windows", "linux", "macos"] {
-            let c = login_command(&CommandPlace {
-                os,
-                exe_dir: "x",
-                config: "y",
-                account: None,
-            });
-            let config = c.command.find("--config").unwrap();
-            let sub = c.command.find("hf-login").unwrap();
-            assert!(config < sub, "{}", c.command);
-        }
-    }
-
-    #[test]
-    fn login_report_words() {
-        let g = catalog::gated(catalog::SAM3_ID);
-        let report = |access| LoginReport {
-            name: "someone".into(),
-            path: PathBuf::from("t"),
-            access,
-            warning: None,
-        };
-        let yes = report(Ok(Access::Granted)).text(g);
-        assert!(
-            yes.contains("Logged in as someone, SAM 3 access: yes"),
-            "{yes}"
-        );
-        assert!(yes.contains("read-only"), "{yes}");
-        let no = report(Ok(Access::Refused(Refusal::NeedsAccess))).text(g);
-        assert!(no.contains("SAM 3 access: not yet"), "{no}");
-        assert!(no.contains("huggingface.co/facebook/sam3"), "{no}");
-        let unknown = report(Err("offline".into())).text(g);
-        assert!(
-            unknown.contains("SAM 3 access: unknown (offline)"),
-            "{unknown}"
-        );
-    }
-
-    /// One-shot answers: `(path prefix, status line + headers, body)`. Returns the base URL and
-    /// the request heads seen.
-    fn fake(
-        answers: Vec<(&'static str, &'static str, &'static str)>,
-    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = heads.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut s) = stream else { continue };
-                let mut buf = Vec::new();
-                let mut b = [0u8; 1];
-                while !buf.ends_with(b"\r\n\r\n") {
-                    if s.read(&mut b).map_or(true, |n| n == 0) {
-                        break;
-                    }
-                    buf.push(b[0]);
-                }
-                let head = String::from_utf8_lossy(&buf).to_string();
-                seen.lock().unwrap().push(head.clone());
-                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (status, body) = answers
-                    .iter()
-                    .find(|(p, ..)| path.starts_with(p))
-                    .map_or(("404 Not Found", ""), |(_, st, body)| (*st, *body));
-                let _ = write!(
-                    s,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            }
-        });
-        (base, heads)
-    }
-
-    fn rt() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-    }
-
-    fn token() -> HfToken {
-        HfToken::new(TOKEN, TokenSource::Saved).unwrap()
-    }
-
-    /// The answers of the measured table, through [`probe`].
-    #[test]
-    fn probe_reads_each_answer() {
-        const GATED_401: &str = "401 Unauthorized\r\nX-Error-Code: GatedRepo";
-        const GATED_403: &str = "403 Forbidden\r\nX-Error-Code: GatedRepo";
-        let (base, heads) = fake(vec![
-            ("/anon", GATED_401, ""),
-            ("/refused", GATED_403, ""),
-            ("/ok", "206 Partial Content", "{"),
-            ("/down", "503 Service Unavailable", ""),
-        ]);
-        let client = manager::http_client().unwrap();
-        let t = token();
-        let ask = |path: &str, tok: Option<&HfToken>| {
-            rt().block_on(probe(&client, &format!("{base}{path}"), tok, "127.0.0.1"))
-        };
-        assert_eq!(
-            ask("/anon", None).unwrap(),
-            Access::Refused(Refusal::NeedsLogin)
-        );
-        assert_eq!(
-            ask("/refused", Some(&t)).unwrap(),
-            Access::Refused(Refusal::NeedsAccess)
-        );
-        assert_eq!(ask("/ok", Some(&t)).unwrap(), Access::Granted);
-        let e = ask("/down", Some(&t)).unwrap_err();
-        assert!(!format!("{e:#}").contains(TOKEN));
-        let h = heads.lock().unwrap();
-        assert!(!h[0].to_ascii_lowercase().contains("authorization"));
-        assert!(h[1].contains(&format!("Bearer {TOKEN}")) || h[1].contains(TOKEN));
-    }
-
-    #[test]
-    fn probe_sends_the_token_to_the_hugging_face_host_only() {
-        let (base, heads) = fake(vec![("/", "200 OK", "{}")]);
-        let client = manager::http_client().unwrap();
-        let t = token();
-        let got = rt()
-            .block_on(probe(&client, &format!("{base}/x"), Some(&t), HF_HOST))
-            .unwrap();
-        assert_eq!(got, Access::Granted);
-        assert!(!heads.lock().unwrap()[0].contains(TOKEN));
-    }
-
-    #[test]
-    fn login_validates_then_saves_then_reports() {
-        let (base, _) = fake(vec![
-            ("/whoami", "200 OK", r#"{"name":"someone","type":"user"}"#),
-            ("/config", "403 Forbidden\r\nX-Error-Code: GatedRepo", ""),
-        ]);
-        let root = tmp();
-        let client = manager::http_client().unwrap();
-        let (whoami, probe) = (format!("{base}/whoami"), format!("{base}/config"));
-        let at = Endpoints {
-            whoami: &whoami,
-            probe: &probe,
-            host: "127.0.0.1",
-        };
-        let r = rt()
-            .block_on(sign_in(&client, at, &root, &token()))
-            .unwrap();
-        assert_eq!(r.name, "someone");
-        assert_eq!(r.access, Ok(Access::Refused(Refusal::NeedsAccess)));
-        assert_eq!(
-            std::fs::read_to_string(saved_token_path(&root)).unwrap(),
-            TOKEN
-        );
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// A bad token is refused before anything is written, and the message does not repeat it.
-    #[test]
-    fn a_refused_login_saves_nothing() {
-        let (base, _) = fake(vec![("/whoami", "401 Unauthorized", "{}")]);
-        let root = tmp();
-        let client = manager::http_client().unwrap();
-        let (whoami, probe) = (format!("{base}/whoami"), format!("{base}/config"));
-        let at = Endpoints {
-            whoami: &whoami,
-            probe: &probe,
-            host: "127.0.0.1",
-        };
-        let e = rt()
-            .block_on(sign_in(&client, at, &root, &token()))
-            .unwrap_err();
-        let text = format!("{e:#}");
-        assert!(text.contains("nothing was saved"), "{text}");
-        assert!(!text.contains(TOKEN), "{text}");
-        assert!(!saved_token_path(&root).exists());
-        std::fs::remove_dir_all(&root).ok();
-    }
-}
+mod tests;

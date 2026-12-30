@@ -8,14 +8,14 @@
   "use strict";
   var TERMS = {
     // Benchmark
-    oof: "Cross-validated: the threshold is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
-    ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in.",
-    rank: "Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero.",
+    oof: "Cross-validated: the threshold is picked on the other camera days (a frame whose camera or day is not known counts on its own) and counted on the frames it never saw, so the number holds on new frames.",
+    ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in; none with labelled objects on fewer than 2 camera days (images, where the day is not known).",
+    rank: "Rows that share a rank are not clearly different (the 95% interval of their paired difference includes zero) or cannot be told apart (no interval).",
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
-    confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
-    p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
+    confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame of these images for your goal, on the classes every compared model knows (0.34 is a minimum confidence of 34% in Blue Iris); Tune & save counts every class of the model that the goal counts, so its value can differ.",
+    p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time, or in the burst test where one ran (queue wait included): 19 in 20 are this fast or faster.",
     recall: "Share of the labelled objects of every scored class on these images found at the threshold shown (the Trained models tab's Person R counts people on held-out frames only).",
-    precision: "Share of the detections that were a labelled object at the threshold shown.",
+    precision: "Of the boxes it reports at the threshold shown, the share that are a labelled object, counted per box, not per frame or alert.",
     f1: "Precision and recall with equal weight.",
     f2: "Recall counts more than precision: fewer missed objects.",
     f05: "Precision counts more than recall: fewer false alerts.",
@@ -26,7 +26,7 @@
     cpu: "Detections compared image by image with the CPU device's, at this device's served threshold: catches a broken device path.",
     burst: "p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included.",
     last_answer: "Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers.",
-    low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide.",
+    low_confidence: "Too little data to rely on: fewer than 4 camera days or 50 labelled objects (the figures are then in-sample), or all labelled objects on one camera day; the interval is wide or missing.",
     // Stats
     fell_back: "Yes when the model runs on another device than the one configured, because the model failed to load or warm up on that device; the Device column names the one it uses.",
     dropped: "Requests answered without detections because the model had failed, its queue was full, the request timed out or its worker stopped; answers while it was still loading are not counted.",
@@ -48,7 +48,7 @@
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",
     // The Train area's counts: one definition per word, the same number wherever it shows
-    // (src/server/train/mod.rs Summary; the strip, the rail, Collect, Dataset, Refine).
+    // (src/server/train/next_step.rs Summary; the strip, the rail, Collect, Dataset, Refine).
     frames_collected: "Frames listed in the dataset folder's index files (collected and imported), the count Home and the Collect tab show too.",
     frames_to_review: "Unreviewed frames in the Review list, the Review tab's default list (unreviewed frames never sent to it count as not sent to review).",
     frames_not_sent: "Unreviewed frames of the dataset folder that are not in the Review list (auto-label still looks at them, and Review lists them with source all).",

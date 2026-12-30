@@ -67,6 +67,95 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
     slot.stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
 }
 
+/// S7: the service's start checks what an interrupted training run left, without waiting for the
+/// first use of the queue; with nothing to check no queue starts (it would own the folder and
+/// refuse `train` commands); and a folder switched to before the queue's first use stays as it is.
+#[test]
+fn a_run_that_begins_checks_its_folders_interrupted_runs_only() {
+    use crate::training::ledger::{Ledger, State};
+    let family = crate::resources::catalog::TrainFamily::Yolo26;
+    let root = crate::test_dirs::TempDir::new("runs-begin");
+    let state_on = |folder: &str| {
+        let folder = root.join(folder);
+        crate::server::test_util::test_state_with(|c| {
+            c.download_dir = Some(root.to_path_buf());
+            c.training.dir = Some(folder);
+        })
+    };
+    let open = |folder: &str, run: &str| {
+        let dir = root.join(folder).join(run);
+        let weights = dir.join("work/run/weights");
+        std::fs::create_dir_all(&weights).unwrap();
+        std::fs::write(weights.join("best.pt"), b"trained").unwrap();
+        std::fs::create_dir(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/dataset.json"), b"{}").unwrap();
+        let ledger = Ledger::in_root(&root);
+        assert!(ledger.open(run, &root.join(folder), family).unwrap());
+    };
+    let entry = |run: &str| {
+        let v = Ledger::in_root(&root).entries().unwrap();
+        v.into_iter().find(|e| e.run == run).unwrap().state
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let end = || std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let new_slot = || -> &'static QueueSlot { Box::leak(Box::new(QueueSlot::new())) };
+    // The begin thread holds a clone of the run's `Shared` until it is done.
+    let begun = |slot: &'static QueueSlot, state: &Arc<AppState>| {
+        let shared = Shared::from(state.clone());
+        slot.begin(&shared);
+        until("the check", &|| {
+            Arc::strong_count(&shared.current) == 1 || slot.get().is_some()
+        });
+        shared
+    };
+
+    // Nothing interrupted in `a`: no queue, whatever other folders have.
+    open("b", "run-b");
+    let (slot, a) = (new_slot(), state_on("a"));
+    let shared = begun(slot, &a);
+    assert!(slot.get().is_none());
+    // Switched to `b` before the first use: its entry stays open.
+    shared.swap(state_on("b"));
+    let svc = slot.get_or_start(&shared);
+    svc.wait_settled("run-b");
+    assert_eq!(entry("run-b"), State::Open);
+    slot.stop_for_exit(end());
+
+    // A service that starts with `b` checks it at once.
+    let (slot, b) = (new_slot(), state_on("b"));
+    let _shared = begun(slot, &b);
+    until("the hash", &|| entry("run-b") != State::Open);
+    assert!(matches!(
+        entry("run-b"),
+        State::Failed {
+            checkpoint: Some(_)
+        }
+    ));
+    slot.stop_for_exit(end());
+
+    // Of a run that is not in the folder nothing can be checked: no queue, and the entry stays open.
+    open("c", "run-c");
+    std::fs::remove_dir_all(root.join("c").join("run-c")).unwrap();
+    let slot = new_slot();
+    let _shared = begun(slot, &state_on("c"));
+    assert!(slot.get().is_none());
+    assert_eq!(entry("run-c"), State::Open);
+    // With the folder away the queue starts, to open it once it is there.
+    open("d/training", "run-d");
+    std::fs::remove_dir_all(root.join("d")).unwrap();
+    let slot = new_slot();
+    let _shared = begun(slot, &state_on("d/training"));
+    until("the queue", &|| slot.get().is_some());
+    assert_eq!(entry("run-d"), State::Open);
+    slot.stop_for_exit(end());
+}
+
 /// A run whose stop request came (its `shutdown` token) never starts a queue.
 #[test]
 fn a_stopping_run_gets_a_closed_queue() {
@@ -139,7 +228,7 @@ fn the_target_follows_the_run_until_it_is_detached() {
 fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_itself() {
     use crate::collect::labels::bulk::test_support::put_frame;
     use crate::collect::labels::{self, Frame, LabelFile, Status};
-    let root = std::env::temp_dir().join(format!("bop-unrev-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("unrev");
     let dir = root.join("review");
     let mut config = Config::default();
     config.collect.review_dir = Some(dir.clone());
@@ -159,7 +248,6 @@ fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_its
         unreviewed_now(&config),
         crate::training::unreviewed_frames(&config)
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn form(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -684,8 +772,7 @@ fn dataset_folders_are_offered_or_allowed() {
 
 #[test]
 fn folder_settings_are_checked() {
-    let dir = std::env::temp_dir().join(format!("bop-train-folder-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-folder");
     let file = dir.join("f.txt");
     std::fs::write(&file, b"x").unwrap();
     let allow = |raw: &str| -> Result<PathBuf, String> {
@@ -693,7 +780,7 @@ fn folder_settings_are_checked() {
             .canonicalize()
             .map_err(|_| format!("{raw} does not exist"))
     };
-    let root = dir.as_path();
+    let root = &*dir;
     assert_eq!(checked_folder("x", None, root, &allow).unwrap(), None);
     assert_eq!(checked_folder("x", Some("  "), root, &allow).unwrap(), None);
     assert_eq!(
@@ -712,7 +799,45 @@ fn folder_settings_are_checked() {
     assert!(e.to_string().contains("is not a folder"), "{e}");
     let e = checked_folder("training folder", Some("/usr/lib"), root, &allow).unwrap_err();
     assert!(e.to_string().contains("system directory"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// *Install the model in* takes no folder inside the data root's protected folders, also through a
+/// link; the folder holding the data root passes (no dataset is ticked, so nothing is queued).
+#[tokio::test]
+async fn install_into_a_protected_folder_is_refused() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let _queue = QUEUE_TEST_LOCK.lock().await;
+    let outer = crate::test_dirs::TempDir::new("install-protected");
+    let root = outer.join("data");
+    for d in ["tools/x", "onnxruntime"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+    crate::server::pick::record_pick(&outer.display().to_string());
+    let r = root.clone();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let post = |dir: PathBuf| {
+        let state = state.clone();
+        let enc = crate::server::encode_uri_component(&dir.display().to_string());
+        async move {
+            let body = format!("model=yolo26n&install_dir={enc}");
+            let (_, _, b) = call(&state, post_form("/train/train/queue", &body, true)).await;
+            String::from_utf8(b).unwrap()
+        }
+    };
+    for bad in ["tools", "tools/x", "onnxruntime", "link", "link/x"] {
+        let html = post(root.join(bad)).await;
+        assert!(
+            html.contains("Not queued: install the model in: ")
+                && html.contains("the programs it runs"),
+            "{bad}: {html}"
+        );
+    }
+    let html = post(outer.to_path_buf()).await;
+    assert!(
+        html.contains("Not queued: ") && !html.contains("install the model in: "),
+        "{html}"
+    );
 }
 
 /// S1: the training folder is refused when other accounts may write in it, or when it is the
@@ -833,8 +958,7 @@ fn latency_hints_split_into_class_and_text() {
 
 #[test]
 fn use_as_writes_the_default_night_and_verify_models() {
-    let dir = std::env::temp_dir().join(format!("bop-train-use-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-use");
     let onnx = dir.join("night-x.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
     let yaml = dir.join("night-x.yaml");
@@ -868,13 +992,11 @@ fn use_as_writes_the_default_night_and_verify_models() {
     assert!(apply_use(&mut c, &out, "night", Some("night-x"), &opts).is_err());
     assert!(apply_use(&mut c, &out, "boss", None, &opts).is_err());
     assert!(apply_use(&mut c, &out, "night", Some("nope"), &opts).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn use_as_verifier_asks_before_replacing_and_default_refuses_a_stale_page() {
-    let dir = std::env::temp_dir().join(format!("bop-train-use-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_dirs::TempDir::new("train-use-as");
     let onnx = dir.join("new-x.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
     let yaml = dir.join("new-x.yaml");
@@ -921,7 +1043,6 @@ fn use_as_verifier_asks_before_replacing_and_default_refuses_a_stale_page() {
     assert!(msg.contains("new-x is now the default model"), "{msg}");
     let p = c.previous_default.as_ref().unwrap();
     assert_eq!(p.model, "IPcam-general");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -929,9 +1050,8 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
     use crate::config::PreviousDefault;
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-rev-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-rev");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.default_model = Some("<b>evil</b>".into());
@@ -977,16 +1097,14 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
     let (s, text) = get_text(&state, "/v1/train/switch-preview?id=nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(text.contains("no run nope"), "{text}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_poll_answer_is_the_light_one_only_when_asked_and_jobs_carry_tasks() {
     use crate::server::test_util::{get_text, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-poll-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-poll");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let get = |path: &'static str| {
         let state = state.clone();
@@ -1009,16 +1127,14 @@ async fn the_poll_answer_is_the_light_one_only_when_asked_and_jobs_carry_tasks()
     assert!(jobs.get("task").is_none() && jobs["jobs"].get("active").is_some());
     let jobs = get("/v1/train/jobs?task=nope&tasks=busy").await;
     assert!(jobs["task"].is_null() && jobs["tasks"].is_array(), "{jobs}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn the_page_and_json_render_and_bad_forms_say_why() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-page-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-page");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let (s, page) = get_text(&state, "/train/train").await;
     assert_eq!(s, StatusCode::OK);
@@ -1190,7 +1306,6 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     assert!(state.config_read().training.dir.is_some());
     let (_, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(state.config_read().training.dir, None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A running job shows Pause and Cancel, a paused one Resume and Cancel; the JSON says
@@ -1200,9 +1315,8 @@ async fn metric_columns_are_listed_saved_and_checked() {
     use crate::server::test_util::{REMOTE, call, from_peer, get_text, test_state_with};
     use axum::body::Body;
     use axum::http::{Request, header};
-    let root = std::env::temp_dir().join(format!("bop-train-cols-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-cols");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let post = |body: &str| {
         Request::post("/v1/train/metric-columns")
@@ -1309,16 +1423,14 @@ async fn metric_columns_are_listed_saved_and_checked() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert!(state.config_read().training.metric_columns.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
 async fn busy_jobs_show_pause_resume_and_cancel() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
     use crate::training::task::{TaskKind, TaskRecord};
-    let root = std::env::temp_dir().join(format!("bop-train-pause-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-pause");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let _queue = own_queue(&state).await;
     let svc = service(&Shared::from(state.clone()));
@@ -1409,7 +1521,6 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
         svc.put_task_record(rec(id, RunState::Cancelled));
         svc.remove(id).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1666,10 +1777,10 @@ fn truck_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn merged_classes_count_in_the_preview_and_the_class_list() {
     use crate::server::test_util::{call, get_text, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-mrg-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-mrg");
     let export = root.join("exports/review-1");
     truck_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -1706,6 +1817,32 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     let merged = preview("&rename=truck%3Dcar").await;
     assert_eq!(total(&merged, "car"), Some(car0 + truck0), "{merged}");
     assert_eq!(total(&merged, "truck"), None, "{merged}");
+    // The dataset's drive is gone, and with it the list of days held out for good: the page is
+    // answered, with the reason in the plan's place.
+    let gone = root.join("drive/frames");
+    let (r2, e2, g2) = (root.to_path_buf(), export.clone(), gone.clone());
+    let unplugged = test_state_with(move |c| {
+        c.download_dir = Some(r2);
+        c.training.datasets = vec![e2];
+        c.collect.review_dir = Some(g2);
+    });
+    let body = format!("dataset={enc}&scene=all");
+    let (s, _, b) = call(
+        &unplugged,
+        post_form("/v1/train/balance-preview", &body, false),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let why = v["runs"][0]["error"].as_str().unwrap();
+    assert!(
+        why.contains(&gone.display().to_string()) && why.contains("none starts until"),
+        "{v}"
+    );
+    assert!(
+        v["runs"][0]["report"].is_null() && v["success"] == true,
+        "{v}"
+    );
 
     // The class picker's answer: car summed, truck out of the order, kept as a source.
     let (s, text) = get_text(
@@ -1758,6 +1895,90 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     );
 }
 
+/// N133: while a `train` command of another process trains, the page shows its run as busy, with the
+/// buttons. They answer whose it is, also before this process's queue has started, never that there
+/// is no such run.
+#[tokio::test]
+async fn the_buttons_of_another_processes_run_say_whose_it_is() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    use crate::training::task::{QueueLock, queue_lock_file};
+    let empty_slot =
+        || stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    /// The next test finds no queue left that is a guest of this one's folder.
+    struct AtEnd<F: Fn()>(F);
+    impl<F: Fn()> Drop for AtEnd<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let root = crate::test_dirs::TempDir::new("foreign-run");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    let _at_end = AtEnd(empty_slot);
+    empty_slot();
+    let runs = crate::training::runs_file(&state.config_read());
+    let folder = runs.parent().unwrap();
+    let _owner = QueueLock::try_take(&queue_lock_file(&runs), std::time::Duration::from_secs(10))
+        .unwrap()
+        .expect("the stopped queue let the folder go");
+    let mut rec = record("r1", SceneFilter::ALL_SCENES, None, RunState::Running, None);
+    rec.run_dir = folder.join("r1");
+    std::fs::write(&runs, serde_json::to_vec(&[rec]).unwrap()).unwrap();
+    for started in [false, true] {
+        if started {
+            assert!(service(&Shared::from(state.clone())).foreign_owner());
+        }
+        assert_eq!(
+            started_queue().is_some(),
+            started,
+            "a test uses the queue without QUEUE_TEST_LOCK"
+        );
+        let ctrl_c = "Ctrl+C in that command cancels all of them";
+        // Ctrl+C alone would lose the training that Finish now is to keep.
+        let finish = format!(
+            "While the run trains, create the file {}: the run ends after its current epoch and \
+             makes a model of its best one. {ctrl_c}, and a cancelled training makes no model.",
+            crate::training::job::stop_file(&folder.join("r1")).display()
+        );
+        let ctrl_c = format!("{ctrl_c}.");
+        for (action, not_done, instead) in [
+            ("cancel", "Not cancelled", &ctrl_c),
+            ("finish", "Not finished", &finish),
+            ("pause", "Not paused", &ctrl_c),
+            ("resume", "Not resumed", &ctrl_c),
+        ] {
+            let url = format!("/train/jobs/{action}");
+            let (s, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
+            assert_eq!(s, StatusCode::OK);
+            let html = String::from_utf8(b).unwrap();
+            let why = format!(
+                "{not_done}: another blue-onyx-prism process (a `train` command) is using the \
+                 training folder {}, so this page cannot act on its jobs. {instead}",
+                folder.display()
+            );
+            assert!(html.contains(&why), "{action}, started: {started}: {html}");
+        }
+    }
+}
+
+/// A refused queue form leaves the queue as it was: a started one owns the folder, and `train` commands
+/// are refused from then on. Refused here at the plan: no dataset, or no GPU to train on.
+#[tokio::test]
+async fn a_refused_form_does_not_start_the_queue() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("refused-form");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let form = post_form("/train/train/queue", "model=yolo26n&confirm_large=1", true);
+    let (_, _, b) = call(&state, form).await;
+    let html = String::from_utf8(b).unwrap();
+    assert!(html.contains("Not queued: "), "{html}");
+    assert!(started_queue().is_none());
+}
+
 #[test]
 fn default_names_get_a_suffix_when_taken() {
     let taken = ["day-yolo26n-1", "day-yolo26n-1-2"];
@@ -1789,10 +2010,10 @@ fn tiny_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
     use crate::server::test_util::{REMOTE, call, from_peer, get_text, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-cls-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-cls");
     let export = root.join("exports/review-1");
     tiny_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -1843,7 +2064,6 @@ async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn scene_ap(v: f64) -> crate::training::job::SceneAp {
@@ -1901,6 +2121,7 @@ pub(in crate::server) fn record(
         .collect(),
         in_scope: Some(scene_ap(d.max(n))),
         heldout_fingerprint: Some("f1".into()),
+        heldout_labels: None,
         threshold: Some(0.5),
         person_recall: Some(d),
         vehicle_recall: None,
@@ -1947,6 +2168,7 @@ pub(in crate::server) fn record(
         run_dir: PathBuf::from("/runs").join(id),
         retrying: false,
         resources: None,
+        drive_went: false,
     }
 }
 
@@ -1954,7 +2176,7 @@ pub(in crate::server) fn record(
 fn the_switch_preview_compares_the_default_with_the_trained_model() {
     use crate::server::test_util::test_state_with;
     use crate::training::job::Baseline;
-    let root = std::env::temp_dir().join(format!("bop-train-prev-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-prev");
     std::fs::create_dir_all(root.join("models")).unwrap();
     let yaml = |name: &str, classes: &str| {
         let p = root.join("models").join(name);
@@ -1965,7 +2187,7 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
     let new = yaml("trained.yaml", "  - person\n");
     let onnx = root.join("models/trained.onnx");
     std::fs::write(&onnx, vec![1u8; 2048]).unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.models[0].classes = Some(old);
@@ -2029,7 +2251,6 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
     );
     assert!(v["compare"].as_str().unwrap().contains("not loaded"), "{v}");
     assert!(v["trained_on"].as_str().unwrap().contains("50%"), "{v}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn group_records() -> Vec<RunRecord> {
@@ -2227,9 +2448,8 @@ fn the_random_picks_column_follows_the_fifty_frame_rule() {
 #[tokio::test]
 async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-rnd-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-rnd");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let render = |recs: Vec<RunRecord>| {
         let page = view_with(
@@ -2271,7 +2491,6 @@ async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
     let hidden = render(records_with_random_picks(49));
     assert!(!hidden.contains(">Random picks</button>"), "{hidden}");
     assert!(!hidden.contains("picked at random ("), "{hidden}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -2279,8 +2498,8 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     use crate::server::test_util::{call, post_form, test_state_with};
     // The retry route moves the process's queue to this test's folder.
     let _queue = QUEUE_TEST_LOCK.lock().await;
-    let root = std::env::temp_dir().join(format!("bop-train-retry-{}", uuid::Uuid::new_v4()));
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-retry");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let mut recs = group_records();
     let dir = root.join("training").join("r9");
@@ -2297,6 +2516,39 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     std::fs::write(dir.join("data/dataset.json"), "{}").unwrap();
     std::fs::write(dir.join("work/run/weights/best.pt"), vec![0u8; 3000]).unwrap();
     let cap = crate::training::capability::host_for_tests();
+    let row_of = |recs: &[RunRecord]| {
+        let page = view_with(&state, JOBS, None, None, recs.to_vec(), cap.clone()).unwrap();
+        let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
+        row.split("tr-metrics-row").next().unwrap().to_string()
+    };
+    // The training ledger decides on the button: none for a run it does not know, a finished one, or
+    // one that left no checkpoint, whatever the record and the folder say.
+    let offered = |recs: &[RunRecord]| row_of(recs).contains("/train/jobs/retry-export");
+    assert!(!offered(&recs), "no entry");
+    let (folder, work) = (root.join("training"), dir.join("work"));
+    let family = recs
+        .iter()
+        .find(|r| r.id == "r9")
+        .unwrap()
+        .request
+        .recipe
+        .family;
+    let ledger = crate::training::ledger::Ledger::in_root(&root);
+    let file = root.join(crate::training::ledger::FILE);
+    ledger.open("r9", &folder, family).unwrap();
+    ledger.close("r9", &folder).unwrap();
+    assert!(!offered(&recs), "finished");
+    std::fs::remove_file(&file).unwrap();
+    ledger.open("r9", &folder, family).unwrap();
+    ledger.fail("r9", &folder, None).unwrap();
+    assert!(!offered(&recs), "no checkpoint");
+    std::fs::remove_file(&file).unwrap();
+    ledger.open("r9", &folder, family).unwrap();
+    assert!(offered(&recs), "not checked yet: the click says what to do");
+    let left =
+        crate::training::ledger::Checkpoint::read(family.trainer(), &work, &AtomicBool::new(false))
+            .unwrap();
+    ledger.fail("r9", &folder, left).unwrap();
     let page = view_with(&state, JOBS, None, None, recs.clone(), cap.clone()).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
@@ -2334,6 +2586,10 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(row.contains("Remove and delete files"), "{row}");
     assert!(row.contains("data-confirm="), "{row}");
     assert!(row.contains("name=\"delete_files\""), "{row}");
+    // Another checkpoint in its place: no button.
+    let best = dir.join("work/run/weights/best.pt");
+    std::fs::write(&best, vec![0u8; 3001]).unwrap();
+    assert!(!offered(&recs), "changed");
     // The checkpoint gone: no button, the files line stays.
     std::fs::remove_dir_all(dir.join("work")).unwrap();
     let page = view_with(&state, JOBS, None, None, recs, cap).unwrap();
@@ -2347,7 +2603,162 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     )
     .await;
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
-    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// N144: the queue owns the folder only with the lock file that is there. On Linux its own can lie under the
+/// mount of a drive connected since, and another process trains on the drive: its list then says which
+/// exports are in use, and one that does not read keeps them. In a folder of its own the queue knows its
+/// runs, whatever a crash left in the file.
+#[tokio::test]
+async fn a_queue_whose_lock_file_was_replaced_asks_the_list_of_the_one_that_is_there() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    use crate::training::task::{QueueLock, queue_lock_file};
+    let root = crate::test_dirs::TempDir::new("train-unknown-run");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let (file, training) = {
+        let c = state.config_read();
+        (
+            crate::training::runs_file(&c),
+            crate::training::training_dir(&c),
+        )
+    };
+    let export = training.join("exports/e1");
+    let make = || {
+        std::fs::create_dir_all(&export).unwrap();
+        std::fs::write(export.join("classes.txt"), "person\n").unwrap();
+    };
+    make();
+    // A queue with a run of its own: one without opens a file that appears.
+    let mut own = record("ours", SceneFilter::DAY, None, RunState::Done, None);
+    own.run_dir = training.join("ours");
+    std::fs::write(&file, serde_json::to_vec(&[own]).unwrap()).unwrap();
+    let _queue = own_queue(&state).await;
+    let owner = started_queue().unwrap();
+    assert!(!owner.foreign_owner());
+    assert_eq!(owner.records().len(), 1);
+    let write = |run_state| {
+        let mut other = record("theirs", SceneFilter::DAY, None, run_state, None);
+        other.run_dir = training.join("theirs");
+        other.request.datasets = vec![export.clone()];
+        std::fs::write(&file, serde_json::to_vec(&[other]).unwrap()).unwrap();
+    };
+    let remove = || async {
+        let form = post_form("/v1/storage/exports/remove", "name=e1", true);
+        let (code, _, body) = call(&state, form).await;
+        (code, String::from_utf8(body).unwrap())
+    };
+    // The queue's own folder: nobody runs what the file says.
+    assert!(owner.owns_folder());
+    write(RunState::Running);
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert!(!export.exists());
+
+    make();
+    let lock = queue_lock_file(&file);
+    std::fs::rename(&lock, training.join("lock under the mount")).unwrap();
+    assert!(!owner.owns_folder(), "no lock file there");
+    let _other = QueueLock::try_take(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .expect("another file, so nobody holds it");
+    assert!(!owner.owns_folder() && !owner.foreign_owner());
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
+    assert!(why.contains("theirs"), "{why}");
+    // A save that is refused because of the other's lock leaves this queue without one.
+    owner.remove("ours").unwrap();
+    assert!(!owner.owns_folder() && !owner.foreign_owner());
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
+    std::fs::write(&file, "{ not json").unwrap();
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{why}");
+    assert!(why.contains("another blue-onyx-prism process"), "{why}");
+    assert!(export.is_dir());
+    write(RunState::Done);
+    let (code, why) = remove().await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert!(!export.exists());
+}
+
+/// The runs' files may have second names in another run, an export or a staging folder, and deleting a
+/// run frees only what has none. Once this process deleted such a folder, the next page shows the new
+/// size, also the page that answers the removal.
+#[tokio::test]
+async fn a_removal_changes_the_sizes_of_the_other_runs_at_once() {
+    use crate::server::test_util::{call, get_text, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("train-sizes");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let (file, training) = {
+        let c = state.config_read();
+        (
+            crate::training::runs_file(&c),
+            crate::training::training_dir(&c),
+        )
+    };
+    let run = |id: &str| {
+        let mut r = record(id, SceneFilter::DAY, None, RunState::Done, None);
+        r.run_dir = training.join(id);
+        r.finished = Some("2026-12-01T17:09:00Z".into());
+        r.output = Some(TrainOutput {
+            name: r.name.clone(),
+            onnx: root.join(format!("{id}.onnx")),
+            yaml: root.join(format!("{id}.yaml")),
+            provenance: root.join(format!("{id}.provenance.json")),
+            family: ModelFamilyKind::Yolo26,
+            classes: vec!["person".into()],
+            license: "AGPL-3.0".into(),
+            heldout: None,
+            device: "mps".into(),
+            train_seconds: 1.0,
+        });
+        r
+    };
+    let data = training.join("keep/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("own.bin"), vec![0u8; 1_000_000]).unwrap();
+    for (other, megabytes) in [
+        (training.join("gone/data"), 2),
+        (root.join("models/.m.train-staging"), 8),
+        (training.join("exports/e1"), 4),
+    ] {
+        std::fs::create_dir_all(&other).unwrap();
+        let image = other.join(format!("{megabytes}.bin"));
+        std::fs::write(&image, vec![0u8; megabytes * 1_000_000]).unwrap();
+        std::fs::hard_link(&image, data.join(format!("{megabytes}.bin"))).unwrap();
+    }
+    std::fs::write(training.join("exports/e1/classes.txt"), "person\n").unwrap();
+    // The newest run is measured first, whatever time the page has.
+    let records = serde_json::to_vec(&[run("gone"), run("keep")]).unwrap();
+    std::fs::write(&file, records).unwrap();
+    let _queue = own_queue(&state).await;
+    let shows = |page: &str, size: &str| {
+        let row = page.split("id=\"run-keep\"").nth(1).expect("the run's row");
+        let button = format!(">Remove and delete files ({size})</button>");
+        assert!(
+            row.split("</tr>").next().unwrap().contains(&button),
+            "{size}: {row}"
+        );
+    };
+    shows(&get_text(&state, "/train/models").await.1, "1.0 MB");
+
+    let form = "id=gone&delete_files=1&tab=models";
+    let (_, _, page) = call(&state, post_form("/train/jobs/remove", form, true)).await;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Removed run"), "{page}");
+    assert!(!training.join("gone").exists());
+    shows(&page, "3.0 MB");
+
+    for (uri, form, size) in [
+        ("/v1/storage/clear", "id=staging", "11 MB"),
+        ("/v1/storage/exports/remove", "name=e1", "15 MB"),
+    ] {
+        let (code, _, body) = call(&state, post_form(uri, form, false)).await;
+        assert_eq!(code, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        shows(&get_text(&state, "/train/models").await.1, size);
+    }
 }
 
 /// The Models tab's results list: groups of runs whose held-out scores compare (fingerprint,
@@ -2356,9 +2767,8 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
 #[test]
 fn the_results_list_groups_runs_by_comparable_heldout_set() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-groups-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-groups");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let done = |id: &str, person: Option<f64>, print: Option<&str>| {
         let mut r = record(
@@ -2515,7 +2925,6 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         "{card}"
     );
     every_row_spans_the_header(card);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Every full-width row of the Models table (`colspan`) spans exactly its header's columns: a
@@ -2543,8 +2952,7 @@ fn every_row_spans_the_header(card: &str) {
 #[test]
 fn a_disabled_default_is_said_on_the_models_tab() {
     use crate::server::test_util::test_state_with;
-    let root = std::env::temp_dir().join(format!("bop-train-off-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("train-off");
     let mut r = record(
         "off",
         SceneFilter::DAY,
@@ -2566,7 +2974,7 @@ fn a_disabled_default_is_said_on_the_models_tab() {
         device: "mps".into(),
         train_seconds: 1.0,
     });
-    let (r2, n2) = (root.clone(), name.clone());
+    let (r2, n2) = (root.to_path_buf(), name.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.models = vec![crate::config::ModelConfig {
@@ -2601,7 +3009,6 @@ fn a_disabled_default_is_said_on_the_models_tab() {
         !page.contains("<span class=\"chip ok\">default</span>"),
         "{page}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2660,9 +3067,8 @@ fn a_default_with_runs_only_in_history_links_them() {
 #[tokio::test]
 async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     use crate::server::test_util::{get_text, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-cmp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    let r2 = root.clone();
+    let root = crate::test_dirs::TempDir::new("train-cmp");
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let mut recs = group_records();
     recs[2].output = Some(TrainOutput {
@@ -2866,7 +3272,6 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     let (s, text) = get_text(&state, "/v1/train/compare?group=cmp-nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains("cmp-nope"));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3123,10 +3528,11 @@ fn skewed_export(dir: &std::path::Path) {
 #[tokio::test]
 async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders() {
     use crate::server::test_util::{REMOTE, call, from_peer, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-train-bal-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("train-bal");
     let export = root.join("exports/review-1");
     skewed_export(&export);
-    let (r2, e2) = (root.clone(), export.clone());
+    std::fs::write(export.join("manifest.json"), "another tool's").unwrap();
+    let (r2, e2) = (root.to_path_buf(), export.clone());
     let state = test_state_with(move |c| {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
@@ -3168,7 +3574,12 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     assert_eq!(r["train_images"], rep["after"]["images"]);
     assert!(r["train_frames"].as_u64().unwrap() > 0);
     assert!(r["heldout_frames"].as_u64().unwrap() > 0, "{r}");
-    assert!(r["warnings"].is_array());
+    // What the read warned about comes before the run too, once in each list.
+    for list in [&r["warnings"], &r["preflight"]["warnings"]] {
+        let said = list.as_array().unwrap().iter();
+        let said = said.filter(|w| w.as_str().unwrap().contains("not a benchmark manifest"));
+        assert_eq!(said.count(), 1, "{list}");
+    }
     // The pre-flight report and the disk come with every answer.
     let pre = &r["preflight"];
     assert_eq!(pre["train_frames"], r["train_frames"]);
@@ -3247,7 +3658,6 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     let (s, _, b) = call(&state, post(big)).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(json(&b)["success"], false);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3279,6 +3689,76 @@ fn the_balance_fieldset_starts_from_training_balance() {
     assert!(page.contains("value=\"6\">"));
     assert!(page.contains("name=\"balance_cap_on\" id=\"train-bal-cap-on\" checked>"));
     assert!(page.contains("value=\"2.5\""));
+}
+
+/// N132: while the training folder is not there, the Train, Trained models and Jobs tabs name it and
+/// none says "nothing yet".
+#[test]
+fn no_tab_says_nothing_yet_while_the_training_folder_is_away() {
+    let dir = crate::test_dirs::TempDir::new("runs-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let page = |tab| {
+        let cap = crate::training::capability::host_for_tests();
+        view_with(&state, tab, None, None, Vec::new(), cap).unwrap()
+    };
+    let nothing = [
+        (TRAIN, "Nothing to train on yet"),
+        (MODELS, "No trained model yet"),
+        (JOBS, "Start with an <a"),
+    ];
+    // By its id: a job of another test, in this process's queue, can have failed with the same words.
+    let said = "id=\"training-missing\"";
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(html.contains(said), "{tab}");
+        assert!(!html.contains(words), "{tab}");
+    }
+    std::fs::create_dir_all(&training).unwrap();
+    for (tab, words) in nothing {
+        let html = page(tab);
+        assert!(!html.contains(said), "{tab}");
+        // The Jobs tab also lists what other tests queued in this process.
+        assert!(tab == JOBS || html.contains(words), "{tab}");
+    }
+}
+
+/// The supervisor asks all the time whether the queue is busy: that never looks for an away folder or
+/// opens it. A page does.
+#[test]
+fn asking_whether_the_queue_is_busy_does_not_open_a_folder_that_came_back() {
+    let dir = crate::test_dirs::TempDir::new("busy-away");
+    let training = dir.join("drive").join("training");
+    let state = {
+        let (dir, training) = (dir.to_path_buf(), training.clone());
+        crate::server::test_util::test_state_with(move |c| {
+            c.download_dir = Some(dir);
+            c.training.dir = Some(training);
+        })
+    };
+    let slot = QueueSlot::new();
+    let svc = slot.get_or_start(&Shared::from(state));
+    std::fs::create_dir_all(&training).unwrap();
+    let tasks = serde_json::json!([{
+        "id": "old-task", "kind": "import", "title": "import", "state": "done",
+        "created": "2020-10-01T09:00:00Z", "step": 1, "steps": 1, "percent": 100,
+    }]);
+    std::fs::write(
+        training.join(crate::training::task::TASKS_FILE),
+        tasks.to_string(),
+    )
+    .unwrap();
+    assert!(!busy_now(&svc));
+    assert!(svc.tasks().is_empty(), "not opened");
+    svc.refresh();
+    assert_eq!(svc.tasks().len(), 1);
+    slot.stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
 }
 
 /// A task that ends at once, or (`hold`) runs until cancelled.
@@ -3328,7 +3808,7 @@ fn env_queue() -> Arc<TrainingService> {
 
 /// A training environment on disk under a fresh root.
 fn env_on_disk(tag: &str) -> (PathBuf, TrainPaths) {
-    let root = std::env::temp_dir().join(format!("bop-remove-env-{tag}-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::of_this_test(&format!("remove-env-{tag}"));
     let paths = TrainPaths::new(&root, root.join("models"));
     std::fs::create_dir_all(&paths.export.env).unwrap();
     std::fs::write(paths.export.env.join("pyvenv.cfg"), b"home = x").unwrap();
@@ -3452,9 +3932,9 @@ fn remove_env_refuses_a_busy_queue() {
 #[tokio::test]
 async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     use crate::server::test_util::{call, post_form, test_state_with};
-    let root = std::env::temp_dir().join(format!("bop-remove-env-route-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::new("remove-env-route");
     std::fs::create_dir_all(root.join("my-runs")).unwrap();
-    let r2 = root.clone();
+    let r2 = root.to_path_buf();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let paths = TrainPaths::for_config(&state.config_read());
     std::fs::create_dir_all(&paths.export.env).unwrap();
@@ -3530,7 +4010,6 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     let (s, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(state.config_read().training.dir, None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The text of the button an Enter in a text field of the form marked `form_attr` submits: its
@@ -3556,4 +4035,69 @@ fn default_submit(html: &str, form_attr: &str) -> String {
         rest = &rest[text_end..];
     }
     panic!("no submit button in the form")
+}
+
+/// A lock file that cannot be opened does not say that a `train` command has the jobs: the buttons name
+/// the file, and no command to press Ctrl+C in.
+#[tokio::test]
+async fn the_buttons_name_a_lock_file_that_cannot_be_opened() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let root = crate::test_dirs::TempDir::new("unknown-owner");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let runs = crate::training::runs_file(&state.config_read());
+    let lock = crate::training::task::queue_lock_file(&runs);
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir_all(&lock).unwrap();
+    for action in ["cancel", "finish", "pause", "resume"] {
+        let url = format!("/train/jobs/{action}");
+        let (_, _, b) = call(&state, post_form(&url, "id=r1", true)).await;
+        let html = String::from_utf8(b).unwrap();
+        assert!(html.contains("cannot tell whether"), "{action}: {html}");
+        assert!(
+            html.contains(&lock.display().to_string()),
+            "{action}: {html}"
+        );
+        assert!(!html.contains("Ctrl+C in that command"), "{action}: {html}");
+    }
+}
+
+/// N152: a run that has ended but still shows as running is not one there never was.
+#[tokio::test]
+async fn the_buttons_of_a_run_that_just_ended_say_so() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    /// Its record never ends: the next test gets another queue.
+    struct StopAtEnd;
+    impl Drop for StopAtEnd {
+        fn drop(&mut self) {
+            stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        }
+    }
+    let root = crate::test_dirs::TempDir::new("just-ended");
+    let r = root.to_path_buf();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let _queue = own_queue(&state).await;
+    let _stop = StopAtEnd;
+    let svc = service(&Shared::from(state.clone()));
+    let id = "just-ended-run";
+    svc.put_run_record(record(
+        id,
+        SceneFilter::ALL_SCENES,
+        None,
+        RunState::Running,
+        None,
+    ));
+    for (action, not_done) in [
+        ("cancel", "Not cancelled"),
+        ("finish", "Not finished"),
+        ("pause", "Not paused"),
+    ] {
+        let url = format!("/train/jobs/{action}");
+        let (_, _, b) = call(&state, post_form(&url, &format!("id={id}"), true)).await;
+        let html = String::from_utf8(b).unwrap();
+        let want = format!("{not_done}: run {id} has ended");
+        assert!(html.contains(&want), "{action}: {html}");
+    }
 }

@@ -88,7 +88,7 @@ pub enum Refused {
     #[error("no account has that name; `blue-onyx-prism user list` shows them")]
     UnknownName,
     #[error(
-        "there are no accounts yet: create the first one with `blue-onyx-prism user add <name>` \
+        "there are no accounts yet: create the first one with `blue-onyx-prism user add NAME` \
          or with the setup code (`blue-onyx-prism setup-code`)"
     )]
     NoAccounts,
@@ -224,6 +224,14 @@ fn first_generation() -> u64 {
 /// `text` as an accounts file at `path`, checked (see the module docs). The error never quotes
 /// the file (it holds hashes): only the kind of problem and where.
 fn parse(text: &[u8], path: &Path) -> Result<Users> {
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > READ_LIMIT {
+        bail!(
+            "{} is larger than {} MiB, far more than an accounts file holds, so nobody can sign \
+             in to the web UI; restore it from a backup",
+            path.display(),
+            READ_LIMIT / 1024 / 1024
+        );
+    }
     #[derive(Deserialize)]
     struct Head {
         format: u32,
@@ -241,7 +249,7 @@ fn parse(text: &[u8], path: &Path) -> Result<Users> {
         anyhow::anyhow!(
             "{} is damaged ({what}), so nobody can sign in to the web UI and setup stays \
              closed. Restore it from a backup, or reset an account's password with \
-             `blue-onyx-prism user reset-password <name>` once it reads again; to start over, \
+             `blue-onyx-prism user reset-password NAME` once it reads again; to start over, \
              delete the file (then `blue-onyx-prism setup-code`). It is never replaced \
              automatically",
             path.display()
@@ -280,16 +288,17 @@ fn parse(text: &[u8], path: &Path) -> Result<Users> {
     Ok(users)
 }
 
-/// Read the accounts file at `path`: `None` only when it does not exist.
-fn read_file(path: &Path) -> Result<Option<Users>> {
+/// What the accounts file at `path` holds, at most one byte more than [`READ_LIMIT`]: `None` only
+/// when it does not exist.
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!(
             "could not read {} ({e}), so nobody can sign in to the web UI and setup stays \
-             closed; run this as the service's account (the folder is readable by it and \
-             administrators only)",
-            path.display()
+             closed{}",
+            path.display(),
+            crate::cli::shown::if_refused(&e)
         ),
     };
     let mut bytes = Vec::new();
@@ -297,20 +306,16 @@ fn read_file(path: &Path) -> Result<Option<Users>> {
         .read_to_end(&mut bytes)
         .with_context(|| {
             format!(
-                "reading {}, so nobody can sign in to the web UI; run this as the service's \
-                 account",
+                "reading {}, so nobody can sign in to the web UI",
                 path.display()
             )
         })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > READ_LIMIT {
-        bail!(
-            "{} is larger than {} MiB, far more than an accounts file holds, so nobody can sign \
-             in to the web UI; restore it from a backup",
-            path.display(),
-            READ_LIMIT / 1024 / 1024
-        );
-    }
-    parse(&bytes, path).map(Some)
+    Ok(Some(bytes))
+}
+
+/// The accounts in the file at `path`: `None` only when it does not exist.
+fn read_file(path: &Path) -> Result<Option<Users>> {
+    read_bytes(path)?.map(|b| parse(&b, path)).transpose()
 }
 
 /// The accounts store of one data root. Cheap to make; every call reads the file.
@@ -538,7 +543,9 @@ pub enum Snapshot {
 /// times have 100 ns steps.
 type Stamp = Option<(std::time::SystemTime, u64, u64)>;
 
-/// `users.json` for the service, read again only when the file changed (one `stat` per call).
+/// `users.json` for the service, read again only when the file changed or could not be read (one
+/// `stat` per call; both on the caller's thread, an async one too: `docs/ARCHITECTURE.md` "Runtime,
+/// routes and URLs").
 #[derive(Debug)]
 pub struct Cached {
     path: PathBuf,
@@ -578,9 +585,9 @@ impl Cached {
             Ok(s) => s,
             Err(e) => {
                 return Arc::new(Snapshot::Broken(format!(
-                    "could not read {} ({e}), so nobody can sign in to the web UI; check that \
-                     the service's account may read it",
-                    self.path.display()
+                    "could not read {} ({e}), so nobody can sign in to the web UI{}",
+                    self.path.display(),
+                    crate::cli::shown::if_refused(&e)
                 )));
             }
         };
@@ -590,11 +597,17 @@ impl Cached {
         {
             return Arc::clone(snap);
         }
-        let snap = Arc::new(match read_file(&self.path) {
+        let snap = match read_bytes(&self.path) {
+            // Not kept: whatever was in the way (another program that holds the file, missing
+            // rights) can end without a change of the stamp.
+            Err(e) => return Arc::new(Snapshot::Broken(format!("{e:#}"))),
             Ok(None) => Snapshot::Missing,
-            Ok(Some(u)) => Snapshot::Users(u),
-            Err(e) => Snapshot::Broken(format!("{e:#}")),
-        });
+            Ok(Some(b)) => match parse(&b, &self.path) {
+                Ok(u) => Snapshot::Users(u),
+                Err(e) => Snapshot::Broken(format!("{e:#}")),
+            },
+        };
+        let snap = Arc::new(snap);
         *slot = Some((stamp, Arc::clone(&snap)));
         snap
     }

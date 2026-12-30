@@ -6,7 +6,7 @@
 //! when the user starts a training run. Nothing here is downloaded automatically.
 //!
 //! Where the hashes come from: RF-DETR checkpoints downloaded from Roboflow's bucket and hashed
-//! (their MD5 matches the `rfdetr` 1.12.1 package's own table); Hugging Face LFS `oid`s for the
+//! (their MD5 matches the `rfdetr` 1.13.0 package's own table); Hugging Face LFS `oid`s for the
 //! RT-DETRv2 / D-FINE safetensors and the downloaded, hashed `config.json` /
 //! `preprocessor_config.json` at the pinned commits.
 
@@ -178,7 +178,7 @@ impl TrainFamily {
     }
 
     /// Whether a 1-epoch smoke run passed on Apple MPS (PyTorch 2.14, macOS 15, M1; see
-    /// docs/TRAINING.md). D-FINE fails in the backward pass ("mat2 must be a matrix") on MPS,
+    /// docs/research/training-m1-2026-10.md). D-FINE fails in the backward pass ("mat2 must be a matrix") on MPS,
     /// also with `PYTORCH_ENABLE_MPS_FALLBACK=1`.
     pub const fn mps_ok(self) -> bool {
         !matches!(self, TrainFamily::Dfine)

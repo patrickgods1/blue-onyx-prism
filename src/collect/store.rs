@@ -3,12 +3,15 @@
 //! configured zone, written by [`layout::write_frame`]), the size /
 //! age caps (through [`crate::retention::prune_dataset_with`], walking only when [`pass_due`] says
 //! a cap may have work) and the disk guard that stops collection
-//! on low free space or a full disk and re-arms it once space is back. Single-threaded: only the
+//! on low free space or a full disk and re-arms it once space is back. A dataset folder whose drive
+//! is gone ([`super::config::folder_problem`]) stops it the same way until it is there again
+//! ([`Store::poll_folder`]); nothing here makes a folder in the drive's place. Single-threaded: only the
 //! collector thread owns a [`Store`], and it runs both the collector's writes and retention, so
 //! those two never meet. It is not the only writer of the dataset folder: an import
 //! ([`crate::training::import::write`], on a job thread or in a `train import` process) adds frames
 //! and index lines to the same day folders, so index lines go through [`layout::append_index`]
-//! (the dataset's cross-process index lock, which retention's rewrite also takes).
+//! (the dataset's cross-process index lock, which retention's rewrite also takes). What another
+//! writer added is counted when [`Store::look_for_others`] finds it.
 //!
 //! Dedup (`collect.dedup_mode`, [`DedupMode`]): each saved frame that was not itself a near
 //! duplicate is remembered as a reference: its time, dHash, scene and, in `both` mode, its block
@@ -16,7 +19,7 @@
 //! is a near duplicate when a reference of the same camera within [`DEDUP_WINDOW`] is within
 //! `dedup_hamming` dHash bits and, in `both` mode (default), that same reference is of the same
 //! scene, still has its thumbnail and the block test ([`blockdiff::Params::COLLECTOR`]) finds no
-//! change against it. The offline evaluation (`tests/it/dedup_eval.rs`, docs/DATASET.md) found the
+//! change against it. The offline evaluation (`tests/it/dedup_eval.rs`, docs/research/collector-dedup-2026-11.md) found the
 //! dHash test alone missed 56% of labelled object changes on 1,009 reviewed pairs (76% in imported
 //! footage); requiring both missed none, and confirmed no drop on those frames either (rain,
 //! insects, IR flicker and foliage differ by more than a small animal), so volume is held by the
@@ -86,14 +89,19 @@ pub const PRUNE_SLACK_FLOOR: u64 = 64 * 1024 * 1024;
 /// 64 MiB.
 pub const PRUNE_SLACK_DIVISOR: u64 = 100;
 /// A pass walks the dataset at least this often even when no cap looks due ([`pass_due`]): it
-/// corrects what the incremental figures cannot see (frames another process wrote, a review that
-/// was undone) and does the walk's crash repair (stale temporary files, orphan sidecars, day
-/// folders out of step).
+/// corrects what the incremental figures cannot see (frames another process wrote while no page
+/// asked, [`Store::look_for_others`]; a review that was undone) and does the walk's crash repair
+/// (stale temporary files, orphan sidecars, day folders out of step). After figures that are not whole
+/// ([`PassState::incomplete`]) the next pass comes after [`DAY_CACHE_TRUST`].
 pub const FULL_PASS_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The day-folder cache of the walk ([`crate::retention::DayCache`]) is dropped when a pass
 /// starts and it is older than this, so on a file system whose folder times do not move (FAT,
 /// some network shares) a stale day is read again within the hour. The review index walks
-/// everything every 30 minutes for the same reason.
+/// everything every 30 minutes for the same reason. While the figures are not whole
+/// ([`PassState::incomplete`]) passes come this often and the cache is kept for
+/// [`FULL_PASS_INTERVAL`]: it never holds a day that could not be read, so a pass reads that one again,
+/// and one that never can be read does not cost a whole walk every hour. Not while the deletable frames
+/// are over the size cap: what goes is then decided on days read within the hour.
 pub const DAY_CACHE_TRUST: Duration = Duration::from_secs(60 * 60);
 /// An I/O failure is warned about at most this often.
 const WARN_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -147,7 +155,7 @@ pub fn never_prunes(settings: &CollectSettings) -> bool {
 pub enum PassReason {
     /// The store has no figures for this folder yet.
     FirstLook,
-    /// [`FULL_PASS_INTERVAL`] since the last pass.
+    /// [`FULL_PASS_INTERVAL`] since the last pass, [`DAY_CACHE_TRUST`] when the figures are not whole.
     Daily,
     /// The deletable frames exceed the size cap by more than [`prune_slack`].
     OverCap,
@@ -166,6 +174,8 @@ pub struct PassState {
     pub slack: u64,
     /// The oldest deletable frame at the last walk.
     pub oldest_prunable: Option<SystemTime>,
+    /// The last walk could not read all of the folder, so the figures may be too low.
+    pub incomplete: bool,
     /// Time since the last pass walked the folder (None: never).
     pub since_pass: Option<Duration>,
 }
@@ -174,7 +184,9 @@ pub struct PassState {
 /// itself is this check on in-memory figures, and the walk happens only when a cap may have work
 /// or the daily pass is due; with collection off and both caps 0, never. The figures can only be
 /// off in the safe direction between walks: a review makes `prunable_bytes` too high (an extra
-/// walk), and what another process wrote is caught by the daily pass.
+/// walk). A walk that could not read all of the folder makes them too low, and is done again an hour
+/// later; what another process wrote is caught by the daily pass, or sooner while somebody looks at
+/// the pages ([`Store::look_for_others`]).
 pub fn pass_due(settings: &CollectSettings, st: &PassState, now: SystemTime) -> Option<PassReason> {
     if never_prunes(settings) {
         return None;
@@ -182,7 +194,12 @@ pub fn pass_due(settings: &CollectSettings, st: &PassState, now: SystemTime) -> 
     if !st.knows_dir {
         return Some(PassReason::FirstLook);
     }
-    if st.since_pass.is_none_or(|d| d >= FULL_PASS_INTERVAL) {
+    let every = if st.incomplete {
+        DAY_CACHE_TRUST
+    } else {
+        FULL_PASS_INTERVAL
+    };
+    if st.since_pass.is_none_or(|d| d >= every) {
         return Some(PassReason::Daily);
     }
     if settings.max_bytes > 0 && st.prunable_bytes > settings.max_bytes.saturating_add(st.slack) {
@@ -213,18 +230,41 @@ struct Disabled {
     settings: CollectSettings,
 }
 
+/// The dataset folder is not available: nothing is written, walked or remembered of it.
+#[derive(Debug, Clone)]
+struct Missing {
+    /// The settings it was found with (its folder and rule are asked again).
+    settings: CollectSettings,
+    /// What the last error says meanwhile ([`CollectSettings::folder_problem`]).
+    problem: String,
+}
+
+/// Tests: when [`Store::hook`] is done.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Moment {
+    /// A retention pass is over, the folder is not read again yet.
+    PassDone,
+    /// The folder's sizes are known, its index files are read next.
+    BeforeIndexes,
+}
+
 pub struct Store {
     shared: Arc<Mutex<Status>>,
     /// Folder the summary describes.
     dir: Option<PathBuf>,
     summary: Summary,
+    /// How long the index files are that `summary` stands for ([`Self::look_for_others`]).
+    indexes: layout::IndexLengths,
     /// How the folder divides up; `prunable_bytes` is what the size cap is compared with. A review
     /// meanwhile makes it too high until the next walk, never too low (but for frames another
-    /// process wrote, which the daily pass counts).
+    /// process wrote, which [`Self::look_for_others`] or the daily pass counts).
     usage: DatasetUsage,
     /// The oldest deletable frame at the last walk: the age cap has no work before it is
     /// `max_age_days` old ([`pass_due`]).
     oldest_prunable: Option<SystemTime>,
+    /// That walk could not read all of the folder ([`crate::retention::Survey::incomplete`]).
+    incomplete: bool,
     /// The walks' day-folder cache ([`crate::retention::DayCache`]) and when it was last dropped
     /// ([`DAY_CACHE_TRUST`]).
     days: crate::retention::DayCache,
@@ -248,8 +288,14 @@ pub struct Store {
     last_error: Option<LastError>,
     disabled: Option<Disabled>,
     free_checked: Option<Instant>,
+    missing: Option<Missing>,
+    /// The folder last asked for and when ([`FREE_CHECK_INTERVAL`]).
+    folder_checked: Option<(PathBuf, Instant)>,
     /// When the last retention pass walked the folder.
     last_prune: Option<Instant>,
+    /// The folder whose last clean-up ended at a held lock, and what is told of it
+    /// ([`Self::note_busy`]).
+    busy: Option<(PathBuf, LastError)>,
     last_warn: Option<Instant>,
     free_probe: FreeProbe,
     /// Least size-cap overshoot that starts a pass ([`PRUNE_SLACK_FLOOR`]; tests lower it).
@@ -257,6 +303,12 @@ pub struct Store {
     /// Tests: retention passes run (each one walks the folder).
     #[cfg(test)]
     pub(super) passes: usize,
+    /// Tests: scans of the whole folder for its summary.
+    #[cfg(test)]
+    pub(super) scans: usize,
+    /// Tests: done once, on reaching the moment ([`Moment`]).
+    #[cfg(test)]
+    pub(super) hook: Option<(Moment, Box<dyn FnOnce() + Send>)>,
     /// Tests: make the next writes fail with this error kind.
     #[cfg(test)]
     pub(super) fail_writes: Option<std::io::ErrorKind>,
@@ -467,8 +519,10 @@ impl Store {
             shared,
             dir: None,
             summary: Summary::default(),
+            indexes: layout::IndexLengths::default(),
             usage: DatasetUsage::default(),
             oldest_prunable: None,
+            incomplete: false,
             days: crate::retention::DayCache::default(),
             days_since: None,
             last: HashMap::new(),
@@ -481,12 +535,19 @@ impl Store {
             last_error: None,
             disabled: None,
             free_checked: None,
+            missing: None,
+            folder_checked: None,
             last_prune: None,
+            busy: None,
             last_warn: None,
             free_probe,
             slack_floor: PRUNE_SLACK_FLOOR,
             #[cfg(test)]
             passes: 0,
+            #[cfg(test)]
+            scans: 0,
+            #[cfg(test)]
+            hook: None,
             #[cfg(test)]
             fail_writes: None,
             #[cfg(test)]
@@ -498,42 +559,121 @@ impl Store {
         }
     }
 
-    /// Point the summary at `dir` (scanned from disk on a change).
-    fn use_dir(&mut self, dir: &Path) {
-        if self.dir.as_deref() == Some(dir) {
-            return;
+    #[cfg(test)]
+    fn reached(&mut self, moment: Moment) {
+        if let Some((_, f)) = self.hook.take_if(|(at, _)| *at == moment) {
+            f();
         }
-        let survey = crate::retention::dataset_survey(dir, &mut self.days);
-        self.oldest_prunable = survey.oldest_prunable;
-        self.adopt(dir, survey.usage);
     }
 
-    /// `dir` is the folder in use, of `usage`: scan its summary and publish.
-    fn adopt(&mut self, dir: &Path, usage: DatasetUsage) {
-        self.summary = Summary::scan(dir);
-        self.usage = usage;
+    /// Point the summary at `dir` (scanned from disk on a change).
+    fn use_dir(&mut self, dir: &Path) {
+        if self.dir.as_deref() != Some(dir) {
+            self.read(dir);
+        }
+    }
+
+    /// `dir` is the folder in use: read its sizes and its summary, and publish. The lengths of its
+    /// index files come first, so that a frame another process writes meanwhile is seen at the next
+    /// look, in the sizes too.
+    ///
+    /// A reading that did not get to its end is not kept. When the folder went, what was known before is
+    /// dropped too: the pages then read the folder themselves ([`super::Collector::status_of`]), and so
+    /// does the next use. At a stop the end of the thread does that ([`super::Ended`]).
+    fn read(&mut self, dir: &Path) {
+        #[cfg(test)]
+        {
+            self.scans += 1;
+        }
+        // A new dataset folder is made by its first frame.
+        let was_there = dir.is_dir();
+        let indexes = layout::IndexLengths::of(dir);
+        let survey = crate::retention::dataset_survey(dir, &mut self.days);
+        #[cfg(test)]
+        self.reached(Moment::BeforeIndexes);
+        let scan = Summary::scan_checked(dir);
+        if super::stop_requested() {
+            return;
+        }
+        if was_there && !dir.is_dir() {
+            self.folder_went();
+            return;
+        }
+        self.indexes = indexes.only_read(&scan);
+        self.summary = scan.summary;
+        self.usage = survey.usage;
+        self.oldest_prunable = survey.oldest_prunable;
+        self.incomplete = survey.incomplete;
         self.dir = Some(dir.to_path_buf());
+        self.busy.take_if(|(of, _)| of != dir);
         self.publish();
     }
 
     /// Rebuild the summary of `dir` when it is the folder in use (another writer added frames).
+    /// One that is not there now (an import whose drive went) is forgotten, never read as empty.
     pub fn rescan(&mut self, dir: &Path) {
         if self.dir.as_deref() == Some(dir) {
-            self.dir = None;
-            self.use_dir(dir);
+            if dir.is_dir() {
+                self.read(dir);
+            } else {
+                self.folder_went();
+            }
         }
+    }
+
+    /// Read the folder in use again when another process wrote frames there (`train import` or
+    /// `repair-index` on the command line, which this one hears nothing of): an index file is not as
+    /// long as the frames counted make it, or could not be read and now can be
+    /// ([`layout::IndexLengths`]). The collector's own frames move the known length along and
+    /// retention's rewrites end in [`Self::read`], so neither brings a scan on. Costs one stat for each
+    /// day folder when nothing changed. A folder that cannot be looked at is no change, and is left to
+    /// [`Self::look`]. One that goes between the look and the reading is forgotten ([`Self::rescan`]).
+    pub fn look_for_others(&mut self) {
+        let Some(dir) = self.dir.clone() else { return };
+        let now = layout::IndexLengths::of(&dir);
+        // A stop cut the look short; a scan would hold it up.
+        if super::stop_requested() || !now.changed_from(&self.indexes, &dir) {
+            return;
+        }
+        debug!(
+            "dataset in {}: another process changed it, so it is read again",
+            dir.display()
+        );
+        self.rescan(&dir);
+    }
+
+    /// The folder in use was gone when it was to be read: forget it, and have the next frame or tick ask
+    /// for it at once ([`Self::folder_missing`]).
+    fn folder_went(&mut self) {
+        self.forget_folder();
+        self.folder_checked = None;
+        self.publish();
+    }
+
+    /// Forget what is known of the folder in use: the next use reads it.
+    fn forget_folder(&mut self) {
+        self.dir = None;
+        self.summary = Summary::default();
+        self.indexes = layout::IndexLengths::default();
+        self.usage = DatasetUsage::default();
+        self.oldest_prunable = None;
+        self.incomplete = false;
+        self.days.clear();
+        self.last_prune = None;
     }
 
     fn publish(&self) {
         METRICS.set_bytes(self.summary.bytes);
-        METRICS.set_disabled(self.disabled.is_some());
+        METRICS.set_disabled(self.is_disabled());
         let mut s = self.shared.lock_recover();
         s.dir = self.dir.clone();
         s.summary = self.summary.clone();
         s.usage = self.usage;
         s.disabled = self.disabled.as_ref().map(|d| d.reason.clone());
+        s.stopped_under = self.disabled.as_ref().map(|d| d.settings.clone());
         s.last_saved_at = self.last_saved.map(super::utc_rfc3339);
         s.last_error = self.last_error.clone();
+        s.busy = self.busy.as_ref().map(|(_, e)| e.clone());
     }
 
     /// Remember `message` as the last error, for the Collect tab, and warn (throttled).
@@ -543,6 +683,34 @@ impl Store {
             message: message.to_string(),
             at: super::utc_rfc3339(SystemTime::now()),
         });
+        self.publish();
+    }
+
+    /// Whether the last clean-up of `dir` ended at the lock file `held` of another process
+    /// ([`PruneReport::busy`](crate::retention::PruneReport)). The Collect tab tells of it when there
+    /// is no error to show ([`Status::busy`]), the log at the first in a row only (one can come every
+    /// [`PRUNE_MIN_INTERVAL`]). It is over with a pass that meets no held lock, with another folder
+    /// ([`Self::read`]), once no pass can come ([`never_prunes`]), and with the thread
+    /// ([`super::Ended`]).
+    fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
+        let before = self.busy.take();
+        if let Some(lock) = held {
+            let message = format!(
+                "the clean-up of {} ended early: another process holds {lock} (a \
+                 `blue-onyx-prism train` command writing there, or one that hangs). The next pass \
+                 goes on",
+                dir.display()
+            );
+            if before.is_none() {
+                warn!("{message}");
+            } else {
+                debug!("{message}");
+            }
+            let at = super::utc_rfc3339(SystemTime::now());
+            self.busy = Some((dir.to_path_buf(), LastError { message, at }));
+        } else if before.is_none() {
+            return;
+        }
         self.publish();
     }
 
@@ -564,14 +732,112 @@ impl Store {
         self.publish();
     }
 
-    /// Whether collection is stopped for low disk space (the thread then checks for space every
-    /// [`FREE_CHECK_INTERVAL`]).
+    /// Whether collection is stopped for low disk space or a missing folder (the thread then checks
+    /// for either every [`FREE_CHECK_INTERVAL`]).
     pub fn is_disabled(&self) -> bool {
-        self.disabled.is_some()
+        self.disabled.is_some() || self.missing.is_some()
+    }
+
+    /// Whether the dataset folder of `settings` is not available, asked at most every
+    /// [`FREE_CHECK_INTERVAL`] for one folder and at once for another.
+    fn folder_missing(&mut self, settings: &CollectSettings) -> bool {
+        if self
+            .missing
+            .as_ref()
+            .is_some_and(|m| m.settings.dir != settings.dir)
+        {
+            info!("dataset collection: the folder that was not available is no longer in use");
+            self.found();
+        }
+        let asked = self
+            .folder_checked
+            .as_ref()
+            .is_some_and(|(dir, at)| *dir == settings.dir && at.elapsed() < FREE_CHECK_INTERVAL);
+        if asked {
+            return self.missing.is_some();
+        }
+        self.look(settings)
+    }
+
+    /// Ask for the folder of `settings` now. True when it is not available: collection stops with
+    /// one warning, and what was remembered of it (summary, sizes, day cache) is forgotten, so it is
+    /// read again from the folder that comes back, never adopted as zero. With the folder back it
+    /// says so once and reads it.
+    fn look(&mut self, settings: &CollectSettings) -> bool {
+        self.folder_checked = Some((settings.dir.clone(), Instant::now()));
+        let Some(problem) = settings.folder_problem() else {
+            if self.missing.is_some() {
+                info!(
+                    dir = %settings.dir.display(),
+                    "dataset collection goes on: the dataset folder is available again"
+                );
+                self.found();
+                self.use_dir(&settings.dir);
+            }
+            return false;
+        };
+        if self.missing.is_none() {
+            warn!(
+                "dataset collection stopped: {problem} No frame is saved until then; it goes on by \
+                 itself once the folder is there"
+            );
+            self.last_error = Some(LastError {
+                message: problem.clone(),
+                at: super::utc_rfc3339(SystemTime::now()),
+            });
+            self.missing = Some(Missing {
+                settings: settings.clone(),
+                problem,
+            });
+            self.forget_folder();
+            // The missing folder is what stops it now; its free space is asked again on return.
+            self.disabled = None;
+            self.free_checked = None;
+            self.publish();
+        }
+        true
+    }
+
+    /// Whether the folder of `settings`, with collection off, is not available: then its figures are
+    /// forgotten too, but nothing was stopped and there is nothing to say.
+    fn off_and_missing(&mut self, settings: &CollectSettings) -> bool {
+        self.found();
+        if settings.folder_problem().is_none() {
+            return false;
+        }
+        if self.dir.as_deref() == Some(settings.dir.as_path()) {
+            self.forget_folder();
+            self.publish();
+        }
+        true
+    }
+
+    /// The folder is there, or another one is in use: its error is over.
+    fn found(&mut self) {
+        let Some(m) = self.missing.take() else { return };
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|e| e.message == m.problem)
+        {
+            self.last_error = None;
+        }
+        self.publish();
+    }
+
+    /// Look for a missing folder again, at most every [`FREE_CHECK_INTERVAL`]. The collector
+    /// thread calls it between messages, so collecting is ready before the next frame arrives.
+    pub fn poll_folder(&mut self) {
+        if let Some(m) = &self.missing {
+            let settings = m.settings.clone();
+            self.folder_missing(&settings);
+        }
     }
 
     /// Re-arm after a disk stop (the Collect tab's Resume).
     pub fn resume(&mut self) {
+        // A missing folder is asked for with the next frame.
+        self.folder_checked = None;
         if self.disabled.take().is_some() {
             info!("dataset collection resumed");
             self.free_checked = None;
@@ -630,9 +896,14 @@ impl Store {
             info!("dataset collection re-armed: the collect settings changed");
             self.disabled = None;
             self.free_checked = None;
+            // Now: this frame may be left out before anything else publishes.
+            self.publish();
         }
-        self.use_dir(&settings.dir);
-        self.poll_rearm();
+        let missing = self.folder_missing(&settings);
+        if !missing {
+            self.use_dir(&settings.dir);
+            self.poll_rearm();
+        }
         let at = record.at;
         let matched: Vec<Bucket> =
             super::record::decide(&record.record, settings.buckets.near_margin())
@@ -643,7 +914,7 @@ impl Store {
             METRICS.record_no_bucket();
             return Handled::NoBucket;
         }
-        if self.disabled.is_some() {
+        if self.is_disabled() {
             METRICS.record_drop(Dropped::Disk);
             return Handled::Dropped(Dropped::Disk);
         }
@@ -749,6 +1020,11 @@ impl Store {
                 self.note_error(&undecodable(&e));
                 METRICS.record_drop(Dropped::Error);
                 return Handled::Dropped(Dropped::Error);
+            }
+            // The drive went since the folder was last asked for.
+            Err(layout::FrameWriteError::Io { .. }) if self.look(&settings) => {
+                METRICS.record_drop(Dropped::Disk);
+                return Handled::Dropped(Dropped::Disk);
             }
             Err(e) => {
                 self.note_error(&format!(
@@ -955,6 +1231,7 @@ impl Store {
         layout::fail_frames_at(None);
         let (line, total) = written?;
         self.summary.add(&line, &date);
+        self.indexes.appended(&day, &line);
         self.usage.prunable_bytes = self.usage.prunable_bytes.saturating_add(total);
         Ok(rel.jpg())
     }
@@ -971,13 +1248,26 @@ impl Store {
             prunable_bytes: self.usage.prunable_bytes,
             slack: self.slack(settings.max_bytes),
             oldest_prunable: self.oldest_prunable,
+            incomplete: self.incomplete,
             since_pass: self.last_prune.map(|t| t.elapsed()),
         }
     }
 
     /// The retention tick: walk and apply the caps ([`Self::prune`]) only when [`pass_due`] says a
-    /// cap may have work or the daily pass is due. True when it walked.
+    /// cap may have work or the daily pass is due. True when it walked. A missing folder is not
+    /// walked: with collection on it stops collection, with it off there is nothing to say.
     pub fn prune_if_due(&mut self, settings: &CollectSettings) -> bool {
+        let missing = if settings.enabled {
+            self.folder_missing(settings)
+        } else {
+            self.off_and_missing(settings)
+        };
+        if never_prunes(settings) {
+            self.note_busy(&settings.dir, None);
+        }
+        if missing {
+            return false;
+        }
         let Some(why) = pass_due(settings, &self.pass_state(settings), SystemTime::now()) else {
             return false;
         };
@@ -998,32 +1288,54 @@ impl Store {
         {
             self.passes += 1;
         }
+        let within = settings.max_bytes == 0 || self.usage.prunable_bytes <= settings.max_bytes;
+        let trust = if self.incomplete && within {
+            FULL_PASS_INTERVAL
+        } else {
+            DAY_CACHE_TRUST
+        };
         if self
             .days_since
-            .is_none_or(|t| now.saturating_duration_since(t) >= DAY_CACHE_TRUST)
+            .is_none_or(|t| now.saturating_duration_since(t) >= trust)
         {
             self.days.clear();
             self.days_since = Some(now);
         }
-        match crate::retention::prune_dataset_with(
+        let pass = crate::retention::prune_dataset_with(
             &settings.dir,
             settings.max_age_days,
             settings.max_bytes,
             &super::stop_requested,
             &mut self.days,
-        ) {
+        );
+        #[cfg(test)]
+        self.reached(Moment::PassDone);
+        // The drive went during the walk: what it counted is not the folder's.
+        let missing = if settings.enabled {
+            self.look(settings)
+        } else {
+            self.off_and_missing(settings)
+        };
+        if missing {
+            return;
+        }
+        match &pass {
+            // It counted and did only a part, and says nothing of the locks. The thread ends now.
+            Ok(r) if r.stopped => return,
             Ok(r)
                 if r.deleted > 0
                     || r.failed > 0
                     || r.repaired_days > 0
                     || self.dir.as_deref() != Some(&settings.dir) =>
             {
-                self.oldest_prunable = r.oldest_prunable;
-                self.adopt(&settings.dir, r.usage);
+                // All of it anew: a frame another process wrote after the pass's walk is in none of
+                // its figures. Days that look unchanged come from the walk's cache.
+                self.read(&settings.dir);
             }
             Ok(r) => {
                 self.usage = r.usage;
                 self.oldest_prunable = r.oldest_prunable;
+                self.incomplete = r.incomplete;
                 self.publish();
             }
             Err(e) => self.note_error(&format!(
@@ -1031,1567 +1343,12 @@ impl Store {
                 settings.dir.display()
             )),
         }
+        if let Ok(r) = pass {
+            self.note_busy(&settings.dir, r.busy);
+        }
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
-    use super::*;
-    use crate::collect::record::{Det, Record};
-    use crate::collect::{CollectConfig, Draft};
-    use crate::image::RgbImage;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    const MB: u64 = 1024 * 1024;
-    /// Free space under the stop point, between it and the re-arm point, and above that.
-    const LOW: u64 = 100 * MB;
-    const BETWEEN: u64 = (crate::retention::MIN_FREE_MB + 100) * MB;
-    const PLENTY: u64 = (crate::retention::MIN_FREE_MB + REARM_MARGIN_MB) * MB;
-
-    /// A store whose free-space probe answers `free`.
-    fn probed_store(free: &Arc<AtomicU64>, shared: &Arc<Mutex<Status>>) -> Store {
-        let free = free.clone();
-        Store::with_probe(
-            shared.clone(),
-            Box::new(move |_| Some(free.load(Ordering::Relaxed))),
-        )
-    }
-
-    pub(crate) struct Tmp(pub PathBuf);
-    impl Tmp {
-        pub(crate) fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("bop-collect-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn settings(dir: &Path, edit: impl FnOnce(&mut CollectConfig)) -> Arc<CollectSettings> {
-        let mut c = CollectConfig {
-            enabled: true,
-            dir: Some(dir.to_path_buf()),
-            ..CollectConfig::default()
-        };
-        edit(&mut c);
-        Arc::new(CollectSettings::from_config(&c, dir))
-    }
-
-    /// A JPEG of a scene: `seed` picks the pattern (different seeds hash far apart).
-    fn jpeg(seed: u32) -> bytes::Bytes {
-        let (w, h) = (96u32, 64u32);
-        let img = RgbImage {
-            width: w,
-            height: h,
-            rgb: (0..w * h)
-                .flat_map(|i| {
-                    let (x, y) = (i % w, i / w);
-                    let v = ((x * (seed + 1) * 37 + y * 11 * (seed + 3)) % 251) as u8;
-                    [v, v / 2, 255 - v]
-                })
-                .collect(),
-        };
-        crate::image::encode_jpeg(&img, 90).unwrap().into()
-    }
-
-    fn base(camera: &str, rid: &str, at: SystemTime) -> Draft {
-        Draft {
-            at,
-            record: Record {
-                camera: camera.into(),
-                camera_key: format!("m|cam:{camera}"),
-                request_id: rid.into(),
-                ..crate::collect::record::empty_record()
-            },
-        }
-    }
-
-    fn positive(camera: &str, rid: &str, at: SystemTime) -> Draft {
-        let mut d = base(camera, rid, at);
-        let det = Det {
-            label: "person".into(),
-            score: 0.9,
-            bbox: [1.0, 1.0, 10.0, 20.0],
-        };
-        d.record.raw = vec![det.clone()];
-        d.record.predictions = vec![det];
-        d
-    }
-
-    fn frame(s: &Arc<CollectSettings>, d: Draft, seed: u32) -> Frame {
-        Frame {
-            settings: s.clone(),
-            image: jpeg(seed),
-            record: d,
-        }
-    }
-
-    fn store() -> Store {
-        Store::with_probe(Arc::new(Mutex::new(Status::default())), Box::new(|_| None))
-    }
-
-    fn t(secs: u64) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000 + secs)
-    }
-
-    #[test]
-    fn saves_image_sidecar_and_index_atomically() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        let out = st.handle(frame(&s, positive("drive", "abcd1234", t(0)), 1));
-        let Handled::Saved { rel, buckets } = out else {
-            panic!("{out:?}")
-        };
-        assert_eq!(buckets, vec![Bucket::Positive]);
-        assert!(rel.starts_with("day/drive/"), "{rel}");
-        assert!(rel.ends_with("_abcd1234.jpg"), "{rel}");
-        let jpg = layout::resolve(&tmp.0, &rel, "jpg").unwrap();
-        assert_eq!(
-            std::fs::read(&jpg).unwrap(),
-            jpeg(1).to_vec(),
-            "original bytes"
-        );
-        let side: Record =
-            serde_json::from_slice(&std::fs::read(jpg.with_extension("json")).unwrap()).unwrap();
-        assert_eq!(side.version, RECORD_VERSION);
-        assert_eq!(side.buckets, vec![Bucket::Positive]);
-        assert_eq!(side.matched, vec![Bucket::Positive]);
-        assert_eq!(side.dhash.len(), 16);
-        assert!(side.image.original);
-        let day = jpg.parent().unwrap();
-        let idx = layout::read_index(&day.join(layout::INDEX_FILE));
-        assert_eq!(idx.len(), 1);
-        assert_eq!(idx[0].id, side.id);
-        // No temporary files left behind.
-        let leftovers: Vec<_> = std::fs::read_dir(day)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty());
-        // The summary rebuilt from disk equals the live one.
-        assert_eq!(Summary::scan(&tmp.0), st.summary);
-        assert_eq!(st.summary.count("day", Bucket::Positive), 1);
-    }
-
-    /// Audit 2026-11 phase 9 (Q:collect-7), pinned before the shared frame writer: the record's id
-    /// and image, the index line's bytes (image + sidecar) and the usage the store adds them to.
-    #[test]
-    fn a_saved_frame_counts_its_image_and_sidecar_bytes() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        st.zone = Some(crate::clock::Zone::Utc);
-        let before = st.usage.prunable_bytes;
-        let out = st.handle(frame(&s, positive("drive", "ab/cd", t(0)), 1));
-        let Handled::Saved { rel, .. } = out else {
-            panic!("{out:?}")
-        };
-        assert_eq!(rel, "day/drive/2026-09-21/20260921T141320000Z_abcd.jpg");
-        let jpg = layout::resolve(&tmp.0, &rel, "jpg").unwrap();
-        let side = std::fs::read(jpg.with_extension("json")).unwrap();
-        let rec: Record = serde_json::from_slice(&side).unwrap();
-        assert_eq!(rec.id, "20260921T141320000Z_abcd");
-        assert_eq!(
-            rec.image,
-            crate::collect::record::ImageInfo {
-                file: "20260921T141320000Z_abcd.jpg".into(),
-                bytes: jpeg(1).len() as u64,
-                original: true,
-            }
-        );
-        assert_eq!(side, serde_json::to_vec_pretty(&rec).unwrap());
-        let total = (jpeg(1).len() + side.len()) as u64;
-        let idx = layout::read_index(&jpg.parent().unwrap().join(layout::INDEX_FILE));
-        assert_eq!(idx, [crate::collect::record::IndexLine::of(&rec, total)]);
-        assert_eq!(st.usage.prunable_bytes, before + total);
-    }
-
-    #[test]
-    fn day_folders_and_stems_follow_the_zone() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        // 2026-09-22T00:13:20Z: still the 21st in Los Angeles (PDT), the 22nd in UTC and India.
-        let at = t(10 * 3600);
-        let saved = |st: &mut Store, camera: &str, rid: &str, seed: u32| {
-            let out = st.handle(frame(&s, positive(camera, rid, at), seed));
-            let Handled::Saved { rel, .. } = out else {
-                panic!("{out:?}")
-            };
-            rel
-        };
-        st.zone = Some("America/Los_Angeles".parse().unwrap());
-        let la = saved(&mut st, "a", "r1", 1);
-        assert_eq!(la, "day/a/2026-09-21/20260921T171320000-0700_r1.jpg");
-        st.zone = Some(crate::clock::Zone::Utc);
-        let utc = saved(&mut st, "b", "r2", 2);
-        assert_eq!(utc, "day/b/2026-09-22/20260922T001320000Z_r2.jpg");
-        st.zone = Some("+05:30".parse().unwrap());
-        let ist = saved(&mut st, "c", "r3", 3);
-        assert_eq!(ist, "day/c/2026-09-22/20260922T054320000p0530_r3.jpg");
-        for rel in [&la, &utc, &ist] {
-            let r = layout::parse_rel(rel).unwrap();
-            assert_eq!(
-                crate::clock::parse_frame_stamp(&r.stem),
-                Some(at.into()),
-                "{rel}"
-            );
-            let jpg = layout::resolve(&tmp.0, rel, "jpg").unwrap();
-            let side: Record =
-                serde_json::from_slice(&std::fs::read(jpg.with_extension("json")).unwrap())
-                    .unwrap();
-            assert_eq!(side.id, r.stem);
-        }
-        assert_eq!(Summary::scan(&tmp.0), st.summary);
-    }
-
-    /// S2b (d): the per-camera rate limit is per camera and address: the same camera name from
-    /// another address is not held back by the first one's frame (a LAN client naming its
-    /// uploads like a camera cannot use up that camera's limit), and both frames land in the
-    /// camera's one folder with the same `camera_key`.
-    #[test]
-    fn rate_limits_are_per_peer_and_the_folder_is_not() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 30
-        });
-        let mut st = store();
-        let from = |peer: &str, rid: &str, at: SystemTime| {
-            let mut d = positive("drive", rid, at);
-            d.record.peer = Some(peer.to_string());
-            d
-        };
-        let saved = |out: Handled| match out {
-            Handled::Saved { rel, .. } => rel,
-            other => panic!("{other:?}"),
-        };
-        let a = saved(st.handle(frame(&s, from("10.0.0.7", "r1", t(0)), 1)));
-        let b = saved(st.handle(frame(&s, from("10.0.0.8", "r2", t(5)), 2)));
-        assert_eq!(
-            st.handle(frame(&s, from("10.0.0.7", "r3", t(10)), 3)),
-            Handled::Dropped(Dropped::Rate),
-            "the first address is still limited"
-        );
-        let folder = |rel: &str| rel.rsplit_once('/').unwrap().0.to_string();
-        assert_eq!(folder(&a), folder(&b));
-        assert!(a.starts_with("day/drive/"), "{a}");
-        for rel in [&a, &b] {
-            let jpg = layout::resolve(&tmp.0, rel, "jpg").unwrap();
-            let side: Record =
-                serde_json::from_slice(&std::fs::read(jpg.with_extension("json")).unwrap())
-                    .unwrap();
-            assert_eq!(
-                (side.camera.as_str(), side.camera_key.as_str()),
-                ("drive", "m|cam:drive")
-            );
-        }
-        assert_eq!(st.cameras(), 2, "two limit keys, one camera");
-        // No address: the camera alone, as before.
-        let mut d = positive("drive", "r4", t(20));
-        d.record.peer = None;
-        assert_eq!(limit_key(&d.record), "drive");
-        // One client: loopback in either family, and one IPv6 /64.
-        let key = |peer: &str| {
-            let mut d = positive("drive", "r5", t(20));
-            d.record.peer = Some(peer.to_string());
-            limit_key(&d.record)
-        };
-        assert_eq!(key("::1"), key("127.0.0.1"));
-        assert_eq!(key("fd00:1:2:3::a"), key("fd00:1:2:3::b"));
-        assert_ne!(key("fd00:1:2:3::a"), key("fd00:1:2:4::a"));
-    }
-
-    #[test]
-    fn per_camera_interval_and_sampling() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 30
-        });
-        let mut st = store();
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Saved { .. }
-        ));
-        // Same camera within 30 s: rate limited (even though the scene differs).
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r2", t(10)), 2)),
-            Handled::Dropped(Dropped::Rate)
-        );
-        // Another camera is independent.
-        assert!(matches!(
-            st.handle(frame(&s, positive("b", "r3", t(10)), 3)),
-            Handled::Saved { .. }
-        ));
-        // After the interval: saved again.
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r4", t(31)), 4)),
-            Handled::Saved { .. }
-        ));
-        // rate 0: never; a disabled bucket: not matched at all.
-        let s0 = settings(&tmp.0, |c| c.buckets.positive.rate = 0.0);
-        assert_eq!(
-            st.handle(frame(&s0, positive("c", "r5", t(100)), 5)),
-            Handled::Dropped(Dropped::Rate)
-        );
-        let off = settings(&tmp.0, |c| c.buckets.positive.enabled = false);
-        assert_eq!(
-            st.handle(frame(&off, positive("c", "r6", t(200)), 6)),
-            Handled::NoBucket
-        );
-        let disabled = settings(&tmp.0, |c| c.enabled = false);
-        assert_eq!(
-            st.handle(frame(&disabled, positive("c", "r7", t(300)), 7)),
-            Handled::Off
-        );
-    }
-
-    #[test]
-    fn sampling_rate_is_close_to_the_setting() {
-        let n = 20_000;
-        let kept = (0..n)
-            .filter(|i| sample(&format!("{i:08x}"), Bucket::Empty) < 0.25)
-            .count();
-        let share = kept as f64 / f64::from(n);
-        assert!((share - 0.25).abs() < 0.02, "{share}");
-        assert_eq!(sample("abc", Bucket::Empty), sample("abc", Bucket::Empty));
-    }
-
-    // QA-192: the sampling hash is pinned to fixed values: a change would move which frames a
-    // `rate` below 1 keeps (FNV-1a 64 of the id, 0xff, the bucket name; then fmix64).
-    #[test]
-    fn the_sampling_hash_is_pinned() {
-        let bits = |id: &str, b: Bucket| sample(id, b).to_bits();
-        assert_eq!(bits("", Bucket::Empty), 4_602_976_074_687_621_006);
-        assert_eq!(bits("abc", Bucket::Empty), 4_598_601_937_906_302_452);
-        assert_eq!(bits("abc", Bucket::Positive), 4_602_658_211_284_360_880);
-        assert_eq!(
-            bits("req-0001", Bucket::NearThreshold),
-            4_578_650_398_360_034_880
-        );
-        // About 0.27: kept at a rate of 0.3, dropped at 0.25.
-        assert!((sample("abc", Bucket::Empty) - 0.273_687_627_472_070_76).abs() < 1e-15);
-    }
-
-    /// An empty frame at night or IR is kept after the shorter `night_interval` (120 s); a day one
-    /// waits the full 600 s.
-    #[test]
-    fn night_and_ir_empty_frames_use_the_night_interval() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        let scene = |cam: &str, rid: &str, at: u64, scene: &str| {
-            let mut d = base(cam, rid, t(at));
-            d.record.scene = scene.into();
-            d
-        };
-        for (cam, scene_name) in [("n", "night"), ("i", "ir"), ("d", "day")] {
-            assert!(matches!(
-                st.handle(frame(&s, scene(cam, "r1", 0, scene_name), 1)),
-                Handled::Saved { .. }
-            ));
-            // 60 s on: limited in every scene.
-            assert_eq!(
-                st.handle(frame(&s, scene(cam, "r2", 60, scene_name), 2)),
-                Handled::Dropped(Dropped::Rate),
-                "{scene_name}"
-            );
-            // 130 s on: night / IR are due again, day is not.
-            let out = st.handle(frame(&s, scene(cam, "r3", 130, scene_name), 3));
-            if scene_name == "day" {
-                assert_eq!(out, Handled::Dropped(Dropped::Rate));
-                assert!(matches!(
-                    st.handle(frame(&s, scene(cam, "r4", 601, scene_name), 4)),
-                    Handled::Saved { .. }
-                ));
-            } else {
-                assert!(
-                    matches!(out, Handled::Saved { .. }),
-                    "{scene_name}: {out:?}"
-                );
-            }
-        }
-    }
-
-    /// One camera, mixed scenes: the empty bucket has a single clock, the interval depends on the
-    /// scene of the frame that asks.
-    #[test]
-    fn mixed_scenes_share_one_clock_with_the_asking_frames_interval() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        let mut f = |rid: &str, at: u64, scene: &str, seed: u32| {
-            let mut d = base("a", rid, t(at));
-            d.record.scene = scene.into();
-            st.handle(frame(&s, d, seed))
-        };
-        assert!(matches!(f("r1", 0, "day", 1), Handled::Saved { .. }));
-        assert!(matches!(f("r2", 130, "night", 2), Handled::Saved { .. }));
-        assert_eq!(
-            f("r3", 601, "day", 3),
-            Handled::Dropped(Dropped::Rate),
-            "600 s from the night save at 130 s"
-        );
-        assert!(matches!(f("r4", 731, "day", 4), Handled::Saved { .. }));
-    }
-
-    /// Unset night interval: never stricter than the day interval.
-    #[test]
-    fn an_unset_night_interval_is_never_stricter_than_the_day_one() {
-        for day in [0u32, 30] {
-            let tmp = Tmp::new();
-            let s = settings(&tmp.0, |c| c.buckets.empty.per_camera_min_interval_s = day);
-            let mut st = store();
-            let mut n = 0u32;
-            let mut go = |at: u64, scene: &str| {
-                n += 1;
-                let mut d = base("a", &format!("r{n}"), t(at));
-                d.record.scene = scene.into();
-                st.handle(frame(&s, d, n))
-            };
-            assert!(matches!(go(0, "night"), Handled::Saved { .. }));
-            assert!(
-                matches!(go(31, "night"), Handled::Saved { .. }),
-                "day {day}"
-            );
-            if day == 0 {
-                assert!(matches!(go(32, "ir"), Handled::Saved { .. }));
-            } else {
-                assert_eq!(go(40, "ir"), Handled::Dropped(Dropped::Rate));
-            }
-        }
-    }
-
-    #[test]
-    fn a_night_interval_of_zero_is_no_limit() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.empty.night_interval_s = Some(0));
-        let mut st = store();
-        for (i, at) in [0u64, 1, 2].into_iter().enumerate() {
-            let mut d = base("a", &format!("r{i}"), t(at));
-            d.record.scene = "ir".into();
-            assert!(
-                matches!(st.handle(frame(&s, d, i as u32 + 1)), Handled::Saved { .. }),
-                "{i}"
-            );
-        }
-        // A day frame is still held to 600 s.
-        let mut d = base("a", "rd", t(3));
-        d.record.scene = "day".into();
-        assert_eq!(st.handle(frame(&s, d, 9)), Handled::Dropped(Dropped::Rate));
-    }
-
-    /// Forgetting never lets a night frame in before the night interval is over.
-    #[test]
-    fn a_camera_inside_a_longer_night_interval_is_kept() {
-        let tmp = Tmp::new();
-        let two_days = 2 * CAMERA_IDLE.as_secs();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.empty.night_interval_s = Some(u32::try_from(two_days).unwrap())
-        });
-        let mut st = store();
-        let mut night = |cam: &str, rid: &str, at: u64, seed: u32| {
-            let mut d = base(cam, rid, t(at));
-            d.record.scene = "night".into();
-            st.handle(frame(&s, d, seed))
-        };
-        assert!(matches!(night("a", "a1", 0, 1), Handled::Saved { .. }));
-        let later = two_days * 3 / 4;
-        assert!(matches!(night("b", "b1", later, 2), Handled::Saved { .. }));
-        assert_eq!(
-            night("a", "a2", later, 3),
-            Handled::Dropped(Dropped::Rate),
-            "past a day, inside the night interval: a is still limited"
-        );
-    }
-
-    /// Both modes: `dhash` is the rule from before `both`, and on these pictures (the same one, or
-    /// one far apart) `both` decides alike.
-    #[test]
-    fn near_duplicates_of_a_camera_are_dropped_within_the_window() {
-        for mode in [DedupMode::Dhash, DedupMode::Both] {
-            let tmp = Tmp::new();
-            let s = settings(&tmp.0, |c| {
-                c.buckets.positive.per_camera_min_interval_s = 0;
-                c.dedup_mode = mode;
-            });
-            let mut st = store();
-            assert!(matches!(
-                st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-                Handled::Saved { .. }
-            ));
-            assert_eq!(
-                st.handle(frame(&s, positive("a", "r2", t(5)), 1)),
-                Handled::Dropped(Dropped::Dup),
-                "{mode:?}"
-            );
-            // Another scene of the same camera is kept; the same picture on another camera too.
-            assert!(matches!(
-                st.handle(frame(&s, positive("a", "r3", t(6)), 7)),
-                Handled::Saved { .. }
-            ));
-            assert!(matches!(
-                st.handle(frame(&s, positive("b", "r4", t(6)), 1)),
-                Handled::Saved { .. }
-            ));
-            // Past the window the same picture is saved again.
-            let later = t(DEDUP_WINDOW.as_secs() + 10);
-            assert!(matches!(
-                st.handle(frame(&s, positive("a", "r5", later), 1)),
-                Handled::Saved { .. }
-            ));
-            assert_eq!(st.summary.frames, 4, "{mode:?}");
-            // `dhash` mode keeps no thumbnails.
-            assert_eq!(st.thumb_bytes() == 0, mode == DedupMode::Dhash);
-        }
-    }
-
-    /// A 640 x 360 grey picture: a left-to-right ramp of `slope` grey levels, an optional `size` x `size` blob of
-    /// `delta` at `(x, y)` and `step` grey levels added to every other 71 px column band.
-    fn ramp_jpeg(slope: u32, blob: Option<(u32, u32, u32, i32)>, step: i32) -> bytes::Bytes {
-        let (w, h) = (640u32, 360u32);
-        let rgb = (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = (i % w, i / w);
-                let mut v = 40 + (x * slope / w) as i32 + if (x / 71) % 2 == 1 { step } else { 0 };
-                if let Some((bx, by, size, delta)) = blob
-                    && (bx..bx + size).contains(&x)
-                    && (by..by + size).contains(&y)
-                {
-                    v += delta;
-                }
-                let v = v.clamp(0, 255) as u8;
-                [v, v, v]
-            })
-            .collect();
-        let img = RgbImage {
-            width: w,
-            height: h,
-            rgb,
-        };
-        crate::image::encode_jpeg(&img, 92).unwrap().into()
-    }
-
-    fn with_image(s: &Arc<CollectSettings>, d: Draft, image: bytes::Bytes) -> Frame {
-        Frame {
-            settings: s.clone(),
-            image,
-            record: d,
-        }
-    }
-
-    /// The sidecar of a saved frame.
-    fn sidecar(dir: &Path, out: &Handled) -> Record {
-        let Handled::Saved { rel, .. } = out else {
-            panic!("{out:?}")
-        };
-        let path = dir.join(rel.replace(".jpg", ".json"));
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    }
-
-    fn scene_frame(camera: &str, rid: &str, at: SystemTime, scene: &str) -> Draft {
-        let mut d = positive(camera, rid, at);
-        d.record.scene = scene.into();
-        d
-    }
-
-    #[test]
-    fn a_small_object_dhash_cannot_see_keeps_the_frame_in_both_mode_only() {
-        let plain = ramp_jpeg(150, None, 0);
-        let blob = ramp_jpeg(150, Some((300, 150, 24, 70)), 0);
-        let (ha, _, _) = dhash::of_encoded(&plain).unwrap();
-        let (hb, _, _) = dhash::of_encoded(&blob).unwrap();
-        assert!(dhash::hamming(ha, hb) <= 6, "{}", dhash::hamming(ha, hb));
-        for mode in [DedupMode::Both, DedupMode::Dhash] {
-            let tmp = Tmp::new();
-            let s = settings(&tmp.0, |c| {
-                c.buckets.positive.per_camera_min_interval_s = 0;
-                c.dedup_mode = mode;
-            });
-            let mut st = store();
-            let first = st.handle(with_image(&s, positive("a", "r1", t(0)), plain.clone()));
-            let info = sidecar(&tmp.0, &first).dedup.unwrap();
-            assert_eq!(info.decided_by, DedupInfo::NO_REFERENCE);
-            assert_eq!(info.mode, mode.as_str());
-            let out = st.handle(with_image(&s, positive("a", "r2", t(5)), blob.clone()));
-            if mode == DedupMode::Dhash {
-                assert_eq!(out, Handled::Dropped(Dropped::Dup));
-                continue;
-            }
-            let info = sidecar(&tmp.0, &out).dedup.unwrap();
-            assert_eq!(info.decided_by, DedupInfo::BLOCKDIFF, "{info:?}");
-            assert!(info.nearest_hamming.unwrap() <= 6);
-            assert!(info.block_largest_blob.unwrap() >= 3, "{info:?}");
-            assert!(info.block_max_z.unwrap() > 5.0, "{info:?}");
-            // Both agree on the same picture again: dropped.
-            assert_eq!(
-                st.handle(with_image(&s, positive("a", "r3", t(6)), blob.clone())),
-                Handled::Dropped(Dropped::Dup)
-            );
-        }
-    }
-
-    #[test]
-    fn a_dhash_change_the_block_test_calls_noise_is_kept() {
-        // Faint column bands flip dHash bits; 4 grey levels are under the block test's d_min.
-        let plain = ramp_jpeg(0, None, 0);
-        let banded = ramp_jpeg(0, None, 4);
-        let (ha, _, _) = dhash::of_encoded(&plain).unwrap();
-        let (hb, _, _) = dhash::of_encoded(&banded).unwrap();
-        assert!(dhash::hamming(ha, hb) > 0);
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.dedup_hamming = 0;
-        });
-        let mut st = store();
-        st.handle(with_image(&s, positive("a", "r1", t(0)), plain));
-        let out = st.handle(with_image(&s, positive("a", "r2", t(5)), banded.clone()));
-        let info = sidecar(&tmp.0, &out).dedup.unwrap();
-        assert_eq!(info.decided_by, DedupInfo::DHASH, "{info:?}");
-        // The block test alone would call it a duplicate.
-        let refs = &st.recent["a"];
-        let t0 = refs[0].thumb.as_ref().unwrap();
-        let t1 = refs[1].thumb.as_ref().unwrap();
-        let v = blockdiff::verdict_with(t1, t0, Scene::Day, None, &blockdiff::Params::COLLECTOR);
-        assert!(!v.different, "{v:?}");
-    }
-
-    #[test]
-    fn a_reference_of_another_scene_never_matches_in_both_mode() {
-        for mode in [DedupMode::Both, DedupMode::Dhash] {
-            let tmp = Tmp::new();
-            let s = settings(&tmp.0, |c| {
-                c.buckets.positive.per_camera_min_interval_s = 0;
-                c.dedup_mode = mode;
-            });
-            let mut st = store();
-            let img = ramp_jpeg(150, None, 0);
-            st.handle(with_image(
-                &s,
-                scene_frame("a", "r1", t(0), "day"),
-                img.clone(),
-            ));
-            let out = st.handle(with_image(
-                &s,
-                scene_frame("a", "r2", t(5), "ir"),
-                img.clone(),
-            ));
-            if mode == DedupMode::Dhash {
-                // The old rule compares across scenes.
-                assert_eq!(out, Handled::Dropped(Dropped::Dup));
-            } else {
-                let info = sidecar(&tmp.0, &out).dedup.unwrap();
-                assert_eq!(info.decided_by, DedupInfo::UNCHECKED, "{info:?}");
-                // Its own scene's reference now matches.
-                assert_eq!(
-                    st.handle(with_image(&s, scene_frame("a", "r3", t(6), "ir"), img)),
-                    Handled::Dropped(Dropped::Dup)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_thumbnail_cap_evicts_the_oldest_and_only_ever_keeps_more() {
-        assert_eq!(DEDUP_THUMB_BYTES / blockdiff::THUMB_CELLS, 910);
-        // One reference: its struct plus one thumbnail on the heap.
-        assert!(
-            std::mem::size_of::<Reference>() <= 96,
-            "{}",
-            std::mem::size_of::<Reference>()
-        );
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
-        let mut st = store();
-        st.thumb_cap = 2 * blockdiff::THUMB_CELLS;
-        let img = ramp_jpeg(150, None, 0);
-        for (i, cam) in ["a", "b", "c"].into_iter().enumerate() {
-            let out = st.handle(with_image(&s, positive(cam, cam, t(i as u64)), img.clone()));
-            assert!(matches!(out, Handled::Saved { .. }));
-            assert!(st.thumb_bytes() <= st.thumb_cap);
-        }
-        let thumb = |cam: &str| st.recent[cam][0].thumb.as_ref().map(Thumb::heap_bytes);
-        assert_eq!(thumb("a"), None, "the oldest lost its thumbnail");
-        assert_eq!(thumb("b"), Some(blockdiff::THUMB_CELLS));
-        assert_eq!(thumb("c"), Some(blockdiff::THUMB_CELLS));
-        // Camera a's reference keeps its hash but cannot confirm a drop any more: kept.
-        let out = st.handle(with_image(&s, positive("a", "a2", t(10)), img.clone()));
-        let info = sidecar(&tmp.0, &out).dedup.unwrap();
-        assert_eq!(info.decided_by, DedupInfo::UNCHECKED);
-        // Camera c's still can.
-        assert_eq!(
-            st.handle(with_image(&s, positive("c", "c2", t(11)), img)),
-            Handled::Dropped(Dropped::Dup)
-        );
-        // Forgetting a camera frees its thumbnails.
-        let before = st.thumb_bytes();
-        st.forget(&["c".to_string()]);
-        assert!(st.thumb_bytes() < before);
-    }
-
-    /// A minute of rain-like look-alikes at 1 fps (dHash alike, each with a new blob the block test
-    /// sees) on a bucket that skips the dedup: at most the cap is saved, in both modes; a
-    /// `positive` look-alike the block test calls different is still kept.
-    #[test]
-    fn a_storm_of_block_different_look_alikes_is_capped_like_dhash_mode() {
-        for mode in [DedupMode::Both, DedupMode::Dhash] {
-            let tmp = Tmp::new();
-            let s = settings(&tmp.0, |c| {
-                c.buckets.positive.per_camera_min_interval_s = 0;
-                c.dedup_mode = mode;
-            });
-            let mut st = store();
-            let mut saved = 0;
-            for k in 0..60u32 {
-                let img = ramp_jpeg(
-                    150,
-                    Some((20 + (k % 12) * 50, 30 + (k / 12) * 60, 24, 70)),
-                    0,
-                );
-                let rid = format!("n{k}");
-                if matches!(
-                    st.handle(with_image(&s, near("a", &rid, t(u64::from(k))), img)),
-                    Handled::Saved { .. }
-                ) {
-                    saved += 1;
-                }
-            }
-            assert!(
-                saved <= 1 + DEDUP_SKIPS_PER_CAMERA,
-                "{mode:?}: {saved} saved in a minute"
-            );
-            assert!(saved > DEDUP_SKIPS_PER_CAMERA / 2, "{mode:?}: {saved}");
-            let img = ramp_jpeg(150, Some((600, 300, 24, 70)), 0);
-            let out = st.handle(with_image(&s, positive("a", "p", t(59)), img));
-            assert_eq!(
-                matches!(out, Handled::Saved { .. }),
-                mode == DedupMode::Both,
-                "{mode:?}: {out:?}"
-            );
-        }
-    }
-
-    /// One reference must pass both tests: dHash matching reference A and the block test matching
-    /// reference B is no duplicate.
-    #[test]
-    fn both_tests_must_pass_on_the_same_reference() {
-        let plain = Thumb::of_encoded(&ramp_jpeg(150, None, 0)).unwrap().0;
-        let blob = Thumb::of_encoded(&ramp_jpeg(150, Some((300, 150, 24, 70)), 0))
-            .unwrap()
-            .0;
-        let hash = 0x0123_4567_89ab_cdef_u64;
-        let refs: VecDeque<Reference> = [
-            // A: the same dHash, but the block test sees the blob.
-            (hash, blob),
-            // B: the block test finds nothing, but dHash is far.
-            (!hash, plain.clone()),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(k, (h, th))| Reference {
-            at: t(k as u64),
-            hash: h,
-            scene: Scene::Day,
-            thumb: Some(th),
-        })
-        .collect();
-        let c = dedup_check(&refs, hash, Some(&plain), Scene::Day, 6, DedupMode::Both);
-        assert!(!c.duplicate && c.look_alike, "{c:?}");
-        assert_eq!(c.info.decided_by, DedupInfo::BLOCKDIFF);
-        assert_eq!(c.info.nearest_hamming, Some(0));
-        // `nearest_hamming` is the minimum over every reference, also when one confirms.
-        let mut refs = refs;
-        refs.push_back(Reference {
-            at: t(5),
-            hash: hash ^ 0b111,
-            scene: Scene::Day,
-            thumb: Some(plain.clone()),
-        });
-        let c = dedup_check(&refs, hash, Some(&plain), Scene::Day, 6, DedupMode::Both);
-        assert!(c.duplicate);
-        assert_eq!(c.info.nearest_hamming, Some(0));
-        assert!(
-            c.info.block_largest_blob.is_some(),
-            "the confirming verdict is recorded"
-        );
-    }
-
-    #[test]
-    fn the_night_interval_applies_before_the_dedup() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let mut st = store();
-        let empty_ir = |rid: &str, at: u64| {
-            let mut d = base("n", rid, t(at));
-            d.record.scene = "ir".into();
-            d
-        };
-        let img = ramp_jpeg(150, None, 0);
-        assert!(matches!(
-            st.handle(with_image(&s, empty_ir("r1", 0), img.clone())),
-            Handled::Saved { .. }
-        ));
-        // Inside the 120 s night interval: the rate limit, before any dedup.
-        assert_eq!(
-            st.handle(with_image(&s, empty_ir("r2", 60), img.clone())),
-            Handled::Dropped(Dropped::Rate)
-        );
-        // Past it: now the dedup decides (the same picture).
-        assert_eq!(
-            st.handle(with_image(&s, empty_ir("r3", 130), img)),
-            Handled::Dropped(Dropped::Dup)
-        );
-    }
-
-    /// The dedup's cost per frame on a 2688 x 1520 frame against 32 references that all pass dHash
-    /// and all differ by the block test (the worst case: every one is compared). A measurement:
-    /// prints, runs only with `BOP_DEDUP_BENCH` set (debug numbers are slow; use `--release` for real
-    /// ones).
-    #[test]
-    #[ignore = "a measurement: set BOP_DEDUP_BENCH"]
-    fn dedup_cost_per_frame() {
-        if std::env::var_os("BOP_DEDUP_BENCH").is_none() {
-            return;
-        }
-        let (w, h) = (2688usize, 1520usize);
-        let luma = |blob_x: usize| -> Vec<u8> {
-            (0..w * h)
-                .map(|i| {
-                    let (x, y) = (i % w, i / w);
-                    let v = 40 + x * 150 / w + ((x / 8 + y / 8) % 3);
-                    let blob = (blob_x..blob_x + 60).contains(&x) && (700..760).contains(&y);
-                    (v + if blob { 60 } else { 0 }) as u8
-                })
-                .collect()
-        };
-        let img = |blob_x: usize| {
-            let l = luma(blob_x);
-            let rgb = l.iter().flat_map(|&v| [v, v, v]).collect();
-            let img = RgbImage {
-                width: w as u32,
-                height: h as u32,
-                rgb,
-            };
-            crate::image::encode_jpeg(&img, 90).unwrap()
-        };
-        let mut refs = VecDeque::new();
-        for k in 0..DEDUP_KEEP {
-            let l = luma(100 + k * 70);
-            refs.push_back(Reference {
-                at: t(k as u64),
-                hash: dhash::of_luma(&l, w, h),
-                scene: Scene::Ir,
-                thumb: Thumb::of_luma(&l, w, h),
-            });
-        }
-        let new = img(2500);
-        let runs = 10;
-        let (mut prep, mut check) = (Vec::new(), Vec::new());
-        for _ in 0..runs {
-            let t0 = Instant::now();
-            let (l, lw, lh) = dhash::luma_of_encoded(&new).unwrap();
-            let hash = dhash::of_luma(&l, lw, lh);
-            let thumb = Thumb::of_luma(&l, lw, lh);
-            let t1 = Instant::now();
-            let c = dedup_check(&refs, hash, thumb.as_ref(), Scene::Ir, 6, DedupMode::Both);
-            let t2 = Instant::now();
-            assert!(!c.duplicate);
-            assert_eq!(c.info.decided_by, DedupInfo::BLOCKDIFF);
-            prep.push((t1 - t0).as_secs_f64() * 1e3);
-            check.push((t2 - t1).as_secs_f64() * 1e3);
-        }
-        prep.sort_by(f64::total_cmp);
-        check.sort_by(f64::total_cmp);
-        eprintln!(
-            "dedup cost, median of {runs}: decode + dHash + thumbnail {:.1} ms, check against {} \
-             look-alike references {:.1} ms ({:.2} ms each)",
-            prep[runs / 2],
-            DEDUP_KEEP,
-            check[runs / 2],
-            check[runs / 2] / DEDUP_KEEP as f64
-        );
-        eprintln!(
-            "a reference: {} bytes + a {}-byte thumbnail",
-            std::mem::size_of::<Reference>(),
-            blockdiff::THUMB_CELLS
-        );
-    }
-
-    #[test]
-    fn low_disk_disables_until_resumed_or_reconfigured() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
-        let free = Arc::new(AtomicU64::new(LOW));
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = probed_store(&free, &shared);
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Dropped(Dropped::Disk)
-        );
-        assert!(
-            shared
-                .lock()
-                .unwrap()
-                .disabled
-                .as_deref()
-                .unwrap()
-                .contains("low disk space")
-        );
-        assert!(METRICS.dropped(Dropped::Disk) >= 1);
-        // Stays off while nothing changes, without probing again.
-        free.store(PLENTY, Ordering::Relaxed);
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r2", t(1)), 2)),
-            Handled::Dropped(Dropped::Disk)
-        );
-        st.resume();
-        assert!(shared.lock().unwrap().disabled.is_none());
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r3", t(2)), 3)),
-            Handled::Saved { .. }
-        ));
-        // A full disk while writing disables it too; a settings change re-arms.
-        st.fail_writes = Some(std::io::ErrorKind::StorageFull);
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r4", t(3)), 4)),
-            Handled::Dropped(Dropped::Disk)
-        );
-        assert!(
-            shared
-                .lock()
-                .unwrap()
-                .disabled
-                .as_deref()
-                .unwrap()
-                .contains("full")
-        );
-        st.fail_writes = None;
-        let changed = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.max_gb = 4.0;
-        });
-        assert!(matches!(
-            st.handle(frame(&changed, positive("a", "r5", t(4)), 5)),
-            Handled::Saved { .. }
-        ));
-        // Another write error is an error, not a disk stop.
-        st.fail_writes = Some(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            st.handle(frame(&changed, positive("a", "r6", t(5)), 6)),
-            Handled::Dropped(Dropped::Error)
-        );
-        assert!(shared.lock().unwrap().disabled.is_none());
-    }
-
-    /// QA-054: an index append that fails (a full disk) leaves neither the image nor the sidecar,
-    /// and the full disk stops collecting as a failed image write does.
-    #[test]
-    fn a_failed_index_append_leaves_no_image_or_sidecar() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
-        let free = Arc::new(AtomicU64::new(PLENTY));
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = probed_store(&free, &shared);
-        st.fail_index = Some(std::io::ErrorKind::StorageFull);
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Dropped(Dropped::Disk)
-        );
-        let mut left = Vec::new();
-        let mut todo = vec![tmp.0.clone()];
-        while let Some(d) = todo.pop() {
-            for e in std::fs::read_dir(&d).unwrap() {
-                let p = e.unwrap().path();
-                if p.is_dir() {
-                    todo.push(p);
-                } else if p.extension().is_some_and(|x| x == "jpg" || x == "json") {
-                    left.push(p);
-                }
-            }
-        }
-        assert!(left.is_empty(), "{left:?}");
-        assert!(shared.lock().unwrap().disabled.is_some());
-    }
-
-    #[test]
-    fn a_disk_stop_rearms_on_its_own_once_space_is_back() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
-        let free = Arc::new(AtomicU64::new(LOW));
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = probed_store(&free, &shared);
-        st.handle(frame(&s, positive("a", "r1", t(0)), 1));
-        let reason = shared.lock().unwrap().disabled.clone().unwrap();
-        assert!(reason.contains("low disk space"), "{reason}");
-        let err = shared.lock().unwrap().last_error.clone().unwrap();
-        assert!(err.message.contains(&reason), "{}", err.message);
-        // Within the check interval nothing is probed, even with space back.
-        free.store(PLENTY, Ordering::Relaxed);
-        st.poll_rearm();
-        assert!(shared.lock().unwrap().disabled.is_some());
-        // Above the stop point but inside the margin: still stopped.
-        free.store(BETWEEN, Ordering::Relaxed);
-        st.free_checked = None;
-        st.poll_rearm();
-        assert!(shared.lock().unwrap().disabled.is_some());
-        // Past the margin, with no frame arriving: back on, and the next frame is saved.
-        free.store(PLENTY, Ordering::Relaxed);
-        st.free_checked = None;
-        st.poll_rearm();
-        assert!(shared.lock().unwrap().disabled.is_none());
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r2", t(1)), 2)),
-            Handled::Saved { .. }
-        ));
-        // A frame triggers the check too.
-        free.store(LOW, Ordering::Relaxed);
-        st.free_checked = None;
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r3", t(2)), 3)),
-            Handled::Dropped(Dropped::Disk)
-        );
-        free.store(PLENTY, Ordering::Relaxed);
-        st.free_checked = None;
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r4", t(3)), 4)),
-            Handled::Saved { .. }
-        ));
-    }
-
-    #[test]
-    fn free_space_inside_the_margin_does_not_stop_a_running_collector() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let free = Arc::new(AtomicU64::new(BETWEEN));
-        let mut st = probed_store(&free, &Arc::new(Mutex::new(Status::default())));
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Saved { .. }
-        ));
-    }
-
-    #[test]
-    fn an_unknown_free_space_never_rearms() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
-        st.fail_writes = Some(std::io::ErrorKind::StorageFull);
-        st.handle(frame(&s, positive("a", "r1", t(0)), 1));
-        assert!(shared.lock().unwrap().disabled.is_some());
-        st.free_checked = None;
-        st.poll_rearm();
-        assert!(shared.lock().unwrap().disabled.is_some());
-    }
-
-    /// A frame near the threshold (a box scoring 0.45 under the default 0.5, margin 0.1).
-    fn near(camera: &str, rid: &str, at: SystemTime) -> Draft {
-        let mut d = base(camera, rid, at);
-        d.record.threshold = 0.5;
-        d.record.below_threshold = vec![Det {
-            label: "person".into(),
-            score: 0.45,
-            bbox: [1.0, 1.0, 10.0, 20.0],
-        }];
-        d.record.raw = d.record.below_threshold.clone();
-        d
-    }
-
-    #[test]
-    fn frames_a_reviewer_wants_skip_the_dedup_and_positive_and_empty_keep_it() {
-        let tmp = Tmp::new();
-        // Near-threshold only, so the row of look-alikes below tests that bucket alone.
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.buckets.empty.per_camera_min_interval_s = 0;
-        });
-        let mut st = store();
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Saved { .. }
-        ));
-        // The same picture: dropped as a plain positive, or as empty ...
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r2", t(1)), 1)),
-            Handled::Dropped(Dropped::Dup)
-        );
-        assert_eq!(
-            st.handle(frame(&s, base("a", "r3", t(2)), 1)),
-            Handled::Dropped(Dropped::Dup)
-        );
-        // ... saved near the threshold, and with a removed box, a verifier verdict or a
-        // disagreement.
-        let out = st.handle(frame(&s, near("a", "r4", t(3)), 1));
-        let Handled::Saved { buckets, .. } = out else {
-            panic!("{out:?}")
-        };
-        assert_eq!(buckets, vec![Bucket::NearThreshold]);
-        let mut d = positive("a", "r5", t(4));
-        d.record.suppressed = vec![crate::collect::record::Suppressed {
-            label: "person".into(),
-            score: 0.9,
-            bbox: [1.0, 1.0, 10.0, 20.0],
-            reason: "aspect".into(),
-        }];
-        let out = st.handle(frame(&s, d, 1));
-        let Handled::Saved { buckets, .. } = out else {
-            panic!("{out:?}")
-        };
-        // It is also a positive frame: it keeps every bucket it was kept for.
-        assert_eq!(buckets, vec![Bucket::Positive, Bucket::Suppressed]);
-        for (rid, outcome, want) in [
-            ("r6", "rejected", Bucket::VerifyRejected),
-            ("r7", "kept", Bucket::VerifyKept),
-        ] {
-            let mut d = base("a", rid, t(5));
-            d.record.raw = vec![Det {
-                label: "person".into(),
-                score: 0.9,
-                bbox: [1.0, 1.0, 10.0, 20.0],
-            }];
-            d.record.verify = Some(crate::collect::record::VerifyInfo {
-                candidates: vec![crate::collect::record::VerifyCandidate {
-                    label: "person".into(),
-                    score: 0.9,
-                    bbox: [1.0, 1.0, 10.0, 20.0],
-                    outcome: outcome.into(),
-                }],
-                ..Default::default()
-            });
-            let out = st.handle(frame(&s, d, 1));
-            let Handled::Saved { buckets, .. } = out else {
-                panic!("{out:?}")
-            };
-            assert!(buckets.contains(&want), "{buckets:?}");
-        }
-    }
-
-    /// M2: the per-camera maps forget a camera silent for a day, and hold at most
-    /// [`MAX_CAMERAS`] however many names clients make up.
-    #[test]
-    fn idle_cameras_are_forgotten_and_the_count_is_capped() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 30
-        });
-        let mut st = store();
-        let day = CAMERA_IDLE.as_secs();
-        for (cam, seed) in [("a", 1), ("b", 2)] {
-            assert!(matches!(
-                st.handle(frame(&s, positive(cam, cam, t(0)), seed)),
-                Handled::Saved { .. }
-            ));
-        }
-        // `b` sends again before the day is out; `a` does not.
-        assert!(matches!(
-            st.handle(frame(&s, positive("b", "b2", t(day - 3600)), 3)),
-            Handled::Saved { .. }
-        ));
-        assert_eq!(st.cameras(), 2);
-        assert!(matches!(
-            st.handle(frame(&s, positive("c", "c1", t(day + 60)), 4)),
-            Handled::Saved { .. }
-        ));
-        assert_eq!(st.cameras(), 2, "a is forgotten, b and c stay");
-        assert!(!st.seen.contains_key("a") && !st.recent.contains_key("a"));
-        assert!(!st.last.keys().any(|(c, _)| c == "a"));
-        assert!(st.last.contains_key(&("b".to_string(), Bucket::Positive)));
-        // A flood of made-up names (rate 0: none is written, each still counts as seen).
-        let none = settings(&tmp.0, |c| c.buckets.positive.rate = 0.0);
-        for i in 0..MAX_CAMERAS + 10 {
-            let at = t(day + 100 + i as u64);
-            assert_eq!(
-                st.handle(frame(&none, positive(&format!("x{i}"), "r", at), 5)),
-                Handled::Dropped(Dropped::Rate)
-            );
-        }
-        assert_eq!(st.cameras(), MAX_CAMERAS);
-        assert!(
-            st.last.is_empty() && st.recent.is_empty(),
-            "b and c went first"
-        );
-        assert!(st.seen.contains_key(&format!("x{}", MAX_CAMERAS + 9)));
-        assert!(!st.seen.contains_key("x0"));
-    }
-
-    /// Forgetting never lets a frame in before its bucket's interval is over.
-    #[test]
-    fn a_camera_inside_a_longer_interval_is_kept() {
-        let tmp = Tmp::new();
-        let two_days = 2 * CAMERA_IDLE.as_secs();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = u32::try_from(two_days).unwrap()
-        });
-        let mut st = store();
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "a1", t(0)), 1)),
-            Handled::Saved { .. }
-        ));
-        let later = two_days * 3 / 4;
-        assert!(matches!(
-            st.handle(frame(&s, positive("b", "b1", t(later)), 2)),
-            Handled::Saved { .. }
-        ));
-        assert_eq!(st.cameras(), 2, "past a day, inside the interval: kept");
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "a2", t(later + 10)), 3)),
-            Handled::Dropped(Dropped::Rate)
-        );
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "a3", t(two_days + 1)), 4)),
-            Handled::Saved { .. }
-        ));
-    }
-
-    #[test]
-    fn a_storm_of_look_alikes_is_capped_per_camera_even_at_interval_zero() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        assert_eq!(s.buckets.near_threshold.per_camera_min_interval_s, 0);
-        let mut st = store();
-        // The look-alike of the storm, saved as an ordinary positive first.
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "first", t(0)), 1)),
-            Handled::Saved { .. }
-        ));
-        let storm = |st: &mut Store, camera: &str, from: u64| {
-            (0..100u64)
-                .filter(|i| {
-                    let rid = format!("r{from}x{i}");
-                    // Five frames a second.
-                    let at = t(from) + Duration::from_millis(200 * i + 1);
-                    matches!(
-                        st.handle(frame(&s, near(camera, &rid, at), 1)),
-                        Handled::Saved { .. }
-                    )
-                })
-                .count()
-        };
-        assert_eq!(storm(&mut st, "a", 1), DEDUP_SKIPS_PER_CAMERA);
-        // Another camera has its own allowance (its first frame is no duplicate of anything).
-        assert_eq!(storm(&mut st, "b", 1), DEDUP_SKIPS_PER_CAMERA + 1);
-        // A frame that looks different is no skip and is still saved.
-        assert!(matches!(
-            st.handle(frame(&s, near("a", "other", t(30)), 7)),
-            Handled::Saved { .. }
-        ));
-        // A new window, a new allowance.
-        assert_eq!(storm(&mut st, "a", 90), DEDUP_SKIPS_PER_CAMERA);
-    }
-
-    #[test]
-    fn write_failures_reach_the_status_with_their_time() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
-        st.fail_writes = Some(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Dropped(Dropped::Error)
-        );
-        let e = shared.lock().unwrap().last_error.clone().unwrap();
-        assert!(
-            e.message.contains("could not save a frame under"),
-            "{}",
-            e.message
-        );
-        assert!(e.at.ends_with('Z'), "{}", e.at);
-        assert_eq!(shared.lock().unwrap().last_saved_at, None);
-        // A later success leaves the error on show and adds the frame's time.
-        st.fail_writes = None;
-        assert!(matches!(
-            st.handle(frame(&s, positive("a", "r2", t(1)), 2)),
-            Handled::Saved { .. }
-        ));
-        let now = shared.lock().unwrap().clone();
-        assert!(now.last_error.is_some());
-        assert_eq!(now.last_saved_at, Some(crate::collect::utc_rfc3339(t(1))));
-    }
-
-    /// Phase 9 left open: a frame the writer cannot decode is reported as one that does not
-    /// decode, not as a failed write under the folder (named behaviour change, phase 10).
-    #[test]
-    fn a_frame_the_writer_cannot_decode_is_told_as_undecodable() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
-        st.fail_decode = true;
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::Dropped(Dropped::Error)
-        );
-        let e = shared.lock().unwrap().last_error.clone().unwrap();
-        assert_eq!(
-            e.message,
-            "could not read a frame Blue Iris sent, so it was not saved: test: not an image; the \
-             image may be damaged or in a format the service cannot decode"
-        );
-        assert!(shared.lock().unwrap().disabled.is_none(), "no disk stop");
-        assert_eq!(shared.lock().unwrap().last_saved_at, None);
-    }
-
-    #[test]
-    fn a_frame_no_bucket_wants_is_counted_and_an_undecodable_one_is_an_error() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| c.buckets.positive.enabled = false);
-        let shared = Arc::new(Mutex::new(Status::default()));
-        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
-        let before = METRICS.no_bucket();
-        assert_eq!(
-            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
-            Handled::NoBucket
-        );
-        assert!(METRICS.no_bucket() > before);
-        let on = settings(&tmp.0, |_| {});
-        assert_eq!(
-            st.handle(Frame {
-                settings: on,
-                image: bytes::Bytes::from_static(b"not an image"),
-                record: positive("a", "r2", t(1)),
-            }),
-            Handled::Dropped(Dropped::Error)
-        );
-        let e = shared.lock().unwrap().last_error.clone().unwrap();
-        assert!(
-            e.message.contains("could not read a frame"),
-            "{}",
-            e.message
-        );
-    }
-
-    #[test]
-    fn the_size_check_ignores_protected_frames_and_prunes_only_when_over() {
-        use crate::collect::labels::{self, LabelFile, Status as Reviewed};
-        let tmp = Tmp::new();
-        let mut st = store();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.max_gb = 1.0;
-        });
-        let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
-        let Handled::Saved { rel, .. } = out else {
-            panic!("{out:?}")
-        };
-        let bytes = st.summary.bytes;
-        assert_eq!(st.usage.prunable_bytes, bytes);
-        let jpg = layout::resolve(&tmp.0, &rel, "jpg").unwrap();
-        labels::write(
-            &labels::path_of_frame(&jpg),
-            &LabelFile {
-                status: Reviewed::Reviewed,
-                ..LabelFile::default()
-            },
-        )
-        .unwrap();
-        // A review moves the frame out of the figure at the next prune.
-        st.prune(&s);
-        assert_eq!(st.usage.prunable_bytes, 0);
-        assert_eq!(st.usage.protected_bytes, bytes);
-        assert_eq!(st.usage.protected_frames, 1);
-        // A cap below the protected data: with nothing prunable, no prune is due after a write,
-        // although the whole folder is over the cap.
-        let tiny = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.buckets.positive.rate = 1.0;
-            c.max_gb = 1.0;
-        });
-        st.last_prune = None;
-        st.handle(frame(&tiny, positive("b", "r2", t(1)), 2));
-        assert!(st.last_prune.is_none(), "no prune below the cap");
-        assert!(st.summary.bytes > st.usage.prunable_bytes);
-        // A store that starts on the folder knows the split at once.
-        let mut fresh = store();
-        fresh.use_dir(&tmp.0);
-        assert_eq!(fresh.usage.protected_bytes, bytes);
-        assert_eq!(fresh.usage.prunable_bytes + bytes, fresh.summary.bytes);
-    }
-
-    #[test]
-    fn size_cap_prunes_the_oldest_frames_and_the_index() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.max_gb = 1e-9; // ~1 byte: everything but the newest goes.
-        });
-        let mut st = store();
-        // No overshoot margin: each write past the cap starts a pass.
-        st.slack_floor = 0;
-        for i in 0..3u32 {
-            let out = st.handle(frame(
-                &s,
-                positive(&format!("c{i}"), &format!("r{i}"), t(u64::from(i))),
-                i,
-            ));
-            assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
-            st.last_prune = None;
-        }
-        let scanned = Summary::scan(&tmp.0);
-        assert_eq!(scanned, st.summary);
-        assert!(scanned.frames <= 1, "{}", scanned.frames);
-        for day in layout::day_dirs(&tmp.0) {
-            for l in layout::read_index(&day.join(layout::INDEX_FILE)) {
-                assert!(day.join(format!("{}.jpg", l.id)).is_file());
-            }
-        }
-    }
-
-    #[test]
-    fn non_jpeg_uploads_are_reencoded() {
-        let tmp = Tmp::new();
-        let s = settings(&tmp.0, |_| {});
-        let img = RgbImage {
-            width: 32,
-            height: 24,
-            rgb: vec![90; 32 * 24 * 3],
-        };
-        let mut png = Vec::new();
-        image::write_buffer_with_format(
-            &mut std::io::Cursor::new(&mut png),
-            &img.rgb,
-            32,
-            24,
-            image::ExtendedColorType::Rgb8,
-            image::ImageFormat::Png,
-        )
-        .unwrap();
-        let mut st = store();
-        let out = st.handle(Frame {
-            settings: s,
-            image: png.into(),
-            record: positive("p", "r1", t(0)),
-        });
-        let Handled::Saved { rel, .. } = out else {
-            panic!("{out:?}")
-        };
-        let jpg = layout::resolve(&tmp.0, &rel, "jpg").unwrap();
-        assert!(std::fs::read(&jpg).unwrap().starts_with(&[0xFF, 0xD8]));
-        let side: Record =
-            serde_json::from_slice(&std::fs::read(jpg.with_extension("json")).unwrap()).unwrap();
-        assert!(!side.image.original);
-    }
-
-    /// RA-105 / RA-111: the retention tick walks only when a cap may have work.
-    #[test]
-    fn a_pass_is_due_only_when_a_cap_may_have_work() {
-        let tmp = Tmp::new();
-        let now = SystemTime::now();
-        let day = Duration::from_secs(24 * 60 * 60);
-        let off = settings(&tmp.0, |c| {
-            c.enabled = false;
-            c.max_gb = 0.0;
-            c.max_age_days = 0;
-        });
-        let fresh = PassState {
-            knows_dir: false,
-            prunable_bytes: u64::MAX,
-            slack: 0,
-            oldest_prunable: Some(SystemTime::UNIX_EPOCH),
-            since_pass: None,
-        };
-        assert!(never_prunes(&off));
-        assert_eq!(pass_due(&off, &fresh, now), None, "nothing can go: never");
-        let on = settings(&tmp.0, |c| {
-            c.max_gb = 1.0;
-            c.max_age_days = 30;
-        });
-        assert_eq!(pass_due(&on, &fresh, now), Some(PassReason::FirstLook));
-        let cap = on.max_bytes;
-        let slack = prune_slack(cap);
-        assert_eq!(slack, PRUNE_SLACK_FLOOR, "1% of 1 GiB is under the floor");
-        assert_eq!(prune_slack(100 * cap), cap, "1% of 100 GiB");
-        let known = PassState {
-            knows_dir: true,
-            prunable_bytes: cap,
-            slack,
-            oldest_prunable: Some(now - 29 * day),
-            since_pass: Some(Duration::from_secs(600)),
-        };
-        assert_eq!(pass_due(&on, &known, now), None, "at the cap, nothing old");
-        let within = PassState {
-            prunable_bytes: cap + slack,
-            ..known
-        };
-        assert_eq!(pass_due(&on, &within, now), None, "inside the margin");
-        let over = PassState {
-            prunable_bytes: cap + slack + 1,
-            ..known
-        };
-        assert_eq!(pass_due(&on, &over, now), Some(PassReason::OverCap));
-        let old = PassState {
-            oldest_prunable: Some(now - 31 * day),
-            ..known
-        };
-        assert_eq!(pass_due(&on, &old, now), Some(PassReason::PastAge));
-        let none_left = PassState {
-            oldest_prunable: None,
-            ..known
-        };
-        assert_eq!(pass_due(&on, &none_left, now), None);
-        let stale = PassState {
-            since_pass: Some(FULL_PASS_INTERVAL),
-            ..known
-        };
-        assert_eq!(pass_due(&on, &stale, now), Some(PassReason::Daily));
-        // Collection off with caps set: the caps still apply to the folder.
-        let off_capped = settings(&tmp.0, |c| {
-            c.enabled = false;
-            c.max_gb = 1.0;
-        });
-        assert_eq!(pass_due(&off_capped, &over, now), Some(PassReason::OverCap));
-        assert_eq!(pass_due(&off_capped, &known, now), None);
-    }
-
-    /// RA-105 / RA-111 through the store: no walk with nothing to delete, none inside the margin
-    /// (after a write or at the tick), one past it and one a day after the last.
-    #[test]
-    fn the_retention_tick_walks_only_when_due() {
-        let tmp = Tmp::new();
-        let mut st = store();
-        let off = settings(&tmp.0, |c| {
-            c.enabled = false;
-            c.max_gb = 0.0;
-            c.max_age_days = 0;
-        });
-        for _ in 0..3 {
-            assert!(!st.prune_if_due(&off));
-        }
-        assert_eq!(
-            st.passes, 0,
-            "collection off and both caps 0: no walk at all"
-        );
-
-        let s = settings(&tmp.0, |c| {
-            c.buckets.positive.per_camera_min_interval_s = 0;
-            c.max_gb = 1e-9; // ~1 byte
-        });
-        st.slack_floor = 1 << 40;
-        assert!(st.prune_if_due(&s), "the first tick learns the folder");
-        assert_eq!(st.passes, 1);
-        assert!(!st.prune_if_due(&s));
-        let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
-        assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
-        assert!(st.usage.prunable_bytes > s.max_bytes);
-        assert!(!st.prune_if_due(&s));
-        assert_eq!(st.passes, 1, "over the cap, inside the margin: no walk");
-
-        st.slack_floor = 0;
-        assert!(st.prune_if_due(&s));
-        assert_eq!(st.passes, 2, "past the margin: a walk");
-        assert_eq!(st.usage.prunable_bytes, 0, "trimmed to the cap");
-        assert!(!st.prune_if_due(&s));
-        if let Some(long_ago) = Instant::now().checked_sub(FULL_PASS_INTERVAL) {
-            st.last_prune = Some(long_ago);
-            assert!(st.prune_if_due(&s));
-            assert_eq!(st.passes, 3, "a day since the last walk");
-        }
-    }
-}
+mod tests;

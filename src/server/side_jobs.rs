@@ -184,8 +184,9 @@ fn percent_of(done: usize, of: usize) -> u8 {
 }
 
 /// The share of the whole each export step takes, in percent: (start, end). Reading the label
-/// files and placing the images are what a large export spends its time on; the publish is a
-/// rename (a move per file into a folder that existed).
+/// files and placing the images are what a large export spends its time on. The last step has no
+/// count: it writes the export to the disk, a moment on an SSD and longer on a hard disk, then
+/// renames it (a move per file into a folder that existed).
 const EXPORT_BANDS: [(u8, u8); 3] = [(0, 25), (25, 97), (97, 100)];
 
 /// The whole job's percent at `step_percent` of export step `step` (1-based).
@@ -229,7 +230,7 @@ pub(crate) fn export_report(s: ExportStep) -> Report {
             "publishing",
             3,
             0,
-            "moving the export into place".to_string(),
+            "writing the export to the disk, then moving it into place".to_string(),
         ),
     };
     Report {

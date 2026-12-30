@@ -275,7 +275,6 @@ impl TaskRecord {
     }
 }
 
-/// `tasks.json` beside `runs.json`.
 /// A failed task's `error` without a leading "<words>: " its `stage` already ends with (a dataset
 /// check's "fold 3 of 4: ..." under the stage "checking fold 3 of 4"), so a line that says the
 /// stage first says it once. The error keeps it where no stage is shown (the CLI).
@@ -286,6 +285,7 @@ pub fn after_stage<'a>(stage: &str, error: &'a str) -> &'a str {
     }
 }
 
+/// `tasks.json` beside `runs.json`.
 pub fn tasks_file(runs_file: &Path) -> PathBuf {
     runs_file.with_file_name(TASKS_FILE)
 }
@@ -297,6 +297,25 @@ pub struct Loaded<T> {
     /// False when something damaged could not be set aside: it is still only in the file, so
     /// nothing may be saved over that.
     pub writable: bool,
+    /// [`mark`] of the file as it was read; None too when there was none or it could not be read.
+    pub seen: Option<String>,
+}
+
+/// `runs.json` / `tasks.json` without a record, as [`save_file`] writes it: nothing is saved there. A
+/// stop of version 0.3.0 left such files in every folder it opened, an empty mount point too.
+const EMPTY_LIST: &[u8] = b"[]";
+
+/// What tells one content of `runs.json` / `tasks.json` from another (its SHA-256); None for an
+/// [`EMPTY_LIST`]. The queue saves only over what it read or wrote last ([`super::service`]): a time
+/// stamp would not do, since a drive that was taken out and put back can show another one for the
+/// same file.
+pub fn mark(bytes: &[u8]) -> Option<String> {
+    (bytes != EMPTY_LIST).then(|| crate::resources::manager::sha256_hex(bytes))
+}
+
+/// Whether `path` is a file with more than an [`EMPTY_LIST`], by its size: asked at every poll.
+pub fn holds_records(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > EMPTY_LIST.len() as u64)
 }
 
 /// Tag of the asides of `runs.json` / `tasks.json` ([`crate::json_aside`]):
@@ -331,16 +350,112 @@ pub fn load_or_move_aside<T: DeserializeOwned>(path: &Path) -> Loaded<T> {
 /// newer format) is skipped, and the file is never renamed, moved aside or written, whatever it
 /// holds. Its owner ([`load_or_move_aside`], the training queue) deals with damage.
 pub fn read_records<T: DeserializeOwned>(path: &Path) -> Vec<T> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
-        return Vec::new();
-    };
-    list.iter()
+    try_read_records(path).unwrap_or_default()
+}
+
+/// [`read_records`] for a reader that keeps the answer: a file that is missing or cannot be read is an
+/// error, since that says nothing about what it holds. A damaged one is no records.
+pub fn try_read_records<T: DeserializeOwned>(path: &Path) -> std::io::Result<Vec<T>> {
+    let bytes = std::fs::read(path)?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(list
+        .iter()
         .filter(|v| record_format(v).is_ok())
         .filter_map(|v| T::deserialize(v).ok())
-        .collect()
+        .collect())
+}
+
+/// What [`read_known`] read.
+#[derive(Debug)]
+pub struct Known<T> {
+    /// The records that parse.
+    pub records: Vec<T>,
+    /// Why there may be records beyond [`Self::records`]: the file cannot be read, is damaged or holds
+    /// records this build cannot read, or an earlier load set some of them aside. It names the file, or the
+    /// `.corrupt-*` beside it. None: `records` are all of them.
+    pub unknown: Option<String>,
+    /// Whether there is a file. A folder without one is mostly a new one, so this is not in
+    /// [`Self::unknown`].
+    pub there: bool,
+}
+
+/// [`read_records`] for a reader that says what it does not know: a record it did not get is not one that
+/// does not exist. The file is tried like the owner's load ([`crate::json_aside::read_retrying`]).
+pub fn read_known<T: DeserializeOwned>(path: &Path) -> Known<T> {
+    let mut known = read_present(path);
+    let mut asides = crate::json_aside::asides(path, ASIDE_TAG);
+    if known.unknown.is_none() && !asides.is_empty() {
+        asides.sort();
+        let names: Vec<String> = asides.iter().map(|p| p.display().to_string()).collect();
+        known.unknown = Some(format!(
+            "records that could not be read were set aside in {}; put them back into {} if they can be \
+             repaired, then move what was set aside to another folder",
+            names.join(", "),
+            path.display()
+        ));
+    }
+    known
+}
+
+/// [`read_known`] without what an earlier load set aside, for a reader that asks which jobs wait or run:
+/// the queue that set a record aside does not have it any more and never starts it.
+pub fn read_present<T: DeserializeOwned>(path: &Path) -> Known<T> {
+    let mut known = Known {
+        records: Vec::new(),
+        unknown: None,
+        there: true,
+    };
+    match crate::json_aside::read_retrying(path) {
+        Ok(Some(b)) => match parse_list(&b) {
+            Ok(list) => {
+                known.records = list.records;
+                known.unknown = list.first_error.map(|e| {
+                    format!(
+                        "{} holds {} record(s) this version cannot read ({e})",
+                        path.display(),
+                        list.unread.len()
+                    )
+                });
+            }
+            Err(e) => known.unknown = Some(format!("{} is damaged ({e})", path.display())),
+        },
+        Ok(None) => known.there = false,
+        Err(e) => {
+            known.unknown = Some(format!(
+                "{} cannot be read ({e}); check that no other program holds it and that this account \
+                 may read it",
+                path.display()
+            ));
+        }
+    }
+    known
+}
+
+/// The JSON list of a file, as [`parse_list`] read it.
+struct Parsed<T> {
+    records: Vec<T>,
+    /// The records this build cannot read, and why the first of them.
+    unread: Vec<serde_json::Value>,
+    first_error: Option<String>,
+}
+
+fn parse_list<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<Parsed<T>> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+    let mut parsed = Parsed {
+        records: Vec::with_capacity(list.len()),
+        unread: Vec::new(),
+        first_error: None,
+    };
+    for v in list {
+        match record_format(&v).and_then(|()| T::deserialize(&v).map_err(|e| e.to_string())) {
+            Ok(r) => parsed.records.push(r),
+            Err(e) => {
+                parsed.first_error.get_or_insert(e);
+                parsed.unread.push(v);
+            }
+        }
+    }
+    Ok(parsed)
 }
 
 /// [`load_or_move_aside`] with the rename step of a move aside given (tests make it fail).
@@ -354,6 +469,7 @@ fn load_checked<T: DeserializeOwned>(
             return Loaded {
                 records: Vec::new(),
                 writable: true,
+                seen: None,
             };
         }
         Err(e) => {
@@ -365,30 +481,30 @@ fn load_checked<T: DeserializeOwned>(
             return Loaded {
                 records: Vec::new(),
                 writable: false,
+                seen: None,
             };
         }
     };
-    let list: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
+    let seen = mark(&bytes);
+    let list = match parse_list(&bytes) {
         Ok(l) => l,
-        Err(e) => return move_aside(path, &format!("is damaged ({e})"), rename),
-    };
-    let mut records = Vec::with_capacity(list.len());
-    let mut unread = Vec::new();
-    let mut first_error = None;
-    for v in list {
-        match record_format(&v).and_then(|()| T::deserialize(&v).map_err(|e| e.to_string())) {
-            Ok(r) => records.push(r),
-            Err(e) => {
-                first_error.get_or_insert(e);
-                unread.push(v);
-            }
+        Err(e) => {
+            return Loaded {
+                records: Vec::new(),
+                writable: move_aside(path, &format!("is damaged ({e})"), rename),
+                seen,
+            };
         }
-    }
-    let writable = match first_error {
-        Some(e) => keep_aside(path, &unread, &e),
+    };
+    let writable = match list.first_error {
+        Some(e) => keep_aside(path, &list.unread, &e),
         None => true,
     };
-    Loaded { records, writable }
+    Loaded {
+        records: list.records,
+        writable,
+        seen,
+    }
 }
 
 /// Whether this build reads record `v` by its `format`: none (0.2.0) or at most
@@ -416,11 +532,12 @@ struct Stamped<'a, T> {
 
 /// Set the whole of `path` aside ([`crate::json_aside::move_or_copy_aside`]): renamed, else
 /// copied (Windows: another process has it open), and the original can then be written over.
-fn move_aside<T>(
+/// Returns whether it is safe there.
+fn move_aside(
     path: &Path,
     why: &str,
     rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Loaded<T> {
+) -> bool {
     let set = crate::json_aside::move_or_copy_aside_with(path, ASIDE_TAG, rename);
     match &set {
         Err(e) => tracing::error!(
@@ -442,10 +559,7 @@ fn move_aside<T>(
             }
         ),
     }
-    Loaded {
-        records: Vec::new(),
-        writable: set.is_ok(),
-    }
+    set.is_ok()
 }
 
 /// Copy `unread`, the records of `path` this build cannot read, to a file of their own, unless an
@@ -482,8 +596,9 @@ fn keep_aside(path: &Path, unread: &[serde_json::Value], error: &str) -> bool {
 /// Write `records` to `path` as a JSON list, each stamped with its `format` ([`RECORD_FORMAT`]):
 /// through a temporary file of its own (`.<name>.<uuid>.tmp`, [`crate::fsx::write_atomic_with`]),
 /// on the disk before the rename, so a crash leaves the old file or the new one. The folder is
-/// created when missing. A failure only warns.
-pub fn save_file<T: Serialize>(path: &Path, records: &[T]) {
+/// created when missing. A failure only warns. Returns the SHA-256 of what was written, None when it
+/// failed.
+pub fn save_file<T: Serialize>(path: &Path, records: &[T]) -> Option<String> {
     let stamped: Vec<Stamped<'_, T>> = records
         .iter()
         .map(|record| Stamped {
@@ -499,11 +614,10 @@ pub fn save_file<T: Serialize>(path: &Path, records: &[T]) {
         .map_err(anyhow::Error::from)
         .and_then(|b| {
             crate::fsx::write_atomic_with(path, &b, &opts).map_err(std::io::Error::from)?;
-            Ok(())
+            Ok(crate::resources::manager::sha256_hex(&b))
         });
-    if let Err(e) = r {
-        tracing::warn!("saving {}: {e:#}", path.display());
-    }
+    r.inspect_err(|e| tracing::warn!("saving {}: {e:#}", path.display()))
+        .ok()
 }
 
 /// The owner's load ([`load_or_move_aside`], the caller holds the folder's [`QueueLock`]): busy
@@ -595,6 +709,12 @@ impl QueueLock {
         }))
     }
 
+    /// A second handle of the open lock file, to compare it with what is at a path now
+    /// ([`crate::fsx::names_file`]).
+    pub(super) fn file(&self) -> std::io::Result<std::fs::File> {
+        self.file.try_clone()
+    }
+
     /// The lock file.
     pub fn path(&self) -> &Path {
         &self.path
@@ -607,32 +727,46 @@ impl Drop for QueueLock {
     }
 }
 
-/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now: tried once and let go at once.
-/// A missing file is no owner (no queue of this version ever opened the folder); a file that
-/// cannot be opened or locked counts as owned (nothing is known, so a reader keeps what the
-/// records say).
+/// Who holds the lock file of a training folder ([`queue_holder`]).
+#[derive(Debug)]
+pub enum Holder {
+    Nobody,
+    Queue,
+    /// The file cannot be opened or locked.
+    Unknown(std::io::Error),
+}
+
+/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now, or may hold it: one that cannot be
+/// opened or locked counts as owned (nothing is known, so a reader keeps what the records say).
 pub fn queue_owned(lock: &Path) -> bool {
+    !matches!(queue_holder(lock), Holder::Nobody)
+}
+
+/// Whether a queue holds the lock file `lock` ([`QueueLock`]) now: tried once and let go at once.
+/// A missing file has no holder (no queue of this version ever opened the folder).
+pub fn queue_holder(lock: &Path) -> Holder {
     let file = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(lock)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Holder::Nobody,
+        Err(e) => return Holder::Unknown(e),
     };
     match fs4::FileExt::try_lock(&file) {
         Ok(()) => {
             let _ = fs4::FileExt::unlock(&file);
-            false
+            Holder::Nobody
         }
-        Err(_) => true,
+        Err(fs4::TryLockError::WouldBlock) => Holder::Queue,
+        Err(fs4::TryLockError::Error(e)) => Holder::Unknown(e),
     }
 }
 
 /// Save `records` to `path` ([`save_file`]).
-pub fn save_records(path: &Path, records: &[TaskRecord]) {
-    save_file(path, records);
+pub fn save_records(path: &Path, records: &[TaskRecord]) -> Option<String> {
+    save_file(path, records)
 }
 
 /// Overall percent of stage `step` (1-based) of `steps` at `pct` percent, with equal stages.
@@ -644,545 +778,4 @@ pub fn overall(step: usize, steps: usize, pct: u8) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Saves create the folder, leave no temporary file, and two writers at once (the tcore-1
-    /// case: the service and a CLI command) never rename a mixed file into place.
-    #[test]
-    fn save_file_is_atomic_per_writer() {
-        let dir = std::env::temp_dir().join(format!("bop-save-file-{}", uuid::Uuid::new_v4()));
-        let path = std::sync::Arc::new(dir.join("sub").join("runs.json"));
-        save_file(&path, &[serde_json::json!({"n": 0})]);
-        assert_eq!(read_records::<serde_json::Value>(&path).len(), 1);
-        let writers: Vec<_> = [1usize, 300]
-            .into_iter()
-            .map(|n| {
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    let records: Vec<serde_json::Value> =
-                        (0..n).map(|i| serde_json::json!({ "n": i })).collect();
-                    for _ in 0..50 {
-                        save_file(&path, &records);
-                    }
-                })
-            })
-            .collect();
-        for w in writers {
-            w.join().unwrap();
-        }
-        let text = std::fs::read(&*path).unwrap();
-        let list: Vec<serde_json::Value> = serde_json::from_slice(&text).unwrap();
-        assert!(matches!(list.len(), 1 | 300), "{}", list.len());
-        let names: Vec<String> = std::fs::read_dir(dir.join("sub"))
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .collect();
-        assert_eq!(names, ["runs.json"]);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// The pure reader takes what parses and leaves the file exactly as it was, damaged or not.
-    #[test]
-    fn read_records_only_reads() {
-        let dir = std::env::temp_dir().join(format!("bop-read-records-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("runs.json");
-        let listing = || -> Vec<String> {
-            let mut v: Vec<String> = std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .collect();
-            v.sort();
-            v
-        };
-        assert!(read_records::<serde_json::Value>(&path).is_empty());
-        for bytes in [&b"{ not json"[..], b"{\"a\": 1}", b""] {
-            std::fs::write(&path, bytes).unwrap();
-            assert!(read_records::<serde_json::Value>(&path).is_empty());
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
-            assert_eq!(listing(), ["runs.json"]);
-        }
-        // A record of a newer format, and one of the wrong shape, are skipped; the rest read.
-        let newer = format!("{{\"{FORMAT_KEY}\": {}}}", RECORD_FORMAT + 1);
-        let text = format!("[{{\"n\": 1}}, {newer}, 7, {{\"n\": 2}}]");
-        std::fs::write(&path, &text).unwrap();
-        #[derive(serde::Deserialize, Debug, PartialEq)]
-        struct N {
-            n: u32,
-        }
-        assert_eq!(read_records::<N>(&path), [N { n: 1 }, N { n: 2 }]);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        assert_eq!(listing(), ["runs.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn overall_percent_and_describe() {
-        assert_eq!(overall(1, 4, 0), 0);
-        assert_eq!(overall(1, 4, 100), 25);
-        assert_eq!(overall(3, 4, 50), 62);
-        assert_eq!(overall(4, 4, 100), 100);
-        assert_eq!(overall(9, 4, 100), 100);
-        let mut r = TaskRecord {
-            id: "x".into(),
-            kind: TaskKind::Import,
-            title: "import".into(),
-            created: String::new(),
-            state: RunState::Running,
-            stage: Some("extracting frames".into()),
-            step: 2,
-            steps: 5,
-            percent: 30,
-            detail: "12 frames".into(),
-            log: vec![],
-            summary: None,
-            result: None,
-            error: None,
-            finished: None,
-            after: None,
-            uses: Vec::new(),
-        };
-        assert_eq!(r.describe(), "extracting frames (2/5): 12 frames");
-        r.state = RunState::Paused;
-        assert_eq!(r.describe(), "paused (extracting frames 2/5): 12 frames");
-        r.state = RunState::Cancelled;
-        assert_eq!(r.describe(), "cancelled");
-        r.summary = Some("kept 7 labelled frames".into());
-        assert_eq!(r.describe(), "cancelled: kept 7 labelled frames");
-        r.summary = None;
-        r.state = RunState::Failed;
-        r.error = Some("boom".into());
-        assert_eq!(r.describe(), "failed while extracting frames: boom");
-        // An error that starts with what its stage already says says it once.
-        r.stage = Some("checking fold 3 of 4".into());
-        r.error = Some("fold 3 of 4: training failed".into());
-        assert_eq!(
-            r.describe(),
-            "failed while checking fold 3 of 4: training failed"
-        );
-        assert_eq!(after_stage("extracting frames", "frames: none"), "none");
-        assert_eq!(after_stage("checking fold 3 of 4", "boom: x"), "boom: x");
-    }
-
-    #[test]
-    fn the_newest_finished_tasks_are_kept_and_busy_ones_always() {
-        let mut tasks: Vec<TaskRecord> = Vec::new();
-        // A queued and a running task among the oldest, then 2 more finished than the cap.
-        for i in 0..MAX_FINISHED_TASKS + 4 {
-            let mut r = record(&format!("t{i}"));
-            r.state = match i {
-                1 => RunState::Queued,
-                2 => RunState::Running,
-                3 => RunState::Failed,
-                _ => RunState::Done,
-            };
-            tasks.push(r);
-        }
-        cap_finished(&mut tasks);
-        let ids: Vec<&str> = tasks.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(tasks.len(), MAX_FINISHED_TASKS + 2);
-        assert_eq!(
-            ids[..3],
-            ["t1", "t2", "t4"],
-            "t0 and t3 were the oldest finished"
-        );
-        assert_eq!(
-            tasks.iter().filter(|r| !r.state.is_busy()).count(),
-            MAX_FINISHED_TASKS
-        );
-        assert_eq!(*ids.last().unwrap(), format!("t{}", MAX_FINISHED_TASKS + 3));
-        // Under the cap nothing goes, busy or not.
-        let before = tasks.clone();
-        cap_finished(&mut tasks);
-        assert_eq!(tasks, before);
-        let mut busy: Vec<TaskRecord> = (0..MAX_FINISHED_TASKS + 5)
-            .map(|i| {
-                let mut r = record(&format!("q{i}"));
-                r.state = RunState::Queued;
-                r
-            })
-            .collect();
-        cap_finished(&mut busy);
-        assert_eq!(busy.len(), MAX_FINISHED_TASKS + 5);
-    }
-
-    #[test]
-    fn a_tasks_json_from_before_uses_still_parses() {
-        let old = r#"[{"id":"a","kind":"autolabel","title":"t","created":"c","state":"done",
-            "step":1,"steps":1,"percent":100}]"#;
-        let r: Vec<TaskRecord> = serde_json::from_str(old).unwrap();
-        assert!(r[0].uses.is_empty());
-        let json = serde_json::to_string(&r[0]).unwrap();
-        assert!(!json.contains("uses"), "{json}");
-    }
-
-    #[test]
-    fn a_dataset_check_round_trips_as_refine_beside_older_records() {
-        assert_eq!(TaskKind::Refine.as_str(), "refine");
-        let mut r = record("c");
-        r.kind = TaskKind::Refine;
-        let json = serde_json::to_string(&r).unwrap();
-        assert!(json.contains(r#""kind":"refine""#), "{json}");
-        assert_eq!(serde_json::from_str::<TaskRecord>(&json).unwrap(), r);
-        // Each kind's spelling is its serde name.
-        for k in [
-            TaskKind::Import,
-            TaskKind::Autolabel,
-            TaskKind::Overlaps,
-            TaskKind::Refine,
-        ] {
-            assert_eq!(
-                serde_json::to_value(k).unwrap(),
-                serde_json::Value::from(k.as_str())
-            );
-        }
-        // A file of an older build (no format, no uses) with a refine record of this one: all load.
-        let dir = scratch("refine");
-        let p = dir.join(TASKS_FILE);
-        let old = r#"[{"id":"a","kind":"overlaps","title":"t","created":"c","state":"done",
-            "step":1,"steps":1,"percent":100}]"#;
-        let mut list: Vec<serde_json::Value> = serde_json::from_str(old).unwrap();
-        list.push(serde_json::to_value(&r).unwrap());
-        std::fs::write(&p, serde_json::to_vec(&list).unwrap()).unwrap();
-        let back = load_records(&p);
-        assert_eq!(
-            back.iter().map(|x| x.kind).collect::<Vec<_>>(),
-            [TaskKind::Overlaps, TaskKind::Refine]
-        );
-        assert!(asides(&p).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn records_round_trip_and_busy_ones_are_interrupted() {
-        let dir = std::env::temp_dir().join(format!("bop-tasks-{}", uuid::Uuid::new_v4()));
-        let p = tasks_file(&dir.join("runs.json"));
-        assert!(p.ends_with(TASKS_FILE));
-        let r = TaskRecord {
-            id: "a".into(),
-            kind: TaskKind::Autolabel,
-            title: "t".into(),
-            created: "c".into(),
-            state: RunState::Paused,
-            stage: None,
-            step: 0,
-            steps: 3,
-            percent: 0,
-            detail: String::new(),
-            log: vec![],
-            summary: None,
-            result: None,
-            error: None,
-            finished: None,
-            after: None,
-            uses: Vec::new(),
-        };
-        let json = serde_json::to_string(&r).unwrap();
-        assert!(json.contains(r#""state":"paused""#), "{json}");
-        assert_eq!(serde_json::from_str::<TaskRecord>(&json).unwrap(), r);
-        save_records(&p, &[r]);
-        let back = load_records(&p);
-        assert_eq!(back.len(), 1);
-        assert_eq!(back[0].state, RunState::Failed);
-        assert!(back[0].error.as_deref().unwrap().contains("interrupted"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bop-records-{tag}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    fn record(id: &str) -> TaskRecord {
-        TaskRecord {
-            id: id.into(),
-            kind: TaskKind::Import,
-            title: "import".into(),
-            created: String::new(),
-            state: RunState::Done,
-            stage: None,
-            step: 1,
-            steps: 1,
-            percent: 100,
-            detail: String::new(),
-            log: vec![],
-            summary: None,
-            result: None,
-            error: None,
-            finished: None,
-            after: None,
-            uses: Vec::new(),
-        }
-    }
-
-    /// The `<name>.corrupt-<time>` files beside `path`, oldest name first.
-    fn asides(path: &Path) -> Vec<PathBuf> {
-        let name = path.file_name().unwrap().to_str().unwrap().to_string();
-        let mut v: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with(&format!("{name}.corrupt-"))
-            })
-            .collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn a_missing_file_is_an_empty_history() {
-        let dir = scratch("missing");
-        let p = dir.join(TASKS_FILE);
-        assert!(load_records(&p).is_empty());
-        assert!(asides(&p).is_empty());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_corrupt_file_goes_aside_and_the_next_save_cannot_touch_it() {
-        // Cut by a crash, emptied by one, or not the list this version writes.
-        for bytes in [&b"[{\"id\":\"cut"[..], b"", b"{\"id\": \"x\"}", b"\xff\xfe"] {
-            let dir = scratch("corrupt");
-            let p = dir.join(TASKS_FILE);
-            std::fs::write(&p, bytes).unwrap();
-            // A reader leaves it where it is; the owner's load moves it.
-            assert!(load_records(&p).is_empty());
-            assert_eq!(std::fs::read(&p).unwrap(), bytes);
-            assert!(asides(&p).is_empty());
-            assert!(open_records(&p).records.is_empty());
-            assert!(!p.exists(), "moved, not copied");
-            let aside = asides(&p);
-            assert_eq!(aside.len(), 1);
-            assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
-            save_records(&p, &[record("a")]);
-            assert_eq!(open_records(&p).records.len(), 1);
-            assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes, "still there");
-            assert_eq!(asides(&p).len(), 1);
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-
-    /// A read that fails says nothing about the file: antivirus or a backup can hold it for a
-    /// moment. It stays where it is, and nothing is saved over it.
-    #[test]
-    fn a_file_that_cannot_be_read_stays_and_is_not_written_over() {
-        let dir = scratch("unreadable");
-        let p = dir.join(TASKS_FILE);
-        // Reading a folder fails on every OS, with something other than "not found".
-        std::fs::create_dir(&p).unwrap();
-        let l: Loaded<TaskRecord> = load_or_move_aside(&p);
-        assert!(l.records.is_empty());
-        assert!(!l.writable);
-        assert!(p.exists());
-        assert!(asides(&p).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_record_this_build_cannot_read_stays_aside_and_the_rest_load() {
-        let dir = scratch("one-record");
-        let p = dir.join(TASKS_FILE);
-        // What a downgrade finds: a kind added by a later version.
-        let mut newer = serde_json::to_value(record("newer")).unwrap();
-        newer["kind"] = "transcode".into();
-        let list = serde_json::json!([record("a"), newer, record("b")]);
-        std::fs::write(&p, serde_json::to_vec(&list).unwrap()).unwrap();
-        let ids = |v: &[TaskRecord]| v.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-        // A reader skips it and copies nothing.
-        assert_eq!(ids(&load_records(&p)), ["a", "b"]);
-        assert!(asides(&p).is_empty());
-        let own = || open_records(&p).records;
-        assert_eq!(ids(&own()), ["a", "b"]);
-        let aside = asides(&p);
-        assert_eq!(aside.len(), 1);
-        let kept: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(&aside[0]).unwrap()).unwrap();
-        assert_eq!(kept, [newer.clone()]);
-        // Loading again (the owner opens the folder once more, after a restart) adds no copy.
-        assert_eq!(ids(&own()), ["a", "b"]);
-        assert_eq!(asides(&p).len(), 1);
-        // The next save drops it from the file, not from the disk.
-        save_records(&p, &own());
-        assert_eq!(ids(&own()), ["a", "b"]);
-        assert_eq!(asides(&p).len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn saved_records_carry_their_format_and_the_file_stays_a_bare_list() {
-        let dir = scratch("format");
-        let p = dir.join(TASKS_FILE);
-        let mut r = record("a");
-        r.uses = vec!["sam3".into()];
-        save_records(&p, &[r.clone(), record("b")]);
-        let text = std::fs::read_to_string(&p).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let list = v.as_array().expect("a bare JSON list");
-        assert!(
-            list.iter().all(|x| x[FORMAT_KEY] == RECORD_FORMAT),
-            "{text}"
-        );
-        assert_eq!(
-            text.matches("\"format\"").count(),
-            2,
-            "once per record: {text}"
-        );
-        assert!(
-            serde_json::to_value(&r).unwrap().get(FORMAT_KEY).is_none(),
-            "the record has no field of that name: the stamp is the only one"
-        );
-        // This build reads it back unchanged...
-        assert_eq!(load_records(&p), [r.clone(), record("b")]);
-        // ...and so does a reader that knows no `format` and ignores unknown fields, as 0.2.0
-        // did (today's struct, read the old way: the whole file as one list).
-        let old_way: Vec<TaskRecord> = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        assert_eq!(old_way, [r, record("b")]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_record_of_a_later_format_is_set_aside_unread_and_the_rest_load() {
-        let dir = scratch("later-format");
-        let p = dir.join(TASKS_FILE);
-        let stamp = |id: &str, format: serde_json::Value| {
-            let mut v = serde_json::to_value(record(id)).unwrap();
-            v[FORMAT_KEY] = format;
-            v
-        };
-        // A later format parses as a record here, and is still not read: its fields may mean
-        // something else now. A field this build does not know is fine at a known format.
-        let mut known = stamp("known", RECORD_FORMAT.into());
-        known["later_field"] = "ignored".into();
-        let later = stamp("later", (RECORD_FORMAT + 1).into());
-        let odd = stamp("odd", "1".into());
-        let list = serde_json::json!([
-            record("old"),
-            known,
-            later.clone(),
-            odd.clone(),
-            stamp("zero", 0.into())
-        ]);
-        std::fs::write(&p, serde_json::to_vec(&list).unwrap()).unwrap();
-        let l = load_or_move_aside::<TaskRecord>(&p);
-        let ids: Vec<&str> = l.records.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["old", "known", "zero"]);
-        assert!(l.writable, "the unread ones are safe aside");
-        let aside = asides(&p);
-        assert_eq!(aside.len(), 1);
-        let kept: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(&aside[0]).unwrap()).unwrap();
-        assert_eq!(kept, [later, odd]);
-        assert!(
-            record_format(&stamp("x", (RECORD_FORMAT + 1).into()))
-                .unwrap_err()
-                .contains(&format!("this version reads format {RECORD_FORMAT}"))
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_second_corrupt_file_does_not_replace_the_first() {
-        let dir = scratch("twice");
-        let p = dir.join(TASKS_FILE);
-        std::fs::write(&p, b"first").unwrap();
-        open_records(&p);
-        std::fs::write(&p, b"second").unwrap();
-        open_records(&p);
-        let texts: std::collections::BTreeSet<Vec<u8>> = asides(&p)
-            .iter()
-            .map(|a| std::fs::read(a).unwrap())
-            .collect();
-        assert_eq!(
-            texts,
-            [b"first".to_vec(), b"second".to_vec()]
-                .into_iter()
-                .collect()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// QA-187 / QA-058: a damaged file that cannot be renamed (Windows: another process holds
-    /// it) is copied once: the first load copies it and stays writable, a second load adds no
-    /// copy, and a save then replaces the original.
-    #[test]
-    fn a_damaged_file_that_cannot_be_renamed_is_copied_once() {
-        let dir = scratch("held");
-        let p = dir.join(TASKS_FILE);
-        std::fs::write(&p, b"[{\"id\":\"cut").unwrap();
-        let held = |_: &Path, _: &Path| -> std::io::Result<()> {
-            Err(std::io::Error::other("held by another process"))
-        };
-        let l = load_checked::<TaskRecord>(&p, &held);
-        assert!(l.records.is_empty());
-        assert!(
-            l.writable,
-            "a copy is safe aside: the file may be written over"
-        );
-        assert_eq!(std::fs::read(&p).unwrap(), b"[{\"id\":\"cut", "still there");
-        let aside = asides(&p);
-        assert_eq!(aside.len(), 1);
-        assert_eq!(std::fs::read(&aside[0]).unwrap(), b"[{\"id\":\"cut");
-        // The file is still held and still damaged: no second copy.
-        let l = load_checked::<TaskRecord>(&p, &held);
-        assert!(l.writable);
-        assert_eq!(asides(&p), aside);
-        save_records(&p, &[record("a")]);
-        assert_eq!(load_records(&p), [record("a")]);
-        assert_eq!(asides(&p), aside);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// quality extra 22: a reader never shows another process's live job as interrupted. While a
-    /// second handle holds `.queue.lock` (what the owner's process does), a running record reads
-    /// as running; with the lock free it reads interrupted; the file is never written.
-    #[test]
-    fn a_reader_keeps_a_live_owners_busy_record_and_never_writes() {
-        let dir = scratch("reader-owner");
-        let p = dir.join(TASKS_FILE);
-        let mut r = record("live");
-        r.state = RunState::Running;
-        save_records(&p, &[r]);
-        let before = std::fs::read(&p).unwrap();
-        // No lock file at all: no queue of this version ever owned the folder.
-        assert_eq!(load_records(&p)[0].state, RunState::Failed);
-        assert!(
-            !queue_lock_file(&p).exists(),
-            "a reader creates no lock file"
-        );
-        let held = QueueLock::try_take(&queue_lock_file(&p), std::time::Duration::ZERO)
-            .unwrap()
-            .expect("free");
-        assert!(queue_owned(&queue_lock_file(&p)));
-        assert_eq!(load_records(&p)[0].state, RunState::Running);
-        assert!(
-            QueueLock::try_take(&queue_lock_file(&p), std::time::Duration::ZERO)
-                .unwrap()
-                .is_none(),
-            "one owner at a time"
-        );
-        drop(held);
-        assert!(!queue_owned(&queue_lock_file(&p)));
-        let shown = load_records(&p);
-        assert_eq!(shown[0].state, RunState::Failed);
-        assert!(
-            shown[0]
-                .error
-                .as_deref()
-                .unwrap()
-                .starts_with("interrupted")
-        );
-        assert_eq!(std::fs::read(&p).unwrap(), before, "the file is unchanged");
-        assert!(
-            queue_lock_file(&p).exists(),
-            "the lock file is never deleted"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;
