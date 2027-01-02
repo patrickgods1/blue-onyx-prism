@@ -203,13 +203,26 @@ and its context are in the linked section.
 
 - Before changing an area, read its `docs/ARCHITECTURE.md` section (the Map above); a change to a flow, a rule or a
   design decision updates that section in the same PR.
-- The main agent orchestrates; implementation is delegated to the subagents in `.claude/agents/`: `porter`
-  (well-specified porting and boilerplate with a reference to follow) and `engineer` (backend, inference math,
-  worker/registry concurrency, benchmarking); each file's frontmatter sets its model. Parallel agents own disjoint
+- The main agent orchestrates; the work is delegated to the subagents in `.claude/agents/`: `porter` (moves, docs,
+  boilerplate, well-specified porting), `engineer` (everything that needs judgment) and `reviewer` (every review; it
+  changes nothing); each file's frontmatter sets its model. Parallel agents own disjoint
   files and build against the shared interfaces in `src/lib.rs`, `src/api.rs`, `src/config.rs`, `src/model/mod.rs`,
   `src/backend/mod.rs`, which they edit only when the task allows.
-- Every subagent finishes with `cargo build`, `cargo test` and `cargo clippy --all-targets -- -D warnings` passing for
-  the whole crate (cargo's target lock serializes concurrent builds; that is fine).
+- **One task, one agent.** Never resume a builder after a review, a gate or a CI run: start a new one with a handoff
+  (worktree, commit, decisions, open findings). Resume an agent only to answer a question about the report you have just
+  received.
+- **Gate.** Builders run cargo only if the brief gives them the build slot (one at a time), and then only the named
+  commands.
+  The main agent runs the full gate (`docs/DEVELOPMENT.md` "Gates", plus clippy with `--no-default-features`) once before
+  the merge review and once after the last fix; what the gate forces to change is reviewed like any other fix. It logs to
+  a file and reads only exit codes and failures.
+- **Briefs quote what is needed** (finding, rule, file and line), never "read the plan". **Findings go out once:** wait
+  for all reviewers of a round, check the findings, then send one list.
+- **Reviews scale with risk.** High (user data, security, downloads, concurrency, `unsafe`, installers): three reviewers,
+  and rounds until one finds nothing real. Ordinary: one reviewer, then one on the fixes. Light (docs, tests, moves): one
+  short check on Sonnet; docs that tell users to delete, move or repair something are ordinary. A move-only PR is light
+  whatever it moves, once `move-check` passed; its brief quotes "What the check does not see" from `docs/DEVELOPMENT.md`.
+  In doubt, the higher level.
 - Commit at the end of each phase. A commit message ends with `Co-Authored-By: Claude <model> <noreply@anthropic.com>`
   naming the model that actually made the commit (e.g. `Claude Opus 5.5`; see the agent files for which model a
   subagent runs), never a model that did not write it.
