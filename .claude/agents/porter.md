@@ -19,7 +19,9 @@ Rules:
   included; keep all `ort` code in `src/backend/ort.rs` (see CLAUDE.md).
 - Run cargo only if the brief gives you the build slot, and then only the commands it names (prefix PATH with
   `~/.cargo/bin` if cargo is not found). Without the slot, write "not compiled" in the report. Always format the Rust files
-  you changed with `rustfmt --edition 2024 <file>`; it builds nothing.
+  you changed with `rustfmt --edition 2024 <file>`; it builds nothing. It also rewrites the files of the `mod x;` lines in it: if
+  another agent works in this tree, format such a file through stdin into your scratch folder and copy it back if the exit
+  code is 0.
 - **Reading.** Find the item with `grep -n`, then read at most about 200 lines (under 15,000 characters) at a time. Never
   `cat` a source file. Do not print lines you have already read. Of `CHANGELOG.md` read only the top. Start a diff with
   `git diff --stat`, then go file by file.
