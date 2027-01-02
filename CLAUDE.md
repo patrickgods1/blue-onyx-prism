@@ -211,14 +211,18 @@ and its context are in the linked section.
 - **One task, one agent.** Never resume a builder after a review, a gate or a CI run: start a new one with a handoff
   (worktree, commit, decisions, open findings). Resume an agent only to answer a question about the report you have just
   received.
-- **Gate.** Builders run cargo only if the brief gives them the build slot (one at a time), and then only the named tests.
-  The main agent runs the full gate once before the merge review and once after the last fix: fmt, clippy with and
-  without default features, all tests, `check_refs.py`. It logs to a file and reads only exit codes and failures.
+- **Gate.** Builders run cargo only if the brief gives them the build slot (one at a time), and then only the named
+  commands.
+  The main agent runs the full gate (`docs/DEVELOPMENT.md` "Gates", plus clippy with `--no-default-features`) once before
+  the merge review and once after the last fix; what the gate forces to change is reviewed like any other fix. It logs to
+  a file and reads only exit codes and failures.
 - **Briefs quote what is needed** (finding, rule, file and line), never "read the plan". **Findings go out once:** wait
   for all reviewers of a round, check the findings, then send one list.
 - **Reviews scale with risk.** High (user data, security, downloads, concurrency, `unsafe`, installers): three reviewers,
   and rounds until one finds nothing real. Ordinary: one reviewer, then one on the fixes. Light (docs, tests, moves): one
-  short check on Sonnet; docs that tell users to delete, move or repair something are ordinary. In doubt, the higher level.
+  short check on Sonnet; docs that tell users to delete, move or repair something are ordinary. A move-only PR is light
+  whatever it moves, once `move-check` passed; its brief quotes "What the check does not see" from `docs/DEVELOPMENT.md`.
+  In doubt, the higher level.
 - Commit at the end of each phase. A commit message ends with `Co-Authored-By: Claude <model> <noreply@anthropic.com>`
   naming the model that actually made the commit (e.g. `Claude Opus 5.5`; see the agent files for which model a
   subagent runs), never a model that did not write it.
